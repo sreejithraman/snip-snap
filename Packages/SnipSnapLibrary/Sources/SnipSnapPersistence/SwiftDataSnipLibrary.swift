@@ -450,7 +450,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         let destinationDirectory = destination.deletingLastPathComponent()
         try DurableFile.createDirectory(destinationDirectory)
         createdDirectories.append(destinationDirectory)
-        _ = try AttachmentFileIO.copyRegularFile(from: sourceURL, to: destination)
+        do {
+          _ = try AttachmentFileIO.copyRegularFile(from: sourceURL, to: destination)
+        } catch SnipLibraryError.invalidStore {
+          // The unreadable source is the user's file, not this store.
+          throw SnipLibraryError.attachmentCopyFailed
+        }
         try DurableFile.syncFile(destination)
         try DurableFile.syncDirectory(destinationDirectory)
         let values = try destination.resourceValues(forKeys: [.fileSizeKey])
