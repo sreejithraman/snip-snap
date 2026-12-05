@@ -91,8 +91,9 @@ public final class SnipCLIAppLifecycle {
 
   /// Starts the startup readiness check before returning, so a refresh never precedes it.
   ///
-  /// `prepare` runs once inside that check, before the app session and first reconciliation.
-  /// A refresh that arrives meanwhile joins the check instead of finding the lifecycle unstarted.
+  /// That check begins the app session, then runs `prepare` once unless termination has begun,
+  /// then reconciles. A refresh that arrives meanwhile joins it instead of finding the lifecycle
+  /// unstarted.
   @discardableResult
   public func start(
     prepare: Prepare? = nil, reconcile: @escaping Reconcile, scheduleSync: @escaping ScheduleSync

@@ -281,9 +281,10 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
     let store = SnipCLIRequestStore(rootURL: root)
     let current = instance()
     let lifecycle = SnipCLIAppLifecycle(store: store, instance: current)
+    var preparations = 0
     var calls = 0
     var scheduled = false
-    let startup = lifecycle.start(reconcile: {
+    let startup = lifecycle.start(prepare: { preparations += 1 }, reconcile: {
       calls += 1
       return "checked"
     }, scheduleSync: { scheduled = true })
@@ -306,6 +307,7 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
     catch SnipCLIAppReadinessError.unavailable {}
     do { try await lifecycle.refresh(); XCTFail("A terminated lifecycle cannot restart.") }
     catch SnipCLIAppReadinessError.unavailable {}
+    XCTAssertEqual(preparations, 0, "Quitting during the session write skips preparation.")
     XCTAssertEqual(calls, 0)
     XCTAssertFalse(scheduled)
     let ready = try await store.appReadiness()
