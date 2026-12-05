@@ -33,6 +33,9 @@ grep -Fx 'testSelectionPersistsAcrossLists' "$test_dir/selection" >/dev/null
 [[ "$(cat "$test_dir/selection")" == AppFeedbackTests ]]
 /usr/bin/ruby "$script_dir/ios-test-selection.rb" --unit-test IOSUndoFeedbackTests > "$test_dir/selection"
 [[ "$(cat "$test_dir/selection")" == IOSUndoFeedbackTests ]]
+# Agent and CI shells may run with an ASCII locale; the UI test sources are UTF-8.
+LANG=C LC_ALL=C /usr/bin/ruby "$script_dir/ios-test-selection.rb" --ui-group smoke > "$test_dir/selection"
+grep -Fx 'testCreatesAndEditsTextSnip' "$test_dir/selection" >/dev/null
 
 for arguments in \
  '--ui-group unknown' \
