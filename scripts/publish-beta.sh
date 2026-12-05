@@ -226,7 +226,7 @@ if [[ -f "$cask_path" ]] &&
 fi
 /bin/mkdir -p "${cask_path:h}"
 /bin/cp "$desired_cask" "$cask_path"
-"$brew_tool" style --cask "$cask_path"
+release_automation_style_cask "$brew_tool" "$working_tap_name" "$cask_path"
 
 /bin/mkdir -p "$release_checkout/$notes_relative_dir"
 /bin/cp "$feed_dir/appcast.xml" "$release_checkout/appcast.xml"

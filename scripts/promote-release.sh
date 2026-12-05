@@ -213,7 +213,7 @@ if [[ -f "$cask_path" ]] &&
 fi
 /bin/mkdir -p "${cask_path:h}"
 /bin/cp "$desired_cask" "$cask_path"
-"$brew_tool" style --cask "$cask_path"
+release_automation_style_cask "$brew_tool" "$working_tap_name" "$cask_path"
 
 if [[ -n "$(git -C "$release_checkout" status --short)" ]]; then
     git -C "$release_checkout" add appcast.xml docs/CHANGELOG.md "$notes_relative_dir/$notes_name" \

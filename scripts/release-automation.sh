@@ -61,6 +61,16 @@ release_automation_tap_checkout() {
     print -r -- "$tap_checkout"
 }
 
+# Homebrew no longer loads a cask from a path: it reads `--cask PATH` as a bare
+# name and looks it up in homebrew/cask. Name the cask inside the working tap.
+release_automation_style_cask() {
+    local brew_tool="$1"
+    local working_tap_name="$2"
+    local cask_path="$3"
+
+    "$brew_tool" style --cask "$working_tap_name/${cask_path:t:r}"
+}
+
 release_automation_remove_working_tap() {
     local brew_tool="$1"
     local working_tap_name="$2"
