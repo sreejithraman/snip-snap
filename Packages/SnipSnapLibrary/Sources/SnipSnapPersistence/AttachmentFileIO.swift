@@ -71,7 +71,8 @@ package enum AttachmentFileIO {
     package let byteCount: Int64
   }
 
-  /// Copies a file URL supplied by a trusted system service, such as CloudKit.
+  /// Copies a file URL supplied by a trusted system service, such as CloudKit, or handed over
+  /// by the user, such as a drop.
   /// The grant may allow reading the file without reading its parent directories.
   /// Trusts ancestor resolution but rejects a symlink or non-regular file at the leaf.
   /// Use RootedDirectory for paths within an imported or otherwise untrusted tree.
