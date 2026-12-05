@@ -439,6 +439,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                     syncedContentSettings.recordSyncStopped(issue)
                 }
             } catch {
+                // Quitting cancels the check; that is not a sync failure.
+                guard !Task.isCancelled else { return }
                 syncedContentSettings.recordSyncFailure(SnipSnapCloudSyncIssueMapper.issue(for: error))
             }
         }, reconcile: { [self] in

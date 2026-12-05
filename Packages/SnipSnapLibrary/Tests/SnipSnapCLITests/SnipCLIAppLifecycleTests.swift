@@ -100,19 +100,55 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
       return "checked"
     }, scheduleSync: {})
     // An app that activates at launch refreshes while the account check is still running.
-    let foreground = Task { try await lifecycle.refresh() }
+    let completedEarly = expectation(description: "Foreground must await startup preparation")
+    completedEarly.isInverted = true
+    let foreground = Task {
+      try await lifecycle.refresh()
+      completedEarly.fulfill()
+    }
     await account.waitUntilPaused()
+    await fulfillment(of: [completedEarly], timeout: 0.05)
     XCTAssertEqual(calls, 0, "Reconciliation must wait for startup preparation.")
     let premature = try await store.appReadiness()
     XCTAssertNil(premature)
     await account.release()
     try await startup.value
     try await foreground.value
+    XCTAssertEqual(calls, 1, "A refresh during preparation joins the first reconciliation.")
     let ready = try await store.appReadiness()
     XCTAssertEqual(ready, SnipCLIAppReadiness(instance: current, scopeToken: "checked"))
 
     try await lifecycle.refresh()
     XCTAssertEqual(preparations, 1, "Startup preparation runs once per launch.")
+    XCTAssertEqual(calls, 2)
+    try await lifecycle.stop()
+  }
+
+  @MainActor
+  func testTerminationDuringStartupPreparationPublishesNothing() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    let lifecycle = SnipCLIAppLifecycle(store: store, instance: instance())
+    let account = ReadinessGate()
+    var calls = 0
+    var scheduled = false
+    let startup = lifecycle.start(prepare: { await account.pause() }, reconcile: {
+      calls += 1
+      return "checked"
+    }, scheduleSync: { scheduled = true })
+    await account.waitUntilPaused()
+    lifecycle.beginTermination()
+    await account.release()
+    do { try await startup.value; XCTFail("Termination during preparation must reject readiness.") }
+    catch is CancellationError {}
+    catch SnipCLIAppReadinessError.unavailable {}
+    do { try await lifecycle.refresh(); XCTFail("A terminated lifecycle cannot restart.") }
+    catch SnipCLIAppReadinessError.unavailable {}
+    XCTAssertEqual(calls, 0)
+    XCTAssertFalse(scheduled)
+    let ready = try await store.appReadiness()
+    XCTAssertNil(ready)
     try await lifecycle.stop()
   }
 
@@ -156,9 +192,10 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
     let store = SnipCLIRequestStore(rootURL: root)
     let current = instance()
     let lifecycle = SnipCLIAppLifecycle(store: store, instance: current)
+    var preparations = 0
     var calls = 0
     do {
-      try await lifecycle.start(reconcile: {
+      try await lifecycle.start(prepare: { preparations += 1 }, reconcile: {
         calls += 1
         return "checked"
       }, scheduleSync: {}).value
@@ -166,6 +203,7 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
     } catch SnipCLIAppReadinessError.unavailable {
       XCTFail("A failed session marker write is not a lifecycle rejection.")
     } catch {}
+    XCTAssertEqual(preparations, 1, "A failed session marker write must not skip preparation.")
     XCTAssertEqual(calls, 0)
     do {
       try await lifecycle.start(reconcile: { "again" }, scheduleSync: {}).value
@@ -174,6 +212,7 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
 
     try FileManager.default.removeItem(at: commands)
     try await lifecycle.refresh()
+    XCTAssertEqual(preparations, 1)
     XCTAssertEqual(calls, 1)
     let ready = try await store.appReadiness()
     XCTAssertEqual(ready, SnipCLIAppReadiness(instance: current, scopeToken: "checked"))

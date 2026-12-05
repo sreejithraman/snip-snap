@@ -92,8 +92,8 @@ public final class SnipCLIAppLifecycle {
 
   /// Starts the startup readiness check before returning, so a refresh never precedes it.
   ///
-  /// `prepare` runs once inside that check, before the first reconciliation. A refresh
-  /// that arrives meanwhile joins the check instead of finding the lifecycle unstarted.
+  /// `prepare` runs once inside that check, before the app session and first reconciliation.
+  /// A refresh that arrives meanwhile joins the check instead of finding the lifecycle unstarted.
   @discardableResult
   public func start(
     prepare: Prepare? = nil, reconcile: @escaping Reconcile, scheduleSync: @escaping ScheduleSync
@@ -123,13 +123,16 @@ public final class SnipCLIAppLifecycle {
     let id = UUID()
     let task = Task { @MainActor [self] in
       defer { readinessCheck.end(id) }
-      if needsAppSession {
-        try await store.beginAppSession(instance)
-        if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
-      }
+      // Before the session marker write, so a failed write cannot skip preparation.
       if let prepare = pendingPreparation {
         pendingPreparation = nil
         await prepare()
+        try Task.checkCancellation()
+        guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
+      }
+      if needsAppSession {
+        try await store.beginAppSession(instance)
+        if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
       }
       while true {
         try Task.checkCancellation()
