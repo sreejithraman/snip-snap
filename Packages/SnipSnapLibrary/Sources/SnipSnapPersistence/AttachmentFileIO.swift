@@ -240,7 +240,13 @@ package enum AttachmentFileIO {
 
   private static func openGrantedRegularFile(_ fileURL: URL) throws -> OpenedFile {
     guard fileURL.isFileURL else { throw SnipLibraryError.invalidStore }
-    let descriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    return try openRegularLeaf(fileURL.path, in: AT_FDCWD)
+  }
+
+  /// The one leaf open: no symlink, and nonblocking so a named pipe reaches the
+  /// regular-file check instead of waiting for a writer.
+  private static func openRegularLeaf(_ path: String, in directory: Int32) throws -> OpenedFile {
+    let descriptor = openat(directory, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard descriptor >= 0 else { throw SnipLibraryError.invalidStore }
     var status = stat()
     guard fstat(descriptor, &status) == 0,
@@ -290,18 +296,8 @@ package enum AttachmentFileIO {
       close(directory)
       throw error
     }
-    // Nonblocking, so a named pipe reaches the regular-file check instead of waiting for a writer.
-    let descriptor = openat(directory, components.last!, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-    close(directory)
-    guard descriptor >= 0 else { throw SnipLibraryError.invalidStore }
-    var status = stat()
-    guard fstat(descriptor, &status) == 0,
-      (status.st_mode & S_IFMT) == S_IFREG
-    else {
-      close(descriptor)
-      throw SnipLibraryError.invalidStore
-    }
-    return OpenedFile(descriptor: descriptor, status: status)
+    defer { close(directory) }
+    return try openRegularLeaf(components.last!, in: directory)
   }
 
   private static func openDirectoryNoFollow(_ directoryURL: URL) throws -> Int32 {
