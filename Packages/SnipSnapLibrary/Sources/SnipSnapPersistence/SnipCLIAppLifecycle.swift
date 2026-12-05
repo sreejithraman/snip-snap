@@ -77,7 +77,6 @@ public final class SnipCLIAppLifecycle {
   private let store: SnipCLIRequestStore
   private let instance: SnipCLIAppInstance
   private var phase = Phase.awaitingStart
-  private var pendingPreparation: Prepare?
   private var readinessCheck = ReadinessCheck.idle
   private var syncScheduling = SyncScheduling.idle
 
@@ -103,8 +102,7 @@ public final class SnipCLIAppLifecycle {
     }
     let handlers = Handlers(reconcile: reconcile, scheduleSync: scheduleSync)
     phase = .started(handlers)
-    pendingPreparation = prepare
-    return beginReadinessCheck(handlers)
+    return beginReadinessCheck(handlers, prepare: prepare)
   }
 
   public func refresh() async throws {
@@ -117,7 +115,9 @@ public final class SnipCLIAppLifecycle {
     try await beginReadinessCheck(handlers).value
   }
 
-  private func beginReadinessCheck(_ handlers: Handlers) -> Task<Void, any Error> {
+  private func beginReadinessCheck(
+    _ handlers: Handlers, prepare: Prepare? = nil
+  ) -> Task<Void, any Error> {
     // Read before the task runs: termination may replace the phase first.
     let needsAppSession = if case .started = phase { true } else { false }
     let id = UUID()
@@ -127,20 +127,9 @@ public final class SnipCLIAppLifecycle {
       guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
       // The session clears the previous launch's scope before preparation can wait,
       // and preparation still runs when the session marker write fails.
-      var sessionFailure: (any Error)?
-      if needsAppSession {
-        do {
-          try await store.beginAppSession(instance)
-          if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
-        } catch {
-          sessionFailure = error
-        }
-      }
-      if let prepare = pendingPreparation {
-        pendingPreparation = nil
-        await prepare()
-      }
-      if let sessionFailure { throw sessionFailure }
+      let session = needsAppSession ? await beginAppSession() : .success(())
+      if let prepare, !isTerminated { await prepare() }
+      try session.get()
       while true {
         try Task.checkCancellation()
         guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
@@ -167,9 +156,18 @@ public final class SnipCLIAppLifecycle {
     return task
   }
 
+  private func beginAppSession() async -> Result<Void, any Error> {
+    do {
+      try await store.beginAppSession(instance)
+      if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
+      return .success(())
+    } catch {
+      return .failure(error)
+    }
+  }
+
   public func beginTermination() {
     phase = .terminated
-    pendingPreparation = nil
     readinessCheck.task?.cancel()
     syncScheduling.task?.cancel()
   }
