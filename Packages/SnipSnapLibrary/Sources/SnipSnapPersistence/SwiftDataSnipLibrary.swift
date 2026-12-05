@@ -451,8 +451,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         try DurableFile.createDirectory(destinationDirectory)
         createdDirectories.append(destinationDirectory)
         do {
-          // A drag can grant the file without its folder, as with a screenshot thumbnail.
-          _ = try AttachmentFileIO.copyGrantedRegularFile(from: sourceURL, to: destination)
+          _ = try AttachmentFileIO.copyRegularFile(from: sourceURL, to: destination)
         } catch SnipLibraryError.invalidStore {
           // The unreadable source is the user's file, not this store.
           throw SnipLibraryError.attachmentCopyFailed

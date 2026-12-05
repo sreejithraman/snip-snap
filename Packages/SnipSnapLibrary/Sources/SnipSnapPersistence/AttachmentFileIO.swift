@@ -71,8 +71,7 @@ package enum AttachmentFileIO {
     package let byteCount: Int64
   }
 
-  /// Copies a file URL supplied by a trusted system service, such as CloudKit, or handed over
-  /// by the user, such as a drop.
+  /// Copies a file URL supplied by a trusted system service, such as CloudKit.
   /// The grant may allow reading the file without reading its parent directories.
   /// Trusts ancestor resolution but rejects a symlink or non-regular file at the leaf.
   /// Use RootedDirectory for paths within an imported or otherwise untrusted tree.
@@ -280,7 +279,7 @@ package enum AttachmentFileIO {
     var directory = dup(rootDescriptor)
     guard directory >= 0 else { throw SnipLibraryError.invalidStore }
     for component in components.dropLast() {
-      let next = openat(directory, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      let next = openat(directory, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW)
       close(directory)
       guard next >= 0 else { throw SnipLibraryError.invalidStore }
       directory = next
@@ -307,7 +306,7 @@ package enum AttachmentFileIO {
   private static func openDirectoryNoFollow(_ directoryURL: URL) throws -> Int32 {
     let standardized = directoryURL.standardizedFileURL
     if standardized.path == "/" {
-      let descriptor = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      let descriptor = open("/", O_SEARCH | O_DIRECTORY | O_NOFOLLOW)
       guard descriptor >= 0 else { throw SnipLibraryError.invalidStore }
       return descriptor
     }
@@ -321,8 +320,9 @@ package enum AttachmentFileIO {
     defer { free(resolvedPointer) }
     let parentPath = String(cString: resolvedPointer)
     guard parentPath.hasPrefix("/") else { throw SnipLibraryError.invalidStore }
-    // Search-only ancestors preserve no-follow traversal without requiring directory
-    // read access outside the sandbox's granted root.
+    // Search-only directories preserve no-follow traversal without requiring read access,
+    // which macOS withholds from some folders whose files it grants, such as a dragged
+    // screenshot thumbnail's.
     let parentComponents = parentPath.split(separator: "/").map(String.init)
     var parent = open("/", O_SEARCH | O_NOFOLLOW)
     guard parent >= 0 else { throw SnipLibraryError.invalidStore }
@@ -332,7 +332,7 @@ package enum AttachmentFileIO {
       guard next >= 0 else { throw SnipLibraryError.invalidStore }
       parent = next
     }
-    let directory = openat(parent, directoryName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    let directory = openat(parent, directoryName, O_SEARCH | O_DIRECTORY | O_NOFOLLOW)
     close(parent)
     guard directory >= 0 else { throw SnipLibraryError.invalidStore }
     return directory
@@ -350,7 +350,7 @@ package enum AttachmentFileIO {
     var directory = dup(rootDescriptor)
     guard directory >= 0 else { throw SnipLibraryError.invalidStore }
     for component in components {
-      let next = openat(directory, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      let next = openat(directory, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW)
       close(directory)
       guard next >= 0 else { throw SnipLibraryError.invalidStore }
       directory = next

@@ -3,7 +3,7 @@ import SnipSnapCore
 import SnipSnapPersistence
 import XCTest
 
-/// A drag can grant access to a file without granting its folder, as with a dragged
+/// macOS can grant a dropped file while refusing to list its folder, as with a dragged
 /// screenshot thumbnail. An execute-only folder reproduces that.
 final class SnipAttachmentSourceTests: XCTestCase {
   private var root: URL!
@@ -21,31 +21,40 @@ final class SnipAttachmentSourceTests: XCTestCase {
     try? FileManager.default.removeItem(at: root)
   }
 
-  func testAddsAFileWhoseFolderCannotBeRead() async throws {
+  func testAddsAFileWhoseFolderCannotBeListed() async throws {
     let folder = root.appendingPathComponent("Dropped")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let screenshot = folder.appendingPathComponent("Screenshot.png")
-    try Data("screenshot bytes".utf8).write(to: screenshot)
+    let bytes = Data("screenshot bytes".utf8)
+    try bytes.write(to: screenshot)
     try FileManager.default.setAttributes([.posixPermissions: 0o100], ofItemAtPath: folder.path)
 
-    let snip = try await add(screenshot)
+    let (snip, snapshot) = try await add(screenshot)
 
     let attachment = try XCTUnwrap(snip.attachments.first)
     XCTAssertEqual(attachment.fileName, "Screenshot.png")
-    XCTAssertEqual(attachment.byteCount, Int64("screenshot bytes".utf8.count))
+    let stored = try XCTUnwrap(snapshot.attachmentURLs[attachment.id])
+    XCTAssertEqual(try Data(contentsOf: stored), bytes)
   }
 
-  func testSymlinkedFileIsStillRefused() async throws {
-    let target = root.appendingPathComponent("target.txt")
+  func testSymlinkedFileIsRefused() async throws {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let target = root.appendingPathComponent("target.txt")
     try Data("elsewhere".utf8).write(to: target)
     let link = root.appendingPathComponent("link.txt")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
 
-    do {
-      _ = try await add(link)
-      XCTFail("A symlinked attachment must not be followed.")
-    } catch SnipLibraryError.attachmentCopyFailed {}
+    await assertCopyFails(link)
+  }
+
+  func testSymlinkedParentFolderIsRefused() async throws {
+    let realFolder = root.appendingPathComponent("Real")
+    try FileManager.default.createDirectory(at: realFolder, withIntermediateDirectories: true)
+    try Data("elsewhere".utf8).write(to: realFolder.appendingPathComponent("file.txt"))
+    let linkedFolder = root.appendingPathComponent("Linked")
+    try FileManager.default.createSymbolicLink(at: linkedFolder, withDestinationURL: realFolder)
+
+    await assertCopyFails(linkedFolder.appendingPathComponent("file.txt"))
   }
 
   func testUnreadableFileIsACopyFailureNotAnInvalidStore() async throws {
@@ -56,21 +65,32 @@ final class SnipAttachmentSourceTests: XCTestCase {
     try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
     defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
 
-    do {
-      _ = try await add(file)
-      XCTFail("An unreadable attachment cannot be added.")
-    } catch SnipLibraryError.attachmentCopyFailed {}
+    await assertCopyFails(file)
   }
 
-  private func add(_ fileURL: URL) async throws -> Snip {
+  private func add(_ fileURL: URL) async throws -> (Snip, SnipLibrarySnapshot) {
     let update = try await library.perform(
       .add(content: "", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
            attachmentURLs: [fileURL], requestID: UUID(), now: Date()),
       sortedBy: .manual
     )
-    guard case .add(.added(let id)) = update.outcome,
-      let snip = update.snapshot.snips.first(where: { $0.id == id })
-    else { throw XCTSkip("Expected an added snip") }
-    return snip
+    guard case .add(.added(let id)) = update.outcome else {
+      XCTFail("Expected an added snip, got \(update.outcome)")
+      throw CancellationError()
+    }
+    let snip = try XCTUnwrap(update.snapshot.snips.first { $0.id == id })
+    return (snip, update.snapshot)
+  }
+
+  private func assertCopyFails(
+    _ fileURL: URL, file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    do {
+      _ = try await add(fileURL)
+      XCTFail("This attachment source must be refused.", file: file, line: line)
+    } catch SnipLibraryError.attachmentCopyFailed {
+    } catch {
+      XCTFail("Expected attachmentCopyFailed, got \(error)", file: file, line: line)
+    }
   }
 }
