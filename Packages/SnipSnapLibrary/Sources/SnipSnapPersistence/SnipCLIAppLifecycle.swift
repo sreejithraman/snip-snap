@@ -123,17 +123,24 @@ public final class SnipCLIAppLifecycle {
     let id = UUID()
     let task = Task { @MainActor [self] in
       defer { readinessCheck.end(id) }
-      // Before the session marker write, so a failed write cannot skip preparation.
+      try Task.checkCancellation()
+      guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
+      // The session clears the previous launch's scope before preparation can wait,
+      // and preparation still runs when the session marker write fails.
+      var sessionFailure: (any Error)?
+      if needsAppSession {
+        do {
+          try await store.beginAppSession(instance)
+          if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
+        } catch {
+          sessionFailure = error
+        }
+      }
       if let prepare = pendingPreparation {
         pendingPreparation = nil
         await prepare()
-        try Task.checkCancellation()
-        guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
       }
-      if needsAppSession {
-        try await store.beginAppSession(instance)
-        if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
-      }
+      if let sessionFailure { throw sessionFailure }
       while true {
         try Task.checkCancellation()
         guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }

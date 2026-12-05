@@ -125,6 +125,52 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
   }
 
   @MainActor
+  func testPreviousLaunchCommandWaitsWhileStartupPreparationRuns() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    // The previous launch quit with its scope in place and a command still queued.
+    let previousLaunch = SnipCLIRequestStore(rootURL: root)
+    try await previousLaunch.publishActiveScopeToken("previous")
+    let queued = SnipCLIRequest(action: .createList(name: "Queued earlier"), scopeToken: "previous")
+    _ = try await previousLaunch.enqueue(queued)
+    let store = SnipCLIRequestStore(rootURL: root)
+    let lifecycle = SnipCLIAppLifecycle(store: store, instance: instance())
+    let account = ReadinessGate()
+    let startup = lifecycle.start(prepare: { await account.pause() }, reconcile: { "previous" },
+                                  scheduleSync: {})
+    await account.waitUntilPaused()
+    var handled = false
+    await store.processPending { request in
+      handled = true
+      return SnipCLIReceipt(request: request, status: .failed, message: "Ran before the account check")
+    }
+    XCTAssertFalse(handled, "A queued command must not run before startup preparation finishes.")
+    let scope = try await store.activeScopeToken()
+    XCTAssertNil(scope)
+    await account.release()
+    try await startup.value
+    try await lifecycle.stop()
+  }
+
+  @MainActor
+  func testTerminationBeforeStartupRunsLeavesNoSessionMarker() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    let lifecycle = SnipCLIAppLifecycle(store: store, instance: instance())
+    var preparations = 0
+    let startup = lifecycle.start(prepare: { preparations += 1 }, reconcile: { "checked" },
+                                  scheduleSync: {})
+    lifecycle.beginTermination()
+    do { try await startup.value; XCTFail("Termination before startup must reject readiness.") }
+    catch is CancellationError {}
+    catch SnipCLIAppReadinessError.unavailable {}
+    XCTAssertEqual(preparations, 0)
+    let marker = root.appendingPathComponent("Agent/Commands/app-instance.json")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+  }
+
+  @MainActor
   func testTerminationDuringStartupPreparationPublishesNothing() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
