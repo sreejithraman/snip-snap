@@ -33,6 +33,7 @@ fake_brew="$test_root/brew"
 print '#!/bin/zsh' > "$fake_brew"
 print '[[ "$1" == tap ]] && exit 0' >> "$fake_brew"
 print '[[ "$1" == untap ]] && exit 0' >> "$fake_brew"
+print '[[ "$*" == "style --cask snip-snap-release/abc123/snip-snap@beta" ]] && exit 0' >> "$fake_brew"
 print '[[ "$1" == --repository ]] && { print -r -- "$SNIP_SNAP_TEST_TAP"; exit 0; }' >> "$fake_brew"
 print 'exit 1' >> "$fake_brew"
 /bin/chmod +x "$fake_brew"
@@ -52,6 +53,9 @@ assert_fails release_automation_working_tap_name invalid-suffix
 [[ "$(release_automation_tap_checkout "$fake_brew" snip-snap-release/abc123 \
     sreejithraman/homebrew-tap)" == "$fake_tap" ]] || \
     fail_test "wrong Homebrew tap checkout"
+release_automation_style_cask "$fake_brew" snip-snap-release/abc123 \
+    "$fake_tap/Casks/snip-snap@beta.rb" >/dev/null || \
+    fail_test "the cask was not styled by its name in the working tap"
 release_automation_remove_working_tap "$fake_brew" snip-snap-release/abc123 || \
     fail_test "working Homebrew tap was not removed"
 unset SNIP_SNAP_TEST_TAP
