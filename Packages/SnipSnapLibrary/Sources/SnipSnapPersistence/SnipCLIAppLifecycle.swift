@@ -3,6 +3,7 @@ import Foundation
 /// Publishes CLI admission only after the app has checked and adopted its active library.
 @MainActor
 public final class SnipCLIAppLifecycle {
+  public typealias Prepare = @MainActor @Sendable () async -> Void
   public typealias Reconcile = @MainActor @Sendable () async throws -> String
   public typealias ScheduleSync = @MainActor @Sendable () async -> Void
 
@@ -88,10 +89,21 @@ public final class SnipCLIAppLifecycle {
     self.instance = instance
   }
 
-  public func start(reconcile: @escaping Reconcile, scheduleSync: @escaping ScheduleSync) async throws {
-    guard case .awaitingStart = phase else { throw SnipCLIAppReadinessError.unavailable }
-    phase = .started(Handlers(reconcile: reconcile, scheduleSync: scheduleSync))
-    try await refresh()
+  /// Starts the startup readiness check before returning, so a refresh never precedes it.
+  ///
+  /// That check begins the app session, then runs `prepare` once unless termination has begun,
+  /// then reconciles. A refresh that arrives meanwhile joins it instead of finding the lifecycle
+  /// unstarted.
+  @discardableResult
+  public func start(
+    prepare: Prepare? = nil, reconcile: @escaping Reconcile, scheduleSync: @escaping ScheduleSync
+  ) -> Task<Void, any Error> {
+    guard case .awaitingStart = phase else {
+      return Task { throw SnipCLIAppReadinessError.unavailable }
+    }
+    let handlers = Handlers(reconcile: reconcile, scheduleSync: scheduleSync)
+    phase = .started(handlers)
+    return beginReadinessCheck(handlers, prepare: prepare)
   }
 
   public func refresh() async throws {
@@ -101,15 +113,24 @@ public final class SnipCLIAppLifecycle {
       try await joined.value
       return
     }
+    try await beginReadinessCheck(handlers).value
+  }
+
+  private func beginReadinessCheck(
+    _ handlers: Handlers, prepare: Prepare? = nil
+  ) -> Task<Void, any Error> {
     // Read before the task runs: termination may replace the phase first.
     let needsAppSession = if case .started = phase { true } else { false }
     let id = UUID()
     let task = Task { @MainActor [self] in
       defer { readinessCheck.end(id) }
-      if needsAppSession {
-        try await store.beginAppSession(instance)
-        if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
-      }
+      try Task.checkCancellation()
+      guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
+      // The session clears the previous launch's scope before preparation can wait,
+      // and preparation still runs when the session marker write fails.
+      let session = needsAppSession ? await beginAppSession() : .success(())
+      if let prepare, !isTerminated { await prepare() }
+      try session.get()
       while true {
         try Task.checkCancellation()
         guard !isTerminated else { throw SnipCLIAppReadinessError.unavailable }
@@ -133,7 +154,17 @@ public final class SnipCLIAppLifecycle {
       syncScheduling = .scheduling(id: syncID, task: syncWork)
     }
     readinessCheck = .running(id: id, task: task, rerunRequested: false)
-    try await task.value
+    return task
+  }
+
+  private func beginAppSession() async -> Result<Void, any Error> {
+    do {
+      try await store.beginAppSession(instance)
+      if case .started(let handlers) = phase { phase = .inAppSession(handlers) }
+      return .success(())
+    } catch {
+      return .failure(error)
+    }
   }
 
   public func beginTermination() {
