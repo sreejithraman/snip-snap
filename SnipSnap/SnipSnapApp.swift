@@ -430,31 +430,33 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         )
         coordinator.attachPanelWindow(panel)
         coordinator.start()
+        // Start before this method returns: activation refreshes must join the startup check.
+        let cliStartup = cliLifecycle.start(prepare: { [self] in
+            guard let cloudSyncSession else { return }
+            do {
+                if let issue = try await cloudSyncSession.checkActiveAccount().syncStopIssue {
+                    await model.clipboardHistory.resetCloudAccount()
+                    syncedContentSettings.recordSyncStopped(issue)
+                }
+            } catch {
+                syncedContentSettings.recordSyncFailure(SnipSnapCloudSyncIssueMapper.issue(for: error))
+            }
+        }, reconcile: { [self] in
+            if let cloudSyncSession {
+                let active = try await cloudSyncSession.activeLibrary()
+                await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+            } else {
+                await model.reload()
+            }
+            shareListCatalogPublisher?.enqueue(model.lists, force: true)
+            try await cliRequests.pruneAbandoned()
+            return model.cliScopeToken
+        }, scheduleSync: { [cloudLifecycleHooks] in
+            await cloudLifecycleHooks.run()
+        })
         Task {
             do {
-                if let cloudSyncSession {
-                    do {
-                        if let issue = try await cloudSyncSession.checkActiveAccount().syncStopIssue {
-                            await model.clipboardHistory.resetCloudAccount()
-                            syncedContentSettings.recordSyncStopped(issue)
-                        }
-                    } catch {
-                        syncedContentSettings.recordSyncFailure(SnipSnapCloudSyncIssueMapper.issue(for: error))
-                    }
-                }
-                try await cliLifecycle.start(reconcile: { [self] in
-                    if let cloudSyncSession {
-                        let active = try await cloudSyncSession.activeLibrary()
-                        await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
-                    } else {
-                        await model.reload()
-                    }
-                    shareListCatalogPublisher?.enqueue(model.lists, force: true)
-                    try await cliRequests.pruneAbandoned()
-                    return model.cliScopeToken
-                }, scheduleSync: { [cloudLifecycleHooks] in
-                    await cloudLifecycleHooks.run()
-                })
+                try await cliStartup.value
             } catch is CancellationError {
                 // Normal termination cancels an unfinished startup check.
             } catch {
