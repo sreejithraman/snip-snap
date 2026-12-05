@@ -57,6 +57,17 @@ final class SnipAttachmentSourceTests: XCTestCase {
     await assertCopyFails(linkedFolder.appendingPathComponent("file.txt"))
   }
 
+  func testNamedPipeIsRefusedWithoutBlocking() async throws {
+    let folder = root.appendingPathComponent("Dropped")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let pipe = folder.appendingPathComponent("pipe")
+    XCTAssertEqual(mkfifo(pipe.path, 0o644), 0)
+    try FileManager.default.setAttributes([.posixPermissions: 0o100], ofItemAtPath: folder.path)
+
+    // A blocking open would wait forever for a writer while holding the store lock.
+    await assertCopyFails(pipe)
+  }
+
   func testUnreadableFileIsACopyFailureNotAnInvalidStore() async throws {
     let folder = root.appendingPathComponent("Locked")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

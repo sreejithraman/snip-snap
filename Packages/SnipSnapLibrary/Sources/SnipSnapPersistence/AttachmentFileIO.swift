@@ -290,7 +290,8 @@ package enum AttachmentFileIO {
       close(directory)
       throw error
     }
-    let descriptor = openat(directory, components.last!, O_RDONLY | O_NOFOLLOW)
+    // Nonblocking, so a named pipe reaches the regular-file check instead of waiting for a writer.
+    let descriptor = openat(directory, components.last!, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     close(directory)
     guard descriptor >= 0 else { throw SnipLibraryError.invalidStore }
     var status = stat()
