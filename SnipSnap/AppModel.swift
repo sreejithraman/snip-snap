@@ -311,7 +311,12 @@ final class AppModel: ObservableObject {
               !snips.contains(where: { ids.contains($0.id) && $0.isPinned }) else { return false }
         let listIDs = Set(snips.filter { ids.contains($0.id) }.map(\.listID))
         guard listIDs.count == 1, let listID = listIDs.first else { return false }
-        return filteredSnips(in: listID).count == snips.filter { $0.listID == listID }.count
+        let visibleIDs = Set(filteredSnips(in: listID).map(\.id))
+        // The Done section hides only Done snips, which sort after open ones; moving Done snips needs them all.
+        let movesDone = snips.contains { ids.contains($0.id) && $0.isDone }
+        return snips.allSatisfy { snip in
+            snip.listID != listID || (snip.isDone && !movesDone) || visibleIDs.contains(snip.id)
+        }
     }
 
     let session: SavedSnipsSession

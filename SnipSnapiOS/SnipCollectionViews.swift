@@ -285,8 +285,9 @@ struct SnipCollectionView: View {
                     }
                 }
                 .disabled(inlineEditDraft != nil)
+                let doneReorderLocked = reorderLocked || !model.canReorderVisibleDoneSnips
                 ForEach(remainingSnips.filter(\.isDone)) { snip in
-                    snipListRow(snip, reorderLocked: reorderLocked)
+                    snipListRow(snip, reorderLocked: doneReorderLocked)
                 }
                 .onMove { move(from: $0, to: $1, offset: openSnips.count) }
                 if doneSection.hiddenCount > 0 {

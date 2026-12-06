@@ -200,6 +200,8 @@ final class AppModelTests: StoreBackedTestCase {
         model.setDoneWindow(.pastMonth)
         XCTAssertEqual(Set(model.filteredSnips.map(\.id)), [recent.id, pending.id])
         XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+        XCTAssertTrue(model.canReorder(ids: [pending.id]), "Hidden Done snips never sit between open ones")
+        XCTAssertFalse(model.canReorder(ids: [recent.id]), "Moving a Done snip needs every Done snip shown")
         model.revealHiddenDone(in: SnipList.inboxID)
         XCTAssertEqual(Set(model.filteredSnips.map(\.id)), [recent.id, old.id, pending.id])
         XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 0)
@@ -208,6 +210,7 @@ final class AppModelTests: StoreBackedTestCase {
         model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
         XCTAssertEqual(model.filteredSnips.map(\.id), [pending.id])
         XCTAssertEqual(model.selection, [pending.id])
+        XCTAssertTrue(model.canReorder(ids: [pending.id]))
         XCTAssertEqual(model.filteredSnips(in: work.id).map(\.id), [elsewhere.id], "Collapse belongs to one list")
 
         model.query = "Old"

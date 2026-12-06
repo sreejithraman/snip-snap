@@ -621,11 +621,18 @@ final class IOSAppModel {
     }
 
     var canReorderVisibleSnips: Bool {
-        snipEditorDraft == nil
-            && visibleSnips.count == snips.filter { $0.listID == lastSelectedListID }.count
+        let visibleIDs = Set(visibleSnips.map(\.id))
+        return snipEditorDraft == nil
             && completionFilter == .all
             && originFilter == .all
             && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // The Done section hides only Done snips, which always sort after the open ones.
+            && snips.allSatisfy { $0.listID != lastSelectedListID || $0.isDone || visibleIDs.contains($0.id) }
+    }
+
+    /// Done rows move only while the Done section hides none of them.
+    var canReorderVisibleDoneSnips: Bool {
+        canReorderVisibleSnips && doneSection(in: lastSelectedListID)?.hiddenCount ?? 0 == 0
     }
 
     func load() async {
@@ -1343,8 +1350,16 @@ final class IOSAppModel {
         guard Array(orderedIDs.prefix(pinnedIDs.count)) == pinnedIDs else { return false }
         guard orderedIDs != visibleSnips.map(\.id) else { return true }
         let listID = lastSelectedListID
+        let visibleDoneIDs = visibleSnips.filter(\.isDone).map(\.id)
+        var placedIDs = orderedIDs
+        if !canReorderVisibleDoneSnips {
+            // Hidden Done snips keep their order after the open ones.
+            guard orderedIDs.filter(Set(visibleDoneIDs).contains) == visibleDoneIDs else { return false }
+            placedIDs = orderedIDs.filter { !visibleDoneIDs.contains($0) }
+                + matchingSnips(in: listID, query: "").filter(\.isDone).map(\.id)
+        }
         return await performUserAction(
-            .place(ids: orderedIDs, in: listID, before: nil, basedOn: sortMode)
+            .place(ids: placedIDs, in: listID, before: nil, basedOn: sortMode)
         ) { _ in
             sortMode = .manual
         }

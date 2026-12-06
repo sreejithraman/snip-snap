@@ -488,6 +488,30 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         XCTAssertEqual(Set(reopened.visibleSnips.map(\.id)), [recent.id, pending.id])
     }
 
+    func testOpenSnipsReorderWhileTheDoneSectionHidesDoneSnips() async {
+        let old = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "Old", origin: .agent,
+                       isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let recent = Snip(createdAt: Date(timeIntervalSince1970: 2), content: "Recent", origin: .agent,
+                          isDone: true, doneAt: Date())
+        let first = Snip(createdAt: Date(timeIntervalSince1970: 3), content: "First", origin: .agent)
+        let second = Snip(createdAt: Date(timeIntervalSince1970: 4), content: "Second", origin: .agent)
+        let model = IOSAppModel(
+            library: ModelTestLibrary(snips: [old, recent, first, second]), defaults: displayDefaults()
+        )
+        await model.load()
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, recent.id])
+        XCTAssertTrue(model.canReorderVisibleSnips)
+        XCTAssertFalse(model.canReorderVisibleDoneSnips)
+        let moved = await model.placeVisibleSnips([first.id, second.id, recent.id])
+        XCTAssertTrue(moved)
+        model.setDoneWindow(.anyTime)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [first.id, second.id, recent.id, old.id],
+                       "Hidden Done snips keep their order")
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertTrue(model.canReorderVisibleSnips)
+    }
+
     func testSortChangeRemovesOnlySelectionHiddenByTheDoneLimit() async {
         let done = doneSnips()
         let human = Snip(content: "Gathered human", origin: .quickEntry)
