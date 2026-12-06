@@ -87,11 +87,11 @@ struct SnipListView: View {
                     } else if showsActiveListHeader {
                         let displayedSnips = displayedSnips(in: snapshot)
                         let doneSection = model.doneSection(in: displayedListID)
-                        let doneStart = doneSection == nil ? displayedSnips.endIndex
-                            : displayedSnips.firstIndex { $0.isDone && !$0.isPinned } ?? displayedSnips.endIndex
+                        // Split by status, not position: a drag preview may order a Done row above open ones.
+                        let openSnips = doneSection == nil ? displayedSnips : displayedSnips.filter { !$0.isDone }
                         Section {
                             sectionContentTopSpacer
-                            ForEach(displayedSnips[..<doneStart]) { snip in
+                            ForEach(openSnips) { snip in
                                 reorderableSnipCard(
                                     snip,
                                     snapshot: snapshot,
@@ -105,7 +105,8 @@ struct SnipListView: View {
                                         model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
                                     }
                                 }
-                                ForEach(displayedSnips[doneStart...]) { snip in
+                                .disabled(model.editingID != nil)
+                                ForEach(displayedSnips.filter(\.isDone)) { snip in
                                     reorderableSnipCard(
                                         snip,
                                         snapshot: snapshot,

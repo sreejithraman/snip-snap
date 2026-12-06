@@ -433,6 +433,8 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         let draft = model.snipEditorDraft
         model.setDoneLimit(.ten)
         XCTAssertEqual(model.doneLimit, .unlimited)
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.isCollapsed, false)
         XCTAssertTrue(model.snipEditorDraft === draft)
         XCTAssertTrue(model.visibleSnips.contains { $0.id == done[0].id })
     }

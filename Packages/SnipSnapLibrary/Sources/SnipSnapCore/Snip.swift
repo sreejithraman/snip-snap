@@ -201,7 +201,10 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
     }
     /// When the snip became Done. Nil for Not Done snips, and for Done snips saved before
     /// the app recorded it; `completedAt` falls back to `updatedAt` for those.
-    public var doneAt: Date?
+    /// Set it after `isDone`: a Not Done snip has no completion time.
+    public var doneAt: Date? {
+        didSet { if !isDone { doneAt = nil } }
+    }
     public var pinnedAt: Date? {
         didSet { if pinnedAt != nil { isDone = false } }
     }

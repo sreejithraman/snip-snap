@@ -236,6 +236,8 @@ final class AppModelTests: StoreBackedTestCase {
         XCTAssertTrue(opened)
         model.setDoneLimit(.ten)
         XCTAssertEqual(model.doneLimit, .unlimited)
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.isCollapsed, false)
         XCTAssertEqual(model.editingID, done[0].id)
         XCTAssertTrue(model.filteredSnips.contains { $0.id == done[0].id })
         model.cancelEditing()

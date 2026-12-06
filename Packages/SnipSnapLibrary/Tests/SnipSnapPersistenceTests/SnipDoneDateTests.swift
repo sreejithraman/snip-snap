@@ -37,6 +37,20 @@ final class SnipDoneDateTests: XCTestCase {
     XCTAssertNil(legacy.doneAt)
     XCTAssertEqual(legacy.completedAt, updatedAt)
     XCTAssertNil(Snip(content: "Open", origin: .quickEntry, doneAt: updatedAt).doneAt, "Not Done snips never keep a Done time")
+    var pinned = Snip(content: "Pinned", origin: .quickEntry, pinnedAt: updatedAt)
+    pinned.isDone = true
+    pinned.doneAt = updatedAt
+    XCTAssertNil(pinned.doneAt, "A pinned snip cannot take a Done time")
+  }
+
+  func testTransferDigestTracksTheDoneTime() {
+    let snip = Snip(content: "Task", origin: .quickEntry, isDone: true, doneAt: Date(timeIntervalSince1970: 1))
+    var redone = snip
+    redone.doneAt = Date(timeIntervalSince1970: 2)
+    XCTAssertNotEqual(
+      SnipLibraryTransferPlanner.digest(snip: snip, attachmentData: [:]),
+      SnipLibraryTransferPlanner.digest(snip: redone, attachmentData: [:])
+    )
   }
 
   func testDoneTimeSurvivesArchiveRoundTripAndOldArchivesDecode() throws {

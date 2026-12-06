@@ -409,14 +409,7 @@ final class AppModel: ObservableObject {
     }
 
     func doneSection(in listID: UUID) -> SnipDoneSection? {
-        guard !hasActiveQuery else { return nil }
-        return doneLayout(of: SnipFilter.apply(
-            snips: snips.filter { $0.listID == listID },
-            query: "",
-            completionFilter: completionFilter,
-            originFilter: originFilter,
-            sourceLabel: { $0.displaySourceLabel }
-        ), in: listID).section
+        hasActiveQuery ? nil : doneLayout(of: matchingSnips(in: listID), in: listID).section
     }
 
     private func doneLayout(of filtered: [Snip], in listID: UUID) -> SnipDoneLayout {
@@ -431,8 +424,9 @@ final class AppModel: ObservableObject {
         )
     }
 
-    func filteredSnips(in listID: UUID) -> [Snip] {
-        let filtered = SnipFilter.apply(
+    /// Snips matching the search and filters, before the Done section's limits.
+    private func matchingSnips(in listID: UUID) -> [Snip] {
+        SnipFilter.apply(
             snips: hasActiveQuery ? snips : snips.filter { $0.listID == listID },
             query: query,
             completionFilter: hasActiveQuery ? .all : completionFilter,
@@ -440,7 +434,10 @@ final class AppModel: ObservableObject {
             listNames: Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0.name) }),
             sourceLabel: { $0.displaySourceLabel }
         )
-        let matches = doneLayout(of: filtered, in: listID).snips
+    }
+
+    func filteredSnips(in listID: UUID) -> [Snip] {
+        let matches = doneLayout(of: matchingSnips(in: listID), in: listID).snips
         let rendered: [Snip]
         if let editingID, let origin = inlineEditor.edit?.origin {
             let matchingIDs = Set(matches.map(\.id))
@@ -821,6 +818,7 @@ final class AppModel: ObservableObject {
     }
 
     func setDoneSectionCollapsed(_ collapsed: Bool, in listID: UUID) {
+        guard editingID == nil else { return }
         if collapsed {
             collapsedDoneListIDs.insert(listID)
             revealedDoneListIDs.remove(listID)

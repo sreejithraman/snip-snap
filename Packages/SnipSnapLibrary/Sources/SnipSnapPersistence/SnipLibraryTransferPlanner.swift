@@ -184,6 +184,10 @@ package enum SnipLibraryTransferPlanner {
     }
     append(snip.listID.uuidString.lowercased(), to: &bytes)
     bytes.append(snip.isDone ? 1 : 0)
+    if let doneAt = snip.doneAt {
+      bytes.append(1)
+      append(doneAt.timeIntervalSince1970.bitPattern, to: &bytes)
+    } else { bytes.append(0) }
     if let pinnedAt = snip.pinnedAt {
       bytes.append(1)
       append(pinnedAt.timeIntervalSince1970.bitPattern, to: &bytes)

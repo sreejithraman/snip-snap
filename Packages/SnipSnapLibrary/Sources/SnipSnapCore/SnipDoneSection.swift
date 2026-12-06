@@ -18,7 +18,7 @@ public enum SnipDoneWindow: Int, CaseIterable, Sendable {
         defaults.set(rawValue, forKey: Self.defaultsKey)
     }
 
-    public func includes(_ snip: Snip, now: Date, calendar: Calendar) -> Bool {
+    func includes(_ snip: Snip, now: Date, calendar: Calendar) -> Bool {
         guard self != .anyTime, let completedAt = snip.completedAt else { return true }
         let start = calendar.startOfDay(for: now)
         guard let cutoff = calendar.date(byAdding: .day, value: 1 - rawValue, to: start) else { return true }
@@ -41,13 +41,13 @@ public struct SnipDoneSection: Equatable, Sendable {
     }
 }
 
-public struct SnipDoneLayout: Equatable, Sendable {
+public struct SnipDoneLayout: Sendable {
     public let snips: [Snip]
     /// Nil when the list shows no Done section: another status filter, a search, or no Done snips.
     public let section: SnipDoneSection?
 
     /// Applies the Done section to one list's matching snips, keeping their sorted order.
-    /// Limits apply only to the All status without a search, and never to pinned snips.
+    /// Limits apply only to the All status without a search. A pinned snip is never Done.
     /// `isRevealed` shows every Done snip for now without changing the saved limits.
     public static func make(
         orderedSnips: [Snip],
@@ -55,40 +55,27 @@ public struct SnipDoneLayout: Equatable, Sendable {
         window: SnipDoneWindow,
         isCollapsed: Bool,
         isRevealed: Bool,
-        completionFilter: SnipCompletionFilter = .all,
-        query: String = "",
+        completionFilter: SnipCompletionFilter,
+        query: String,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> SnipDoneLayout {
-        guard completionFilter == .all, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let doneCount = orderedSnips.count(where: \.isDone)
+        guard completionFilter == .all, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, doneCount > 0 else {
             return SnipDoneLayout(snips: orderedSnips, section: nil)
-        }
-        let doneCount = orderedSnips.count { $0.isDone && !$0.isPinned }
-        guard doneCount > 0 else { return SnipDoneLayout(snips: orderedSnips, section: nil) }
-        if isCollapsed {
-            return SnipDoneLayout(
-                snips: orderedSnips.filter { !$0.isDone || $0.isPinned },
-                section: SnipDoneSection(doneCount: doneCount, hiddenCount: 0, isCollapsed: true)
-            )
-        }
-        if isRevealed {
-            return SnipDoneLayout(
-                snips: orderedSnips,
-                section: SnipDoneSection(doneCount: doneCount, hiddenCount: 0, isCollapsed: false)
-            )
         }
         var shown = 0
         let snips = orderedSnips.filter { snip in
-            guard snip.isDone, !snip.isPinned else { return true }
-            guard window.includes(snip, now: now, calendar: calendar),
-                  limit == .unlimited || shown < limit.rawValue else { return false }
+            guard snip.isDone else { return true }
+            guard !isCollapsed,
+                  isRevealed || window.includes(snip, now: now, calendar: calendar)
+                    && (limit == .unlimited || shown < limit.rawValue) else { return false }
             shown += 1
             return true
         }
-        return SnipDoneLayout(
-            snips: snips,
-            section: SnipDoneSection(doneCount: doneCount, hiddenCount: doneCount - shown, isCollapsed: false)
-        )
+        return SnipDoneLayout(snips: snips, section: SnipDoneSection(
+            doneCount: doneCount, hiddenCount: isCollapsed ? 0 : doneCount - shown, isCollapsed: isCollapsed
+        ))
     }
 }
 

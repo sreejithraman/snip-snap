@@ -20,13 +20,6 @@ extension ModelContext {
     )).first?.doneAt
   }
 
-  func allSnipDoneDates() throws -> [UUID: Date] {
-    Dictionary(
-      try fetch(FetchDescriptor<StoredSnipDoneRecord>()).map { ($0.id, $0.doneAt) },
-      uniquingKeysWith: { first, _ in first }
-    )
-  }
-
   func setSnipDoneAt(_ doneAt: Date?, id: UUID) throws {
     let records = try fetch(FetchDescriptor<StoredSnipDoneRecord>(
       predicate: #Predicate { $0.id == id }

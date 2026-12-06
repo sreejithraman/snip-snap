@@ -532,7 +532,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     let storedMetadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
     let pinsByID = Dictionary(uniqueKeysWithValues:
       try context.fetch(FetchDescriptor<StoredSnipPinRecord>()).map { ($0.id, $0.pinnedAt) })
-    let doneDatesByID = try context.allSnipDoneDates()
+    let doneDatesByID = Dictionary(uniqueKeysWithValues:
+      try context.fetch(FetchDescriptor<StoredSnipDoneRecord>()).map { ($0.id, $0.doneAt) })
     let metadataByID = Dictionary(uniqueKeysWithValues: storedMetadata.map { ($0.id, $0) })
     let attachmentsByID = Dictionary(uniqueKeysWithValues: storedAttachments.map { ($0.id, $0) })
     let referencesBySnip = Dictionary(grouping: storedReferences, by: \.snipID)

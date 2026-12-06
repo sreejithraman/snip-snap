@@ -252,11 +252,12 @@ struct SnipCollectionView: View {
         let remainingSnips = isSelecting ? snips.filter {
             !model.selectedSnipIDs.contains($0.id) || transfers.isDeparting($0.id)
         } : snips
-        let recoveries = snips.isEmpty ? [] : model.recoverySnapshot.pendingSnips.filter { recovery in
+        let doneSection = model.doneSection(in: displayedListID)
+        let isEmpty = snips.isEmpty && doneSection == nil
+        let recoveries = isEmpty ? [] : model.recoverySnapshot.pendingSnips.filter { recovery in
             recovery.recovered.listID == displayedListID
                 && !model.snips.contains { $0.id == recovery.id }
         }
-        let doneSection = model.doneSection(in: displayedListID)
         // Resolved once per list: asking the model per row re-filters the whole library.
         let reorderLocked = !isActivePage || isSearching || isSelecting
             || inlineEditDraft != nil || !model.canReorderVisibleSnips
@@ -271,9 +272,9 @@ struct SnipCollectionView: View {
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("recovered-snip-\(recovery.id)")
             }
-            let doneStart = doneSection == nil ? remainingSnips.endIndex
-                : remainingSnips.firstIndex { $0.isDone && !$0.isPinned } ?? remainingSnips.endIndex
-            ForEach(remainingSnips[..<doneStart]) { snip in
+            let openSnips = doneSection == nil ? remainingSnips : remainingSnips.filter { !$0.isDone }
+            // Each group moves within itself; Done snips follow the open ones in `displayedSnips`.
+            ForEach(openSnips) { snip in
                 snipListRow(snip, reorderLocked: reorderLocked)
             }
             .onMove { move(from: $0, to: $1, offset: 0) }
@@ -283,14 +284,15 @@ struct SnipCollectionView: View {
                         model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
                     }
                 }
-                ForEach(remainingSnips[doneStart...]) { snip in
+                .disabled(inlineEditDraft != nil)
+                ForEach(remainingSnips.filter(\.isDone)) { snip in
                     snipListRow(snip, reorderLocked: reorderLocked)
                 }
-                .onMove { move(from: $0, to: $1, offset: doneStart) }
+                .onMove { move(from: $0, to: $1, offset: openSnips.count) }
                 if doneSection.hiddenCount > 0 {
                     IOSDoneSectionFooter(
                         section: doneSection,
-                        tint: (model.lists.first { $0.id == displayedListID } ?? .inbox).accent.controlTint
+                        tint: displayedList.accent.controlTint
                     ) {
                         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
                             model.revealHiddenDone(in: displayedListID)
@@ -306,7 +308,7 @@ struct SnipCollectionView: View {
         .environment(\.editMode, .constant(.inactive))
         .scrollDismissesKeyboard(.interactively)
         .overlay {
-            if snips.isEmpty {
+            if isEmpty {
                 collectionEmptyState
             } else if isSelecting && remainingSnips.isEmpty {
                 ContentUnavailableView("All items selected", systemImage: "square.stack", description: Text("Move selected items to a list, or cancel to deselect them."))

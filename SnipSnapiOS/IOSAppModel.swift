@@ -280,6 +280,7 @@ final class IOSAppModel {
     }
 
     func setDoneSectionCollapsed(_ collapsed: Bool, in listID: UUID) {
+        guard snipEditorDraft == nil else { return }
         if collapsed {
             collapsedDoneListIDs.insert(listID)
             revealedDoneListIDs.remove(listID)
