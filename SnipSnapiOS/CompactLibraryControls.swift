@@ -120,6 +120,10 @@ struct CompactLibraryControls: View {
             }
         )
     }
+    /// Undo can reopen an edit from a snackbar shown over these; the keyboard waits for them to close.
+    private var isCoveredByPresentation: Bool {
+        sheet != nil || model.errorDetails != nil || model.newListMoveRequest != nil || model.isManagingLists
+    }
     private var isClipboardSelected: Bool { model.selectedPage == .clipboard }
 
     private var showsComposerPages: Bool {
@@ -133,15 +137,20 @@ struct CompactLibraryControls: View {
             && model.editingListID == model.lastSelectedListID
     }
 
+    /// The editing composer shows its own composer and attachment failures.
+    private var composerFailureOperations: [String] {
+        let shared = ["snip.add", "snip.paste_save", "list.create"]
+        return editDraft(for: model.lastSelectedListID) == nil ? shared + ["composer.", "attachment.import_"] : shared
+    }
+
     private var showsNavigation: Bool {
         !model.isSearchPresented && !showsListEditor && !isComposerFocused
     }
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
-            // The editing composer shows its own failures.
-            if showsComposer, editDraft(for: model.lastSelectedListID) == nil {
-                IOSInlineFailureView(model: model, operations: ["snip.add", "snip.paste_save", "list.create", "composer.", "attachment.import_"])
+            if showsComposer {
+                IOSInlineFailureView(model: model, operations: composerFailureOperations)
             }
             if showsComposerPages {
                 GlassEffectContainer(spacing: SnipSnapSpacing.relatedContent) {
@@ -221,7 +230,7 @@ struct CompactLibraryControls: View {
             // List changes from search also clear focus during this update; take it afterwards.
             Task { @MainActor in
                 await Task.yield()
-                guard model.snipEditorDraft != nil, showsComposer, sheet == nil else { return }
+                guard model.snipEditorDraft != nil, showsComposer, !isCoveredByPresentation else { return }
                 isComposerFocused = true
             }
         }

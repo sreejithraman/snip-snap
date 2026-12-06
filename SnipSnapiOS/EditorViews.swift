@@ -360,10 +360,8 @@ struct SnipEditComposer: View {
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
-    /// Expanded, the field leaves room for the rest of the composer and the controls around it.
-    private var expandedReserve: CGFloat? {
-        isExpanded ? height - fieldHeight + SnipSnapSpacing.cardContentInset * 2 : nil
-    }
+    /// The field leaves room for the rest of the composer and the controls around it.
+    private var reservedHeight: CGFloat { height - fieldHeight + SnipSnapSpacing.cardContentInset * 2 }
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
@@ -410,7 +408,8 @@ struct SnipEditComposer: View {
                                 isPasteEnabled: !draft.isStaging,
                                 isTextInputEnabled: !draft.isStaging,
                                 maximumLines: 6,
-                                expandedReserve: expandedReserve,
+                                reservedHeight: reservedHeight,
+                                fillsAvailableHeight: isExpanded,
                                 onOverflowChange: { overflows = $0 },
                                 onPasteAttachments: { providers, selection in
                                     draft.stagePastedAttachments(providers, at: selection, using: model)
@@ -542,6 +541,8 @@ struct SnipEditComposer: View {
     private var expandButton: some View {
         Button {
             isExpanded.toggle()
+            // The expanded height assumes the keyboard and hides the list controls.
+            if isExpanded { isFocused = true }
         } label: {
             EditorSecondaryActionIcon(
                 systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"

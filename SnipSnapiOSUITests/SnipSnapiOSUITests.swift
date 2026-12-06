@@ -156,6 +156,15 @@ final class SnipSnapiOSUITests: XCTestCase {
         expand.tap()
         XCTAssertTrue(expand.wait(for: \.label, toEqual: "Expand Editor", timeout: 3))
         XCTAssertEqual(editor.frame.height, collapsedHeight, accuracy: 1)
+
+        expand.tap()
+        XCTAssertTrue(expand.wait(for: \.label, toEqual: "Collapse Editor", timeout: 3))
+        dismissComposerKeyboard(in: app)
+        XCTAssertTrue(expand.wait(for: \.label, toEqual: "Expand Editor", timeout: 3),
+                      "Without the keyboard the editor collapses")
+        expand.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "Expanding brings the keyboard back")
+        XCTAssertTrue(expand.wait(for: \.label, toEqual: "Collapse Editor", timeout: 3))
         try saveSnipEdit(in: app)
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
     }

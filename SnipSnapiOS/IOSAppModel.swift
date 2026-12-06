@@ -255,7 +255,7 @@ final class IOSAppModel {
     var originFilter: SnipOriginFilter {
         get { storedOriginFilter }
         set {
-            guard snipEditorDraft == nil else { return }
+            guard yieldUnchangedSnipEdit() else { return }
             storedOriginFilter = newValue
             reconcileDoneLimitSelection()
         }
@@ -264,7 +264,7 @@ final class IOSAppModel {
     private(set) var doneLimit: SnipDoneLimit
 
     func setDoneLimit(_ limit: SnipDoneLimit) {
-        guard snipEditorDraft == nil else { return }
+        guard yieldUnchangedSnipEdit() else { return }
         doneLimit = limit
         limit.save(to: displayDefaults)
         reconcileDoneLimitSelection()
@@ -385,6 +385,7 @@ final class IOSAppModel {
 
     func selectPage(_ page: LibraryPage) {
         haptics.invalidatePendingFeedback()
+        if page != selectedPage { yieldUnchangedSnipEdit() }
         if case .list(let listID) = page { lastSelectedListID = listID }
         setSelectedPage(page)
         selectedSnipID = nil
@@ -430,8 +431,24 @@ final class IOSAppModel {
         selectedSnipID = id
     }
 
+    /// An edit with changes holds the list; an unchanged one gives way to list actions.
+    var holdsSnipEdit: Bool {
+        snipEditorDraft.map { !$0.canDismiss || $0.hasChanges } ?? false
+    }
+
+    /// Closes an unchanged edit so a list action can go ahead; false while an edit holds the list.
+    @discardableResult
+    func yieldUnchangedSnipEdit() -> Bool {
+        guard let draft = snipEditorDraft else { return true }
+        guard !holdsSnipEdit else { return false }
+        finishInlineSnipEdit(draft)
+        return true
+    }
+
     /// An unchanged draft gives way to another snip; one with edits keeps the composer.
+    /// The list editor hides the composer, so rows wait for it to close.
     func canBeginInlineSnipEdit(_ snip: Snip) -> Bool {
+        guard editingListID == nil else { return false }
         guard let draft = snipEditorDraft else { return true }
         guard draft.canDismiss else { return false }
         return draft.original.id == snip.id || !draft.hasChanges
@@ -479,6 +496,10 @@ final class IOSAppModel {
         reconcileDoneLimitSelection()
         let undo = AppToast.discardedEdit()
         releaseDiscardedSnipEdit()
+        // Replacing Done or delete Undo ends it, so its retained deletion is finalized.
+        if let earlier = toast, earlier.action == .undoDelete || earlier.action == .undoDone {
+            dismissToast(earlier)
+        }
         discardedSnipEdit = (undo.id, draft)
         presentToast(undo)
     }
@@ -487,8 +508,8 @@ final class IOSAppModel {
     func restoreDiscardedSnipEdit(_ undo: AppToast) {
         guard let held = discardedSnipEdit, held.toastID == undo.id else { return }
         discardedSnipEdit = nil
-        guard let snip = snips.first(where: { $0.id == held.draft.original.id }),
-              snipEditorDraft.map({ $0.canDismiss && !$0.hasChanges }) ?? true else {
+        guard editingListID == nil, !holdsSnipEdit,
+              let snip = snips.first(where: { $0.id == held.draft.original.id }) else {
             held.draft.discard()
             return
         }
@@ -641,7 +662,7 @@ final class IOSAppModel {
     }
 
     var canReorderVisibleSnips: Bool {
-        snipEditorDraft == nil
+        !holdsSnipEdit
             && visibleSnips.count == snips.filter { $0.listID == lastSelectedListID }.count
             && completionFilter == .all
             && originFilter == .all
@@ -1356,7 +1377,7 @@ final class IOSAppModel {
     }
 
     private func placeVisibleSnipsUnlocked(_ orderedIDs: [UUID]) async -> Bool {
-        guard canReorderVisibleSnips,
+        guard yieldUnchangedSnipEdit(), canReorderVisibleSnips,
             Set(orderedIDs) == Set(visibleSnips.map(\.id)),
             orderedIDs.count == visibleSnips.count
         else { return false }

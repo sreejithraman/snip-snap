@@ -13,8 +13,11 @@ struct ComposerTextInput: UIViewRepresentable {
     var isTextInputEnabled = true
     /// The field grows to this many lines, then scrolls.
     var maximumLines: CGFloat = 5
-    /// Set to fill the space above the keyboard, less this much for surrounding controls.
-    var expandedReserve: CGFloat?
+    /// Height kept for surrounding controls. When set, the field never grows past the space
+    /// left above the keyboard, so those controls stay on screen.
+    var reservedHeight: CGFloat?
+    /// Fill the space left above the keyboard instead of growing line by line. Needs `reservedHeight`.
+    var fillsAvailableHeight = false
     /// Reports whether the text is taller than `maximumLines`.
     var onOverflowChange: (Bool) -> Void = { _ in }
     var onPasteAttachments: ([NSItemProvider], NSRange) -> Void
@@ -61,7 +64,7 @@ struct ComposerTextInput: UIViewRepresentable {
         view.placeholder.isHidden = !text.isEmpty
         view.accessibilityLabel = prompt
         view.requestFocus(isEnabled && isFocused)
-        view.fillsAboveKeyboard = expandedReserve != nil
+        view.fillsAboveKeyboard = reservedHeight != nil
         view.invalidateIntrinsicContentSize()
     }
 
@@ -72,8 +75,9 @@ struct ComposerTextInput: UIViewRepresentable {
         let maximum = ceil(lineHeight * maximumLines)
         context.coordinator.report(overflows: fullHeight > maximum)
         var height = min(max(ceil(lineHeight), fullHeight), maximum)
-        if let expandedReserve, let available = uiView.heightAboveKeyboard() {
-            height = max(height, floor(available - expandedReserve))
+        if let reservedHeight, let space = uiView.heightAboveKeyboard() {
+            let available = floor(space - reservedHeight)
+            height = max(ceil(lineHeight), fillsAvailableHeight ? available : min(height, available))
         }
         uiView.isScrollEnabled = fullHeight > height
         return CGSize(width: width, height: height)
@@ -170,7 +174,7 @@ final class ComposerTextView: UITextView {
     private var requestedFocus = false
     private var isFocusSyncScheduled = false
 
-    /// Set while the field fills the space above the keyboard, so keyboard moves resize it.
+    /// Set while the field's height depends on the keyboard, so keyboard moves resize it.
     var fillsAboveKeyboard = false
     fileprivate weak var cachedNavigationBar: UINavigationBar?
 

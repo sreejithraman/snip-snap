@@ -135,11 +135,11 @@ struct SnipCollectionView: View {
                 cancelTransfers()
             }
         }
-        .onChange(of: inlineEditDraft != nil, initial: true) { _, blocked in
+        .onChange(of: model.holdsSnipEdit, initial: true) { _, blocked in
             blocksPageSwipe.wrappedValue = blocked
         }
         .onAppear {
-            blocksPageSwipe.wrappedValue = inlineEditDraft != nil
+            blocksPageSwipe.wrappedValue = model.holdsSnipEdit
         }
         .onDisappear {
             previewTask?.cancel()
@@ -165,7 +165,7 @@ struct SnipCollectionView: View {
                 cancelTransfers()
             }
             if mode.isEditing {
-                guard inlineEditDraft == nil else {
+                guard model.yieldUnchangedSnipEdit() else {
                     editMode = .inactive
                     return
                 }
@@ -263,7 +263,7 @@ struct SnipCollectionView: View {
         }
         // Resolved once per list: asking the model per row re-filters the whole library.
         let reorderLocked = !isActivePage || isSearching || isSelecting
-            || inlineEditDraft != nil || !model.canReorderVisibleSnips
+            || !model.canReorderVisibleSnips
         return List {
             ForEach(recoveries) { recovery in
                 Button {

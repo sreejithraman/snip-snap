@@ -166,6 +166,41 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertEqual(model.visibleSnips.map(\.id), [open.id])
     }
 
+    func testUnchangedEditGivesWayToListActionsButAnEditWithChangesHoldsThem() async throws {
+        let first = Snip(content: "First", origin: .quickEntry)
+        let second = Snip(content: "Second", origin: .agent)
+        let model = makeModel(library: ModelTestLibrary(snips: [first, second]))
+        await model.load()
+        model.sortMode = .manual
+
+        _ = try beginEditing(first, in: model)
+        XCTAssertFalse(model.holdsSnipEdit)
+        model.originFilter = .human
+        XCTAssertEqual(model.originFilter, .human)
+        XCTAssertNil(model.snipEditorDraft)
+        model.originFilter = .all
+
+        _ = try beginEditing(first, in: model)
+        let limit = model.doneLimit == .ten ? SnipDoneLimit.fifty : .ten
+        model.setDoneLimit(limit)
+        XCTAssertEqual(model.doneLimit, limit)
+        XCTAssertNil(model.snipEditorDraft)
+
+        _ = try beginEditing(first, in: model)
+        let order = model.visibleSnips.map(\.id)
+        let reordered = await model.placeVisibleSnips(Array(order.reversed()))
+        XCTAssertTrue(reordered)
+        XCTAssertNil(model.snipEditorDraft)
+
+        let draft = try beginEditing(first, in: model)
+        draft.content = "First, edited"
+        XCTAssertTrue(model.holdsSnipEdit)
+        XCTAssertFalse(model.yieldUnchangedSnipEdit())
+        model.originFilter = .agent
+        XCTAssertEqual(model.originFilter, .all)
+        XCTAssertTrue(model.snipEditorDraft === draft)
+    }
+
     func testDiscardedEditUndoYieldsToANewerEditWithChanges() async throws {
         let first = Snip(content: "First", origin: .quickEntry)
         let second = Snip(content: "Second", origin: .quickEntry)
