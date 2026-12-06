@@ -238,6 +238,10 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var latestAddedSnipID: UUID?
     @Published private(set) var doneLimit: SnipDoneLimit
+    @Published private(set) var doneWindow: SnipDoneWindow
+    @Published private(set) var collapsedDoneListIDs: Set<UUID>
+    /// Lists showing every Done snip until the user collapses the section or changes a limit.
+    @Published private(set) var revealedDoneListIDs: Set<UUID> = []
     @Published private(set) var sortMode: SnipSortMode
     @Published private(set) var appearance: AppAppearance
     @Published var recoverySnapshot: SnipRecoverySnapshot = .empty
@@ -404,6 +408,29 @@ final class AppModel: ObservableObject {
         )
     }
 
+    func doneSection(in listID: UUID) -> SnipDoneSection? {
+        guard !hasActiveQuery else { return nil }
+        return doneLayout(of: SnipFilter.apply(
+            snips: snips.filter { $0.listID == listID },
+            query: "",
+            completionFilter: completionFilter,
+            originFilter: originFilter,
+            sourceLabel: { $0.displaySourceLabel }
+        ), in: listID).section
+    }
+
+    private func doneLayout(of filtered: [Snip], in listID: UUID) -> SnipDoneLayout {
+        SnipDoneLayout.make(
+            orderedSnips: filtered,
+            limit: doneLimit,
+            window: doneWindow,
+            isCollapsed: collapsedDoneListIDs.contains(listID),
+            isRevealed: revealedDoneListIDs.contains(listID),
+            completionFilter: completionFilter,
+            query: query
+        )
+    }
+
     func filteredSnips(in listID: UUID) -> [Snip] {
         let filtered = SnipFilter.apply(
             snips: hasActiveQuery ? snips : snips.filter { $0.listID == listID },
@@ -413,7 +440,7 @@ final class AppModel: ObservableObject {
             listNames: Dictionary(uniqueKeysWithValues: lists.map { ($0.id, $0.name) }),
             sourceLabel: { $0.displaySourceLabel }
         )
-        let matches = doneLimit.apply(to: filtered, completionFilter: completionFilter, query: query)
+        let matches = doneLayout(of: filtered, in: listID).snips
         let rendered: [Snip]
         if let editingID, let origin = inlineEditor.edit?.origin {
             let matchingIDs = Set(matches.map(\.id))
@@ -486,6 +513,8 @@ final class AppModel: ObservableObject {
         activeListID = defaults.string(forKey: Self.activeListDefaultsKey)
             .flatMap(UUID.init(uuidString:)) ?? SnipList.inboxID
         doneLimit = SnipDoneLimit.load(from: defaults)
+        doneWindow = SnipDoneWindow.load(from: defaults)
+        collapsedDoneListIDs = SnipDoneCollapsedLists.load(from: defaults)
         sortMode = SnipSortMode(
             rawValue: defaults.string(forKey: Self.sortModeDefaultsKey) ?? ""
         ) ?? .chronological
@@ -779,7 +808,31 @@ final class AppModel: ObservableObject {
         guard editingID == nil else { return }
         doneLimit = limit
         limit.save(to: defaults)
+        revealedDoneListIDs = []
         reconcileSelection()
+    }
+
+    func setDoneWindow(_ window: SnipDoneWindow) {
+        guard editingID == nil else { return }
+        doneWindow = window
+        window.save(to: defaults)
+        revealedDoneListIDs = []
+        reconcileSelection()
+    }
+
+    func setDoneSectionCollapsed(_ collapsed: Bool, in listID: UUID) {
+        if collapsed {
+            collapsedDoneListIDs.insert(listID)
+            revealedDoneListIDs.remove(listID)
+        } else {
+            collapsedDoneListIDs.remove(listID)
+        }
+        SnipDoneCollapsedLists.save(collapsedDoneListIDs, to: defaults)
+        reconcileSelection()
+    }
+
+    func revealHiddenDone(in listID: UUID) {
+        revealedDoneListIDs.insert(listID)
     }
 
     func setSortMode(_ mode: SnipSortMode) {

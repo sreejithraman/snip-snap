@@ -381,7 +381,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   }
 
   private static func makeContainer(storeURL: URL) throws -> ModelContainer {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
       "SnipSnapLocal",
       schema: schema,
@@ -532,6 +532,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     let storedMetadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
     let pinsByID = Dictionary(uniqueKeysWithValues:
       try context.fetch(FetchDescriptor<StoredSnipPinRecord>()).map { ($0.id, $0.pinnedAt) })
+    let doneDatesByID = try context.allSnipDoneDates()
     let metadataByID = Dictionary(uniqueKeysWithValues: storedMetadata.map { ($0.id, $0) })
     let attachmentsByID = Dictionary(uniqueKeysWithValues: storedAttachments.map { ($0.id, $0) })
     let referencesBySnip = Dictionary(grouping: storedReferences, by: \.snipID)
@@ -549,6 +550,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         source: record.source(origin: origin),
         listID: record.listID,
         isDone: record.isDone,
+        doneAt: doneDatesByID[record.id],
         pinnedAt: pinsByID[record.id],
         manualPosition: record.manualPosition,
         manualSortKey: try metadataByID[
@@ -668,9 +670,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     for id in Set(oldSnips.keys).subtracting(newSnips.keys) {
       if let record = snipRecords[id] { context.delete(record) }
       try context.setSnipPinnedAt(nil, id: id)
+      try context.setSnipDoneAt(nil, id: id)
     }
     for (id, snip) in newSnips where oldSnips[id] != snip {
       try context.setSnipPinnedAt(snip.pinnedAt, id: id)
+      if oldSnips[id]?.doneAt != snip.doneAt { try context.setSnipDoneAt(snip.doneAt, id: id) }
       if let record = snipRecords[id] {
         record.update(from: snip)
       } else {

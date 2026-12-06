@@ -147,7 +147,7 @@ final class SnipLibraryBehaviorTests: XCTestCase {
     let library = try SwiftDataSnipLibrary(storeURL: url)
     let snapshot = await library.snapshot(sortedBy: .manual)
     XCTAssertNil(snapshot.lists.first { $0.id == list.id }?.color)
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let container = try ModelContainer(for: schema, configurations: [
       ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
     ])
@@ -189,7 +189,7 @@ final class SnipLibraryBehaviorTests: XCTestCase {
         color: .set(.pink)),
       sortedBy: .manual)
 
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let container = try ModelContainer(for: schema, configurations: [
       ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
     ])
@@ -278,6 +278,13 @@ final class SnipLibraryBehaviorTests: XCTestCase {
     let derived = SnipSnapSchemaV8.models.filter { $0 != SnipSnapSchemaV8.StoredListRecord.self }
       + [StoredListRecord.self]
     XCTAssertEqual(names(SnipSnapSchemaV9.models), names(derived))
+  }
+
+  func testVersion10ModelsAreVersion9WithTheDoneRecord() {
+    let names = { (models: [any PersistentModel.Type]) in
+      models.map { String(reflecting: $0) }
+    }
+    XCTAssertEqual(names(SnipSnapSchemaV10.models), names(SnipSnapSchemaV9.models + [StoredSnipDoneRecord.self]))
   }
 
   func testListAddOrderingAndDuplicateRulesSurviveReopen() async throws {

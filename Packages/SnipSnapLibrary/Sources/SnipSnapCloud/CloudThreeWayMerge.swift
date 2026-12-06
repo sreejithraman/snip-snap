@@ -11,6 +11,7 @@ package struct CloudSnipMergeFields: Codable, Equatable, Sendable {
   package var text: String
   package var source: SnipSource?
   package var isDone: Bool
+  package var doneAt: Date?
   package var pinnedAt: Date?
   package var placement: CloudSnipPlacement
   package var updatedAt: Date
@@ -23,6 +24,7 @@ package struct CloudSnipMergeFields: Codable, Equatable, Sendable {
     text: String,
     source: SnipSource?,
     isDone: Bool,
+    doneAt: Date? = nil,
     pinnedAt: Date? = nil,
     placement: CloudSnipPlacement,
     updatedAt: Date
@@ -34,6 +36,7 @@ package struct CloudSnipMergeFields: Codable, Equatable, Sendable {
     self.text = text
     self.source = source
     self.isDone = pinnedAt == nil && isDone
+    self.doneAt = self.isDone ? doneAt : nil
     self.pinnedAt = pinnedAt
     self.placement = placement
     self.updatedAt = updatedAt
@@ -210,6 +213,8 @@ package enum CloudThreeWayMerge {
     let source = field(base: base.source, local: local.source, server: server.source)
     let pinnedAt = field(base: base.pinnedAt, local: local.pinnedAt, server: server.pinnedAt)
     let isDone = field(base: base.isDone, local: local.isDone, server: server.isDone)
+    // A completion time follows its Done state; two devices marking Done never conflict.
+    let doneAt = field(base: base.doneAt, local: local.doneAt, server: server.doneAt)
     let placement = placement(base: base.placement, local: local.placement, server: server.placement)
     var conflictFields: Set<CloudSnipConflictField> = []
     if text.conflict { conflictFields.insert(.text) }
@@ -224,6 +229,7 @@ package enum CloudThreeWayMerge {
       text: text.value,
       source: source.value,
       isDone: isDone.value,
+      doneAt: doneAt.value,
       pinnedAt: pinnedAt.value,
       placement: placement.value,
       updatedAt: server.updatedAt

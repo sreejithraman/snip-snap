@@ -184,6 +184,46 @@ final class AppModelTests: StoreBackedTestCase {
     }
 
     @MainActor
+    func testDoneSectionAppliesTheAgeLimitCollapsesAndRevealsPerList() async {
+        let settings = defaults()
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "folder", position: 1)
+        let recent = Snip(content: "Recent", origin: .agent, isDone: true, doneAt: Date())
+        let old = Snip(content: "Old", origin: .agent, isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let pending = Snip(content: "Open", origin: .agent)
+        let elsewhere = Snip(content: "Elsewhere", origin: .agent, listID: work.id, isDone: true, doneAt: Date())
+        let library = InMemorySnipLibrary(snips: [recent, old, pending, elsewhere], lists: [.inbox, work])
+        let model = AppModel(library: library, defaults: settings)
+        await model.waitForInitialLoad()
+        XCTAssertEqual(model.doneWindow, .anyTime)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID), SnipDoneSection(doneCount: 2, hiddenCount: 0, isCollapsed: false))
+
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(Set(model.filteredSnips.map(\.id)), [recent.id, pending.id])
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+        model.revealHiddenDone(in: SnipList.inboxID)
+        XCTAssertEqual(Set(model.filteredSnips.map(\.id)), [recent.id, old.id, pending.id])
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 0)
+
+        model.selection = [recent.id, pending.id]
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.filteredSnips.map(\.id), [pending.id])
+        XCTAssertEqual(model.selection, [pending.id])
+        XCTAssertEqual(model.filteredSnips(in: work.id).map(\.id), [elsewhere.id], "Collapse belongs to one list")
+
+        model.query = "Old"
+        XCTAssertEqual(model.filteredSnips.map(\.id), [old.id], "Search finds collapsed and hidden Done snips")
+        XCTAssertNil(model.doneSection(in: SnipList.inboxID))
+        model.query = ""
+
+        let reopened = AppModel(library: library, defaults: settings)
+        await reopened.waitForInitialLoad()
+        XCTAssertEqual(reopened.doneWindow, .pastMonth)
+        XCTAssertEqual(reopened.doneSection(in: SnipList.inboxID)?.isCollapsed, true)
+        reopened.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+        XCTAssertEqual(Set(reopened.filteredSnips.map(\.id)), [recent.id, pending.id], "A reveal lasts only until the section collapses")
+    }
+
+    @MainActor
     func testDoneLimitCannotUnmountAnEditorAndManualSortKeepsValidSelection() async {
         let done = (1...12).map {
             Snip(createdAt: Date(timeIntervalSince1970: Double($0)), content: "Done \($0)", origin: .agent,

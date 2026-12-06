@@ -86,15 +86,40 @@ struct SnipListView: View {
                         }
                     } else if showsActiveListHeader {
                         let displayedSnips = displayedSnips(in: snapshot)
+                        let doneSection = model.doneSection(in: displayedListID)
+                        let doneStart = doneSection == nil ? displayedSnips.endIndex
+                            : displayedSnips.firstIndex { $0.isDone && !$0.isPinned } ?? displayedSnips.endIndex
                         Section {
                             sectionContentTopSpacer
-                            ForEach(displayedSnips) { snip in
+                            ForEach(displayedSnips[..<doneStart]) { snip in
                                 reorderableSnipCard(
                                     snip,
                                     snapshot: snapshot,
                                     listID: displayedListID,
                                     snips: displayedSnips
                                 )
+                            }
+                            if let doneSection {
+                                MacDoneSectionHeader(section: doneSection) {
+                                    animateIfAllowed(.snappy(duration: 0.18)) {
+                                        model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
+                                    }
+                                }
+                                ForEach(displayedSnips[doneStart...]) { snip in
+                                    reorderableSnipCard(
+                                        snip,
+                                        snapshot: snapshot,
+                                        listID: displayedListID,
+                                        snips: displayedSnips
+                                    )
+                                }
+                                if doneSection.hiddenCount > 0 {
+                                    MacDoneSectionFooter(section: doneSection, tint: displayedList.accent.controlTint) {
+                                        animateIfAllowed(.snappy(duration: 0.18)) {
+                                            model.revealHiddenDone(in: displayedListID)
+                                        }
+                                    }
+                                }
                             }
                         } header: {
                             listSectionHeader(displayedList.displayName)
@@ -797,5 +822,58 @@ private extension View {
     func panelListRowLayout() -> some View {
         padding(PanelListMetrics.rowInsets)
             .padding(.bottom, PanelListMetrics.rowSpacing)
+    }
+}
+
+/// Starts a list's Done section and collapses or expands it.
+private struct MacDoneSectionHeader: View {
+    let section: SnipDoneSection
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: SnipSnapSpacing.relatedContent) {
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(section.isCollapsed ? 0 : 90))
+                    .imageScale(.small)
+                Text(section.headerTitle)
+                Spacer(minLength: 0)
+            }
+            .appFont(.caption, weight: .semibold)
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, PanelListMetrics.horizontalContentInset + SnipSnapSpacing.relatedContent)
+        .padding(.top, PanelListMetrics.verticalContentInset)
+        .padding(.bottom, PanelListMetrics.rowSpacing)
+        .help(SnipDoneSection.toggleTitle(isCollapsed: section.isCollapsed))
+        .accessibilityLabel(section.headerTitle)
+        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
+        .accessibilityHint(SnipDoneSection.toggleTitle(isCollapsed: section.isCollapsed))
+        .accessibilityIdentifier("done-section-header")
+    }
+}
+
+/// Says how many Done snips the limits hide and shows them for now.
+private struct MacDoneSectionFooter: View {
+    let section: SnipDoneSection
+    let tint: Color
+    let reveal: () -> Void
+
+    var body: some View {
+        HStack(spacing: SnipSnapSpacing.relatedContent) {
+            Text(section.hiddenTitle)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button(SnipDoneSection.showHiddenTitle, action: reveal)
+                .buttonStyle(.plain)
+                .fontWeight(.semibold)
+                .foregroundStyle(tint)
+                .accessibilityIdentifier("done-section-show-hidden")
+        }
+        .appFont(.caption)
+        .padding(.horizontal, PanelListMetrics.horizontalContentInset + SnipSnapSpacing.relatedContent)
+        .padding(.vertical, PanelListMetrics.rowSpacing)
     }
 }

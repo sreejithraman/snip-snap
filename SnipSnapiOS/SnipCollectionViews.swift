@@ -256,6 +256,7 @@ struct SnipCollectionView: View {
             recovery.recovered.listID == displayedListID
                 && !model.snips.contains { $0.id == recovery.id }
         }
+        let doneSection = model.doneSection(in: displayedListID)
         // Resolved once per list: asking the model per row re-filters the whole library.
         let reorderLocked = !isActivePage || isSearching || isSelecting
             || inlineEditDraft != nil || !model.canReorderVisibleSnips
@@ -270,100 +271,33 @@ struct SnipCollectionView: View {
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("recovered-snip-\(recovery.id)")
             }
-            ForEach(remainingSnips) { snip in
-                let departure = transfers.departure(of: snip.id)
-                Group {
-                    if isSelecting {
-                        Button {
-                            gather(snip)
-                        } label: {
-                            SnipRow(
-                                snip: snip,
-                                model: model,
-                                isRecovered: model.isRecoveredSnip(snip.id),
-                                isGathering: true,
-                                sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 }
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(model.isPerformingGatheredAction || transfers.isDeparting(snip.id))
-                        .accessibilityHint("Select this item.")
-                        .accessibilityIdentifier("snip-\(snip.id)")
-                    } else {
-                        if let draft = inlineEditDraft, draft.original.id == snip.id,
-                            isActivePage, !isSearching {
-                            InlineSnipEditor(
-                                draft: draft,
-                                model: model,
-                                isFocused: $isInlineEditorFocused,
-                                sourceListID: displayedListID
-                            )
-                        } else {
-                            SnipRow(
-                                snip: snip,
-                                model: model,
-                                isRecovered: model.isRecoveredSnip(snip.id),
-                                sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
-                                onPreviewAttachment: previewAttachment,
-                                onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
-                                onToggleDone: {
-                                    await copyShare.toggleDone(snip: snip, model: model)
-                                }
-                            )
-                            .contentShape(Rectangle())
-                            .highPriorityGesture(
-                                TapGesture(count: 2).onEnded {
-                                    beginEditing(snip)
-                                }
-                            )
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityHint("Double tap to edit. Touch and hold for actions.")
-                            .accessibilityAction {
-                                beginEditing(snip)
-                            }
-                            .accessibilityAction(named: "Edit") {
-                                beginEditing(snip)
-                            }
-                            .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
-                                Task { await model.togglePinned(id: snip.id) }
-                            }
-                            .accessibilityAction(named: "Delete") {
-                                Task { await model.deleteSnip(id: snip.id) }
-                            }
-                            .accessibilityActions {
-                                if snip.isPinned {
-                                    Button("Copy") {
-                                        Task { await copyShare.copy(snips: [snip], model: model) }
-                                    }
-                                } else {
-                                    Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
-                                        Task { await copyShare.toggleDone(snip: snip, model: model) }
-                                    }
-                                }
-                            }
-                            .accessibilityIdentifier("snip-\(snip.id)")
-                        }
-                    }
-                }
-                .modifier(SelectionSourceVisibility(
-                    opacity: model.selectedSnipIDs.contains(snip.id) ? 0 : 1,
-                    completed: {
-                        guard let departure else { return }
-                        finishDeparture(of: snip.id, departure: departure)
-                    }
-                ))
-                .animation(reduceMotion ? nil : .linear(duration: 0.06), value: model.selectedSnipIDs.contains(snip.id))
-                .accessibilityHidden(model.selectedSnipIDs.contains(snip.id))
-                .transition(isSelecting ? .identity : .opacity)
-                .tag(snip.id)
-                .listRowSeparator(.hidden)
-                .contextMenu {
-                    if inlineEditDraft == nil { itemContextActions(for: snip) }
-                }
-                .moveDisabled(reorderLocked || snip.isPinned)
+            let doneStart = doneSection == nil ? remainingSnips.endIndex
+                : remainingSnips.firstIndex { $0.isDone && !$0.isPinned } ?? remainingSnips.endIndex
+            ForEach(remainingSnips[..<doneStart]) { snip in
+                snipListRow(snip, reorderLocked: reorderLocked)
             }
-            .onMove(perform: move)
+            .onMove { move(from: $0, to: $1, offset: 0) }
+            if let doneSection {
+                IOSDoneSectionHeader(section: doneSection) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                        model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
+                    }
+                }
+                ForEach(remainingSnips[doneStart...]) { snip in
+                    snipListRow(snip, reorderLocked: reorderLocked)
+                }
+                .onMove { move(from: $0, to: $1, offset: doneStart) }
+                if doneSection.hiddenCount > 0 {
+                    IOSDoneSectionFooter(
+                        section: doneSection,
+                        tint: (model.lists.first { $0.id == displayedListID } ?? .inbox).accent.controlTint
+                    ) {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                            model.revealHiddenDone(in: displayedListID)
+                        }
+                    }
+                }
+            }
         }
         .listStyle(.plain)
         .accessibilityIdentifier("snip-list-\(displayedListID.uuidString)")
@@ -504,9 +438,104 @@ struct SnipCollectionView: View {
         .accessibilityIdentifier("delete-context-snip")
     }
 
-    private func move(from source: IndexSet, to destination: Int) {
+    @ViewBuilder
+    private func snipListRow(_ snip: Snip, reorderLocked: Bool) -> some View {
+        let departure = transfers.departure(of: snip.id)
+        Group {
+            if isSelecting {
+                Button {
+                    gather(snip)
+                } label: {
+                    SnipRow(
+                        snip: snip,
+                        model: model,
+                        isRecovered: model.isRecoveredSnip(snip.id),
+                        isGathering: true,
+                        sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 }
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isPerformingGatheredAction || transfers.isDeparting(snip.id))
+                .accessibilityHint("Select this item.")
+                .accessibilityIdentifier("snip-\(snip.id)")
+            } else {
+                if let draft = inlineEditDraft, draft.original.id == snip.id,
+                    isActivePage, !isSearching {
+                    InlineSnipEditor(
+                        draft: draft,
+                        model: model,
+                        isFocused: $isInlineEditorFocused,
+                        sourceListID: displayedListID
+                    )
+                } else {
+                    SnipRow(
+                        snip: snip,
+                        model: model,
+                        isRecovered: model.isRecoveredSnip(snip.id),
+                        sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
+                        onPreviewAttachment: previewAttachment,
+                        onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
+                        onToggleDone: {
+                            await copyShare.toggleDone(snip: snip, model: model)
+                        }
+                    )
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        TapGesture(count: 2).onEnded {
+                            beginEditing(snip)
+                        }
+                    )
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Double tap to edit. Touch and hold for actions.")
+                    .accessibilityAction {
+                        beginEditing(snip)
+                    }
+                    .accessibilityAction(named: "Edit") {
+                        beginEditing(snip)
+                    }
+                    .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
+                        Task { await model.togglePinned(id: snip.id) }
+                    }
+                    .accessibilityAction(named: "Delete") {
+                        Task { await model.deleteSnip(id: snip.id) }
+                    }
+                    .accessibilityActions {
+                        if snip.isPinned {
+                            Button("Copy") {
+                                Task { await copyShare.copy(snips: [snip], model: model) }
+                            }
+                        } else {
+                            Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
+                                Task { await copyShare.toggleDone(snip: snip, model: model) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("snip-\(snip.id)")
+                }
+            }
+        }
+        .modifier(SelectionSourceVisibility(
+            opacity: model.selectedSnipIDs.contains(snip.id) ? 0 : 1,
+            completed: {
+                guard let departure else { return }
+                finishDeparture(of: snip.id, departure: departure)
+            }
+        ))
+        .animation(reduceMotion ? nil : .linear(duration: 0.06), value: model.selectedSnipIDs.contains(snip.id))
+        .accessibilityHidden(model.selectedSnipIDs.contains(snip.id))
+        .transition(isSelecting ? .identity : .opacity)
+        .tag(snip.id)
+        .listRowSeparator(.hidden)
+        .contextMenu {
+            if inlineEditDraft == nil { itemContextActions(for: snip) }
+        }
+        .moveDisabled(reorderLocked || snip.isPinned)
+    }
+
+    private func move(from source: IndexSet, to destination: Int, offset: Int) {
         var orderedIDs = displayedSnips.map(\.id)
-        orderedIDs.move(fromOffsets: source, toOffset: destination)
+        orderedIDs.move(fromOffsets: IndexSet(source.map { $0 + offset }), toOffset: destination + offset)
         Task { _ = await model.placeVisibleSnips(orderedIDs) }
     }
 
@@ -778,5 +807,58 @@ nonisolated private struct SelectionSourceVisibility: AnimatableModifier {
 
     @MainActor func body(content: Content) -> some View {
         content.opacity(opacity)
+    }
+}
+
+/// Starts a list's Done section and collapses or expands it.
+private struct IOSDoneSectionHeader: View {
+    let section: SnipDoneSection
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .rotationEffect(.degrees(section.isCollapsed ? 0 : 90))
+                    .imageScale(.small)
+                Text(section.headerTitle)
+                Spacer(minLength: 0)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowSeparator(.hidden)
+        .moveDisabled(true)
+        .accessibilityLabel(section.headerTitle)
+        .accessibilityValue(section.isCollapsed ? String(localized: "Collapsed") : String(localized: "Expanded"))
+        .accessibilityHint(SnipDoneSection.toggleTitle(isCollapsed: section.isCollapsed))
+        .accessibilityIdentifier("done-section-header")
+    }
+}
+
+/// Says how many Done snips the limits hide and shows them for now.
+private struct IOSDoneSectionFooter: View {
+    let section: SnipDoneSection
+    let tint: Color
+    let reveal: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(section.hiddenTitle)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button(SnipDoneSection.showHiddenTitle, action: reveal)
+                .buttonStyle(.borderless)
+                .fontWeight(.semibold)
+                .foregroundStyle(tint)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("done-section-show-hidden")
+        }
+        .font(.subheadline)
+        .listRowSeparator(.hidden)
+        .moveDisabled(true)
     }
 }

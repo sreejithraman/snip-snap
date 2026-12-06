@@ -173,9 +173,16 @@ package enum SnipSnapSchemaV9: VersionedSchema {
   }
 }
 
+package enum SnipSnapSchemaV10: VersionedSchema {
+  package static let versionIdentifier = Schema.Version(10, 0, 0)
+  package static var models: [any PersistentModel.Type] {
+    SnipSnapSchemaV9.models + [StoredSnipDoneRecord.self]
+  }
+}
+
 package enum SnipSnapSchemaMigrationPlan: SchemaMigrationPlan {
   package static var schemas: [any VersionedSchema.Type] {
-    [SnipSnapSchemaV4.self, SnipSnapSchemaV5.self, SnipSnapSchemaV6.self, SnipSnapSchemaV7.self, SnipSnapSchemaV8.self, SnipSnapSchemaV9.self]
+    [SnipSnapSchemaV4.self, SnipSnapSchemaV5.self, SnipSnapSchemaV6.self, SnipSnapSchemaV7.self, SnipSnapSchemaV8.self, SnipSnapSchemaV9.self, SnipSnapSchemaV10.self]
   }
   package static var stages: [MigrationStage] {
     [
@@ -184,6 +191,7 @@ package enum SnipSnapSchemaMigrationPlan: SchemaMigrationPlan {
       .lightweight(fromVersion: SnipSnapSchemaV6.self, toVersion: SnipSnapSchemaV7.self),
       .lightweight(fromVersion: SnipSnapSchemaV7.self, toVersion: SnipSnapSchemaV8.self),
       .lightweight(fromVersion: SnipSnapSchemaV8.self, toVersion: SnipSnapSchemaV9.self),
+      .lightweight(fromVersion: SnipSnapSchemaV9.self, toVersion: SnipSnapSchemaV10.self),
     ]
   }
 }

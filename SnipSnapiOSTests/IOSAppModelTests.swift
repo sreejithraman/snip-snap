@@ -453,6 +453,39 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         XCTAssertEqual(model.visibleSnips.count, 10)
     }
 
+    func testDoneSectionAppliesTheAgeLimitCollapsesAndRevealsPerList() async {
+        let settings = displayDefaults()
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "folder", position: 1)
+        let recent = Snip(content: "Recent", origin: .agent, isDone: true, doneAt: Date())
+        let old = Snip(content: "Old", origin: .agent, isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let pending = Snip(content: "Open", origin: .agent)
+        let elsewhere = Snip(content: "Elsewhere", origin: .agent, listID: work.id, isDone: true, doneAt: Date())
+        let library = ModelTestLibrary(snips: [recent, old, pending, elsewhere], lists: [.inbox, work])
+        let model = IOSAppModel(library: library, defaults: settings)
+        await model.load()
+        XCTAssertEqual(model.doneWindow, .anyTime)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID), SnipDoneSection(doneCount: 2, hiddenCount: 0, isCollapsed: false))
+
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [recent.id, pending.id])
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+        model.revealHiddenDone(in: SnipList.inboxID)
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [recent.id, old.id, pending.id])
+
+        model.selectSnips([recent.id, pending.id])
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [pending.id])
+        XCTAssertEqual(model.selectedSnipIDs, [pending.id])
+        XCTAssertEqual(model.visibleSnips(in: work.id).map(\.id), [elsewhere.id], "Collapse belongs to one list")
+
+        let reopened = IOSAppModel(library: library, defaults: settings)
+        await reopened.load()
+        XCTAssertEqual(reopened.doneWindow, .pastMonth)
+        XCTAssertEqual(reopened.doneSection(in: SnipList.inboxID)?.isCollapsed, true)
+        reopened.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+        XCTAssertEqual(Set(reopened.visibleSnips.map(\.id)), [recent.id, pending.id])
+    }
+
     func testSortChangeRemovesOnlySelectionHiddenByTheDoneLimit() async {
         let done = doneSnips()
         let human = Snip(content: "Gathered human", origin: .quickEntry)

@@ -52,6 +52,7 @@ extension CloudFullSyncPersistence {
       text: try required(record.text, "text"),
       source: value(record.source, default: nil),
       isDone: value(record.isDone, default: false),
+      doneAt: record.doneAt,
       pinnedAt: record.pinnedAt,
       placement: try value(record.placement, default: CloudSnipPlacement(
         listID: SnipList.inbox.id,
@@ -72,7 +73,7 @@ extension CloudFullSyncPersistence {
       originRaw: accepted.map { value($0.origin, default: mutation.origin.rawValue) }
         ?? mutation.origin.rawValue,
       text: mutation.content, source: mutation.source,
-      isDone: mutation.isDone, pinnedAt: mutation.pinnedAt,
+      isDone: mutation.isDone, doneAt: mutation.doneAt, pinnedAt: mutation.pinnedAt,
       placement: CloudSnipPlacement(listID: mutation.listID, orderKey: mutation.orderKey),
       updatedAt: mutation.updatedAt
     )
@@ -118,6 +119,7 @@ extension CloudFullSyncPersistence {
       && lhs.text == rhs.text
       && lhs.source == rhs.source
       && lhs.isDone == rhs.isDone
+      && lhs.doneAt == rhs.doneAt
       && lhs.pinnedAt == rhs.pinnedAt
       && lhs.placement == rhs.placement
   }
@@ -144,6 +146,7 @@ extension CloudFullSyncPersistence {
       source: value.source,
       listID: value.placement.listID,
       isDone: value.isDone,
+      doneAt: value.doneAt,
       pinnedAt: value.pinnedAt,
       orderKey: value.placement.orderKey
     )
@@ -177,6 +180,7 @@ extension CloudFullSyncPersistence {
       source: value.source,
       listID: value.placement.listID,
       isDone: value.isDone,
+      doneAt: value.doneAt,
       pinnedAt: value.pinnedAt,
       manualSortKey: value.placement.orderKey,
       attachments: attachments

@@ -281,7 +281,12 @@ package struct SnipLibraryState {
 
     case .setDone(let ids, let done):
       let editableIDs = Set(snips.filter { ids.contains($0.id) && !$0.isPinned }.map(\.id))
-      update(ids: editableIDs) { $0.isDone = done }
+      let now = Date()
+      update(ids: editableIDs) { snip in
+        let wasDone = snip.isDone
+        snip.isDone = done
+        if done && !wasDone { snip.doneAt = now }
+      }
       return .none
 
     case .moveChronologically(let ids, let listID):

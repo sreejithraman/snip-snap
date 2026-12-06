@@ -119,6 +119,7 @@ package enum SnipLibraryTransferPlanner {
             source: sourceSnip.source,
             listID: listByID[sourceSnip.listID] == nil ? SnipList.inboxID : sourceSnip.listID,
             isDone: sourceSnip.isDone,
+            doneAt: sourceSnip.doneAt,
             pinnedAt: sourceSnip.pinnedAt,
             manualSortKey: sourceSnip.manualSortKey,
             attachments: sourceSnip.attachments

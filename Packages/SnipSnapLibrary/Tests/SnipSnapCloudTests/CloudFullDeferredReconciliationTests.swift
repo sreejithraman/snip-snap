@@ -128,7 +128,7 @@ extension CloudFullSyncPersistenceTests {
       // base and a newer archive revision; assertions use the public sync seam.
       let archived = try deferredSnipSnapshot(Self.copy(moved, content: "new unprepared revision"), in: zone)
       let reference = CloudEntityReference(kind: .snip, domainID: snip.id)
-      let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+      let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
       let configuration = ModelConfiguration("SnipSnapLocal", schema: schema,
         url: root.appendingPathComponent("store"), cloudKitDatabase: .none)
       let context = ModelContext(try ModelContainer(for: schema,
