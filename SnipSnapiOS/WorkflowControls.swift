@@ -30,7 +30,7 @@ struct WorkflowOptionsMenu: View {
                         Text("Done shown")
                         Text(model.doneLimit.title)
                     }
-                    .disabled(model.snipEditorDraft != nil)
+                    .disabled(model.holdsSnipEdit)
                 }
             } label: {
                 Text("Show")
@@ -50,7 +50,7 @@ struct WorkflowOptionsMenu: View {
                 Text("Written by")
                 Text(model.originFilter.title)
             }
-            .disabled(model.snipEditorDraft != nil)
+            .disabled(model.holdsSnipEdit)
             .accessibilityIdentifier("workflow-author")
 
             Menu {

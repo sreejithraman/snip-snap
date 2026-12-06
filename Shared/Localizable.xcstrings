@@ -58,6 +58,8 @@
     "Copy Pinned Snip %lld" : {},
     "Clipboard item" : {},
     "Collapse text" : {},
+    "Collapse Editor" : {},
+    "Expand Editor" : {},
     "Show full text" : {},
     "Backups" : {},
     "Create Backup" : {},
@@ -675,10 +677,25 @@
     "Done" : {
 
     },
-    "Double tap to edit. Touch and hold for actions." : {
+    "Edit" : {
 
     },
-    "Edit" : {
+    "Editing Snip" : {
+
+    },
+    "Editing, %@" : {
+
+    },
+    "Edits the snip. Touch and hold for actions." : {
+
+    },
+    "Discard changes?" : {
+
+    },
+    "Discard Changes" : {
+
+    },
+    "Keep Editing" : {
 
     },
     "Edit List" : {

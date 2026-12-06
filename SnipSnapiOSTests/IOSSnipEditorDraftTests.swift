@@ -35,6 +35,82 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         }
     }
 
+    func testUnchangedDraftGivesWayToAnotherSnipButEditedDraftStays() async throws {
+        let first = Snip(content: "First", origin: .quickEntry)
+        let second = Snip(content: "Second", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [first, second]))
+        await model.load()
+        let firstDraft = try beginEditing(first, in: model)
+        let requests = model.snipEditorFocusRequest
+
+        XCTAssertTrue(model.beginInlineSnipEdit(second))
+        let secondDraft = try XCTUnwrap(model.snipEditorDraft)
+        XCTAssertFalse(secondDraft === firstDraft)
+        XCTAssertEqual(secondDraft.original.id, second.id)
+        XCTAssertEqual(model.snipEditorFocusRequest, requests + 1)
+
+        secondDraft.content += " edited"
+        XCTAssertTrue(secondDraft.hasChanges)
+        XCTAssertFalse(model.beginInlineSnipEdit(first))
+        XCTAssertTrue(model.snipEditorDraft === secondDraft)
+
+        XCTAssertTrue(model.beginInlineSnipEdit(second), "Reopening the same snip keeps its edits")
+        XCTAssertTrue(model.snipEditorDraft === secondDraft)
+        XCTAssertEqual(model.snipEditorFocusRequest, requests + 2)
+        model.cancelInlineSnipEdit()
+        XCTAssertNil(model.snipEditorDraft)
+    }
+
+    func testEditedSnipStaysVisibleWhenTheCompletionFilterHidesIt() async throws {
+        let done = Snip(content: "Done snip", origin: .quickEntry, isDone: true)
+        let open = Snip(content: "Open snip", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [done, open]))
+        await model.load()
+        model.completionFilter = .notDone
+        XCTAssertFalse(model.visibleSnips.contains { $0.id == done.id })
+
+        XCTAssertTrue(model.beginInlineSnipEditFromSearch(done))
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [done.id, open.id])
+
+        model.cancelInlineSnipEdit()
+        XCTAssertEqual(model.visibleSnips.map(\.id), [open.id])
+    }
+
+    func testUnchangedEditGivesWayToListActionsButAnEditWithChangesHoldsThem() async throws {
+        let first = Snip(content: "First", origin: .quickEntry)
+        let second = Snip(content: "Second", origin: .agent)
+        let model = makeModel(library: ModelTestLibrary(snips: [first, second]))
+        await model.load()
+        model.sortMode = .manual
+
+        _ = try beginEditing(first, in: model)
+        XCTAssertFalse(model.holdsSnipEdit)
+        model.originFilter = .human
+        XCTAssertEqual(model.originFilter, .human)
+        XCTAssertNil(model.snipEditorDraft)
+        model.originFilter = .all
+
+        _ = try beginEditing(first, in: model)
+        let limit = model.doneLimit == .ten ? SnipDoneLimit.fifty : .ten
+        model.setDoneLimit(limit)
+        XCTAssertEqual(model.doneLimit, limit)
+        XCTAssertNil(model.snipEditorDraft)
+
+        _ = try beginEditing(first, in: model)
+        let order = model.visibleSnips.map(\.id)
+        let reordered = await model.placeVisibleSnips(Array(order.reversed()))
+        XCTAssertTrue(reordered)
+        XCTAssertNil(model.snipEditorDraft)
+
+        let draft = try beginEditing(first, in: model)
+        draft.content = "First, edited"
+        XCTAssertTrue(model.holdsSnipEdit)
+        XCTAssertFalse(model.yieldUnchangedSnipEdit())
+        model.originFilter = .agent
+        XCTAssertEqual(model.originFilter, .all)
+        XCTAssertTrue(model.snipEditorDraft === draft)
+    }
+
     func testReplaceTargetSurvivesTheClosedPickerAndUsesTheFirstPickedFile() async throws {
         let existingID = UUID()
         let attachment = try testAttachment(id: existingID, fileName: "existing.txt")

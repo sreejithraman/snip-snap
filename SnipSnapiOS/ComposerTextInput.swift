@@ -11,6 +11,15 @@ struct ComposerTextInput: UIViewRepresentable {
     var isEnabled = true
     var isPasteEnabled = true
     var isTextInputEnabled = true
+    /// The field grows to this many lines, then scrolls.
+    var maximumLines: CGFloat = 5
+    /// Height kept for surrounding controls. When set, the field never grows past the space
+    /// left above the keyboard, so those controls stay on screen.
+    var reservedHeight: CGFloat?
+    /// Fill the space left above the keyboard instead of growing line by line. Needs `reservedHeight`.
+    var fillsAvailableHeight = false
+    /// Reports whether the text is taller than `maximumLines`.
+    var onOverflowChange: (Bool) -> Void = { _ in }
     var onPasteAttachments: ([NSItemProvider], NSRange) -> Void
 
     func makeUIView(context: Context) -> ComposerTextView {
@@ -55,6 +64,7 @@ struct ComposerTextInput: UIViewRepresentable {
         view.placeholder.isHidden = !text.isEmpty
         view.accessibilityLabel = prompt
         view.requestFocus(isEnabled && isFocused)
+        view.tracksKeyboardHeight = reservedHeight != nil
         view.invalidateIntrinsicContentSize()
     }
 
@@ -62,9 +72,15 @@ struct ComposerTextInput: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let lineHeight = uiView.font?.lineHeight ?? 20
         let fullHeight = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let maximum = ceil(lineHeight * 5)
-        uiView.isScrollEnabled = fullHeight > maximum
-        return CGSize(width: width, height: min(max(ceil(lineHeight), fullHeight), maximum))
+        let maximum = ceil(lineHeight * maximumLines)
+        context.coordinator.report(overflows: fullHeight > maximum)
+        var height = min(max(ceil(lineHeight), fullHeight), maximum)
+        if let reservedHeight, let space = uiView.heightAboveKeyboard() {
+            let available = floor(space - reservedHeight)
+            height = max(ceil(lineHeight), fillsAvailableHeight ? available : min(height, available))
+        }
+        uiView.isScrollEnabled = fullHeight > height
+        return CGSize(width: width, height: height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -78,7 +94,18 @@ struct ComposerTextInput: UIViewRepresentable {
         var isUpdatingView = false
         var isDismantled = false
         private var selectionBeforeChange: NSRange?
+        private var overflows: Bool?
         init(parent: ComposerTextInput) { self.parent = parent }
+
+        /// Sizing runs during layout, so the owner hears about a change afterward.
+        func report(overflows: Bool) {
+            guard overflows != self.overflows else { return }
+            self.overflows = overflows
+            DispatchQueue.main.async { [self] in
+                guard !isDismantled, self.overflows == overflows else { return }
+                parent.onOverflowChange(overflows)
+            }
+        }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard parent.isTextInputEnabled else { return false }
@@ -147,8 +174,17 @@ final class ComposerTextView: UITextView {
     private var requestedFocus = false
     private var isFocusSyncScheduled = false
 
+    /// Set while the field's height depends on the keyboard, so keyboard moves resize it.
+    var tracksKeyboardHeight = false
+    fileprivate weak var cachedNavigationBar: UINavigationBar?
+
     init() {
         super.init(frame: .zero, textContainer: nil)
+        KeyboardFrameTracker.start()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardFrameChanged),
+            name: KeyboardFrameTracker.didChange, object: nil
+        )
         placeholder.textColor = .placeholderText
         placeholder.isAccessibilityElement = false
         addSubview(placeholder)
@@ -172,6 +208,10 @@ final class ComposerTextView: UITextView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         scheduleFocusSync()
+    }
+
+    @objc private func keyboardFrameChanged() {
+        if tracksKeyboardHeight { invalidateIntrinsicContentSize() }
     }
 
     private func scheduleFocusSync() {
@@ -535,5 +575,82 @@ struct ComposerPastedContent {
         let location = min(max(selection.location, 0), original.length)
         let length = min(max(selection.length, 0), original.length - location)
         return original.replacingCharacters(in: NSRange(location: location, length: length), with: text)
+    }
+}
+
+extension ComposerTextView {
+    /// The height between the navigation bar and the keyboard, or the bottom safe area without one.
+    func heightAboveKeyboard() -> CGFloat? {
+        guard let window else { return nil }
+        var responder = next
+        while let current = responder, !(current is UIViewController) { responder = current.next }
+        let container = (responder as? UIViewController)?.view ?? window
+        var top = container.convert(CGPoint(x: 0, y: container.safeAreaInsets.top), to: window).y
+        // SwiftUI content can extend under the navigation bar, so its safe area may stop at the status bar.
+        if let bar = navigationBarAbove(in: window) {
+            top = max(top, bar.convert(bar.bounds, to: window).maxY)
+        }
+        let keyboardTop = KeyboardFrameTracker.screenFrame.map {
+            window.convert($0, from: window.screen.coordinateSpace).minY
+        } ?? window.bounds.maxY
+        let bottom = min(keyboardTop, window.bounds.maxY - window.safeAreaInsets.bottom)
+        return bottom - top
+    }
+}
+
+private extension ComposerTextView {
+    /// The visible navigation bar over this field's column; a split view has one per column.
+    func navigationBarAbove(in window: UIWindow) -> UINavigationBar? {
+        let midX = convert(CGPoint(x: bounds.midX, y: 0), to: window).x
+        func isAbove(_ bar: UINavigationBar) -> Bool {
+            guard bar.window === window else { return false }
+            // An inactive list page keeps its bar mounted but hides an ancestor.
+            var view: UIView? = bar
+            while let current = view, current !== window {
+                if current.isHidden || current.alpha < 0.01 { return false }
+                view = current.superview
+            }
+            let frame = bar.convert(bar.bounds, to: window)
+            return frame.minX <= midX && midX <= frame.maxX
+        }
+        if let cached = cachedNavigationBar, isAbove(cached) { return cached }
+        var pending: [UIView] = [window]
+        while !pending.isEmpty {
+            let view = pending.removeFirst()
+            if let bar = view as? UINavigationBar, isAbove(bar) {
+                cachedNavigationBar = bar
+                return bar
+            }
+            pending.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+}
+
+/// Remembers the keyboard's frame from app launch, because a field can appear under a keyboard
+/// that is already showing and so never hear its notification.
+@MainActor
+enum KeyboardFrameTracker {
+    static let didChange = Notification.Name("SnipSnapKeyboardFrameDidChange")
+    private(set) static var screenFrame: CGRect?
+    private static var observers: [NSObjectProtocol] = []
+
+    static func start() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { note in
+                let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                MainActor.assumeIsolated { update(frame) }
+            },
+            center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { update(nil) }
+            },
+        ]
+    }
+
+    private static func update(_ frame: CGRect?) {
+        screenFrame = frame
+        NotificationCenter.default.post(name: didChange, object: nil)
     }
 }

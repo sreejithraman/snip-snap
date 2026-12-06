@@ -108,10 +108,14 @@ struct CompactLibraryControls: View {
     /// keeps following `isComposerFocused`, so nothing under the presentation changes or flickers.
     /// A resign caused by the presentation must not clear the user's focus.
     private var composerKeyboardFocus: Binding<Bool> {
+        keyboardFocus(yieldingWhile: { storage.isPresentingAttachment })
+    }
+
+    private func keyboardFocus(yieldingWhile isPresenting: @escaping () -> Bool) -> Binding<Bool> {
         Binding(
-            get: { isComposerFocused && !storage.isPresentingAttachment },
+            get: { isComposerFocused && !isPresenting() },
             set: { focused in
-                guard !storage.isPresentingAttachment else { return }
+                guard !isPresenting() else { return }
                 isComposerFocused = focused
             }
         )
@@ -129,6 +133,12 @@ struct CompactLibraryControls: View {
             && model.editingListID == model.lastSelectedListID
     }
 
+    /// The editing composer shows its own composer and attachment failures.
+    private var composerFailureOperations: [String] {
+        let shared = ["snip.add", "snip.paste_save", "list.create"]
+        return editDraft(for: model.lastSelectedListID) == nil ? shared + ["composer.", "attachment.import_"] : shared
+    }
+
     private var showsNavigation: Bool {
         !model.isSearchPresented && !showsListEditor && !isComposerFocused
     }
@@ -136,7 +146,7 @@ struct CompactLibraryControls: View {
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
             if showsComposer {
-                IOSInlineFailureView(model: model, operations: ["snip.add", "snip.paste_save", "list.create", "composer.", "attachment.import_"])
+                IOSInlineFailureView(model: model, operations: composerFailureOperations)
             }
             if showsComposerPages {
                 GlassEffectContainer(spacing: SnipSnapSpacing.relatedContent) {
@@ -210,6 +220,19 @@ struct CompactLibraryControls: View {
             )
         }
         .onChange(of: model.libraryRevision) { _, _ in sendDestination = nil }
+        .onChange(of: model.snipEditorFocusRequest) {
+            sendDestination = nil
+            replaceComposerField()
+            // List changes from search also clear focus during this update; take it afterwards.
+            Task { @MainActor in
+                await Task.yield()
+                guard model.snipEditorDraft != nil, showsComposer else { return }
+                isComposerFocused = true
+            }
+        }
+        .onChange(of: model.snipEditorDraft == nil) { _, ended in
+            if ended { isComposerFocused = false }
+        }
         .onChange(of: showsComposer) { _, visible in
             if !visible { isComposerFocused = false; sendDestination = nil }
         }
@@ -387,11 +410,25 @@ struct CompactLibraryControls: View {
                 if case .list(let id) = page,
                    let list = model.lists.first(where: { $0.id == id }) {
                     let isPreview = page != model.selectedPage
-                    composer(
-                        for: list,
-                        draft: draft(for: id),
-                        isPreview: isPreview
-                    )
+                    Group {
+                        if !isPreview, let editDraft = editDraft(for: id) {
+                            SnipEditComposer(
+                                draft: editDraft,
+                                model: model,
+                                isFocused: editKeyboardFocus(for: editDraft),
+                                controlLength: controlLength,
+                                saveSize: sendSize,
+                                iconLength: sendIconLength
+                            )
+                            .id(ObjectIdentifier(editDraft))
+                        } else {
+                            composer(
+                                for: list,
+                                draft: draft(for: id),
+                                isPreview: isPreview
+                            )
+                        }
+                    }
                     .fixedSize(horizontal: false, vertical: true)
                     .modifier(ListEditorRecession(isActive: model.editingListID == id && !isComposerFocused))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeights[page] = $0 }
@@ -538,6 +575,18 @@ struct CompactLibraryControls: View {
             }
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// The composer edits a saved snip on that snip's list. Other lists keep their new-snip drafts.
+    private func editDraft(for listID: UUID) -> SnipEditorDraft? {
+        guard let draft = model.snipEditorDraft else { return nil }
+        let snipListID = model.snips.first(where: { $0.id == draft.original.id })?.listID ?? draft.original.listID
+        return snipListID == listID ? draft : nil
+    }
+
+    /// Like the new-snip field, the edit field yields the keyboard to its pickers and previews.
+    private func editKeyboardFocus(for draft: SnipEditorDraft) -> Binding<Bool> {
+        keyboardFocus(yieldingWhile: { draft.presentedPicker != nil || draft.previewURL != nil })
     }
 
     private func draft(for listID: UUID) -> ComposerDraft {

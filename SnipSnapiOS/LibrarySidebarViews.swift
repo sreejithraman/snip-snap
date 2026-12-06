@@ -53,7 +53,7 @@ struct LibraryActionsMenu: View {
                 editMode.isEditing ? "Cancel" : "Select",
                 systemImage: "square.stack"
             ) {
-                guard model.snipEditorDraft == nil else { return }
+                guard model.yieldUnchangedSnipEdit() else { return }
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
                     let wasSelecting = editMode.isEditing
                     model.endSelectingSnips()
@@ -61,7 +61,7 @@ struct LibraryActionsMenu: View {
                 }
             }
             .disabled(
-                model.snipEditorDraft != nil
+                model.holdsSnipEdit
                     || (!editMode.isEditing && model.visibleSnips(in: listID).isEmpty)
             )
             .accessibilityIdentifier("select-snips")
