@@ -311,7 +311,7 @@ struct SnipCollectionView: View {
         .overlay {
             if isEmpty {
                 collectionEmptyState
-            } else if isSelecting && remainingSnips.isEmpty {
+            } else if isSelecting && !snips.isEmpty && remainingSnips.isEmpty {
                 ContentUnavailableView("All items selected", systemImage: "square.stack", description: Text("Move selected items to a list, or cancel to deselect them."))
                     .accessibilityIdentifier("all-snips-gathered")
             }

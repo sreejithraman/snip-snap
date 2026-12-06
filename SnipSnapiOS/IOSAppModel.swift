@@ -632,7 +632,8 @@ final class IOSAppModel {
 
     /// Done rows move only while the Done section hides none of them.
     var canReorderVisibleDoneSnips: Bool {
-        canReorderVisibleSnips && doneSection(in: lastSelectedListID)?.hiddenCount ?? 0 == 0
+        guard canReorderVisibleSnips, let section = doneSection(in: lastSelectedListID) else { return canReorderVisibleSnips }
+        return !section.isCollapsed && section.hiddenCount == 0
     }
 
     func load() async {

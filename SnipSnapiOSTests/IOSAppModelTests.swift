@@ -510,6 +510,15 @@ final class IOSDoneLimitTests: IOSModelTestCase {
                        "Hidden Done snips keep their order")
         model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
         XCTAssertTrue(model.canReorderVisibleSnips)
+        XCTAssertFalse(model.canReorderVisibleDoneSnips)
+        let movedBack = await model.placeVisibleSnips([second.id, first.id])
+        XCTAssertTrue(movedBack)
+        model.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, recent.id, old.id])
+        XCTAssertLessThan(
+            model.snips.first { $0.id == first.id }!.manualSortKey, model.snips.first { $0.id == recent.id }!.manualSortKey,
+            "Collapsed Done snips stay after the open ones in manual order"
+        )
     }
 
     func testSortChangeRemovesOnlySelectionHiddenByTheDoneLimit() async {
