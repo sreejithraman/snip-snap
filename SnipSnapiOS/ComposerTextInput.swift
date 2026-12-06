@@ -64,7 +64,7 @@ struct ComposerTextInput: UIViewRepresentable {
         view.placeholder.isHidden = !text.isEmpty
         view.accessibilityLabel = prompt
         view.requestFocus(isEnabled && isFocused)
-        view.fillsAboveKeyboard = reservedHeight != nil
+        view.tracksKeyboardHeight = reservedHeight != nil
         view.invalidateIntrinsicContentSize()
     }
 
@@ -175,7 +175,7 @@ final class ComposerTextView: UITextView {
     private var isFocusSyncScheduled = false
 
     /// Set while the field's height depends on the keyboard, so keyboard moves resize it.
-    var fillsAboveKeyboard = false
+    var tracksKeyboardHeight = false
     fileprivate weak var cachedNavigationBar: UINavigationBar?
 
     init() {
@@ -211,7 +211,7 @@ final class ComposerTextView: UITextView {
     }
 
     @objc private func keyboardFrameChanged() {
-        if fillsAboveKeyboard { invalidateIntrinsicContentSize() }
+        if tracksKeyboardHeight { invalidateIntrinsicContentSize() }
     }
 
     private func scheduleFocusSync() {
