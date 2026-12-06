@@ -34,13 +34,15 @@ module IOSTestSelection
       ]
     },
     'editing' => {
-      description: 'Inline drafts, Markdown, search editing, composer destinations, and persistence.',
+      description: 'Inline drafts, expanding and undoing edits, Markdown, search editing, composer destinations, and persistence.',
       tests: %w[
         testCreatesAndEditsTextSnip
-        testMarkdownSnipRendersExpandsAndPreservesSourceForEditingAndCopying
+        testTappingLongSnipEditsItsFullTextInTheComposer
+        testEditingTextLongerThanTheFieldCanExpandAboveTheKeyboard
+        testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying
         testContextEditUsesInlineDraftAndPreservesAttachmentsOnCancel
-        testSearchPreservesInlineSnipDraft
-        testSearchEditReopensInItsOriginalListWithoutDiscardingDraft
+        testSearchKeepsTheEditingDraft
+        testSearchResultOpensInItsOwnListForEditing
         testQuickComposerLongPressSendsToAnotherListAndPreservesItsDraft
         testQuickComposerSendsWithoutOpeningTheEditor
         testInlineDraftRemainsEditableWhenItsListIsDeleted
@@ -66,10 +68,9 @@ module IOSTestSelection
       tests: PAGE_LAYOUT_TESTS
     },
     'paging' => {
-      description: 'Layout during swipes, retained scroll, expanded snips, and drafts, selector paging, and edge creation/cancellation.',
+      description: 'Layout during swipes, retained scroll and drafts, selector paging, and edge creation/cancellation.',
       tests: PAGE_LAYOUT_TESTS + %w[
         testPageSwipePreservesListPositionAndTitle
-        testPageSwipePreservesExpandedSnipAcrossNeighborVisit
         testPageSwipeMovesBetweenInboxAndClipboard
         testLeadingClipboardPasteCapturesCopiedText
         testClipboardAndSelectorPreserveNavigationAndDraft

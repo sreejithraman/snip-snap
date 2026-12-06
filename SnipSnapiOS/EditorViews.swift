@@ -108,6 +108,15 @@ final class SnipEditorDraft {
         )
     }
 
+    /// Whether saving would change the snip. An unchanged draft can give way to another snip.
+    var hasChanges: Bool {
+        content != original.content
+            || attachments.count != original.attachments.count
+            || attachments.contains { attachment in
+                if case .existing = attachment.source { false } else { true }
+            }
+    }
+
     var canSave: Bool {
         canDismiss
             && (!content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
@@ -226,6 +235,33 @@ final class SnipEditorDraft {
         phase = .editing(.staging(session: session, task: task))
     }
 
+    /// Pasted files and text land together, so typing waits for them.
+    func stagePastedAttachments(_ providers: [NSItemProvider], at selection: NSRange, using model: IOSAppModel) {
+        guard case .editing(.idle) = phase, presentation == .none else { return }
+        let body = content
+        let session = UUID()
+        let task = Task {
+            var staged: [StagedAttachment] = []
+            defer { finishStaging(session) }
+            do {
+                let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
+                staged = pasted.files
+                try Task.checkCancellation()
+                guard case .editing = phase else {
+                    AttachmentDraftStager.clean(staged)
+                    return
+                }
+                content = pasted.inserting(into: body, at: selection)
+                applyStaged(staged, to: .append)
+            } catch is CancellationError {
+                AttachmentDraftStager.clean(staged)
+            } catch {
+                model.presentError(error, operation: "composer.paste_stage")
+            }
+        }
+        phase = .editing(.staging(session: session, task: task))
+    }
+
     private func finishSaving(_ session: UUID, succeeded: Bool) {
         switch phase {
         case .editing(.saving(session: let current)) where current == session:
@@ -308,102 +344,101 @@ final class SnipEditorDraft {
     }
 }
 
-struct InlineSnipEditor: View {
+/// Edits a saved snip in place of the composer, the way chat apps edit a sent message.
+struct SnipEditComposer: View {
     @Bindable var draft: SnipEditorDraft
     let model: IOSAppModel
-    @FocusState.Binding var isFocused: Bool
-    var isSearchResult = false
-    var sourceListID: UUID? = nil
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Binding var isFocused: Bool
+    let controlLength: CGFloat
+    let saveSize: CGSize
+    let iconLength: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isExpanded = false
+    @State private var overflows = false
+    @State private var height: CGFloat = 0
+    @State private var fieldHeight: CGFloat = 0
+
+    private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
+    private var ownsPresentation: Bool { model.snipEditorDraft === draft }
+    /// Expanded, the field leaves room for the rest of the composer and the controls around it.
+    private var expandedReserve: CGFloat? {
+        isExpanded ? height - fieldHeight + SnipSnapSpacing.cardContentInset * 2 : nil
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
-            if draft.original.isPinned {
-                SnipCopyControl(
-                    appearance: listAppearance(for: draft.original, in: model.lists),
-                    isPinned: true,
-                    action: {}
-                )
-                .disabled(true)
-                .opacity(0.5)
-                .accessibilityLabel("Copy Pinned Snip")
-            } else {
-                Image(systemName: draft.original.isDone ? "checkmark.circle.fill" : "circle")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 20, height: 20)
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
-            }
+        VStack(spacing: SnipSnapSpacing.relatedContent) {
+            IOSInlineFailureView(model: model, operations: ["snip.update", "snip.edit_attachments", "attachment.", "composer.paste_stage"])
 
-            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
-                if !draft.attachments.isEmpty {
-                    AttachmentEditorControls(
-                        attachments: draft.attachments,
-                        model: model,
-                        isDisabled: !draft.canDismiss,
-                        preview: { draft.previewAttachment($0, using: model) },
-                        replace: { attachment, source in
-                            draft.presentAttachmentPicker(source, replacing: attachment.id)
-                        },
-                        remove: { draft.removeAttachment(id: $0.id) }
-                    )
-                }
+            HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
+                addAttachmentButton
 
-                TextField("Snip text", text: $draft.content, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(2...8)
-                    .focused($isFocused)
-                    .disabled(!ownsPresentation || !draft.canDismiss)
-                    .accessibilityIdentifier(ownsPresentation ? "inline-snip-text" : "inactive-inline-snip-text")
+                GlassEffectContainer {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header
 
-                IOSInlineFailureView(model: model, operations: ["snip.update", "snip.edit_attachments", "attachment."])
-
-                if draft.isStaging {
-                    HStack {
-                        ProgressView()
-                        Text("Adding files…").foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("copying-attachments")
-                }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        addAttachmentButton
-                        Spacer(minLength: SnipSnapSpacing.relatedContent)
-                        cancelButton
-                        saveButton
-                    }
-                    VStack(alignment: .trailing, spacing: 4) {
-                        HStack {
-                            addAttachmentButton
-                            Spacer()
+                        if !draft.attachments.isEmpty {
+                            AttachmentEditorControls(
+                                attachments: draft.attachments,
+                                model: model,
+                                isDisabled: !draft.canDismiss,
+                                preview: { draft.previewAttachment($0, using: model) },
+                                replace: { attachment, source in
+                                    draft.presentAttachmentPicker(source, replacing: attachment.id)
+                                },
+                                remove: { draft.removeAttachment(id: $0.id) }
+                            )
+                            .padding(.horizontal, SnipSnapSpacing.cardContentInset)
+                            .padding(.bottom, SnipSnapSpacing.relatedContent)
                         }
-                        HStack(spacing: 4) {
-                            cancelButton
+
+                        if draft.isStaging {
+                            HStack {
+                                ProgressView()
+                                Text("Adding files…").foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, SnipSnapSpacing.cardContentInset)
+                            .padding(.bottom, SnipSnapSpacing.relatedContent)
+                            .accessibilityIdentifier("copying-attachments")
+                        }
+
+                        HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
+                            ComposerTextInput(
+                                prompt: String(localized: "Snip text"),
+                                text: $draft.content,
+                                isFocused: $isFocused,
+                                isEnabled: ownsPresentation && draft.canDismiss,
+                                isPasteEnabled: !draft.isStaging,
+                                isTextInputEnabled: !draft.isStaging,
+                                maximumLines: 6,
+                                expandedReserve: expandedReserve,
+                                onOverflowChange: { overflows = $0 },
+                                onPasteAttachments: { providers, selection in
+                                    draft.stagePastedAttachments(providers, at: selection, using: model)
+                                }
+                            )
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+                            .padding(.horizontal, SnipSnapSpacing.relatedContent)
+                            .padding(.bottom, SnipSnapSpacing.relatedContent)
+                            .frame(minHeight: controlLength, alignment: .bottom)
+                            .accessibilityIdentifier("edit-snip-text")
+
                             saveButton
                         }
+                        .padding(.leading, SnipSnapSpacing.relatedContent / 2)
+                        .padding(.trailing, SnipSnapSpacing.relatedContent)
+                    }
+                    .frame(minHeight: controlLength)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(appearance.color.opacity(0.6), lineWidth: 1)
+                            .allowsHitTesting(false)
                     }
                 }
             }
         }
-        .padding(SnipSnapSpacing.cardContentInset)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            if reduceTransparency {
-                shape.fill(Color(uiColor: .secondarySystemBackground))
-            } else {
-                shape.fill(.regularMaterial)
-            }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color(uiColor: .separator), lineWidth: contrast == .increased ? 1.5 : 0.5)
-                .allowsHitTesting(false)
-        }
-        .padding(.vertical, SnipSnapSpacing.relatedContent)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .animation(.snappy, value: isExpanded)
         .onChange(of: draft.content) {
             if ownsPresentation { model.haptics.invalidatePendingFeedback() }
         }
@@ -436,14 +471,20 @@ struct InlineSnipEditor: View {
         })
     }
 
-    // A native List may keep cached cells while its source sits behind search.
-    // Read ownership when the binding is accessed, rather than capturing visibility.
-    private var ownsPresentation: Bool {
-        guard model.snipEditorDraft === draft,
-              isSearchResult == model.isSearchPresented else { return false }
-        if isSearchResult { return true }
-        guard let sourceListID else { return false }
-        return model.selectedPage == .list(sourceListID)
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "pencil")
+                .foregroundStyle(appearance.color)
+                .accessibilityHidden(true)
+            Text("Editing Snip")
+                .appFont(.footnote, weight: .semibold)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: SnipSnapSpacing.relatedContent)
+            if overflows || isExpanded { expandButton }
+            cancelButton
+        }
+        .padding(.leading, SnipSnapSpacing.cardContentInset)
+        .padding(.trailing, 2)
     }
 
     private func pickerBinding(_ source: AttachmentSource) -> Binding<Bool> {
@@ -471,13 +512,33 @@ struct InlineSnipEditor: View {
     }
 
     private var addAttachmentButton: some View {
-        AttachmentSourceMenu(choose: { draft.presentAttachmentPicker($0) }) {
-            EditorSecondaryActionIcon(systemName: "plus")
+        AttachmentSourceMenu(choose: { source in
+            model.haptics.invalidatePendingFeedback()
+            draft.presentAttachmentPicker(source)
+        }) {
+            Image(systemName: draft.isStaging ? "hourglass" : "plus")
+                .appFont(.title3, weight: .medium)
+                .frame(width: controlLength, height: controlLength)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
         .disabled(!draft.canDismiss)
-        .accessibilityLabel("Add attachments")
-        .accessibilityIdentifier("add-attachments")
+        .accessibilityLabel("Add Attachments")
+        .accessibilityIdentifier("edit-snip-add-attachments")
+    }
+
+    private var expandButton: some View {
+        Button {
+            isExpanded.toggle()
+        } label: {
+            EditorSecondaryActionIcon(
+                systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "Collapse Editor" : "Expand Editor")
+        .accessibilityIdentifier("edit-snip-expand")
     }
 
     private var cancelButton: some View {
@@ -494,10 +555,12 @@ struct InlineSnipEditor: View {
         .buttonStyle(.plain)
         .disabled(!draft.canDismiss && !draft.isStaging)
         .accessibilityLabel(draft.isStaging ? "Stop Import" : "Cancel Editing")
-        .accessibilityIdentifier(draft.isStaging ? "cancel-attachment-import" : "inline-snip-cancel")
+        .accessibilityIdentifier(draft.isStaging ? "cancel-attachment-import" : "edit-snip-cancel")
     }
 
     private var saveButton: some View {
+        let colors = appearance.sendColors(in: colorScheme, chrome: .glass)
+        let isEnabled = draft.canSave
         return Button {
             Task { @MainActor in
                 if await draft.save(using: model) {
@@ -506,16 +569,27 @@ struct InlineSnipEditor: View {
                 }
             }
         } label: {
-            EditorConfirmActionIcon(
-                appearance: listAppearance(for: draft.original, in: model.lists),
-                isEnabled: draft.canSave,
-                isSaving: draft.isSaving
-            )
+            Group {
+                if draft.isSaving {
+                    ProgressView()
+                } else {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: iconLength, weight: .semibold))
+                }
+            }
+            .frame(width: saveSize.width, height: saveSize.height)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!draft.canSave)
+        .foregroundStyle(isEnabled ? colors.label : SnipSnapTheme.disabledActionGlassLabel)
+        .glassEffect(
+            .regular.tint(isEnabled ? colors.tint : SnipSnapTheme.disabledActionGlassTint),
+            in: Capsule()
+        )
+        .frame(height: controlLength)
+        .disabled(!isEnabled)
         .accessibilityLabel(draft.isSaving ? "Saving…" : "Save")
-        .accessibilityIdentifier("inline-snip-save")
+        .accessibilityIdentifier("edit-snip-save")
     }
 }
 
@@ -556,33 +630,6 @@ private struct EditorSecondaryActionIcon: View {
             .overlay { Circle().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-    }
-}
-
-private struct EditorConfirmActionIcon: View {
-    let appearance: SnipListAppearance
-    var isEnabled = true
-    var isSaving = false
-    @Environment(\.self) private var environment
-    @ScaledMetric(relativeTo: .body) private var diameter: CGFloat = 28
-    @ScaledMetric(relativeTo: .body) private var symbolSize: CGFloat = 14
-
-    var body: some View {
-        let labelColor = isEnabled
-            ? appearance.filledControlLabel(in: environment) : SnipSnapTheme.disabledActionGlassLabel
-        Group {
-            if isSaving {
-                ProgressView().tint(labelColor)
-            } else {
-                Image(systemName: "checkmark")
-                    .font(.system(size: symbolSize, weight: .semibold))
-            }
-        }
-        .foregroundStyle(labelColor)
-        .frame(width: diameter, height: diameter)
-        .background(isEnabled ? appearance.controlTint : SnipSnapTheme.disabledActionGlassTint, in: Circle())
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
     }
 }
 

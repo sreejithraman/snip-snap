@@ -101,6 +101,12 @@ extension SavedSnipsCommandModel {
         switch presentedToast.action {
         case .undoDelete, .undoDone:
             await performUndoAction(presentedToast)
+        case .undoDiscardEdit:
+#if os(iOS)
+            restoreDiscardedSnipEdit(presentedToast)
+#else
+            break
+#endif
         case .showErrorDetails(let id):
             snackbarAndErrors.showLatestErrorDetails(ifLatestIs: id)
         case nil:
@@ -109,6 +115,9 @@ extension SavedSnipsCommandModel {
     }
 
     func dismissToast(_ presentedToast: AppToast) {
+#if os(iOS)
+        releaseDiscardedSnipEdit(presentedToast)
+#endif
         Task {
             await session.withExclusiveAccess { session in
                 switch presentedToast.action {

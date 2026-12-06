@@ -13,8 +13,10 @@ drop uses the same short Done Undo.
 
 ## Consequences
 
-Undo does not survive an app restart and does not cover edits, moves, imports,
-list changes, or sync work. Done Undo uses guarded inverse edits. It skips snips
+Undo does not survive an app restart and does not cover saved edits, moves,
+imports, list changes, or sync work. On iPhone and iPad, cancelling a snip edit
+that has unsaved changes shows the same short Undo, which reopens that draft and
+its staged files. It changes no saved snips, and a later snackbar ends it. Done Undo uses guarded inverse edits. It skips snips
 changed or deleted since the action and cannot modify a replacement store.
 Deletion remains safe during its short restore window because the app retains
 the deleted snips and attachments until the user acts or the snackbar ends.

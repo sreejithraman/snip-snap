@@ -208,7 +208,8 @@ extension SnackbarAndErrorPresentation {
 extension SnackbarAndErrorPresentation {
     /// iOS replaces a Details snackbar but never replaces Undo with a plain confirmation.
     mutating func showKeepingUndo(_ newSnackbar: AppToast) {
-        guard snackbar?.offersUndo != true || newSnackbar.action != nil else { return }
+        let showsUndo = snackbar?.offersUndo == true || snackbar?.action == .undoDiscardEdit
+        guard !showsUndo || newSnackbar.action != nil else { return }
         show(newSnackbar)
     }
 

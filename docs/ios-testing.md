@@ -9,7 +9,7 @@ and handoff. [Build and test](building.md#build-and-test) owns the check cadence
 | --- | --- |
 | Shared records, persistence, or CLI | Affected package tests and platform consumers |
 | iOS model, copy/share logic, or gestures | Affected iOS unit classes and UI methods |
-| Inline editor or composer | Affected methods or `editing` |
+| Composer, including snip editing | Affected methods or `editing` |
 | List creation, appearance, or moves | Affected methods or `lists` |
 | Done or delete feedback, Undo, or its deadline | Affected methods or `undo` |
 | Gathered selection, merge, or batch actions | Affected methods or `gathering` |
@@ -57,7 +57,7 @@ name, store, and badge.
 ./scripts/run.sh --ios-simulator --simulator-id "$SIMULATOR_ID" --ui-group smoke
 ./scripts/run.sh --ios-simulator --simulator-id "$SIMULATOR_ID" --ui-group editing
 ./scripts/run.sh --ios-simulator --simulator-id "$SIMULATOR_ID" \
-  --ui-test testSearchEditReopensInItsOriginalListWithoutDiscardingDraft
+  --ui-test testSearchResultOpensInItsOwnListForEditing
 ./scripts/run.sh --ios-simulator --simulator-id "$SIMULATOR_ID" --unit-test IOSAppModelTests
 ./scripts/run.sh --ios-simulator --simulator-id "$SIMULATOR_ID" --unit-test all
 ```

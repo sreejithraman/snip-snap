@@ -13,7 +13,7 @@ result succeeds. Views never select a haptic pattern.
 | Undo Done | Undo snackbar | `SavedSnipsSession.restoreDone` after the inverse snapshot applies | `reopened` |
 | Move | Row and selection menus | `IOSAppModel.performUserAction`, checking source lists before the move | `moved` |
 | Merge | Selection menu | `IOSAppModel.performUserAction` after merge succeeds | `merged` |
-| Save | Composer, inline editor, sheet editor | `IOSAppModel.performUserAction` after the saved snapshot applies | `saved` |
+| Save | Composer (new or editing snip), sheet editor | `IOSAppModel.performUserAction` after the saved snapshot applies | `saved` |
 | Select | Row selection binding and context menu | `IOSAppModel.selectSnips` | `selection` |
 
 The completion wrappers resolve the requested IDs and state within the existing
