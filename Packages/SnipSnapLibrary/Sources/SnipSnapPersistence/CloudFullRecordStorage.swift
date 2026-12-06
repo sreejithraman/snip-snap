@@ -412,6 +412,7 @@ package struct CloudLocalSnipMutation: Codable, Equatable, Sendable {
   package let source: SnipSource?
   package let listID: UUID
   package let isDone: Bool
+  package let doneAt: Date?
   package let pinnedAt: Date?
   package let orderKey: SnipOrderKey
 
@@ -425,6 +426,7 @@ package struct CloudLocalSnipMutation: Codable, Equatable, Sendable {
     source: SnipSource?,
     listID: UUID,
     isDone: Bool,
+    doneAt: Date? = nil,
     pinnedAt: Date? = nil,
     orderKey: SnipOrderKey
   ) {
@@ -437,6 +439,7 @@ package struct CloudLocalSnipMutation: Codable, Equatable, Sendable {
     self.source = source
     self.listID = listID
     self.isDone = pinnedAt == nil && isDone
+    self.doneAt = self.isDone ? doneAt : nil
     self.pinnedAt = pinnedAt
     self.orderKey = orderKey
   }
@@ -451,6 +454,7 @@ package struct CloudLocalSnipMutation: Codable, Equatable, Sendable {
     source = snip.source
     listID = snip.listID
     isDone = snip.isDone
+    doneAt = snip.doneAt
     pinnedAt = snip.pinnedAt
     orderKey = snip.manualSortKey
   }
@@ -466,6 +470,7 @@ package struct CloudLocalSnipMutation: Codable, Equatable, Sendable {
       source: source,
       listID: replacement,
       isDone: isDone,
+      doneAt: doneAt,
       pinnedAt: pinnedAt,
       orderKey: orderKey
     )

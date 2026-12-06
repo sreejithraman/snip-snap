@@ -258,12 +258,41 @@ final class IOSAppModel {
     }
     private let displayDefaults: UserDefaults
     private(set) var doneLimit: SnipDoneLimit
+    private(set) var doneWindow: SnipDoneWindow
+    private(set) var collapsedDoneListIDs: Set<UUID>
+    /// Lists showing every Done snip until the user collapses the section or changes a limit.
+    private(set) var revealedDoneListIDs: Set<UUID> = []
 
     func setDoneLimit(_ limit: SnipDoneLimit) {
         guard snipEditorDraft == nil else { return }
         doneLimit = limit
         limit.save(to: displayDefaults)
+        revealedDoneListIDs = []
         reconcileDoneLimitSelection()
+    }
+
+    func setDoneWindow(_ window: SnipDoneWindow) {
+        guard snipEditorDraft == nil else { return }
+        doneWindow = window
+        window.save(to: displayDefaults)
+        revealedDoneListIDs = []
+        reconcileDoneLimitSelection()
+    }
+
+    func setDoneSectionCollapsed(_ collapsed: Bool, in listID: UUID) {
+        guard snipEditorDraft == nil else { return }
+        if collapsed {
+            collapsedDoneListIDs.insert(listID)
+            revealedDoneListIDs.remove(listID)
+        } else {
+            collapsedDoneListIDs.remove(listID)
+        }
+        SnipDoneCollapsedLists.save(collapsedDoneListIDs, to: displayDefaults)
+        reconcileDoneLimitSelection()
+    }
+
+    func revealHiddenDone(in listID: UUID) {
+        revealedDoneListIDs.insert(listID)
     }
 
     var sortMode: SnipSortMode = .chronological {
@@ -333,6 +362,8 @@ final class IOSAppModel {
     ) {
         displayDefaults = defaults
         doneLimit = SnipDoneLimit.load(from: defaults)
+        doneWindow = SnipDoneWindow.load(from: defaults)
+        collapsedDoneListIDs = SnipDoneCollapsedLists.load(from: defaults)
         session = SavedSnipsSession(
             library: library,
             userActions: userActions,
@@ -548,7 +579,7 @@ final class IOSAppModel {
 
     func visibleSnips(in listID: UUID, matching query: String) -> [Snip] {
         let ordered = matchingSnips(in: listID, query: query)
-        let limited = doneLimit.apply(to: ordered, completionFilter: completionFilter, query: query)
+        let limited = doneLayout(of: ordered, in: listID, query: query).snips
         guard let editingID = snipEditorDraft?.original.id,
               ordered.contains(where: { $0.id == editingID }),
               !limited.contains(where: { $0.id == editingID }) else { return limited }
@@ -556,14 +587,30 @@ final class IOSAppModel {
         return ordered.filter { visibleIDs.contains($0.id) }
     }
 
+    func doneSection(in listID: UUID) -> SnipDoneSection? {
+        doneLayout(of: matchingSnips(in: listID, query: ""), in: listID, query: "").section
+    }
+
+    private func doneLayout(of ordered: [Snip], in listID: UUID, query: String) -> SnipDoneLayout {
+        SnipDoneLayout.make(
+            orderedSnips: ordered,
+            limit: doneLimit,
+            window: doneWindow,
+            isCollapsed: collapsedDoneListIDs.contains(listID),
+            isRevealed: revealedDoneListIDs.contains(listID),
+            completionFilter: completionFilter,
+            query: query
+        )
+    }
+
     private func reconcileDoneLimitSelection() {
         guard !selectedSnipIDs.isEmpty || selectedSnipID != nil else { return }
         var retainedIDs = Set(snips.map(\.id))
-        if completionFilter == .all, doneLimit != .unlimited, searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if completionFilter == .all, searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             for list in lists {
                 let matchingIDs = Set(matchingSnips(in: list.id, query: searchText).map(\.id))
                 let visibleIDs = Set(visibleSnips(in: list.id).map(\.id))
-                // Gathering survives other filters; only the Done cap removes matching snips.
+                // Gathering survives other filters; only the Done section's limits and collapse remove matching snips.
                 retainedIDs.subtract(matchingIDs.subtracting(visibleIDs))
             }
         }
@@ -574,11 +621,19 @@ final class IOSAppModel {
     }
 
     var canReorderVisibleSnips: Bool {
-        snipEditorDraft == nil
-            && visibleSnips.count == snips.filter { $0.listID == lastSelectedListID }.count
+        let visibleIDs = Set(visibleSnips.map(\.id))
+        return snipEditorDraft == nil
             && completionFilter == .all
             && originFilter == .all
             && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // The Done section hides only Done snips, which always sort after the open ones.
+            && snips.allSatisfy { $0.listID != lastSelectedListID || $0.isDone || visibleIDs.contains($0.id) }
+    }
+
+    /// Done rows move only while the Done section hides none of them.
+    var canReorderVisibleDoneSnips: Bool {
+        guard canReorderVisibleSnips, let section = doneSection(in: lastSelectedListID) else { return canReorderVisibleSnips }
+        return !section.isCollapsed && section.hiddenCount == 0
     }
 
     func load() async {
@@ -1296,8 +1351,16 @@ final class IOSAppModel {
         guard Array(orderedIDs.prefix(pinnedIDs.count)) == pinnedIDs else { return false }
         guard orderedIDs != visibleSnips.map(\.id) else { return true }
         let listID = lastSelectedListID
+        let visibleDoneIDs = visibleSnips.filter(\.isDone).map(\.id)
+        var placedIDs = orderedIDs
+        if !canReorderVisibleDoneSnips {
+            // Hidden Done snips keep their order after the open ones.
+            guard orderedIDs.filter(Set(visibleDoneIDs).contains) == visibleDoneIDs else { return false }
+            placedIDs = orderedIDs.filter { !visibleDoneIDs.contains($0) }
+                + matchingSnips(in: listID, query: "").filter(\.isDone).map(\.id)
+        }
         return await performUserAction(
-            .place(ids: orderedIDs, in: listID, before: nil, basedOn: sortMode)
+            .place(ids: placedIDs, in: listID, before: nil, basedOn: sortMode)
         ) { _ in
             sortMode = .manual
         }

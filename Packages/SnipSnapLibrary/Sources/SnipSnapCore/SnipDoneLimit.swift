@@ -17,14 +17,4 @@ public enum SnipDoneLimit: Int, CaseIterable, Sendable {
     public func save(to defaults: UserDefaults) {
         defaults.set(rawValue, forKey: Self.defaultsKey)
     }
-
-    public func apply(to orderedSnips: [Snip], completionFilter: SnipCompletionFilter = .all, query: String = "") -> [Snip] {
-        guard completionFilter == .all, self != .unlimited, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return orderedSnips }
-        var doneCount = 0
-        return orderedSnips.filter { snip in
-            guard snip.isDone, !snip.isPinned else { return true }
-            doneCount += 1
-            return doneCount <= rawValue
-        }
-    }
 }

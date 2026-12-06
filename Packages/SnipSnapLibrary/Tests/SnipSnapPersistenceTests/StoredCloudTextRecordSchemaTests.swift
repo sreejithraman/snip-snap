@@ -11,7 +11,7 @@ final class StoredCloudTextRecordSchemaTests: XCTestCase {
   private static let entityName = "StoredCloudTextRecord"
 
   func testStoredCloudTextRecordPersistsOnlyItsStoredFields() throws {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let entity = try XCTUnwrap(schema.entitiesByName[Self.entityName])
     let expected: Set<String> = [
       "id", "namespaceKey", "zoneName", "ownerName", "recordName", "snipID", "schemaVersion",
@@ -27,7 +27,7 @@ final class StoredCloudTextRecordSchemaTests: XCTestCase {
     // read-only flags. Indexes are not part of it. On failure, compare the model source with
     // main under the same toolchain before you update this value.
     let mainHash = "aKAc0Q2WodiUVGCIFZpGhcSUtFfqh3kNyabBEIXL6w4="
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let model = try XCTUnwrap(NSManagedObjectModel.makeManagedObjectModel(for: schema))
     let hash = try XCTUnwrap(model.entitiesByName[Self.entityName]?.versionHash)
     XCTAssertEqual(hash.base64EncodedString(), mainHash)

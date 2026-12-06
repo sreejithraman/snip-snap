@@ -584,7 +584,7 @@ struct ContentView: View {
                 onPreviewAttachments: openAttachmentPreview
             )
         } else if case .list(let listID) = page {
-            if model.filteredSnips(in: listID).isEmpty {
+            if model.filteredSnips(in: listID).isEmpty && model.doneSection(in: listID) == nil {
                 ZStack {
                     savedSnipList(for: listID, isInteractive: isInteractive)
                     emptyState

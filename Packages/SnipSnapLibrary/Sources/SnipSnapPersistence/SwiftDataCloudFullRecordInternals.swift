@@ -410,6 +410,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     }
     let orderKey = try SnipOrderKey(data: orderData)
     let pinnedAt = try context.snipPinnedAt(record.id)
+    let doneAt = try context.snipDoneAt(record.id)
     let source = StoredSnipRecord.persistedSource(
       origin: expected.origin,
       source: expected.source
@@ -425,6 +426,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       && record.listID == expected.listID
       && record.isDone == expected.isDone
       && pinnedAt == expected.pinnedAt
+      && doneAt == expected.doneAt
       && orderKey == expected.orderKey
   }
 
@@ -453,6 +455,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       return
     case .upsertSnip(let value):
       try context.setSnipPinnedAt(value.pinnedAt, id: value.snipID)
+      try context.setSnipDoneAt(value.doneAt, id: value.snipID)
       let records = try context.fetch(FetchDescriptor<StoredSnipRecord>())
       if let record = records.first(where: { $0.id == value.snipID }) {
         record.requestID = value.requestID
@@ -479,6 +482,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
               source: value.source,
               listID: value.listID,
               isDone: value.isDone,
+              doneAt: value.doneAt,
               pinnedAt: value.pinnedAt,
               manualSortKey: value.orderKey
             )
@@ -515,6 +519,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       )
     case .removeSnip(let id):
       try context.setSnipPinnedAt(nil, id: id)
+      try context.setSnipDoneAt(nil, id: id)
       let references = try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>())
       // Attachment metadata can arrive in a later fetch than its parent tombstone.
       let retainedIDs = Set(references.filter { $0.snipID != id }.map(\.attachmentID))
@@ -549,6 +554,8 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       }
       try context.setSnipPinnedAt(nil, id: original.snipID)
       try context.setSnipPinnedAt(recovered.pinnedAt, id: recovered.snipID)
+      try context.setSnipDoneAt(nil, id: original.snipID)
+      try context.setSnipDoneAt(recovered.doneAt, id: recovered.snipID)
       context.insert(StoredSnipRecord(Snip(
         id: recovered.snipID,
         requestID: recovered.requestID,
@@ -559,6 +566,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         source: recovered.source,
         listID: recovered.listID,
         isDone: recovered.isDone,
+        doneAt: recovered.doneAt,
         pinnedAt: recovered.pinnedAt,
         manualSortKey: recovered.orderKey
       )))

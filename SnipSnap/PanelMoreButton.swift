@@ -168,6 +168,14 @@ struct PanelViewOptionsButton: View {
                                 Text(limit.title).tag(limit)
                             }
                         }
+                        Picker("Done within", selection: Binding(
+                            get: { model.doneWindow },
+                            set: { model.setDoneWindow($0) }
+                        )) {
+                            ForEach(SnipDoneWindow.allCases, id: \.self) { window in
+                                Text(window.title).tag(window)
+                            }
+                        }
                     }
                 }
                 Divider()
