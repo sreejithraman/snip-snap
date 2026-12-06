@@ -503,9 +503,12 @@ final class IOSAppModel {
         releaseDiscardedSnipEdit()
     }
 
+    /// Ends the Undo too, so it never offers a draft that is gone.
     private func releaseDiscardedSnipEdit() {
-        discardedSnipEdit?.draft.discard()
+        guard let held = discardedSnipEdit else { return }
         discardedSnipEdit = nil
+        held.draft.discard()
+        snackbarAndErrors.closeSnackbar(id: held.toastID)
     }
 
     func saveInlineSnipEdit(_ draft: SnipEditorDraft) async -> Bool {
@@ -613,11 +616,11 @@ final class IOSAppModel {
     func visibleSnips(in listID: UUID, matching query: String) -> [Snip] {
         let ordered = matchingSnips(in: listID, query: query)
         let limited = doneLimit.apply(to: ordered, completionFilter: completionFilter, query: query)
+        // The snip being edited stays in view, even when a filter or the Done limit would hide it.
         guard let editingID = snipEditorDraft?.original.id,
-              ordered.contains(where: { $0.id == editingID }),
-              !limited.contains(where: { $0.id == editingID }) else { return limited }
-        let visibleIDs = Set(limited.map(\.id)).union([editingID])
-        return ordered.filter { visibleIDs.contains($0.id) }
+              !limited.contains(where: { $0.id == editingID }),
+              let edited = snips.first(where: { $0.id == editingID && $0.listID == listID }) else { return limited }
+        return Snip.sorted(limited + [edited], by: sortMode)
     }
 
     private func reconcileDoneLimitSelection() {

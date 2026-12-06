@@ -379,7 +379,7 @@ struct SnipCollectionView: View {
 
     /// The keyboard and the editing composer rise together; reveal the row once they settle.
     private func revealEditedSnip(using proxy: ScrollViewProxy) async {
-        guard isActivePage, model.snipEditorFocusRequest > 0,
+        guard isActivePage,
               let id = inlineEditDraft?.original.id,
               displayedSnips.contains(where: { $0.id == id }) else { return }
         try? await Task.sleep(for: .milliseconds(350))

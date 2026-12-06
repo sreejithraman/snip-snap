@@ -500,6 +500,9 @@ final class IOSSyncModelTests: IOSModelTestCase {
 
         model.cancelInlineSnipEdit()
         XCTAssertNil(model.snipEditorDraft)
+        XCTAssertEqual(try Data(contentsOf: stagedURL), bytes, "Undo keeps the staged file")
+        let undo = try XCTUnwrap(model.toast)
+        model.dismissToast(undo)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
     }
 

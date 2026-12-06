@@ -213,50 +213,49 @@ final class SnipEditorDraft {
         } else {
             selectedInput = input
         }
-        let session = UUID()
-        // The task runs on the main actor, so it starts only after `phase` is set.
-        let task = Task {
-            var staged: [StagedAttachment] = []
-            defer { finishStaging(session) }
-            do {
-                staged = try await AttachmentMediaStager.stage(selectedInput, in: stagingDirectory)
-                try Task.checkCancellation()
-                guard case .editing = phase else {
-                    AttachmentDraftStager.clean(staged)
-                    return
-                }
-                applyStaged(staged, to: target)
-            } catch is CancellationError {
-                AttachmentDraftStager.clean(staged)
-            } catch {
-                model.presentError(error, operation: "attachment.import_stage")
-            }
+        startStaging(failureOperation: "attachment.import_stage", using: model) { [stagingDirectory] in
+            let staged = try await AttachmentMediaStager.stage(selectedInput, in: stagingDirectory)
+            return (staged, { $0.applyStaged(staged, to: target) })
         }
-        phase = .editing(.staging(session: session, task: task))
     }
 
     /// Pasted files and text land together, so typing waits for them.
     func stagePastedAttachments(_ providers: [NSItemProvider], at selection: NSRange, using model: IOSAppModel) {
         guard case .editing(.idle) = phase, presentation == .none else { return }
         let body = content
+        startStaging(failureOperation: "composer.paste_stage", using: model) { [stagingDirectory] in
+            let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
+            return (pasted.files, { draft in
+                draft.content = pasted.inserting(into: body, at: selection)
+                draft.applyStaged(pasted.files, to: .append)
+            })
+        }
+    }
+
+    /// Runs one staging pass; its files apply only if the draft is still being edited.
+    private func startStaging(
+        failureOperation: StaticString,
+        using model: IOSAppModel,
+        _ stage: @escaping @MainActor () async throws -> ([StagedAttachment], (SnipEditorDraft) -> Void)
+    ) {
         let session = UUID()
+        // The task runs on the main actor, so it starts only after `phase` is set.
         let task = Task {
             var staged: [StagedAttachment] = []
             defer { finishStaging(session) }
             do {
-                let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
-                staged = pasted.files
+                let (files, apply) = try await stage()
+                staged = files
                 try Task.checkCancellation()
                 guard case .editing = phase else {
                     AttachmentDraftStager.clean(staged)
                     return
                 }
-                content = pasted.inserting(into: body, at: selection)
-                applyStaged(staged, to: .append)
+                apply(self)
             } catch is CancellationError {
                 AttachmentDraftStager.clean(staged)
             } catch {
-                model.presentError(error, operation: "composer.paste_stage")
+                model.presentError(error, operation: failureOperation)
             }
         }
         phase = .editing(.staging(session: session, task: task))
@@ -353,6 +352,7 @@ struct SnipEditComposer: View {
     let saveSize: CGSize
     let iconLength: CGFloat
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = false
     @State private var overflows = false
     @State private var height: CGFloat = 0
@@ -438,7 +438,11 @@ struct SnipEditComposer: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .animation(.snappy, value: isExpanded)
+        .animation(reduceMotion ? nil : .snappy, value: isExpanded)
+        // Without the keyboard, the list controls return below the composer, so it collapses.
+        .onChange(of: isFocused) { _, focused in
+            if !focused { isExpanded = false }
+        }
         .onChange(of: draft.content) {
             if ownsPresentation { model.haptics.invalidatePendingFeedback() }
         }
@@ -446,7 +450,11 @@ struct SnipEditComposer: View {
             isPresented: pickerBinding(.files),
             allowedContentTypes: [.data],
             allowsMultipleSelection: !draft.pickerReplacesAttachment,
-            onCompletion: { draft.stage($0, using: model) }
+            onCompletion: { result in
+                // A result that arrives after Cancel must not change a draft held for Undo.
+                guard ownsPresentation else { return }
+                draft.stage(result, using: model)
+            }
         )
         .photosPicker(
             isPresented: pickerBinding(.photos),
@@ -461,7 +469,10 @@ struct SnipEditComposer: View {
             draft.stageMedia(.photos(items), using: model)
         }
         .fullScreenCover(isPresented: pickerBinding(.camera)) {
-            AttachmentCameraPicker { draft.finishCameraCapture($0, using: model) }
+            AttachmentCameraPicker { image in
+                guard ownsPresentation else { return }
+                draft.finishCameraCapture(image, using: model)
+            }
         }
         .attachmentPreview(previewBinding, in: draft.attachments.compactMap { attachment in
             if case .existing = attachment.source {

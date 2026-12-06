@@ -599,7 +599,13 @@ private extension ComposerTextView {
     func navigationBarAbove(in window: UIWindow) -> UINavigationBar? {
         let midX = convert(CGPoint(x: bounds.midX, y: 0), to: window).x
         func isAbove(_ bar: UINavigationBar) -> Bool {
-            guard bar.window === window, !bar.isHidden, bar.alpha > 0 else { return false }
+            guard bar.window === window else { return false }
+            // An inactive list page keeps its bar mounted but hides an ancestor.
+            var view: UIView? = bar
+            while let current = view, current !== window {
+                if current.isHidden || current.alpha < 0.01 { return false }
+                view = current.superview
+            }
             let frame = bar.convert(bar.bounds, to: window)
             return frame.minX <= midX && midX <= frame.maxX
         }

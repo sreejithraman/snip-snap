@@ -108,10 +108,14 @@ struct CompactLibraryControls: View {
     /// keeps following `isComposerFocused`, so nothing under the presentation changes or flickers.
     /// A resign caused by the presentation must not clear the user's focus.
     private var composerKeyboardFocus: Binding<Bool> {
+        keyboardFocus(yieldingWhile: { storage.isPresentingAttachment })
+    }
+
+    private func keyboardFocus(yieldingWhile isPresenting: @escaping () -> Bool) -> Binding<Bool> {
         Binding(
-            get: { isComposerFocused && !storage.isPresentingAttachment },
+            get: { isComposerFocused && !isPresenting() },
             set: { focused in
-                guard !storage.isPresentingAttachment else { return }
+                guard !isPresenting() else { return }
                 isComposerFocused = focused
             }
         )
@@ -135,7 +139,8 @@ struct CompactLibraryControls: View {
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
-            if showsComposer {
+            // The editing composer shows its own failures.
+            if showsComposer, editDraft(for: model.lastSelectedListID) == nil {
                 IOSInlineFailureView(model: model, operations: ["snip.add", "snip.paste_save", "list.create", "composer.", "attachment.import_"])
             }
             if showsComposerPages {
@@ -216,7 +221,7 @@ struct CompactLibraryControls: View {
             // List changes from search also clear focus during this update; take it afterwards.
             Task { @MainActor in
                 await Task.yield()
-                guard model.snipEditorDraft != nil, showsComposer else { return }
+                guard model.snipEditorDraft != nil, showsComposer, sheet == nil else { return }
                 isComposerFocused = true
             }
         }
@@ -576,14 +581,7 @@ struct CompactLibraryControls: View {
 
     /// Like the new-snip field, the edit field yields the keyboard to its pickers and previews.
     private func editKeyboardFocus(for draft: SnipEditorDraft) -> Binding<Bool> {
-        let isPresenting = { draft.presentedPicker != nil || draft.previewURL != nil }
-        return Binding(
-            get: { isComposerFocused && !isPresenting() },
-            set: { focused in
-                guard !isPresenting() else { return }
-                isComposerFocused = focused
-            }
-        )
+        keyboardFocus(yieldingWhile: { draft.presentedPicker != nil || draft.previewURL != nil })
     }
 
     private func draft(for listID: UUID) -> ComposerDraft {

@@ -116,6 +116,56 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertNil(model.snipEditorDraft)
     }
 
+    func testLibraryReplacementEndsTheDiscardedEditUndo() async throws {
+        let snip = Snip(content: "Original", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        let draft = try beginEditing(snip, in: model)
+        draft.content = "Changed"
+        try await stage(makeSourceFile("added.txt"), in: draft, using: model)
+        let addedURL = try XCTUnwrap(draft.attachments.last?.url)
+        model.cancelInlineSnipEdit()
+        let undo = try XCTUnwrap(model.toast)
+
+        await model.replaceLibrary(ModelTestLibrary(snips: [snip]), recoveryScope: nil)
+
+        XCTAssertNil(model.toast, "No Undo is offered for a draft that is gone")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: addedURL.path))
+        await model.performToastActionNow(undo)
+        XCTAssertNil(model.snipEditorDraft)
+    }
+
+    func testDiscardedEditUndoKeepsAnEarlierWarningInline() async throws {
+        let snip = Snip(content: "Original", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        model.presentError(CocoaError(.fileWriteUnknown), operation: "snip.delete")
+        XCTAssertNotNil(model.toast)
+        XCTAssertNil(model.inlineFailure)
+
+        let draft = try beginEditing(snip, in: model)
+        draft.content = "Changed"
+        model.cancelInlineSnipEdit()
+
+        XCTAssertEqual(model.toast?.action, .undoDiscardEdit)
+        XCTAssertNotNil(model.inlineFailure, "The warning moves inline instead of disappearing")
+    }
+
+    func testEditedSnipStaysVisibleWhenTheCompletionFilterHidesIt() async throws {
+        let done = Snip(content: "Done snip", origin: .quickEntry, isDone: true)
+        let open = Snip(content: "Open snip", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [done, open]))
+        await model.load()
+        model.completionFilter = .notDone
+        XCTAssertFalse(model.visibleSnips.contains { $0.id == done.id })
+
+        XCTAssertTrue(model.beginInlineSnipEditFromSearch(done))
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [done.id, open.id])
+
+        model.cancelInlineSnipEdit()
+        XCTAssertEqual(model.visibleSnips.map(\.id), [open.id])
+    }
+
     func testDiscardedEditUndoYieldsToANewerEditWithChanges() async throws {
         let first = Snip(content: "First", origin: .quickEntry)
         let second = Snip(content: "Second", origin: .quickEntry)
