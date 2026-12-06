@@ -20,8 +20,6 @@ struct AppToast: Identifiable {
     enum Action: Equatable {
         case undoDelete
         case undoDone
-        /// iOS: restores a snip edit cancelled with unsaved changes.
-        case undoDiscardEdit
         case showErrorDetails(UUID)
     }
 
@@ -107,15 +105,9 @@ struct AppToast: Identifiable {
         switch action {
         case .undoDone: String(localized: "Undo marking Done")
         case .undoDelete: String(localized: "Undo deletion")
-        case .undoDiscardEdit: String(localized: "Restore discarded edit")
         case .showErrorDetails: String(localized: "Show error details")
         case nil: ""
         }
-    }
-
-    static func discardedEdit() -> Self {
-        Self(systemImage: "pencil.slash", message: String(localized: "Edit discarded"),
-             action: .undoDiscardEdit, duration: .seconds(6))
     }
 
     static func deleted(count: Int, id: UUID) -> Self {

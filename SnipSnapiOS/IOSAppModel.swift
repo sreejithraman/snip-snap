@@ -194,8 +194,6 @@ final class IOSAppModel {
     private(set) var snipEditorDraft: SnipEditorDraft?
     /// Rises each time someone opens a snip, so the composer takes the keyboard again.
     private(set) var snipEditorFocusRequest = 0
-    /// A cancelled edit with changes, kept with its staged files while its Undo snackbar shows.
-    @ObservationIgnored private var discardedSnipEdit: (toastID: UUID, draft: SnipEditorDraft)?
     // Creation may still refresh after the editor is visible or has finished.
     private(set) var isCreatingList = false
     private struct QueuedNewListRequest {
@@ -273,14 +271,7 @@ final class IOSAppModel {
     var sortMode: SnipSortMode = .chronological {
         didSet { reconcileDoneLimitSelection() }
     }
-    var snackbarAndErrors = SnackbarAndErrorPresentation() {
-        didSet {
-            // Another snackbar replaced the discarded edit's Undo.
-            if let shown = snackbarAndErrors.snackbar, let held = discardedSnipEdit, shown.id != held.toastID {
-                releaseDiscardedSnipEdit()
-            }
-        }
-    }
+    var snackbarAndErrors = SnackbarAndErrorPresentation()
     var toast: AppToast? { snackbarAndErrors.snackbar }
     var failure: AppFailure? { snackbarAndErrors.presentedFailure }
     var latestFailure: AppFailure? { snackbarAndErrors.latestFailure }
@@ -487,49 +478,10 @@ final class IOSAppModel {
         reconcileDoneLimitSelection()
     }
 
-    /// Cancelling discards the draft; one with changes stays restorable while its Undo shows.
     func cancelInlineSnipEdit() {
         guard let draft = snipEditorDraft, draft.canDismiss else { return }
         haptics.invalidatePendingFeedback()
-        guard draft.hasChanges else { return finishInlineSnipEdit(draft) }
-        snipEditorDraft = nil
-        reconcileDoneLimitSelection()
-        let undo = AppToast.discardedEdit()
-        releaseDiscardedSnipEdit()
-        // Replacing Done or delete Undo ends it, so its retained deletion is finalized.
-        if let earlier = toast, earlier.action == .undoDelete || earlier.action == .undoDone {
-            dismissToast(earlier)
-        }
-        discardedSnipEdit = (undo.id, draft)
-        presentToast(undo)
-    }
-
-    /// Reopens the cancelled draft in its list unless another edit with changes now owns the composer.
-    func restoreDiscardedSnipEdit(_ undo: AppToast) {
-        guard let held = discardedSnipEdit, held.toastID == undo.id else { return }
-        discardedSnipEdit = nil
-        guard editingListID == nil, !holdsSnipEdit,
-              let snip = snips.first(where: { $0.id == held.draft.original.id }) else {
-            held.draft.discard()
-            return
-        }
-        if let current = snipEditorDraft { finishInlineSnipEdit(current) }
-        isSearchPresented = false
-        selectList(snip.listID)
-        openSnipEditor(held.draft)
-    }
-
-    func releaseDiscardedSnipEdit(_ undo: AppToast) {
-        guard discardedSnipEdit?.toastID == undo.id else { return }
-        releaseDiscardedSnipEdit()
-    }
-
-    /// Ends the Undo too, so it never offers a draft that is gone.
-    private func releaseDiscardedSnipEdit() {
-        guard let held = discardedSnipEdit else { return }
-        discardedSnipEdit = nil
-        held.draft.discard()
-        snackbarAndErrors.closeSnackbar(id: held.toastID)
+        finishInlineSnipEdit(draft)
     }
 
     func saveInlineSnipEdit(_ draft: SnipEditorDraft) async -> Bool {
@@ -687,7 +639,6 @@ final class IOSAppModel {
             attachmentPreparations.removeAll()
             clearPendingUndoToast()
             if let snipEditorDraft { finishInlineSnipEdit(snipEditorDraft) }
-            releaseDiscardedSnipEdit()
             selectedSnipID = nil
             apply(await session.replaceLibrary(
                 library,

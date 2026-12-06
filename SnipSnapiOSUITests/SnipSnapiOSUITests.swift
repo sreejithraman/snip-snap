@@ -103,20 +103,30 @@ final class SnipSnapiOSUITests: XCTestCase {
 
         editor.typeText(" edited")
         try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.descendants(matching: .any)["composer-text"].waitForExistence(timeout: 3))
-        let undo = app.buttons["toast-action"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.descendants(matching: .any)["app-toast"].label.contains("Edit discarded"))
-        undo.tap()
-        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        let discard = app.buttons["Discard Changes"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 3))
+        // The iPhone popover has no cancel button; tapping outside keeps editing.
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(discard.waitForNonExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, text + " edited")
 
-        editor.typeText("\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}")
-        XCTAssertEqual(editor.value as? String, text)
+        try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
+        confirmDiscardingEdit(in: app)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["composer-text"].waitForExistence(timeout: 3))
+
+        try visibleTouchCenter(of: savedRow, in: app).tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        XCTAssertEqual(editor.value as? String, text, "Discarding keeps the saved text")
         try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
-        XCTAssertFalse(undo.waitForExistence(timeout: 1), "Cancelling without changes is silent")
+        XCTAssertFalse(discard.exists, "Cancelling without changes asks nothing")
+    }
+
+    private func confirmDiscardingEdit(in app: XCUIApplication) {
+        let discard = app.buttons["Discard Changes"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 3))
+        discard.tap()
     }
 
     func testEditingTextLongerThanTheFieldCanExpandAboveTheKeyboard() throws {
@@ -159,7 +169,10 @@ final class SnipSnapiOSUITests: XCTestCase {
 
         expand.tap()
         XCTAssertTrue(expand.wait(for: \.label, toEqual: "Collapse Editor", timeout: 3))
-        dismissComposerKeyboard(in: app)
+        // The expanded text covers the list, so drag the keyboard down from the text.
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         XCTAssertTrue(expand.wait(for: \.label, toEqual: "Expand Editor", timeout: 3),
                       "Without the keyboard the editor collapses")
         expand.tap()
@@ -544,6 +557,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         app.swipeDown()
         app.buttons["edit-snip-cancel"]
             .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        confirmDiscardingEdit(in: app)
         XCTAssertTrue(row(named: "Moving draft", in: app).waitForExistence(timeout: 3))
     }
 
@@ -1597,6 +1611,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         try visibleTouchCenter(of: editor, in: app).tap()
         editor.typeText(" discarded")
         try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
+        confirmDiscardingEdit(in: app)
 
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["compact-attachment-preview-sample.png"].exists)

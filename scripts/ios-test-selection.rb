@@ -34,7 +34,7 @@ module IOSTestSelection
       ]
     },
     'editing' => {
-      description: 'Inline drafts, expanding and undoing edits, Markdown, search editing, composer destinations, and persistence.',
+      description: 'Inline drafts, expanding and discarding edits, Markdown, search editing, composer destinations, and persistence.',
       tests: %w[
         testCreatesAndEditsTextSnip
         testTappingLongSnipEditsItsFullTextInTheComposer

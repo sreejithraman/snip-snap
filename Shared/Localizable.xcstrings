@@ -49,7 +49,6 @@
     "Text copied" : {},
     "Undo deletion" : {},
     "Undo marking Done" : {},
-    "Restore discarded edit" : {},
     "Add Command, Control, or Option to a global letter shortcut." : {},
     "Suggested" : {},
     "Search Results" : {},
@@ -690,7 +689,13 @@
     "Edits the snip. Touch and hold for actions." : {
 
     },
-    "Edit discarded" : {
+    "Discard changes?" : {
+
+    },
+    "Discard Changes" : {
+
+    },
+    "Keep Editing" : {
 
     },
     "Edit List" : {

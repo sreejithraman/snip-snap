@@ -75,7 +75,7 @@ struct SnackbarAndErrorPresentation {
     /// An Undo snackbar that replaces the presented failure's Details snackbar
     /// moves that failure inline so it stays visible.
     mutating func show(_ newSnackbar: AppToast) {
-        if newSnackbar.offersAnyUndo,
+        if newSnackbar.offersUndo,
            case .showErrorDetails(let id) = snackbar?.action,
            case .presented(let presented, _, let title) = failure, presented.id == id {
             failure = .presented(presented, surface: .inline, title: title)
@@ -112,7 +112,7 @@ struct SnackbarAndErrorPresentation {
     }
 
     private mutating func presentLatest(_ newFailure: AppFailure, title: String?) {
-        let preservesUndo = snackbar?.offersAnyUndo == true
+        let preservesUndo = snackbar?.offersUndo == true
         let surface: AppFailure.Surface = newFailure.surface == .snackbar && preservesUndo
             ? .inline : newFailure.surface
         record(latest: newFailure, as: .presented(newFailure, surface: surface, title: title))
@@ -208,7 +208,7 @@ extension SnackbarAndErrorPresentation {
 extension SnackbarAndErrorPresentation {
     /// iOS replaces a Details snackbar but never replaces Undo with a plain confirmation.
     mutating func showKeepingUndo(_ newSnackbar: AppToast) {
-        guard snackbar?.offersAnyUndo != true || newSnackbar.action != nil else { return }
+        guard snackbar?.offersUndo != true || newSnackbar.action != nil else { return }
         show(newSnackbar)
     }
 
@@ -234,8 +234,5 @@ extension SnackbarAndErrorPresentation {
 #endif
 
 private extension AppToast {
-    /// Undo of a saved-snips change, whose session token later changes end.
     var offersUndo: Bool { action == .undoDone || action == .undoDelete }
-    /// Any Undo, including iOS's discarded snip edit, which keeps its snackbar over failures.
-    var offersAnyUndo: Bool { offersUndo || action == .undoDiscardEdit }
 }

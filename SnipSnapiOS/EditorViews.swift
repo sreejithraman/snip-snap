@@ -357,6 +357,7 @@ struct SnipEditComposer: View {
     @State private var overflows = false
     @State private var height: CGFloat = 0
     @State private var fieldHeight: CGFloat = 0
+    @State private var confirmsDiscard = false
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
@@ -449,11 +450,7 @@ struct SnipEditComposer: View {
             isPresented: pickerBinding(.files),
             allowedContentTypes: [.data],
             allowsMultipleSelection: !draft.pickerReplacesAttachment,
-            onCompletion: { result in
-                // A result that arrives after Cancel must not change a draft held for Undo.
-                guard ownsPresentation else { return }
-                draft.stage(result, using: model)
-            }
+            onCompletion: { draft.stage($0, using: model) }
         )
         .photosPicker(
             isPresented: pickerBinding(.photos),
@@ -468,10 +465,7 @@ struct SnipEditComposer: View {
             draft.stageMedia(.photos(items), using: model)
         }
         .fullScreenCover(isPresented: pickerBinding(.camera)) {
-            AttachmentCameraPicker { image in
-                guard ownsPresentation else { return }
-                draft.finishCameraCapture(image, using: model)
-            }
+            AttachmentCameraPicker { draft.finishCameraCapture($0, using: model) }
         }
         .attachmentPreview(previewBinding, in: draft.attachments.compactMap { attachment in
             if case .existing = attachment.source {
@@ -557,17 +551,27 @@ struct SnipEditComposer: View {
         Button {
             if draft.isStaging {
                 draft.stopImport()
+            } else if draft.hasChanges {
+                confirmsDiscard = true
             } else {
-                isFocused = false
-                model.cancelInlineSnipEdit()
+                discard()
             }
         } label: {
             EditorSecondaryActionIcon(systemName: "xmark")
         }
         .buttonStyle(.plain)
         .disabled(!draft.canDismiss && !draft.isStaging)
+        .confirmationDialog("Discard changes?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+            Button("Discard Changes", role: .destructive, action: discard)
+            Button("Keep Editing", role: .cancel) {}
+        }
         .accessibilityLabel(draft.isStaging ? "Stop Import" : "Cancel Editing")
         .accessibilityIdentifier(draft.isStaging ? "cancel-attachment-import" : "edit-snip-cancel")
+    }
+
+    private func discard() {
+        isFocused = false
+        model.cancelInlineSnipEdit()
     }
 
     private var saveButton: some View {

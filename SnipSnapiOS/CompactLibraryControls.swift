@@ -120,10 +120,6 @@ struct CompactLibraryControls: View {
             }
         )
     }
-    /// Undo can reopen an edit from a snackbar shown over these; the keyboard waits for them to close.
-    private var isCoveredByPresentation: Bool {
-        sheet != nil || model.errorDetails != nil || model.newListMoveRequest != nil || model.isManagingLists
-    }
     private var isClipboardSelected: Bool { model.selectedPage == .clipboard }
 
     private var showsComposerPages: Bool {
@@ -230,7 +226,7 @@ struct CompactLibraryControls: View {
             // List changes from search also clear focus during this update; take it afterwards.
             Task { @MainActor in
                 await Task.yield()
-                guard model.snipEditorDraft != nil, showsComposer, !isCoveredByPresentation else { return }
+                guard model.snipEditorDraft != nil, showsComposer else { return }
                 isComposerFocused = true
             }
         }

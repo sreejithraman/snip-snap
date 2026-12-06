@@ -431,8 +431,9 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         model.setDoneLimit(.unlimited)
         XCTAssertTrue(model.beginInlineSnipEdit(done[0]))
         let draft = model.snipEditorDraft
+        draft?.content += " edited"
         model.setDoneLimit(.ten)
-        XCTAssertEqual(model.doneLimit, .unlimited)
+        XCTAssertEqual(model.doneLimit, .unlimited, "An edit with changes holds the limit")
         XCTAssertTrue(model.snipEditorDraft === draft)
         XCTAssertTrue(model.visibleSnips.contains { $0.id == done[0].id })
     }
