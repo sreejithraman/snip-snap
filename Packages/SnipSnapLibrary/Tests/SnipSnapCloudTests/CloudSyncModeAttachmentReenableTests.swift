@@ -4,6 +4,62 @@ import SnipSnapCore
 import XCTest
 
 extension ICloudSyncModeCoordinatorTests {
+    func testFullReenableRepublishesPeerDeletedAttachmentWithOriginalOrReplacedBytes() async throws {
+        for replaceBytes in [false, true] {
+            let scenario = replaceBytes ? "locally replaced bytes" : "unchanged local attachment"
+            let root = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = try AttachmentReenableFixture(root: root)
+            let snip = try await fixture.publishInitialSnip()
+            let attachment = try XCTUnwrap(snip.attachments.first)
+            let metadataID = CloudRecordID(
+                zone: fixture.metadataZone, name: "a-\(attachment.id.uuidString.lowercased())"
+            )
+            let originalRecord = await fixture.server.fullSnapshot(for: metadataID)
+            XCTAssertNotNil(originalRecord, scenario)
+            let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
+            XCTAssertEqual(optedOut.state, .off, scenario)
+
+            let peerLibrary = try await fixture.peer.activeLibrary()
+            let peerSnip = try await fixture.snip(snip.id, on: fixture.peer)
+            _ = try await peerLibrary.perform(.editAttachments(
+                snipID: snip.id, content: peerSnip.content, edits: [],
+                expectedUpdatedAt: peerSnip.updatedAt, now: Date()
+            ), sortedBy: .manual)
+            try await fixture.sync(fixture.peer)
+            let deletedRecord = await fixture.server.fullSnapshot(for: metadataID)
+            XCTAssertNil(deletedRecord, scenario)
+
+            let local = try await fixture.first.activeLibrary()
+            let localSnapshot = try await local.checkedSnapshot(sortedBy: .manual)
+            let localFile = try XCTUnwrap(localSnapshot.attachmentURLs[attachment.id])
+            let originalBytes = try Data(contentsOf: fixture.initialURL)
+            let expectedBytes: Data
+            if replaceBytes {
+                expectedBytes = Data(repeating: 0x52, count: originalBytes.count)
+                try expectedBytes.write(to: localFile, options: .atomic)
+            } else {
+                expectedBytes = originalBytes
+            }
+            let localAttachmentIDs = try await fixture.snip(snip.id, on: fixture.first).attachments.map(\.id)
+            XCTAssertEqual(localAttachmentIDs, [attachment.id], scenario)
+
+            let reenabled = try await fixture.mode(for: fixture.first).enableOrRetry()
+
+            XCTAssertEqual(reenabled.state, .on, scenario)
+            try await fixture.sync(fixture.first)
+            try await fixture.sync(fixture.peer)
+            let republishedRecord = await fixture.server.fullSnapshot(for: metadataID)
+            XCTAssertNotNil(republishedRecord, scenario)
+            for client in [fixture.first, fixture.peer] {
+                let attachmentIDs = try await fixture.snip(snip.id, on: client).attachments.map(\.id)
+                XCTAssertEqual(attachmentIDs, [attachment.id], scenario)
+                let actualBytes = try await fixture.openAttachment(attachment.id, on: client)
+                XCTAssertEqual(actualBytes, expectedBytes, scenario)
+            }
+        }
+    }
+
     func testFullReenableKeepsAttachmentAddedByPeerWhileLocalOnly() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
