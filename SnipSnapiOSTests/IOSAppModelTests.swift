@@ -491,6 +491,30 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         XCTAssertEqual(Set(reopened.visibleSnips.map(\.id)), [recent.id, pending.id])
     }
 
+    func testDoneSectionDoesNotCountTheEditedSnipAsHidden() async {
+        let recent = Snip(content: "Recent", origin: .agent, isDone: true, doneAt: Date())
+        let old = Snip(content: "Old", origin: .agent, isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [recent, old]), defaults: displayDefaults())
+        await model.load()
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+        XCTAssertFalse(model.canReorderVisibleDoneSnips)
+
+        XCTAssertTrue(model.beginInlineSnipEditFromSearch(old))
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [recent.id, old.id])
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID), SnipDoneSection(doneCount: 2, hiddenCount: 0, isCollapsed: false))
+        XCTAssertTrue(model.canReorderVisibleDoneSnips)
+
+        model.cancelInlineSnipEdit()
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+
+        let done = doneSnips()
+        let limited = IOSAppModel(library: ModelTestLibrary(snips: done), defaults: displayDefaults())
+        await limited.load()
+        XCTAssertTrue(limited.beginInlineSnipEdit(done[11]))
+        XCTAssertEqual(limited.doneSection(in: SnipList.inboxID)?.hiddenCount, 1, "Only the edited snip leaves the count")
+    }
+
     func testOpenSnipsReorderWhileTheDoneSectionHidesDoneSnips() async {
         let old = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "Old", origin: .agent,
                        isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
