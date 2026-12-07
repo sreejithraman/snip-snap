@@ -3823,7 +3823,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
 
   // 4b: the same restore on a device that only downloaded the attachment. It cannot republish
   // without the bytes, so the delete wins as soon as its result comes back.
-  func testRestoringADownloadedAttachmentWhileItsDeleteIsInFlightSettlesOnTheDelete() async throws {
+  func testRestoringADownloadedAttachmentWhileItsDeleteIsInFlightCleansUpItsPayload() async throws {
     let pair = try await makeDownloadedAttachmentPair()
     defer { try? FileManager.default.removeItem(at: pair.root) }
     let kept = pair.first
@@ -3843,12 +3843,14 @@ final class CloudAttachmentTransferTests: XCTestCase {
       "Removing the attachment must plan its metadata delete."
     )
     let sent = try await pair.assetFetches.send(outbound)
+    XCTAssertTrue(sent.items.contains(.deleted(metadataID)))
     let deletedRecord = await pair.server.fullSnapshot(for: metadataID)
     XCTAssertNil(deletedRecord, "CloudKit must apply the delete before its result comes back.")
     try await restoreSnip(snip, in: pair.receiverLibrary)
     _ = try await pair.receiverStore.pendingChanges()
     let restoredStorage = try await snapshot(pair.receiverLibrary, pair.namespace)
     let restoredPublication = try publication(of: restored.id, in: restoredStorage)
+    let payloadID = CloudAttachmentRecordCodec.recordID(restoredPublication.metadata.payloadIdentity)
     XCTAssertTrue(
       restoredPublication.isLocallyPresent && restoredPublication.metadataAccepted,
       "The restore must bring back the published attachment with nothing to send."
@@ -3884,6 +3886,14 @@ final class CloudAttachmentTransferTests: XCTestCase {
       [kept.id],
       "Fetching this device's own delete must not change the snip."
     )
+
+    let assetBeforeCleanup = await pair.server.asset(for: payloadID, field: CloudAttachmentRecordCodec.assetField)
+    XCTAssertNotNil(assetBeforeCleanup, "The metadata delete must leave the payload for a separate send.")
+    try await pair.receiver.sendPendingUntilSettled()
+    let payloadAfterCleanup = await pair.server.fullSnapshot(for: payloadID)
+    let assetAfterCleanup = await pair.server.asset(for: payloadID, field: CloudAttachmentRecordCodec.assetField)
+    XCTAssertNil(payloadAfterCleanup, "The deleting client must clean up the old payload with the uploader idle.")
+    XCTAssertNil(assetAfterCleanup, "The payload's server asset must be gone.")
   }
 
   // 4c: the delete's result is staged, the user restores the attachment, and the app relaunches
@@ -4193,6 +4203,70 @@ final class CloudAttachmentTransferTests: XCTestCase {
     let opened = try await transfers.prepare(attachmentID: attachmentID, for: .open)
     XCTAssertEqual(try Data(contentsOf: opened), replacementBytes)
     XCTAssertEqual(try Data(contentsOf: durableFile), replacementBytes)
+  }
+
+  func testUnknownMetadataSaveAfterQueuingReplacementBytesDoesNotReportASyncIssue() async throws {
+    for includeUnrelatedFailure in [false, true] {
+      let client = try await makeAttachmentClient(fileNames: ["first", "second"])
+      defer { try? FileManager.default.removeItem(at: client.root) }
+      try await client.sync.fetchThenSend()
+      try await client.sync.fetchThenSend()
+      let published = try await snapshot(client.library, client.namespace)
+      let attachments = published.publications.sorted { $0.metadata.position < $1.metadata.position }
+      let first = try XCTUnwrap(attachments.first)
+      let second = try XCTUnwrap(attachments.last)
+      let attachmentID = second.metadata.attachmentID
+      let metadataID = CloudAttachmentRecordCodec.recordID(second.metadataIdentity)
+      let snipID = CloudRecordID.snip(client.snipID, in: metadataID.zone)
+      try await keepAttachments([attachmentID, first.metadata.attachmentID], ofSnip: client.snipID, in: client.library)
+      if includeUnrelatedFailure {
+        try await editText(ofSnip: client.snipID, to: "an unrelated edit", in: client.library)
+        await client.transport.failNextSentItem(snipID, failure: .accessDenied)
+      }
+      let outbound = try await client.store.pendingChanges()
+      guard case .save(let oldMetadata)? = outbound.operations.first(where: { $0.id == metadataID }) else {
+        return XCTFail("Reordering must submit a save for the published metadata.")
+      }
+      let base = try XCTUnwrap(oldMetadata.base)
+      let peerDelete = CloudOutboundBatch(operations: [.delete(metadataID, base: base)])
+      let deleted = try await client.server.send(peerDelete, failures: [:])
+      XCTAssertEqual(deleted.items, [.deleted(metadataID)])
+      let sent = try await client.transport.send(outbound)
+      XCTAssertTrue(sent.items.contains(.unknownItem(metadataID)))
+      if includeUnrelatedFailure {
+        XCTAssertTrue(sent.items.contains(.failed(snipID, .accessDenied)))
+      }
+
+      let replacementBytes = Data("replacement bytes before the metadata reply".utf8)
+      try replacementBytes.write(to: XCTUnwrap(second.localSourceURL))
+      let replacementPlan = try await client.store.pendingChanges()
+      let replaced = try await snapshot(client.library, client.namespace)
+      let replacement = try publication(of: attachmentID, in: replaced)
+      XCTAssertNotEqual(replacement.metadata.payloadIdentity, second.metadata.payloadIdentity)
+      XCTAssertFalse(replacementPlan.operations.contains { $0.id == metadataID })
+
+      try await client.store.stage(.sent(sent), outbound: outbound)
+      try await client.store.applyStaged(sent.id)
+      try await client.transport.confirmApplied(sent.id)
+
+      let issue = try await client.store.unresolvedSyncIssue()
+      XCTAssertEqual(issue, includeUnrelatedFailure ? .accessDenied : nil)
+      if includeUnrelatedFailure { continue }
+
+      try await client.sync.sendPendingUntilSettled()
+      let settled = try await snapshot(client.library, client.namespace)
+      let republished = try XCTUnwrap(settled.publications.first {
+        $0.metadata.fileName == second.metadata.fileName
+      })
+      XCTAssertNotEqual(republished.metadata.attachmentID, attachmentID)
+      let wireMetadata = try await serverAttachmentMetadata(
+        CloudAttachmentRecordCodec.recordID(republished.metadataIdentity), on: client.server
+      )
+      XCTAssertEqual(wireMetadata, republished.metadata)
+      let payloadID = CloudAttachmentRecordCodec.recordID(wireMetadata.payloadIdentity)
+      let asset = await client.server.asset(for: payloadID, field: CloudAttachmentRecordCodec.assetField)
+      XCTAssertEqual(try Data(contentsOf: XCTUnwrap(asset)), replacementBytes)
+    }
   }
 
   // 5, unknown item: the removed attachment's first save finds no record, so CloudKit holds no
