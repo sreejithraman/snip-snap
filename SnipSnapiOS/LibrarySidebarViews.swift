@@ -105,6 +105,7 @@ struct ListDeletionPrompt {
     }
 
     /// The confirmation's Delete action, bound to the presented list.
+    @MainActor
     func deleteAction(_ deleteList: @escaping (UUID) async -> Void) -> () -> Void {
         let listID = list.id
         return { Task { await deleteList(listID) } }
