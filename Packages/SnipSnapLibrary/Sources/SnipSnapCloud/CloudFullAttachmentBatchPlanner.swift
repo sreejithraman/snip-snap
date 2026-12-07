@@ -141,11 +141,14 @@ struct CloudFullAttachmentBatchPlanner {
         return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
       }
       if case .delete? = operation {
-        if local.isLocallyPresent { return .handled(metadataUnknown(local)) }
-        return .handled(.metadataDeleteAccepted(
-          attachmentID: local.metadata.attachmentID,
-          expectedRevision: local.revision
-        ))
+        if !local.isLocallyPresent {
+          return .handled(.metadataDeleteAccepted(
+            attachmentID: local.metadata.attachmentID,
+            expectedRevision: local.revision
+          ))
+        }
+        if local.localSourceURL != nil { return .handled(metadataUnknown(local)) }
+        return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
       }
       return .handled(nil)
     }

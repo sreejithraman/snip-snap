@@ -75,6 +75,11 @@ extension CloudFullBatchPlanner {
         Self.isSubmittedPayloadSave(operation, dataZone: dataZone, payloadZone: payloadZone)
       {
         attachmentOperationIDs.insert(id)
+      } else if case .unknownItem(let id) = result, payloadZone != nil,
+        case .save(let draft) = operation, id.zone == dataZone,
+        draft.recordType == CloudAttachmentRecordCodec.metadataRecordType
+      {
+        attachmentOperationIDs.insert(id)
       }
     }
     guard Set(sentResults.keys) == Set(operations.keys) else {
