@@ -45,6 +45,9 @@ public actor ClipboardHistoryStore {
         // Only remove files known to the previous committed history. Active imports
         // and failed saves must not lose bytes, and quarantine keeps its files.
         var retained = Set(current.entries.flatMap(\.ownedFiles).map(\.relativePath))
+        let droppedFiles = previous.entries.flatMap(\.ownedFiles).filter { !retained.contains($0.relativePath) }
+        guard !droppedFiles.isEmpty else { return }
+
         let directory = url.deletingLastPathComponent()
         guard let backups = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         for backup in backups where backup.lastPathComponent.hasPrefix(Self.setAsidePrefix) {
@@ -54,12 +57,12 @@ public actor ClipboardHistoryStore {
                 continue
             }
             // An undecodable copy keeps every file whose path appears in its text.
-            for path in previous.entries.flatMap(\.ownedFiles).map(\.relativePath)
+            for path in droppedFiles.map(\.relativePath)
             where !retained.contains(path) && Self.text(data, mentions: path) {
                 retained.insert(path)
             }
         }
-        for file in previous.entries.flatMap(\.ownedFiles) where !retained.contains(file.relativePath) {
+        for file in droppedFiles where !retained.contains(file.relativePath) {
             guard let target = try? files.url(for: file) else { continue }
             try? FileManager.default.removeItem(at: target)
             let parent = target.deletingLastPathComponent()

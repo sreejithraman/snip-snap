@@ -62,6 +62,38 @@ final class SnipCLILibraryWorkflowTests: XCTestCase {
     XCTAssertTrue(try XCTUnwrap(update.snapshot.snips.first { $0.id == ordinary.id }).isDone)
   }
 
+  func testAgentMutationSnapshotMatchesCheckedReadAndGuardsPin() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("snips.store"))
+    let sourceURL = "https://example.com/work"
+    let canonical = SnipSource(
+      applicationName: "",
+      url: sourceURL,
+      agentContext: SnipAgentContext(sessionTitle: "Work session", branchName: "feature/work")
+    )
+    let legacy = SnipSource(
+      applicationName: " feature/work ", windowTitle: " Work session ", url: sourceURL
+    )
+
+    for source in [canonical, legacy] {
+      let requestID = UUID()
+      let added = try await library.perform(
+        .add(content: "Agent snip", origin: .agent, source: source, listID: SnipList.inboxID,
+             attachmentURLs: [], requestID: requestID, now: Date(timeIntervalSince1970: 100)),
+        sortedBy: .manual
+      )
+      let checked = try await library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(added.snapshot, checked)
+      let snip = try XCTUnwrap(added.snapshot.snips.first { $0.requestID == requestID })
+      XCTAssertEqual(snip.source, canonical)
+
+      let pin = SnipCLILibraryAction.setPinned(snips: [reference(snip)], pinned: true)
+      let pinned = try await library.perform(pin.command(in: added.snapshot), sortedBy: .manual)
+      XCTAssertEqual(pinned.snapshot.snips.first { $0.id == snip.id }?.isPinned, true)
+    }
+  }
+
   func testAttachmentReplacementPreservesOtherFilesAndRejectsStaleRemoval() async throws {
     let root = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }

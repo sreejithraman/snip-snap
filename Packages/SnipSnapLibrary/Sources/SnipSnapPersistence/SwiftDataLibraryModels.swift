@@ -52,6 +52,20 @@ final class StoredSnipRecord {
     let applicationName: String?
     let windowTitle: String?
     let url: String?
+
+    func decoded(origin: SnipOrigin) -> SnipSource? {
+      if origin == .agent {
+        let context = SnipAgentContext(sessionTitle: windowTitle, branchName: applicationName)
+        guard context.displayLabel != nil || url != nil else { return nil }
+        return SnipSource(
+          applicationName: "",
+          url: url,
+          agentContext: context.displayLabel == nil ? nil : context
+        )
+      }
+      guard applicationName != nil || windowTitle != nil || url != nil else { return nil }
+      return SnipSource(applicationName: applicationName ?? "", windowTitle: windowTitle, url: url)
+    }
   }
 
   static func persistedSource(for snip: Snip) -> PersistedSource {
@@ -76,26 +90,11 @@ final class StoredSnipRecord {
   }
 
   func source(origin: SnipOrigin) -> SnipSource? {
-    if origin == .agent {
-      let context = SnipAgentContext(
-        sessionTitle: sourceWindowTitle,
-        branchName: sourceApplicationName
-      )
-      guard context.displayLabel != nil || sourceURL != nil else { return nil }
-      return SnipSource(
-        applicationName: "",
-        url: sourceURL,
-        agentContext: context.displayLabel == nil ? nil : context
-      )
-    }
-    guard sourceApplicationName != nil || sourceWindowTitle != nil || sourceURL != nil else {
-      return nil
-    }
-    return SnipSource(
-      applicationName: sourceApplicationName ?? "",
+    PersistedSource(
+      applicationName: sourceApplicationName,
       windowTitle: sourceWindowTitle,
       url: sourceURL
-    )
+    ).decoded(origin: origin)
   }
 }
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SnipSnapCore
 import SnipSnapPersistence
@@ -101,6 +102,45 @@ final class ClipboardHistoryTests: XCTestCase {
         try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("clipboard-quarantine-test.json"))
         try await store.delete(id: clip.id)
         XCTAssertTrue(FileManager.default.fileExists(atPath: try files.url(for: file).path))
+    }
+
+    func testChangedSaveWithoutDroppedOwnedFilesDoesNotReadSetAsideHistory() async throws {
+        let directory = try root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardHistoryStore(url: directory.appendingPathComponent("clipboard.json"))
+        let clip = try entry("keep", owningImported: "keep.txt", in: store.files)
+        try await store.insert(clip.entry)
+        let backup = directory.appendingPathComponent("clipboard-quarantine-test.json")
+        try Data(contentsOf: store.url).write(to: backup)
+        let oldAccessTime = timeval(tv_sec: 1, tv_usec: 0)
+        let modificationTime = timeval(tv_sec: time(nil), tv_usec: 0)
+        XCTAssertEqual(utimes(backup.path, [oldAccessTime, modificationTime]), 0)
+
+        try await store.setPinned(true, id: clip.entry.id)
+
+        var metadata = stat()
+        XCTAssertEqual(lstat(backup.path, &metadata), 0)
+        XCTAssertEqual(metadata.st_atimespec.tv_sec, oldAccessTime.tv_sec)
+        let saved = try await store.load()
+        XCTAssertEqual(saved.entries.first?.isPinned, true)
+        XCTAssertEqual(saved.entries.first?.ownedFiles, clip.entry.ownedFiles)
+    }
+
+    func testDroppingOwnedFilesPrunesOnlyFilesAbsentFromSetAsideHistory() async throws {
+        let directory = try root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardHistoryStore(url: directory.appendingPathComponent("clipboard.json"))
+        let retained = try entry("retained", owningImported: "retained.txt", in: store.files)
+        let dropped = try entry("dropped", owningImported: "dropped.txt", in: store.files)
+        try await store.insert(retained.entry)
+        let backup = directory.appendingPathComponent("clipboard-quarantine-test.json")
+        try Data(contentsOf: store.url).write(to: backup)
+        try await store.insert(dropped.entry)
+
+        try await store.clearUnpinned()
+
+        XCTAssertEqual(try Data(contentsOf: retained.url), Data("retained".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropped.url.path))
     }
 
     func testOfflinePinsSurviveAutomaticTrimAndClearButNotExplicitDelete() {
