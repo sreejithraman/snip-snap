@@ -522,6 +522,17 @@ final class IOSDoneLimitTests: IOSModelTestCase {
             model.snips.first { $0.id == first.id }!.manualSortKey, model.snips.first { $0.id == recent.id }!.manualSortKey,
             "Collapsed Done snips stay after the open ones in manual order"
         )
+
+        // An unchanged edit shows a collapsed Done snip; a drag closes the edit and that row with it.
+        XCTAssertTrue(model.beginInlineSnipEdit(old))
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertNil(model.snipEditorDraft, "Collapsing closes an unchanged edit")
+        XCTAssertTrue(model.beginInlineSnipEdit(old))
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, old.id])
+        let movedWhileEditing = await model.placeVisibleSnips([first.id, second.id, old.id])
+        XCTAssertTrue(movedWhileEditing)
+        XCTAssertNil(model.snipEditorDraft)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [first.id, second.id])
     }
 
     func testSortChangeRemovesOnlySelectionHiddenByTheDoneLimit() async {

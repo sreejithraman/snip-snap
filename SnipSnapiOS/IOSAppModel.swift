@@ -1383,9 +1383,12 @@ final class IOSAppModel {
     }
 
     private func placeVisibleSnipsUnlocked(_ orderedIDs: [UUID]) async -> Bool {
-        guard yieldUnchangedSnipEdit(), canReorderVisibleSnips,
-            Set(orderedIDs) == Set(visibleSnips.map(\.id)),
-            orderedIDs.count == visibleSnips.count
+        let editingID = snipEditorDraft?.original.id
+        guard yieldUnchangedSnipEdit() else { return false }
+        // An edit can show a snip the Done section hides; closing the edit hides that row again.
+        let visibleIDs = visibleSnips.map(\.id)
+        let orderedIDs = orderedIDs.filter { $0 != editingID || visibleIDs.contains($0) }
+        guard canReorderVisibleSnips, Set(orderedIDs) == Set(visibleIDs), orderedIDs.count == visibleIDs.count
         else { return false }
         let pinnedIDs = visibleSnips.filter(\.isPinned).map(\.id)
         guard Array(orderedIDs.prefix(pinnedIDs.count)) == pinnedIDs else { return false }
