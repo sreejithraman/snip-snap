@@ -1,0 +1,8 @@
+Snip Snap 0.6.1 Beta 316 — Mac
+
+- Fix clipboard pruning and agent mutation snapshots
+- Fix attachment sync replay and delete cleanup
+- Keep peer attachments when re-enabling iCloud sync
+- Honor peer attachment deletions when re-enabling iCloud sync
+- Remove unused clipboard sync service status
+- Keep attachments available when turning off iCloud sync
