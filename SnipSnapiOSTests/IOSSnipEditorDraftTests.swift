@@ -97,6 +97,17 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertNil(model.snipEditorDraft)
 
         _ = try beginEditing(first, in: model)
+        model.setDoneWindow(.today)
+        XCTAssertEqual(model.doneWindow, .today)
+        XCTAssertNil(model.snipEditorDraft)
+        model.setDoneWindow(.anyTime)
+
+        _ = try beginEditing(first, in: model)
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertNil(model.snipEditorDraft)
+        model.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+
+        _ = try beginEditing(first, in: model)
         let order = model.visibleSnips.map(\.id)
         let reordered = await model.placeVisibleSnips(Array(order.reversed()))
         XCTAssertTrue(reordered)

@@ -336,7 +336,10 @@ extension SwiftDataSnipLibrary {
   ) {
     if fields.contains(.text) { current.content = candidate.content }
     if fields.contains(.source) { current.source = candidate.source }
-    if fields.contains(.done) { current.isDone = candidate.isDone }
+    if fields.contains(.done) {
+      current.isDone = candidate.isDone
+      current.doneAt = candidate.doneAt
+    }
     if fields.contains(.placement) {
       current.listID = state.lists.contains(where: { $0.id == candidate.listID })
         ? candidate.listID : SnipList.inboxID

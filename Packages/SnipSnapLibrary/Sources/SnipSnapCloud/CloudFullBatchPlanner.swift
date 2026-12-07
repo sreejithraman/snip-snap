@@ -743,6 +743,7 @@ struct CloudFullBatchPlanner {
           source: snip.source,
           listID: SnipList.inbox.id,
           isDone: snip.isDone,
+          doneAt: snip.doneAt,
           pinnedAt: snip.pinnedAt,
           manualSortKey: snip.manualSortKey,
           attachments: remainingAttachments

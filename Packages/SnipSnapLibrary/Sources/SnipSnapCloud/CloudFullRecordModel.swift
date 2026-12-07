@@ -68,6 +68,7 @@ package struct CloudTypedSnipRecord: Codable, Equatable, Sendable {
   package let source: CloudFieldPresence<SnipSource?>
   package let isDone: CloudFieldPresence<Bool>
   package var pinnedAt: Date? = nil
+  package var doneAt: Date? = nil
   package let placement: CloudFieldPresence<CloudSnipPlacement>
   package let shadow: CloudRecordShadow
 }
@@ -140,6 +141,7 @@ package enum CloudFullRecordCodec {
       "sourceState": .int64(snip.source == nil ? 0 : 1),
       "isDone": .int64(snip.isDone ? 1 : 0),
       "pinnedAt": .data(try encode(snip.pinnedAt)),
+      "doneAt": .data(try encode(snip.doneAt)),
       "listID": .string(snip.listID.uuidString.lowercased()),
       "orderKey": .data(snip.manualSortKey.data),
     ]
@@ -241,6 +243,7 @@ package enum CloudFullRecordCodec {
       source: try sourcePresence(snapshot.encryptedFields),
       isDone: try boolPresence(snapshot.encryptedFields, key: "isDone"),
       pinnedAt: try codablePresence(snapshot.encryptedFields, key: "pinnedAt", as: Date?.self).value(or: nil),
+      doneAt: try codablePresence(snapshot.encryptedFields, key: "doneAt", as: Date?.self).value(or: nil),
       placement: try placementPresence(snapshot.encryptedFields),
       shadow: snapshot.shadow
     )

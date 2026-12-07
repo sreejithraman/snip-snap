@@ -32,21 +32,21 @@ final class SnipFilterTests: XCTestCase {
         let pending = Snip(content: "Not Done", origin: .quickEntry)
         let done = (1...12).map { Snip(content: "Done \($0)", origin: .agent, isDone: true) }
         let ordered = [pinned, done[0], pending] + Array(done.dropFirst())
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: ordered), [pinned, done[0], pending] + Array(done[1..<10]))
+        XCTAssertEqual(shown(limit: .ten, ordered), [pinned, done[0], pending] + Array(done[1..<10]))
     }
 
     func testDoneLimitCanBeUnlimitedAndSearchFindsEveryMatchingSnip() {
         let done = (1...12).map { Snip(content: "Matching \($0)", origin: .agent, isDone: true) }
-        XCTAssertEqual(SnipDoneLimit.unlimited.apply(to: done), done)
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: done, query: " Matching "), done)
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: done, query: " \n "), Array(done.prefix(10)))
+        XCTAssertEqual(shown(limit: .unlimited, done), done)
+        XCTAssertEqual(shown(limit: .ten, done, query: " Matching "), done)
+        XCTAssertEqual(shown(limit: .ten, done, query: " \n "), Array(done.prefix(10)))
     }
 
     func testDoneLimitOnlyAppliesToAllStatus() {
         let done = (1...12).map { Snip(content: "Done \($0)", origin: .agent, isDone: true) }
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: done, completionFilter: .all), Array(done.prefix(10)))
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: done, completionFilter: .done), done)
-        XCTAssertEqual(SnipDoneLimit.ten.apply(to: done, completionFilter: .notDone), done)
+        XCTAssertEqual(shown(limit: .ten, done, completionFilter: .all), Array(done.prefix(10)))
+        XCTAssertEqual(shown(limit: .ten, done, completionFilter: .done), done)
+        XCTAssertEqual(shown(limit: .ten, done, completionFilter: .notDone), done)
     }
 
     func testDoneLimitDefaultsToTenAndPersistsIncludingUnlimited() throws {
@@ -201,4 +201,13 @@ final class SnipFilterTests: XCTestCase {
         let matches = SnipFilter.apply(snips: snips, query: "needle", completionFilter: .all)
         XCTAssertEqual(matches.map(\.content), stride(from: 0, to: 2_500, by: 250).map { "Needle \($0)" })
     }
+}
+
+private func shown(
+    limit: SnipDoneLimit, _ orderedSnips: [Snip], completionFilter: SnipCompletionFilter = .all, query: String = ""
+) -> [Snip] {
+    SnipDoneLayout.make(
+        orderedSnips: orderedSnips, limit: limit, window: .anyTime, isCollapsed: false, isRevealed: false,
+        completionFilter: completionFilter, query: query
+    ).snips
 }

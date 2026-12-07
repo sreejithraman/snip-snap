@@ -341,7 +341,7 @@ final class CloudDeleteEditConflictTests: XCTestCase {
     try await d.coordinator.fetchRemote()
     _ = try await d.library.perform(.delete(ids: [base.id]), sortedBy: .manual)
     _ = try await d.store.pendingChanges()
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
       "SnipSnapLocal", schema: schema, url: d.url, cloudKitDatabase: .none)
     let context = ModelContext(try ModelContainer(
@@ -423,7 +423,7 @@ final class CloudDeleteEditConflictTests: XCTestCase {
     in device: Device, reference: CloudEntityReference, recordID: CloudRecordID,
     format: CloudConflictFormat, payload: Data
   ) throws {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV9.self)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
       "SnipSnapLocal", schema: schema, url: device.url, cloudKitDatabase: .none)
     let context = ModelContext(try ModelContainer(

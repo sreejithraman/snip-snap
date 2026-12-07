@@ -12,6 +12,7 @@ RECORD TYPE Snip (
     sourceValue ENCRYPTED BYTES,
     isDone ENCRYPTED INT64,
     pinnedAt ENCRYPTED BYTES,
+    doneAt ENCRYPTED BYTES,
     listID ENCRYPTED STRING,
     orderKey ENCRYPTED BYTES
 );

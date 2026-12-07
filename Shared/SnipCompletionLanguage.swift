@@ -36,6 +36,32 @@ extension SnipDoneLimit {
     }
 }
 
+extension SnipDoneWindow {
+    var title: String {
+        switch self {
+        case .anyTime: String(localized: "Any time")
+        case .today: String(localized: "Today")
+        case .pastWeek: String(localized: "Past 7 days")
+        case .pastMonth: String(localized: "Past 30 days")
+        }
+    }
+}
+
+extension SnipDoneSection {
+    var headerTitle: String {
+        String(localized: "Done · \(doneCount)")
+    }
+
+    var hiddenTitle: String {
+        String(localized: "\(hiddenCount) Done hidden")
+    }
+
+    static let showHiddenTitle = String(localized: "Show")
+    static func toggleTitle(isCollapsed: Bool) -> String {
+        isCollapsed ? String(localized: "Expand Done") : String(localized: "Collapse Done")
+    }
+}
+
 extension SnipCompletionFilter {
     var title: String {
         switch self {

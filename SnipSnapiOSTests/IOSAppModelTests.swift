@@ -434,6 +434,10 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         draft?.content += " edited"
         model.setDoneLimit(.ten)
         XCTAssertEqual(model.doneLimit, .unlimited, "An edit with changes holds the limit")
+        model.setDoneWindow(.today)
+        XCTAssertEqual(model.doneWindow, .anyTime, "An edit with changes holds the age limit")
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.isCollapsed, false, "An edit with changes holds collapse")
         XCTAssertTrue(model.snipEditorDraft === draft)
         XCTAssertTrue(model.visibleSnips.contains { $0.id == done[0].id })
     }
@@ -452,6 +456,83 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         model.completionFilter = .all
         XCTAssertEqual(model.selectedSnipIDs, [done[0].id])
         XCTAssertEqual(model.visibleSnips.count, 10)
+    }
+
+    func testDoneSectionAppliesTheAgeLimitCollapsesAndRevealsPerList() async {
+        let settings = displayDefaults()
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "folder", position: 1)
+        let recent = Snip(content: "Recent", origin: .agent, isDone: true, doneAt: Date())
+        let old = Snip(content: "Old", origin: .agent, isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let pending = Snip(content: "Open", origin: .agent)
+        let elsewhere = Snip(content: "Elsewhere", origin: .agent, listID: work.id, isDone: true, doneAt: Date())
+        let library = ModelTestLibrary(snips: [recent, old, pending, elsewhere], lists: [.inbox, work])
+        let model = IOSAppModel(library: library, defaults: settings)
+        await model.load()
+        XCTAssertEqual(model.doneWindow, .anyTime)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID), SnipDoneSection(doneCount: 2, hiddenCount: 0, isCollapsed: false))
+
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [recent.id, pending.id])
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.hiddenCount, 1)
+        model.revealHiddenDone(in: SnipList.inboxID)
+        XCTAssertEqual(Set(model.visibleSnips.map(\.id)), [recent.id, old.id, pending.id])
+
+        model.selectSnips([recent.id, pending.id])
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [pending.id])
+        XCTAssertEqual(model.selectedSnipIDs, [pending.id])
+        XCTAssertEqual(model.visibleSnips(in: work.id).map(\.id), [elsewhere.id], "Collapse belongs to one list")
+
+        let reopened = IOSAppModel(library: library, defaults: settings)
+        await reopened.load()
+        XCTAssertEqual(reopened.doneWindow, .pastMonth)
+        XCTAssertEqual(reopened.doneSection(in: SnipList.inboxID)?.isCollapsed, true)
+        reopened.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+        XCTAssertEqual(Set(reopened.visibleSnips.map(\.id)), [recent.id, pending.id])
+    }
+
+    func testOpenSnipsReorderWhileTheDoneSectionHidesDoneSnips() async {
+        let old = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "Old", origin: .agent,
+                       isDone: true, doneAt: Date(timeIntervalSinceNow: -40 * 86_400))
+        let recent = Snip(createdAt: Date(timeIntervalSince1970: 2), content: "Recent", origin: .agent,
+                          isDone: true, doneAt: Date())
+        let first = Snip(createdAt: Date(timeIntervalSince1970: 3), content: "First", origin: .agent)
+        let second = Snip(createdAt: Date(timeIntervalSince1970: 4), content: "Second", origin: .agent)
+        let model = IOSAppModel(
+            library: ModelTestLibrary(snips: [old, recent, first, second]), defaults: displayDefaults()
+        )
+        await model.load()
+        model.setDoneWindow(.pastMonth)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, recent.id])
+        XCTAssertTrue(model.canReorderVisibleSnips)
+        XCTAssertFalse(model.canReorderVisibleDoneSnips)
+        let moved = await model.placeVisibleSnips([first.id, second.id, recent.id])
+        XCTAssertTrue(moved)
+        model.setDoneWindow(.anyTime)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [first.id, second.id, recent.id, old.id],
+                       "Hidden Done snips keep their order")
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertTrue(model.canReorderVisibleSnips)
+        XCTAssertFalse(model.canReorderVisibleDoneSnips)
+        let movedBack = await model.placeVisibleSnips([second.id, first.id])
+        XCTAssertTrue(movedBack)
+        model.setDoneSectionCollapsed(false, in: SnipList.inboxID)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, recent.id, old.id])
+        XCTAssertLessThan(
+            model.snips.first { $0.id == first.id }!.manualSortKey, model.snips.first { $0.id == recent.id }!.manualSortKey,
+            "Collapsed Done snips stay after the open ones in manual order"
+        )
+
+        // An unchanged edit shows a collapsed Done snip; a drag closes the edit and that row with it.
+        XCTAssertTrue(model.beginInlineSnipEdit(old))
+        model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
+        XCTAssertNil(model.snipEditorDraft, "Collapsing closes an unchanged edit")
+        XCTAssertTrue(model.beginInlineSnipEdit(old))
+        XCTAssertEqual(model.visibleSnips.map(\.id), [second.id, first.id, old.id])
+        let movedWhileEditing = await model.placeVisibleSnips([first.id, second.id, old.id])
+        XCTAssertTrue(movedWhileEditing)
+        XCTAssertNil(model.snipEditorDraft)
+        XCTAssertEqual(model.visibleSnips.map(\.id), [first.id, second.id])
     }
 
     func testSortChangeRemovesOnlySelectionHiddenByTheDoneLimit() async {

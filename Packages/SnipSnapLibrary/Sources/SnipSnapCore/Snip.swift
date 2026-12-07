@@ -194,12 +194,23 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
     public var source: SnipSource?
     public var listID: UUID
     public var isDone: Bool {
-        didSet { if pinnedAt != nil { isDone = false } }
+        didSet {
+            if pinnedAt != nil { isDone = false }
+            if !isDone { doneAt = nil }
+        }
+    }
+    /// When the snip became Done. Nil for Not Done snips, and for Done snips saved before
+    /// the app recorded it; `completedAt` falls back to `updatedAt` for those.
+    /// Set it after `isDone`: a Not Done snip has no completion time.
+    public var doneAt: Date? {
+        didSet { if !isDone { doneAt = nil } }
     }
     public var pinnedAt: Date? {
         didSet { if pinnedAt != nil { isDone = false } }
     }
     public var isPinned: Bool { pinnedAt != nil }
+    /// The best known time this snip became Done, or nil while it is Not Done.
+    public var completedAt: Date? { isDone ? doneAt ?? updatedAt : nil }
     public var manualSortKey: SnipOrderKey
     public var manualPosition: Int64 {
         get { manualSortKey.legacyProjection }
@@ -217,6 +228,7 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
         source: SnipSource? = nil,
         listID: UUID = SnipList.inboxID,
         isDone: Bool = false,
+        doneAt: Date? = nil,
         pinnedAt: Date? = nil,
         manualPosition: Int64 = 0,
         manualSortKey: SnipOrderKey? = nil,
@@ -231,6 +243,7 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
         self.source = source
         self.listID = listID
         self.isDone = pinnedAt == nil && isDone
+        self.doneAt = self.isDone ? doneAt : nil
         self.pinnedAt = pinnedAt
         self.manualSortKey = manualSortKey ?? .legacy(manualPosition)
         self.attachments = attachments
@@ -264,7 +277,7 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, requestID, createdAt, updatedAt, content, origin, source, listID, isDone
+        case id, requestID, createdAt, updatedAt, content, origin, source, listID, isDone, doneAt
         case manualPosition, manualSortKey, attachments, pinnedAt
     }
 
@@ -282,6 +295,9 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
             .map { Date(timeIntervalSinceReferenceDate: $0) }
         let decodedDone = try container.decode(Bool.self, forKey: .isDone)
         isDone = pinnedAt == nil && decodedDone
+        doneAt = isDone
+            ? try container.decodeIfPresent(Double.self, forKey: .doneAt).map { Date(timeIntervalSinceReferenceDate: $0) }
+            : nil
         manualSortKey = try container.decode(SnipOrderKey.self, forKey: .manualSortKey)
         attachments = try container.decode([SnipAttachment].self, forKey: .attachments)
     }
@@ -299,6 +315,7 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
         try container.encode(isDone, forKey: .isDone)
         // Keep pin order precise even when an archive uses whole-second ISO dates.
         try container.encodeIfPresent(pinnedAt?.timeIntervalSinceReferenceDate, forKey: .pinnedAt)
+        try container.encodeIfPresent(doneAt?.timeIntervalSinceReferenceDate, forKey: .doneAt)
         try container.encode(manualPosition, forKey: .manualPosition)
         try container.encode(manualSortKey, forKey: .manualSortKey)
         try container.encode(attachments, forKey: .attachments)

@@ -31,6 +31,19 @@ struct WorkflowOptionsMenu: View {
                         Text(model.doneLimit.title)
                     }
                     .disabled(model.holdsSnipEdit)
+                    Menu {
+                        Picker("Done within", selection: doneWindow) {
+                            ForEach(SnipDoneWindow.allCases, id: \.self) { window in
+                                Text(window.title).tag(window)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.inline)
+                    } label: {
+                        Text("Done within")
+                        Text(model.doneWindow.title)
+                    }
+                    .disabled(model.holdsSnipEdit)
                 }
             } label: {
                 Text("Show")
@@ -72,6 +85,13 @@ struct WorkflowOptionsMenu: View {
         .menuOrder(.fixed)
         .menuActionDismissBehavior(.disabled)
         .accessibilityIdentifier("workflow-options")
+    }
+
+    private var doneWindow: Binding<SnipDoneWindow> {
+        Binding(
+            get: { model.doneWindow },
+            set: { model.setDoneWindow($0) }
+        )
     }
 
     private var doneLimit: Binding<SnipDoneLimit> {
