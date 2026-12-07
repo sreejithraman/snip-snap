@@ -56,6 +56,7 @@ final class IOSSelectionModelTests: IOSModelTestCase {
         let model = makeModel(library: library)
         await model.load()
         XCTAssertTrue(model.beginInlineSnipEdit(manual))
+        model.snipEditorDraft?.content = "Manual, edited"
         model.originFilter = .agent
         model.originFilter = .human
         XCTAssertEqual(model.originFilter, .all)

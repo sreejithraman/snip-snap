@@ -431,10 +431,13 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         model.setDoneLimit(.unlimited)
         XCTAssertTrue(model.beginInlineSnipEdit(done[0]))
         let draft = model.snipEditorDraft
+        draft?.content += " edited"
         model.setDoneLimit(.ten)
-        XCTAssertEqual(model.doneLimit, .unlimited)
+        XCTAssertEqual(model.doneLimit, .unlimited, "An edit with changes holds the limit")
+        model.setDoneWindow(.today)
+        XCTAssertEqual(model.doneWindow, .anyTime, "An edit with changes holds the age limit")
         model.setDoneSectionCollapsed(true, in: SnipList.inboxID)
-        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.isCollapsed, false)
+        XCTAssertEqual(model.doneSection(in: SnipList.inboxID)?.isCollapsed, false, "An edit with changes holds collapse")
         XCTAssertTrue(model.snipEditorDraft === draft)
         XCTAssertTrue(model.visibleSnips.contains { $0.id == done[0].id })
     }

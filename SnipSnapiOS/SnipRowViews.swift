@@ -11,6 +11,8 @@ struct SnipRow: View {
     let model: IOSAppModel
     let isRecovered: Bool
     var isGathering = false
+    /// The composer is editing this snip, so the row marks which one.
+    var isBeingEdited = false
     var sourceFrameChanged: ((CGRect) -> Void)? = nil
     @State private var isChangingCompletion = false
     var onPreviewAttachment: ((SnipAttachment) -> Void)? = nil
@@ -19,6 +21,11 @@ struct SnipRow: View {
 
     private var appearance: SnipListAppearance {
         listAppearance(for: snip, in: model.lists)
+    }
+
+    private var stateDescription: String {
+        let state = snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone)
+        return isBeingEdited ? String(localized: "Editing, \(state)") : state
     }
 
     var body: some View {
@@ -61,17 +68,23 @@ struct SnipRow: View {
                     text: text,
                     model: model,
                     isRecovered: isRecovered,
-                    allowsTextExpansion: !isGathering,
                     onPreviewAttachment: onPreviewAttachment,
                     showsPin: isGathering || onCopy == nil
                 )
             }
+            .background {
+                if isBeingEdited {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(appearance.color.opacity(0.1))
+                        .strokeBorder(appearance.color.opacity(0.6), lineWidth: 1)
+                        .padding(.horizontal, -SnipSnapSpacing.relatedContent)
+                        .accessibilityHidden(true)
+                }
+            }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sourceFrameChanged?($0) }
             .accessibilityElement(children: onPreviewAttachment == nil ? .combine : .contain)
             .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
-            .accessibilityValue(
-                snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone)
-            )
+            .accessibilityValue(stateDescription)
         }
     }
 }
@@ -83,7 +96,6 @@ struct SnipContentView: View {
     let isRecovered: Bool
     var lineLimit: Int? = 3
     var loadsAttachmentPreviews = true
-    var allowsTextExpansion = false
     var onPreviewAttachment: ((SnipAttachment) -> Void)? = nil
     var showsPin = true
 
@@ -112,7 +124,8 @@ struct SnipContentView: View {
                     content: text,
                     lineLimit: lineLimit,
                     isDone: snip.isDone,
-                    allowsExpansion: allowsTextExpansion,
+                    // A tap edits the snip in the composer, which shows its full text.
+                    allowsExpansion: false,
                     accessibilityIdentifier: "snip-text-\(snip.id)"
                 )
             }

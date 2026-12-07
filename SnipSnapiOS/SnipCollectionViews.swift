@@ -30,7 +30,6 @@ struct SnipCollectionView: View {
     @State private var gatheringFrames = GatheringFrames()
     @State private var transfers = GatheringTransfers()
     @State private var gatheringAvailableHeight: CGFloat = 0
-    @FocusState private var isInlineEditorFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -132,16 +131,15 @@ struct SnipCollectionView: View {
         collectionScreen
         .onChange(of: isActivePage) { _, isActive in
             if !isActive {
-                isInlineEditorFocused = false
                 cancelAttachmentPreview()
                 cancelTransfers()
             }
         }
-        .onChange(of: inlineEditDraft != nil, initial: true) { _, blocked in
+        .onChange(of: model.holdsSnipEdit, initial: true) { _, blocked in
             blocksPageSwipe.wrappedValue = blocked
         }
         .onAppear {
-            blocksPageSwipe.wrappedValue = inlineEditDraft != nil
+            blocksPageSwipe.wrappedValue = model.holdsSnipEdit
         }
         .onDisappear {
             previewTask?.cancel()
@@ -151,7 +149,6 @@ struct SnipCollectionView: View {
         }
         .onChange(of: model.lastSelectedListID) {
             guard isActivePage else { return }
-            isInlineEditorFocused = false
             cancelTransfers()
             gatheringFrames.rows = [:]
             // The persistent dock can retain its frame without another geometry callback.
@@ -168,7 +165,7 @@ struct SnipCollectionView: View {
                 cancelTransfers()
             }
             if mode.isEditing {
-                guard inlineEditDraft == nil else {
+                guard model.yieldUnchangedSnipEdit() else {
                     editMode = .inactive
                     return
                 }
@@ -184,7 +181,6 @@ struct SnipCollectionView: View {
             model.haptics.invalidatePendingFeedback()
             if isPresented {
                 cancelAttachmentPreview()
-                isInlineEditorFocused = false
                 cancelTransfers()
             }
         }
@@ -246,8 +242,17 @@ struct SnipCollectionView: View {
         .accessibilityHidden(true)
     }
 
-    // Search and empty states must not replace the native scrolling container.
     private var collectionList: some View {
+        ScrollViewReader { proxy in
+            snipList
+                .task(id: isActivePage ? model.snipEditorFocusRequest : nil) {
+                    await revealEditedSnip(using: proxy)
+                }
+        }
+    }
+
+    // Search and empty states must not replace the native scrolling container.
+    private var snipList: some View {
         let snips = displayedSnips
         let remainingSnips = isSelecting ? snips.filter {
             !model.selectedSnipIDs.contains($0.id) || transfers.isDeparting($0.id)
@@ -260,7 +265,7 @@ struct SnipCollectionView: View {
         }
         // Resolved once per list: asking the model per row re-filters the whole library.
         let reorderLocked = !isActivePage || isSearching || isSelecting
-            || inlineEditDraft != nil || !model.canReorderVisibleSnips
+            || !model.canReorderVisibleSnips
         return List {
             ForEach(recoveries) { recovery in
                 Button {
@@ -284,7 +289,7 @@ struct SnipCollectionView: View {
                         model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
                     }
                 }
-                .disabled(inlineEditDraft != nil)
+                .disabled(model.holdsSnipEdit)
                 let doneReorderLocked = reorderLocked || !model.canReorderVisibleDoneSnips
                 ForEach(remainingSnips.filter(\.isDone)) { snip in
                     snipListRow(snip, reorderLocked: doneReorderLocked)
@@ -315,6 +320,61 @@ struct SnipCollectionView: View {
                 ContentUnavailableView("All items selected", systemImage: "square.stack", description: Text("Move selected items to a list, or cancel to deselect them."))
                     .accessibilityIdentifier("all-snips-gathered")
             }
+        }
+    }
+
+    private func editableRow(_ snip: Snip) -> some View {
+        SnipRow(
+            snip: snip,
+            model: model,
+            isRecovered: model.isRecoveredSnip(snip.id),
+            isBeingEdited: inlineEditDraft?.original.id == snip.id,
+            sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
+            onPreviewAttachment: previewAttachment,
+            onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
+            onToggleDone: {
+                await copyShare.toggleDone(snip: snip, model: model)
+            }
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { beginEditing(snip) }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Edits the snip. Touch and hold for actions.")
+        .accessibilityAction {
+            beginEditing(snip)
+        }
+        .accessibilityAction(named: "Edit") {
+            beginEditing(snip)
+        }
+        .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
+            Task { await model.togglePinned(id: snip.id) }
+        }
+        .accessibilityAction(named: "Delete") {
+            Task { await model.deleteSnip(id: snip.id) }
+        }
+        .accessibilityActions {
+            if snip.isPinned {
+                Button("Copy") {
+                    Task { await copyShare.copy(snips: [snip], model: model) }
+                }
+            } else {
+                Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
+                    Task { await copyShare.toggleDone(snip: snip, model: model) }
+                }
+            }
+        }
+        .accessibilityIdentifier("snip-\(snip.id)")
+    }
+
+    /// The keyboard and the editing composer rise together; reveal the row once they settle.
+    private func revealEditedSnip(using proxy: ScrollViewProxy) async {
+        guard isActivePage,
+              let id = inlineEditDraft?.original.id,
+              displayedSnips.contains(where: { $0.id == id }) else { return }
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled, inlineEditDraft?.original.id == id else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+            proxy.scrollTo(id)
         }
     }
 
@@ -358,17 +418,10 @@ struct SnipCollectionView: View {
             .accessibilityIdentifier("empty-snips")
     }
 
+    /// The composer takes over editing and the keyboard; the list keeps the row in view.
     private func beginEditing(_ snip: Snip) {
         guard model.beginInlineSnipEdit(snip) else { return }
-        dismissComposerKeyboard()
         if isSelecting { endSelection() }
-        let owner = LibraryPage.list(displayedListID)
-        Task { @MainActor in
-            await Task.yield()
-            guard model.selectedPage == owner, !model.isSearchPresented,
-                  inlineEditDraft?.original.id == snip.id else { return }
-            isInlineEditorFocused = true
-        }
     }
 
     private func previewAttachment(_ attachment: SnipAttachment) {
@@ -463,59 +516,7 @@ struct SnipCollectionView: View {
                 .accessibilityHint("Select this item.")
                 .accessibilityIdentifier("snip-\(snip.id)")
             } else {
-                if let draft = inlineEditDraft, draft.original.id == snip.id,
-                    isActivePage, !isSearching {
-                    InlineSnipEditor(
-                        draft: draft,
-                        model: model,
-                        isFocused: $isInlineEditorFocused,
-                        sourceListID: displayedListID
-                    )
-                } else {
-                    SnipRow(
-                        snip: snip,
-                        model: model,
-                        isRecovered: model.isRecoveredSnip(snip.id),
-                        sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
-                        onPreviewAttachment: previewAttachment,
-                        onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
-                        onToggleDone: {
-                            await copyShare.toggleDone(snip: snip, model: model)
-                        }
-                    )
-                    .contentShape(Rectangle())
-                    .highPriorityGesture(
-                        TapGesture(count: 2).onEnded {
-                            beginEditing(snip)
-                        }
-                    )
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Double tap to edit. Touch and hold for actions.")
-                    .accessibilityAction {
-                        beginEditing(snip)
-                    }
-                    .accessibilityAction(named: "Edit") {
-                        beginEditing(snip)
-                    }
-                    .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
-                        Task { await model.togglePinned(id: snip.id) }
-                    }
-                    .accessibilityAction(named: "Delete") {
-                        Task { await model.deleteSnip(id: snip.id) }
-                    }
-                    .accessibilityActions {
-                        if snip.isPinned {
-                            Button("Copy") {
-                                Task { await copyShare.copy(snips: [snip], model: model) }
-                            }
-                        } else {
-                            Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
-                                Task { await copyShare.toggleDone(snip: snip, model: model) }
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("snip-\(snip.id)")
-                }
+                editableRow(snip)
             }
         }
         .modifier(SelectionSourceVisibility(
@@ -632,7 +633,6 @@ struct LibrarySearchView: View {
     let copyShare: IOSCopyShareCoordinator
     @State private var previewURL: URL?
     private var inlineEditDraft: SnipEditorDraft? { model.snipEditorDraft }
-    @FocusState private var isInlineEditorFocused: Bool
 
     var body: some View {
         let query = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -699,52 +699,37 @@ struct LibrarySearchView: View {
         .background(.background)
         .attachmentPreview($previewURL)
         .task { await clipboard.load() }
-        .onDisappear { isInlineEditorFocused = false }
 
     }
 
     private func snipResult(_ snip: Snip) -> some View {
-        Group {
-            if let draft = inlineEditDraft, draft.original.id == snip.id {
-                InlineSnipEditor(
-                    draft: draft,
-                    model: model,
-                    isFocused: $isInlineEditorFocused,
-                    isSearchResult: true
-                )
-            } else {
-                SnipMarkdownContent(source: snip.content) { text in
-                    IOSItemRow {
-                        SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
-                            Task { await copyShare.copy(snips: [snip], model: model) }
-                        }
-                        .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
-                        .accessibilityIdentifier("copy-search-snip-\(snip.id)")
-                    } content: {
-                        SnipContentView(
-                            snip: snip,
-                            text: text,
-                            model: model,
-                            isRecovered: model.isRecoveredSnip(snip.id),
-                            allowsTextExpansion: true,
-                            onPreviewAttachment: { attachment in
-                                Task { previewURL = await model.prepareAttachmentPreview(attachment.id) }
-                            },
-                            showsPin: false
-                        )
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
-                        .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
-                        .contentShape(Rectangle())
-                        .highPriorityGesture(
-                            TapGesture(count: 2).onEnded { beginEditing(snip) }
-                        )
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHint("Double tap to edit. Touch and hold for actions.")
-                        .accessibilityAction { beginEditing(snip) }
-                        .accessibilityIdentifier("search-snip-\(snip.id)")
-                    }
+        SnipMarkdownContent(source: snip.content) { text in
+            IOSItemRow {
+                SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
+                    Task { await copyShare.copy(snips: [snip], model: model) }
                 }
+                .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
+                .accessibilityIdentifier("copy-search-snip-\(snip.id)")
+            } content: {
+                SnipContentView(
+                    snip: snip,
+                    text: text,
+                    model: model,
+                    isRecovered: model.isRecoveredSnip(snip.id),
+                    onPreviewAttachment: { attachment in
+                        Task { previewURL = await model.prepareAttachmentPreview(attachment.id) }
+                    },
+                    showsPin: false
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
+                .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
+                .contentShape(Rectangle())
+                .onTapGesture { beginEditing(snip) }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Edits the snip. Touch and hold for actions.")
+                .accessibilityAction { beginEditing(snip) }
+                .accessibilityIdentifier("search-snip-\(snip.id)")
             }
         }
         .listRowSeparator(.hidden)
@@ -760,13 +745,9 @@ struct LibrarySearchView: View {
         }
     }
 
+    /// Search closes and the snip's list opens, where the composer edits it.
     private func beginEditing(_ snip: Snip) {
-        guard model.beginInlineSnipEdit(snip) else { return }
-        Task { @MainActor in
-            await Task.yield()
-            guard inlineEditDraft?.original.id == snip.id else { return }
-            isInlineEditorFocused = true
-        }
+        model.beginInlineSnipEditFromSearch(snip)
     }
 
     private func clipboardResult(_ entry: ClipboardEntry) -> some View {

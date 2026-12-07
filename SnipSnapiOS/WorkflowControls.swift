@@ -30,7 +30,7 @@ struct WorkflowOptionsMenu: View {
                         Text("Done shown")
                         Text(model.doneLimit.title)
                     }
-                    .disabled(model.snipEditorDraft != nil)
+                    .disabled(model.holdsSnipEdit)
                     Menu {
                         Picker("Done within", selection: doneWindow) {
                             ForEach(SnipDoneWindow.allCases, id: \.self) { window in
@@ -43,7 +43,7 @@ struct WorkflowOptionsMenu: View {
                         Text("Done within")
                         Text(model.doneWindow.title)
                     }
-                    .disabled(model.snipEditorDraft != nil)
+                    .disabled(model.holdsSnipEdit)
                 }
             } label: {
                 Text("Show")
@@ -63,7 +63,7 @@ struct WorkflowOptionsMenu: View {
                 Text("Written by")
                 Text(model.originFilter.title)
             }
-            .disabled(model.snipEditorDraft != nil)
+            .disabled(model.holdsSnipEdit)
             .accessibilityIdentifier("workflow-author")
 
             Menu {
