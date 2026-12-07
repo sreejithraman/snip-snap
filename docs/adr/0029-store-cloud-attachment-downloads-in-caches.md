@@ -21,10 +21,11 @@ sweep, and cleanup share this resolver. Namespace and store retirement follow
 trusted namespace-root aliases so they remove the cache bytes rather than only
 the alias. Upload and import roots keep their stricter root validation.
 
-Before leaving iCloud sync, Snip Snap re-downloads any cache misses and promotes
-each attachment into durable local storage before the mode transition starts.
-If bytes cannot be recovered, the transition stops and keeps the cloud metadata
-and source store. An Apple Account change or iCloud data reset is different:
+When leaving iCloud sync, Snip Snap declares the local-only transition to gate
+cloud writes. It then re-downloads any cache misses and promotes each attachment
+into durable local storage before copying the library. If bytes cannot be
+recovered, the transition stops and keeps the cloud metadata and source store.
+An Apple Account change or iCloud data reset is different:
 the bytes can no longer be fetched, so the kept library
 ([ADR 0015](0015-keep-the-local-library-on-apple-account-change.md),
 [ADR 0024](0024-keep-the-local-library-after-icloud-data-reset.md)) promotes the

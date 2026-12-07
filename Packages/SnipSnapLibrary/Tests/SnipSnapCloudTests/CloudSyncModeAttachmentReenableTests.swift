@@ -74,7 +74,7 @@ extension ICloudSyncModeCoordinatorTests {
                 _ = try await background.value
             } catch SyncModePersistenceError.transitionInProgress {
                 backgroundBlocked = true
-                let pending = await transport.pendingEvent()
+                let pending = await (transport as any CloudRecordTransport).pendingEvent()
                 XCTAssertEqual(pending?.id, fetched.id)
             }
             executor.resumeAutomatically()
