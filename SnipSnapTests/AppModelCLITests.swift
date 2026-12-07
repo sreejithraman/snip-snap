@@ -569,7 +569,10 @@ final class AppModelCLITests: StoreBackedTestCase {
         let scopeA = SnipRecoveryScope("account-a")
         let scopeB = SnipRecoveryScope("account-b")
         let model = AppModel(library: accountA, defaults: defaults(), recoveryScope: scopeA)
+        await model.reload()
         model.saveComposerText("Keep this draft", for: source.id)
+        XCTAssertEqual(model.composerDraft(for: source.id).text, "Keep this draft")
+        XCTAssertEqual(model.composerDraft(for: SnipList.inboxID).text, "")
 
         await model.replaceLibrary(accountB, recoveryScope: scopeB)
         _ = try await accountA.perform(

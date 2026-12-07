@@ -178,7 +178,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     let conflicting = SnipCLIRequest(action: .listLists, requestID: request.requestID, scopeToken: "scope")
     let url = root.appendingPathComponent("Agent/Commands/Receipts/\(request.requestID.uuidString).json")
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try JSONEncoder().encode(SnipCLIReceipt(request: conflicting, status: .success)).write(to: url)
+    try JSONEncoder().encode(SnipCLIReceipt(request: conflicting, status: .success)).write(to: url, options: .atomic)
     do {
       _ = try await execution.value
       XCTFail("A completed receipt must match the original request fingerprint")

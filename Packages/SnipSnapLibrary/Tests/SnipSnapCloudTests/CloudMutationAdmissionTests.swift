@@ -334,7 +334,9 @@ final class CloudMutationAdmissionTests: XCTestCase {
     let state = try await fixture.store.loadEngineState()
     let content = try await fixture.library.checkedSnapshot(sortedBy: .manual)
     let results = await fixture.results.values()
-    let pending = await fixture.transport.pendingEvent()
+    // The protocol witness reads the probe's mailbox. A concrete async call picks the nil default.
+    let transport: any CloudRecordTransport = fixture.transport
+    let pending = await transport.pendingEvent()
     XCTAssertEqual(confirmed, [fixture.batchID, fixture.checkpointID])
     XCTAssertEqual(state, fixture.checkpoint)
     XCTAssertTrue(content.snips.contains { $0.content == "remote record" })
