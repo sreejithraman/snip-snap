@@ -106,6 +106,8 @@ for dev_slot in '' 1; do
             "$test_dir/argument-check/build.sh" "${args[@]}" 2>&1)"; then
             print -u2 "Build accepted unexpected arguments."
             exit 1
+        else
+            [[ "$?" == 2 ]]
         fi
         [[ "$output" == *Usage:* ]]
     done

@@ -134,10 +134,7 @@ for (( index = 1; index <= $#; index++ )); do
     fi
 done
 if [[ -f "${0:h}/fail-$target" ]]; then
-    for (( line = 0; line < 96; line++ )); do
-        print -u2 -r -- "xcodebuild: error: CoreSimulatorService connection became invalid"
-        print -u2 -r -- "team FAKE123456, path $SNIP_SNAP_FAKE_ENTITLEMENTS, host fixture-host.invalid"
-    done
+    /bin/cat "${0:h}/fail-$target" >&2
     exit 1
 fi
 print -r -- "Build settings for action build and target $target:"
@@ -178,8 +175,31 @@ SNIP_SNAP_IOS_APP_CODE_SIGN_ENTITLEMENTS="$production_entitlements" \
     fail_test "the TestFlight entitlement input did not reach xcodebuild"
 
 settings_file="$test_root/captured-settings.txt"
-for target in SnipSnapiOS SnipSnapShareExtension; do
-    touch "$test_root/fail-$target"
+private_values="team FAKE123456, path $entitlements, host fixture-host.invalid"
+for scenario in app share unknown; do
+    case "$scenario" in
+        app)
+            target=SnipSnapiOS
+            reason='CoreSimulatorService connection became invalid'
+            expected='could not resolve Xcode build settings'
+            ;;
+        share|unknown)
+            target=SnipSnapShareExtension
+            reason='Unable to find a destination matching the provided destination specifier'
+            expected='could not resolve Share extension build settings'
+            ;;
+    esac
+    if [[ "$scenario" == unknown ]]; then
+        reason='Xcode stderr contained no recognized diagnostic text'
+        print -r -- "xcodebuild: error: Fixture message with $private_values" > "$test_root/fail-$target"
+    else
+        {
+            print -r -- "xcodebuild: error: $reason $private_values"
+            for (( line = 0; line < 96; line++ )); do
+                print -r -- "permission denied for $private_values"
+            done
+        } > "$test_root/fail-$target"
+    fi
     if output="$(SNIP_SNAP_XCODEBUILD="$fake_xcodebuild" \
         SNIP_SNAP_FAKE_XCODEBUILD_ARGS="$fake_xcodebuild_args" \
         SNIP_SNAP_FAKE_ENTITLEMENTS="$entitlements" \
@@ -187,10 +207,10 @@ for target in SnipSnapiOS SnipSnapShareExtension; do
             "$settings_file" '' SnipSnapiOS 2>&1)"; then
         fail_test "expected build settings capture to fail for $target"
     fi
-    expected='could not resolve Xcode build settings'
-    [[ "$target" != SnipSnapShareExtension ]] || expected='could not resolve Share extension build settings'
-    [[ "$output" == *"$expected"* && "$output" == *'CoreSimulatorService connection became invalid'* ]] || \
-        fail_test "missing build settings failure or stderr excerpt for $target"
+    [[ "$output" == *"$expected"* && "$output" == *"$reason"* ]] || \
+        fail_test "missing build settings failure or stderr excerpt for $scenario"
+    [[ "$output" != *'permission denied'*'permission denied'* ]] || \
+        fail_test "build settings diagnostics repeated the same message"
     [[ "$output" != *FAKE123456* && "$output" != *"$entitlements"* && "$output" != *fixture-host.invalid* ]] || \
         fail_test "build settings diagnostics exposed private values"
     (( $(print -rn -- "$output" | /usr/bin/wc -c) <= 1200 )) || \

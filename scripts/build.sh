@@ -8,7 +8,7 @@ if (( $# == 1 )) && [[ "$1" == --help || "$1" == -h ]]; then
 fi
 if (( $# )); then
     print -u2 -r -- "$usage"
-    exit 1
+    exit 2
 fi
 
 script_dir="${0:A:h}"
