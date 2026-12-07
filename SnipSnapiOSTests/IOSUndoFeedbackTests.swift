@@ -8,6 +8,46 @@ import XCTest
 
 @MainActor
 final class IOSUndoFeedbackTests: IOSModelTestCase {
+    func testSearchKeepsDeleteUndoOnItsOriginalDeadline() async throws {
+        let snip = Snip(content: "Undo expires", origin: .quickEntry)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+
+        let deleted = await model.deleteSnip(id: snip.id)
+        XCTAssertTrue(deleted)
+        let undo = try XCTUnwrap(model.toast)
+        XCTAssertEqual(undo.action, .undoDelete)
+        XCTAssertEqual(undo.duration, .seconds(6))
+        let deadline = undo.expiresAt
+
+        model.isSearchPresented = true
+        model.searchText = "Undo"
+
+        let searchingUndo = try XCTUnwrap(model.toast)
+        XCTAssertEqual(searchingUndo.id, undo.id)
+        XCTAssertEqual(searchingUndo.lifetime.deadline, deadline)
+        XCTAssertFalse(searchingUndo.lifetime.canExpire(at: deadline - .milliseconds(1)))
+        XCTAssertTrue(searchingUndo.lifetime.canExpire(at: deadline))
+
+        // Search can mount its presenter after the old deadline when UI actions are delayed.
+        // The production presenter must close the expired toast without starting a fresh six seconds.
+        try await ContinuousClock().sleep(until: deadline)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = UIHostingController(rootView: Color.clear.libraryToast(model: model))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+        }
+
+        let closed = await TestReadiness.wait(timeout: 3) { model.toast == nil }
+        XCTAssertTrue(closed, "The Search presenter restarted the countdown on an expired Undo toast.")
+    }
+
     func testDoneSnackbarUndoReopensOnlyNewlyDoneSnipsAndKeepsClipboard() async throws {
         let unfinished = Snip(content: "Unfinished", origin: .quickEntry)
         let done = Snip(content: "Already done", origin: .quickEntry, isDone: true)

@@ -1,5 +1,6 @@
 import Observation
 import ImageIO
+import os
 import SnipSnapCore
 import SnipSnapCloud
 import SnipSnapPersistence
@@ -25,9 +26,6 @@ final class IOSClipboardFileCopyTests: XCTestCase {
         let clipboard = IOSClipboardModel(rootURL: root,
             settings: SyncedContentSettingsModel(mode: .localOnly), preferences: preferences,
             readCopyFile: { try read.read($0) })
-        let previous = UIPasteboard.general.items
-        defer { UIPasteboard.general.items = previous }
-        UIPasteboard.general.string = "Previous pasteboard"
         let html = Data("<b>Original text</b>".utf8)
         let entry = ClipboardEntry(items: [
             .init(representations: [
@@ -47,8 +45,13 @@ final class IOSClipboardFileCopyTests: XCTestCase {
         XCTAssertEqual(earlierFeedback.message, "Snapped")
         UIPasteboard.general.string = "Previous pasteboard"
         let copying = coordinator.copyClipboardEntry(entry, clipboard: clipboard, model: feedbackModel)
+        defer {
+            copying.cancel()
+            read.resume.signal()
+        }
         await fulfillment(of: [read.entered], timeout: TestReadiness.timeout)
-        XCTAssertEqual(UIPasteboard.general.string, "Previous pasteboard")
+        let pendingText = try await ClipboardTestPasteboard.read { $0.string }
+        XCTAssertEqual(pendingText, "Previous pasteboard")
         XCTAssertEqual(feedbackModel.toast?.id, earlierFeedback.id, "Pending work must not publish success feedback")
         XCTAssertFalse(read.wasMainThread)
         read.resume.signal()
@@ -56,13 +59,16 @@ final class IOSClipboardFileCopyTests: XCTestCase {
         XCTAssertTrue(succeeded)
         XCTAssertNotEqual(feedbackModel.toast?.id, earlierFeedback.id)
         XCTAssertEqual(feedbackModel.toast?.detail, "Copied to clipboard")
-        XCTAssertEqual(UIPasteboard.general.string, "Original text")
-        XCTAssertEqual(UIPasteboard.general.data(forPasteboardType: UTType.html.identifier), html)
+        let copiedText = try await ClipboardTestPasteboard.read { $0.string }
+        let copiedHTML = try await ClipboardTestPasteboard.read { $0.data(forPasteboardType: UTType.html.identifier) }
+        XCTAssertEqual(copiedText, "Original text")
+        XCTAssertEqual(copiedHTML, html)
         let type = UTType(filenameExtension: "bin")?.identifier ?? UTType.data.identifier
-        XCTAssertEqual(
-            UIPasteboard.general.data(forPasteboardType: type, inItemSet: IndexSet(integer: 1)),
-            [original]
-        )
+        let copiedFiles = try await ClipboardTestPasteboard.read {
+            $0.data(forPasteboardType: type, inItemSet: IndexSet(integer: 1))
+        }
+        XCTAssertEqual(copiedFiles, [original])
+        UIPasteboard.general.items = []
     }
 
     func testNewerSnipCopyPreventsLateClipboardPublication() async throws {
@@ -82,8 +88,6 @@ final class IOSClipboardFileCopyTests: XCTestCase {
             let entry = ClipboardEntry(items: [.init(representations: [
                 .init(type: UTType.fileURL.identifier, data: Data(url.absoluteString.utf8)),
             ])])
-            let previous = UIPasteboard.general.items
-            defer { UIPasteboard.general.items = previous }
             UIPasteboard.general.string = "Previous pasteboard"
             let pasteboard = RecordingPasteboard()
             let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -99,7 +103,9 @@ final class IOSClipboardFileCopyTests: XCTestCase {
             XCTAssertTrue(newer)
             XCTAssertFalse(olderSucceeded)
             XCTAssertEqual(pasteboard.writes, [[.text("Newer copy")]])
-            XCTAssertEqual(UIPasteboard.general.string, "Previous pasteboard")
+            let unchangedText = try await ClipboardTestPasteboard.read { $0.string }
+            XCTAssertEqual(unchangedText, "Previous pasteboard")
+            UIPasteboard.general.items = []
             XCTAssertNil(clipboard.errorMessage)
             XCTAssertEqual(model.toast?.id, latestFeedback.id)
             XCTAssertEqual(model.toast?.action, .undoDone)
@@ -120,14 +126,13 @@ final class IOSClipboardFileCopyTests: XCTestCase {
         let entry = ClipboardEntry(items: [.init(representations: [
             .init(type: UTType.fileURL.identifier, data: Data(url.absoluteString.utf8)),
         ])])
-        let previous = UIPasteboard.general.items
-        defer { UIPasteboard.general.items = previous }
         UIPasteboard.general.string = "Keep on failure"
         let feedbackModel = IOSAppModel(library: ModelTestLibrary())
         let coordinator = IOSCopyShareCoordinator()
         let failed = await coordinator.copyClipboardEntry(entry, clipboard: clipboard, model: feedbackModel).value
         XCTAssertFalse(failed)
-        XCTAssertEqual(UIPasteboard.general.string, "Keep on failure")
+        let unchangedText = try await ClipboardTestPasteboard.read { $0.string }
+        XCTAssertEqual(unchangedText, "Keep on failure")
         XCTAssertNotNil(clipboard.errorMessage)
         XCTAssertNil(feedbackModel.toast)
         let bytes = Data([7, 8, 9])
@@ -138,9 +143,36 @@ final class IOSClipboardFileCopyTests: XCTestCase {
         XCTAssertEqual(feedbackModel.toast?.detail, "Copied to clipboard")
         XCTAssertNil(clipboard.errorMessage, "A successful retry must clear the earlier copy error")
         let type = UTType(filenameExtension: "bin")?.identifier ?? UTType.data.identifier
-        XCTAssertEqual(UIPasteboard.general.data(forPasteboardType: type), bytes)
+        let copiedBytes = try await ClipboardTestPasteboard.read { $0.data(forPasteboardType: type) }
+        XCTAssertEqual(copiedBytes, bytes)
+        UIPasteboard.general.items = []
+    }
+}
+
+enum ClipboardTestPasteboard {
+    private struct ReadUnavailable: LocalizedError {
+        var errorDescription: String? {
+            "Timed out reading the test pasteboard fixture. Check Paste from Other Apps permission for the isolated Snip Snap test host."
+        }
     }
 
+    /// Only read payloads the test host has written. UIKit can still block a synchronous
+    /// read behind a system paste alert, so keep the read off the XCTest main actor.
+    static func read<Value: Sendable>(
+        _ load: @escaping @Sendable (UIPasteboard) -> Value?
+    ) async throws -> Value? {
+        let result = OSAllocatedUnfairLock(initialState: Optional<Value>.none)
+        let finished = XCTestExpectation(description: "Read test pasteboard fixture")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let value = load(.general)
+            result.withLock { $0 = value }
+            finished.fulfill()
+        }
+        guard await XCTWaiter.fulfillment(of: [finished], timeout: 5) == .completed else {
+            throw ReadUnavailable()
+        }
+        return result.withLock { $0 }
+    }
 }
 
 private final class ClipboardCopyReadGate: @unchecked Sendable {
