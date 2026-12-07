@@ -93,11 +93,7 @@ package enum ClipboardBindingResetStep: Sendable {
 
 /// Shares the saved-snips account/generation scope, but requires its own opt-in.
 @MainActor public final class ClipboardCloudSyncService {
-    public var isSyncing: Bool {
-        if case .syncing = lifecycle { true } else { false }
-    }
     public private(set) var pendingEntryIDs: Set<UUID> = []
-    public private(set) var lastError: String?
     private let store: ClipboardHistoryStore
     private let worker: ClipboardPayloadWorker
     private let bindingURL: URL
@@ -228,7 +224,7 @@ package enum ClipboardBindingResetStep: Sendable {
         guard !generation.isEmpty else { throw ClipboardCloudError.unavailable }
         let transport = try bind(to: generation)
         let run = ClipboardCloudOperation()
-        lifecycle = .syncing(run); lastError = nil
+        lifecycle = .syncing(run)
         return (run, transport)
     }
 
@@ -273,10 +269,8 @@ package enum ClipboardBindingResetStep: Sendable {
                 return latest
             }
             throw ClipboardCloudError.conflict
-        } catch {
-            guard isCurrentRun(run.id) else { throw CancellationError() }
-            lastError = error.localizedDescription
-            throw error
+        } catch where !isCurrentRun(run.id) {
+            throw CancellationError()
         }
     }
 
