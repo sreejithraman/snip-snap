@@ -1,6 +1,16 @@
 #!/bin/zsh
 set -euo pipefail
 
+usage='Usage: scripts/build.sh [--help | -h]'
+if (( $# == 1 )) && [[ "$1" == --help || "$1" == -h ]]; then
+    print -r -- "$usage"
+    exit 0
+fi
+if (( $# )); then
+    print -u2 -r -- "$usage"
+    exit 2
+fi
+
 script_dir="${0:A:h}"
 repo_dir="${script_dir:h}"
 bundle_arguments=()

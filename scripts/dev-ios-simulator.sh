@@ -291,6 +291,10 @@ if [[ -n "$ui_test" || -n "$ui_group" || -n "$unit_test" ]]; then
         test_scope="SnipSnapiOSTests"
         [[ "$unit_test" == all ]] || test_scope+="/$unit_test"
         test_scopes+=("-only-testing:$test_scope")
+        test_arguments+=(
+            -test-timeouts-enabled YES
+            -default-test-execution-time-allowance 180
+        )
         test_kind="unit"
     fi
     TEST_RUNNER_SNIP_SNAP_SHARE_FIXTURE_URL="$share_fixture_url" \

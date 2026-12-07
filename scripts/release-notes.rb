@@ -3,13 +3,11 @@ require 'fileutils'
 require 'rexml/document'
 require 'time'
 
-# Tracked sources and release notes are UTF-8; do not depend on the caller's locale.
-Encoding.default_external = Encoding::UTF_8
-
 # Keep release notes tied to the tested commit, even when main moves during delivery.
 module ReleaseNotes
   def self.git(repo, *args)
-    output, status = Open3.capture2e(ENV.fetch('SNIP_SNAP_GIT', 'git'), '-C', repo, *args)
+    output, status = Open3.capture2e(ENV.fetch('SNIP_SNAP_GIT', 'git'), '-C', repo, *args, binmode: true)
+    output.force_encoding(Encoding::UTF_8)
     raise "Could not read release history: #{output.strip}" unless status.success?
     output.strip
   end
@@ -50,7 +48,7 @@ module ReleaseNotes
       entries = ["No #{label} changes in this build."] if entries.empty?
       result[platform] = "#{heading} — #{label}\n\n#{entries.map { |entry| "- #{entry}" }.join("\n")}\n"
       override = ENV["SNIP_SNAP_#{platform.upcase}_RELEASE_NOTES_FILE"]
-      result[platform] = File.read(override) if override && !override.empty?
+      result[platform] = File.read(override, encoding: 'UTF-8') if override && !override.empty?
       raise "#{label} release notes are empty" if result.fetch(platform).strip.empty?
     end
     result['github'] = "# #{heading}\n\n" + {'mac' => 'Mac', 'ios' => 'iOS'}.map do |platform, label|
@@ -129,7 +127,7 @@ module ReleaseNotes
 
   # Derive the reader-facing history from published stable notes and feed dates.
   def self.write_changelog(repo)
-    feed = REXML::Document.new(File.read(File.join(repo, 'appcast.xml')))
+    feed = REXML::Document.new(File.read(File.join(repo, 'appcast.xml'), encoding: 'UTF-8'))
     releases = feed.get_elements('rss/channel/item').map do |item|
       next unless [nil, '', 'default'].include?(item.elements['sparkle:channel']&.text)
       version = item.elements['sparkle:shortVersionString']&.text ||
@@ -137,7 +135,7 @@ module ReleaseNotes
       raise 'Stable feed item needs a numeric marketing version' unless version&.match?(/\A\d+\.\d+\.\d+\z/)
       date = Time.rfc2822(item.elements['pubDate']&.text.to_s).strftime('%Y-%m-%d')
       name = "Snip-Snap-#{version}.md"
-      body = File.read(File.join(repo, 'docs/releases', name))
+      body = File.read(File.join(repo, 'docs/releases', name), encoding: 'UTF-8')
         .sub(/\A(?:# )?Snip Snap #{Regexp.escape(version)}\s*(?:\n|\z)/, '').strip
         .gsub(/^(\#{1,5}) /, '#\\1 ')
       body = 'No detailed notes were recorded for this release.' if body.empty?
@@ -154,7 +152,7 @@ module ReleaseNotes
   end
 
   def self.verify_appcast_notes(path, version, build, notes_path)
-    doc = REXML::Document.new(File.read(path))
+    doc = REXML::Document.new(File.read(path, encoding: 'UTF-8'))
     item = doc.get_elements('rss/channel/item').find do |candidate|
       enclosure = candidate.elements['enclosure']
       (candidate.elements['sparkle:version']&.text || enclosure&.attributes&.[]('sparkle:version')) == build &&
@@ -162,7 +160,7 @@ module ReleaseNotes
     end
     description = item&.elements&.[]('description')
     unless description && description.attributes['sparkle:format'] == 'plain-text' &&
-        description.text == File.read(notes_path) && !item.elements['sparkle:releaseNotesLink']
+        description.text == File.read(notes_path, encoding: 'UTF-8') && !item.elements['sparkle:releaseNotesLink']
       raise 'The existing appcast release notes differ; published notes cannot be replaced'
     end
   end
@@ -171,12 +169,12 @@ module ReleaseNotes
   # Preserve enclosure signatures and every other release item. Escape the
   # notes the way generate_appcast writes text, so its next rewrite keeps them byte for byte.
   def self.set_appcast_notes(path, version, build, notes_path)
-    notes = File.read(notes_path)
+    notes = File.read(notes_path, encoding: 'UTF-8')
     raise 'Release notes are empty' if notes.strip.empty?
     # generate_appcast turns a carriage return into a newline on a later rewrite.
     raise 'Release notes contain a carriage return or control character' if notes.match?(/[\x00-\x08\x0B-\x1F\x7F]/)
     count = 0
-    xml = File.read(path).gsub(/<item\b.*?<\/item>/m) do |item|
+    xml = File.read(path, encoding: 'UTF-8').gsub(/<item\b.*?<\/item>/m) do |item|
       next item unless item.match?(/sparkle:version(?:="|>)#{Regexp.escape(build)}(?:"|<)/) &&
         item.match?(/sparkle:shortVersionString(?:="|>)#{Regexp.escape(version)}(?:"|<)/)
       count += 1

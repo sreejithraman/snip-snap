@@ -70,6 +70,40 @@ signing_policy_resolve_setting() {
     print -r -- "$value"
 }
 
+signing_policy_print_build_settings_stderr() {
+    local stderr_file="$1"
+    [[ -s "$stderr_file" ]] || return 0
+
+    # Only emit known diagnostic text. Xcode can put identifiers and paths on
+    # the same lines as errors, including in build setting overrides.
+    local -a phrases=(
+        'CoreSimulatorService connection became invalid'
+        'unable to connect to CoreSimulatorService'
+        'unable to find a (device|destination) matching the provided destination specifier'
+        'does not contain a scheme named'
+        'could not resolve package dependencies'
+        'unable to initiate PIF transfer session'
+        'failed to load'
+        'permission denied'
+        'timed out'
+    )
+    local excerpt
+    excerpt="$(
+        LC_ALL=C /usr/bin/grep -aEio -- "${(j:|:)phrases}" "$stderr_file" 2>/dev/null | \
+            LC_ALL=C /usr/bin/awk '
+                seen[tolower($0)]++ { next }
+                bytes + length($0) + 1 > 1024 { exit }
+                { print; bytes += length($0) + 1 }
+            '
+    )" || true
+    if [[ -n "$excerpt" ]]; then
+        print -u2 'Xcode stderr excerpt (recognized diagnostics only)'
+        print -u2 -r -- "$excerpt"
+    else
+        print -u2 'Xcode stderr contained no recognized diagnostic text'
+    fi
+}
+
 signing_policy_capture_build_settings() {
     local repo_dir="$1"
     local configuration="$2"
@@ -112,6 +146,7 @@ signing_policy_capture_build_settings() {
     command+=("${shared_arguments[@]}" "${extra_arguments[@]}")
 
     "${command[@]}" > "$output_file" 2> "$output_file.stderr" || {
+        signing_policy_print_build_settings_stderr "$output_file.stderr"
         /bin/rm -f "$output_file.stderr"
         signing_policy_fail "could not resolve Xcode build settings"
         return 1
@@ -127,7 +162,8 @@ signing_policy_capture_build_settings() {
         )
         # Xcode rejects -derivedDataPath when build settings use -target.
         share_command+=("${shared_arguments[@]}" "${extra_arguments[@]}")
-        "${share_command[@]}" >> "$output_file" 2>> "$output_file.stderr" || {
+        "${share_command[@]}" >> "$output_file" 2> "$output_file.stderr" || {
+            signing_policy_print_build_settings_stderr "$output_file.stderr"
             /bin/rm -f "$output_file.stderr"
             signing_policy_fail "could not resolve Share extension build settings"
             return 1

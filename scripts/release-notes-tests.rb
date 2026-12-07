@@ -172,8 +172,9 @@ class ReleaseNotesTest < Minitest::Test
     begin
       ENV['SNIP_SNAP_IOS_RELEASE_NOTES_FILE'] = override
       ReleaseNotes.write(@dir, 'HEAD', '0.5.0', '2', 'stable', output)
-      assert_equal File.read(override), File.read(File.join(output, 'Snip-Snap-0.5.0-ios.txt'))
-      assert_includes File.read(File.join(output, 'Snip-Snap-0.5.0.md')), '- Fix iOS paste.'
+      assert_equal File.read(override, encoding: 'UTF-8'),
+        File.read(File.join(output, 'Snip-Snap-0.5.0-ios.txt'), encoding: 'UTF-8')
+      assert_includes File.read(File.join(output, 'Snip-Snap-0.5.0.md'), encoding: 'UTF-8'), '- Fix iOS paste.'
     ensure
       ENV['SNIP_SNAP_IOS_RELEASE_NOTES_FILE'] = previous_override
     end
@@ -193,8 +194,10 @@ class ReleaseNotesTest < Minitest::Test
     begin
       ReleaseNotes.prepare(@dir, 'HEAD', '0.5.0', '2', 'beta', output)
       %w[mac ios].each do |platform|
-        assert_equal "- Authored #{platform.upcase} notes.\n", File.read(File.join(output, "Snip-Snap-0.5.0-beta.2-#{platform}.txt"))
-        assert_includes File.read(File.join(output, 'Snip-Snap-0.5.0-beta.2.md')), "Authored #{platform.upcase} notes."
+        assert_equal "- Authored #{platform.upcase} notes.\n",
+          File.read(File.join(output, "Snip-Snap-0.5.0-beta.2-#{platform}.txt"), encoding: 'UTF-8')
+        assert_includes File.read(File.join(output, 'Snip-Snap-0.5.0-beta.2.md'), encoding: 'UTF-8'),
+          "Authored #{platform.upcase} notes."
       end
     ensure
       overrides.each { |key, previous| ENV[key] = previous }
@@ -217,17 +220,45 @@ class ReleaseNotesTest < Minitest::Test
       notes_path = File.join(@dir, "#{channel}-mac.txt")
       File.write(notes_path, notes(channel).fetch('mac'))
       ReleaseNotes.set_appcast_notes(path, '0.5.0', '2', notes_path)
-      doc = REXML::Document.new(File.read(path))
+      appcast = File.read(path, encoding: 'UTF-8')
+      doc = REXML::Document.new(appcast)
       item = doc.elements['rss/channel/item']
-      assert_equal File.read(notes_path), item.elements['description'].text
+      assert_equal File.read(notes_path, encoding: 'UTF-8'), item.elements['description'].text
       assert_equal 'plain-text', item.elements['description'].attributes['sparkle:format']
       assert_nil item.elements['sparkle:releaseNotesLink']
       assert_equal 'unchanged', item.elements['enclosure'].attributes['sparkle:edSignature']
-      assert_includes File.read(path), '<item><title>Older</title></item>'
+      assert_includes appcast, '<item><title>Older</title></item>'
       ReleaseNotes.verify_appcast_notes(path, '0.5.0', '2', notes_path)
       File.write(notes_path, 'Changed after publishing')
       assert_raises(RuntimeError) { ReleaseNotes.verify_appcast_notes(path, '0.5.0', '2', notes_path) }
     end
     assert_raises(RuntimeError) { ReleaseNotes.set_appcast_notes(path, '0.5.0', '999', File.join(@dir, 'stable-mac.txt')) }
+  end
+
+  def test_appcast_reads_utf8_without_changing_the_c_locale
+    path = File.join(@dir, 'feed.xml')
+    notes_path = File.join(@dir, 'mac.txt')
+    older_item = '<item><title>Older — unchanged</title></item>'
+    notes = "- Sync fixes — available now.\n"
+    File.write(notes_path, notes)
+    File.write(path, <<~XML)
+      <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+        <item><sparkle:version>2</sparkle:version><sparkle:shortVersionString>0.5.0</sparkle:shortVersionString></item>
+        #{older_item}
+      </channel></rss>
+    XML
+
+    script = File.expand_path('release-notes.rb', __dir__)
+    output, status = Open3.capture2e({ 'LC_ALL' => 'C' }, RbConfig.ruby, '-e', <<~RUBY, script, path, notes_path)
+      abort 'Expected a US-ASCII locale' unless Encoding.default_external == Encoding::US_ASCII
+      require ARGV[0]
+      ReleaseNotes.set_appcast_notes(ARGV[1], '0.5.0', '2', ARGV[2])
+      ReleaseNotes.verify_appcast_notes(ARGV[1], '0.5.0', '2', ARGV[2])
+      abort 'Release notes changed the caller encoding' unless Encoding.default_external == Encoding::US_ASCII
+    RUBY
+    assert status.success?, output
+    xml = File.read(path, encoding: 'UTF-8')
+    assert_includes xml, older_item
+    assert_equal notes, REXML::Document.new(xml).elements['rss/channel/item/description'].text
   end
 end
