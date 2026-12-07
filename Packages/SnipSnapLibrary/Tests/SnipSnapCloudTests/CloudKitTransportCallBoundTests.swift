@@ -133,6 +133,37 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
         ])
     }
 
+    func testControlSaveUsesAtomicCompareAndSwap() async throws {
+        let log = DatabaseCallLog()
+        let control = makeControlTransport(bound: .standard, calls: recordingCalls(log) { _ in
+            throw CKError(.unknownItem)
+        })
+        let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
+
+        _ = try await control.saveControl(descriptor, replacing: nil)
+
+        XCTAssertEqual(log.recordWrites, [
+            RecordWrite(recordTypes: ["SnipSnapCollectionControl"], policy: .ifServerRecordUnchanged, atomically: true)
+        ])
+    }
+
+    func testClipboardSaveWritesPayloadAndPublishesManifestAtomically() async throws {
+        let fixture = try makeClipboardFixture()
+        let log = DatabaseCallLog()
+        let clipboard = makeClipboardTransport(bound: .standard, calls: recordingCalls(log) {
+            try fixture.record($0)
+        })
+        let previous = try await clipboard.fetch()
+        let replacement = ClipboardCloudSnapshot(entries: oneEntry.entries, version: previous.version)
+
+        try await clipboard.save(replacement, cancellation: ClipboardCloudCancellation())
+
+        XCTAssertEqual(log.recordWrites, [
+            RecordWrite(recordTypes: ["SnipSnapClipboardPayload"], policy: .allKeys, atomically: true),
+            RecordWrite(recordTypes: ["SnipSnapClipboardManifest"], policy: .ifServerRecordUnchanged, atomically: true)
+        ])
+    }
+
     func testAFetchFromAMissingZoneCreatesNoZoneAndTheNextSaveDoes() async throws {
         try await assertMissingZoneReadsAsEmpty(.zoneNotFound)
     }
@@ -274,10 +305,17 @@ private struct DatabaseCall: Equatable, Sendable {
     let kind: CloudKitCallBound.Kind
 }
 
+private struct RecordWrite: Equatable, Sendable {
+    let recordTypes: [CKRecord.RecordType]
+    let policy: CKModifyRecordsOperation.RecordSavePolicy
+    let atomically: Bool
+}
+
 private final class DatabaseCallLog: Sendable {
     private struct State {
         var calls: [DatabaseCall] = []
         var reads: [String] = []
+        var recordWrites: [RecordWrite] = []
     }
 
     private let state = Mutex(State())
@@ -285,11 +323,18 @@ private final class DatabaseCallLog: Sendable {
     var calls: [DatabaseCall] { state.withLock { $0.calls } }
     /// The record name of each `record` call, in order.
     var reads: [String] { state.withLock { $0.reads } }
+    var recordWrites: [RecordWrite] { state.withLock { $0.recordWrites } }
 
-    func append(_ name: String, _ kind: CloudKitCallBound.Kind, reading id: CKRecord.ID? = nil) {
+    func append(
+        _ name: String,
+        _ kind: CloudKitCallBound.Kind,
+        reading id: CKRecord.ID? = nil,
+        writing write: RecordWrite? = nil
+    ) {
         state.withLock { state in
             state.calls.append(DatabaseCall(name: name, kind: kind))
             if let id { state.reads.append(id.recordName) }
+            if let write { state.recordWrites.append(write) }
         }
     }
 }
@@ -304,8 +349,10 @@ private func recordingCalls(
             log.append("record", kind, reading: id)
             return try await read(id)
         },
-        modifyRecords: { saving, deleting, _, _, kind in
-            log.append("modifyRecords", kind)
+        modifyRecords: { saving, deleting, policy, atomically, kind in
+            log.append("modifyRecords", kind, writing: RecordWrite(
+                recordTypes: saving.map(\.recordType), policy: policy, atomically: atomically
+            ))
             var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
             for record in saving { results.saveResults[record.recordID] = .success(record) }
             for id in deleting { results.deleteResults[id] = .success(()) }

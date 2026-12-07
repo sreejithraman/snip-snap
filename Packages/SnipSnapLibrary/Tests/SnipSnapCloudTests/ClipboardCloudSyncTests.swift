@@ -347,7 +347,7 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         try await a.run(); #expect(try await b.run().entries.isEmpty)
     }
     @Test func tryAgainHonorsTheServerDeadlineAfterClipboardSyncFails() async throws {
-        let clock = ClipboardRetryClock()
+        let clock = RetryClock()
         let retry = CloudKitOperationRetry(now: { clock.now }, sleep: { clock.advance($0) })
         let cloud = ClipboardTestCloud()
         let requestTimes = Mutex<[Duration]>([])
@@ -381,7 +381,7 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(await cloud.fetchCount() == 1)
     }
     @Test func retryRechecksAnUnobservedOptInBeforeAnotherRequest() async throws {
-        let clock = ClipboardRetryClock()
+        let clock = RetryClock()
         let sleep = ClipboardRetrySleepGate()
         let retry = CloudKitOperationRetry(now: { clock.now }, sleep: { duration in
             try await sleep.wait()
@@ -713,7 +713,7 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(Set(try await cloud.fetch().entries.keys) == [copy.id])
     }
     @Test func everySaveAttemptChecksTheAccount() async throws {
-        let clock = ClipboardRetryClock()
+        let clock = RetryClock()
         let retry = CloudKitOperationRetry(now: { clock.now }, sleep: { clock.advance($0) })
         let cloud = ClipboardTestCloud()
         await cloud.rateLimitSaves(1)
@@ -1309,14 +1309,6 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try await b.store.load().entries.count == 101)
     }
 
-}
-
-private final class ClipboardRetryClock: Sendable {
-    private let origin = ContinuousClock.now
-    private let value = Mutex<Duration>(.zero)
-    var now: ContinuousClock.Instant { origin.advanced(by: elapsed) }
-    var elapsed: Duration { value.withLock { $0 } }
-    func advance(_ duration: Duration) { value.withLock { $0 += duration } }
 }
 
 private final class ClipboardRetrySleepGate: @unchecked Sendable {

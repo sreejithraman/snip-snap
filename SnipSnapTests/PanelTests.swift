@@ -3,6 +3,7 @@ import SnipSnapCore
 import AppKit
 import Combine
 import SwiftUI
+import Synchronization
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -1929,8 +1930,58 @@ final class PanelTests: StoreBackedTestCase {
 
     @MainActor
     func testMarkdownLargerThanTheWarmCacheKeepsInitialLayoutBounded() async throws {
-        let text = String(repeating: largeMarkdownPrompt() + "\n", count: 4)
-        try await assertLargeSnipLayout(text)
+        let prompt = largeMarkdownPrompt()
+        // Both documents have the same collapsed preview.
+        let short = prompt.split(separator: "\n", maxSplits: 10).prefix(10).joined(separator: "\n")
+        let large = String(repeating: prompt + "\n", count: 4)
+
+        let shortLoading = initialTextLayoutHeight(
+            SnipMarkdownContent(source: short) { ItemRowText(content: $0).frame(width: 420) }
+        )
+        let largeLoading = initialTextLayoutHeight(
+            SnipMarkdownContent(source: large) { ItemRowText(content: $0).frame(width: 420) }
+        )
+        XCTAssertLessThanOrEqual(largeLoading, shortLoading * 2, "Loading card")
+
+        let shortPanel = try await largeSnipPanel(short)
+        let largePanel = try await largeSnipPanel(large)
+        XCTAssertLessThanOrEqual(
+            initialTextLayoutHeight(largePanel), initialTextLayoutHeight(shortPanel) * 2, "Panel"
+        )
+
+        let shortPrepared = await SnipMarkdown.prepare(short)
+        let largePrepared = await SnipMarkdown.prepare(large)
+        XCTAssertFalse(largePrepared.isLoading)
+        XCTAssertLessThanOrEqual(
+            initialTextLayoutHeight(ItemRowText(content: largePrepared).frame(width: 420)),
+            initialTextLayoutHeight(ItemRowText(content: shortPrepared).frame(width: 420)) * 2,
+            "Prepared card"
+        )
+    }
+
+    // SwiftUI measures the hidden expansion probes even when it draws only the preview.
+    private final class TextLayoutProbe: TextRenderer, Sendable {
+        private let tallest = Mutex<CGFloat>(0)
+        var tallestHeight: CGFloat { tallest.withLock { $0 } }
+
+        func sizeThatFits(proposal: ProposedViewSize, text: TextProxy) -> CGSize {
+            let size = text.sizeThatFits(proposal)
+            tallest.withLock { $0 = max($0, size.height) }
+            return size
+        }
+
+        func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+            for line in layout { context.draw(line) }
+        }
+    }
+
+    @MainActor
+    private func initialTextLayoutHeight<Content: View>(_ view: Content) -> CGFloat {
+        let probe = TextLayoutProbe()
+        _ = firstLayoutTime(view.textRenderer(probe))
+        let height = probe.tallestHeight
+        XCTAssertGreaterThan(height, 0, "Expected SwiftUI to measure the hosted text")
+        return height
     }
 
     private func largeMarkdownPrompt() -> String {
@@ -1947,6 +1998,24 @@ final class PanelTests: StoreBackedTestCase {
             }
         )
 
+        let panel = try await largeSnipPanel(text)
+        let panelTime = firstLayoutTime(panel)
+
+        let report = "bytes=\(text.utf8.count) card=\(cardTime) panel=\(panelTime)"
+        XCTAssertLessThan(cardTime, 0.08, report)
+        XCTAssertLessThan(panelTime, 0.25, report)
+        let prepared = await SnipMarkdown.prepare(text)
+        XCTAssertFalse(prepared.isLoading)
+        let preparedCardTime = firstLayoutTime(ItemRowText(content: prepared).frame(width: 420))
+        XCTAssertLessThan(preparedCardTime, 0.08, "Prepared card: \(preparedCardTime); \(report)")
+        let measurements = XCTAttachment(string: "\(report) prepared-card=\(preparedCardTime)")
+        measurements.name = "Large snip layout measurements"
+        measurements.lifetime = .keepAlways
+        add(measurements)
+    }
+
+    @MainActor
+    private func largeSnipPanel(_ text: String) async throws -> some View {
         let defaultsName = "SnipSnapLargePromptLayout-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: defaultsName) }
@@ -1963,31 +2032,17 @@ final class PanelTests: StoreBackedTestCase {
         )
         let added = await model.add(content: text, origin: .quickEntry)
         XCTAssertTrue(added)
-        let panelTime = firstLayoutTime(
-            ContentView(
-                coordinator: AppCoordinator(
-                    model: model,
-                    shortcutSettings: ShortcutSettings(defaults: defaults)
-                ),
-                fileDropController: PanelFileDropController(),
-                dragSessionController: PanelDragSessionController()
-            )
-            .environmentObject(model)
-            .environmentObject(ShortcutSettings(defaults: defaults))
-            .frame(width: 620, height: 720)
+        return ContentView(
+            coordinator: AppCoordinator(
+                model: model,
+                shortcutSettings: ShortcutSettings(defaults: defaults)
+            ),
+            fileDropController: PanelFileDropController(),
+            dragSessionController: PanelDragSessionController()
         )
-
-        let report = "bytes=\(text.utf8.count) card=\(cardTime) panel=\(panelTime)"
-        XCTAssertLessThan(cardTime, 0.08, report)
-        XCTAssertLessThan(panelTime, 0.25, report)
-        let prepared = await SnipMarkdown.prepare(text)
-        XCTAssertFalse(prepared.isLoading)
-        let preparedCardTime = firstLayoutTime(ItemRowText(content: prepared).frame(width: 420))
-        XCTAssertLessThan(preparedCardTime, 0.08, "Prepared card: \(preparedCardTime); \(report)")
-        let measurements = XCTAttachment(string: "\(report) prepared-card=\(preparedCardTime)")
-        measurements.name = "Large snip layout measurements"
-        measurements.lifetime = .keepAlways
-        add(measurements)
+        .environmentObject(model)
+        .environmentObject(ShortcutSettings(defaults: defaults))
+        .frame(width: 620, height: 720)
     }
 
     @MainActor
