@@ -1327,23 +1327,34 @@ final class SnipSnapiOSUITests: XCTestCase {
         add(proof)
     }
 
-    func testSharePageShowsEveryListThenSaves() {
+    func testSharePageShowsEveryListThenSaves() throws {
         continueAfterFailure = false
-        let originalAppearance = XCUIDevice.shared.appearance
-        addTeardownBlock {
-            await MainActor.run { XCUIDevice.shared.appearance = originalAppearance }
-        }
-        XCUIDevice.shared.appearance = .light
         let app = XCUIApplication()
         app.launch()
         shareAppName = app.label
-        let suffix = String(UUID().uuidString.prefix(4))
+        let fixtureTabs = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'list-' AND label MATCHES %@",
+            "(Work|Reading) Share [0-9A-Fa-f-]{36}"
+        ))
+        XCTAssertTrue(listControl(named: "Inbox", in: app).waitForExistence(timeout: 3))
+        let leftoverLists = fixtureTabs.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(leftoverLists.isEmpty, "Remove these Share fixture lists from this Dev library before rerunning: \(leftoverLists)")
+        let suffix = "Share \(UUID().uuidString)"
         let work = "Work \(suffix)"
         let reading = "Reading \(suffix)"
+        let token = "share-page-check-dark-\(UUID().uuidString)"
+        addTeardownBlock {
+            await MainActor.run {
+                SnipSnapiOSUITests.removeShareFixtures(work: work, reading: reading, token: token, in: app)
+            }
+        }
         createList(work, color: "red", in: app)
         createList(reading, in: app)
+        XCTAssertEqual(fixtureTabs.count, 2, "The library must contain only this run's Share fixture lists.")
 
-        let token = "share-page-check-\(UUID().uuidString)"
+        // A failed Share run can leave Safari's extension sheet alive.
+        let previousSafari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        if previousSafari.state != .notRunning { previousSafari.terminate() }
         let safari = shareURLFromSafari(token: token)
         assertShareExtensionStarted(in: safari)
         let sharedText = safari.textViews["share-text"]
@@ -1394,19 +1405,10 @@ final class SnipSnapiOSUITests: XCTestCase {
         add(pickerProof)
 
         revealSharePickerList(named: work, in: pickerList, host: safari, towardBottom: false).tap()
-        Thread.sleep(forTimeInterval: 2)
-        let colorProof = XCTAttachment(screenshot: safari.screenshot())
-        colorProof.name = "Share page commits in the destination list color"
-        colorProof.lifetime = .keepAlways
-        add(colorProof)
-
-        XCUIDevice.shared.appearance = .dark
-        Thread.sleep(forTimeInterval: 2)
-        let darkProof = XCTAttachment(screenshot: safari.screenshot())
-        darkProof.name = "Share page in dark mode"
+        let darkProof = XCTAttachment(screenshot: try darkShareScreenshot(in: safari, preview: sharedText))
+        darkProof.name = "Share page with dark fixture appearance"
         darkProof.lifetime = .keepAlways
         add(darkProof)
-        XCUIDevice.shared.appearance = .light
 
         assertShareExtensionReportedLocalSave(in: safari)
 
@@ -1454,6 +1456,156 @@ final class SnipSnapiOSUITests: XCTestCase {
             "The shared snip was unavailable after returning to \(work): \(app.debugDescription)"
         )
         XCTAssertEqual(activeSnipRows(in: app).matching(NSPredicate(format: "label CONTAINS %@", token)).count, 1)
+    }
+
+    private static func removeShareFixtures(work: String, reading: String, token: String, in app: XCUIApplication) {
+        app.terminate()
+        app.launch()
+        let inbox = app.buttons.matching(NSPredicate(
+            format: "identifier == 'list-Inbox' OR (identifier BEGINSWITH 'list-tab-' AND label == 'Inbox')"
+        )).firstMatch
+        guard inbox.waitForExistence(timeout: 10) else {
+            XCTFail("The Dev library did not finish launching for Share fixture cleanup.")
+            return
+        }
+        let selector = app.descendants(matching: .any)["list-selector"]
+        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'list-tab-'"))
+        let tabCount = tabs.count
+        var failures: [String] = []
+
+        for name in [reading, work] {
+            let tab = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ OR (identifier BEGINSWITH 'list-tab-' AND label == %@)",
+                "list-\(name)", name
+            )).firstMatch
+            guard tab.waitForExistence(timeout: 3) else { continue }
+            defer {
+                let close = app.buttons["list-management-close"]
+                if close.isHittable { close.tap() }
+            }
+
+            if name == work, !removeSharedFixtureSnip(token, from: tab, named: work, in: app, tabCount: tabCount) {
+                failures.append("Could not clear the saved Share fixture from \(work). Work was retained to keep it out of Inbox.")
+                continue
+            }
+
+            let delete: XCUIElement
+            if selector.exists {
+                guard let panel = openShareFixtureListManager(in: app) else {
+                    failures.append("Could not open the list manager to remove \(name).")
+                    continue
+                }
+                delete = panel.buttons["Delete \(name)"]
+                revealShareFixtureControl(delete, in: panel, tabCount: tabCount)
+            } else {
+                tab.press(forDuration: 0.7)
+                delete = app.buttons["Delete List"]
+            }
+            guard delete.waitForExistence(timeout: 3), delete.isHittable else {
+                failures.append("Could not reach the delete action for \(name).")
+                continue
+            }
+            delete.tap()
+            let confirmation = app.alerts["Delete \(name)?"]
+            guard confirmation.waitForExistence(timeout: 3) else {
+                failures.append("Could not confirm removal of \(name).")
+                continue
+            }
+            confirmation.buttons["Delete List"].tap()
+            if !tab.waitForNonExistence(timeout: 3) {
+                failures.append("Share fixture list \(name) was not removed.")
+            }
+        }
+        if !failures.isEmpty {
+            XCTFail(failures.joined(separator: "\n"))
+        }
+    }
+
+    private static func removeSharedFixtureSnip(
+        _ token: String, from tab: XCUIElement, named work: String, in app: XCUIApplication, tabCount: Int
+    ) -> Bool {
+        let workPage = app.navigationBars[work]
+        if !workPage.exists {
+            let tabID = tab.identifier
+            if tabID.hasPrefix("list-tab-") {
+                guard let panel = openShareFixtureListManager(in: app) else { return false }
+                let listID = tabID.dropFirst("list-tab-".count)
+                let select = panel.buttons["list-management-select-\(listID)"]
+                revealShareFixtureControl(select, in: panel, tabCount: tabCount)
+                guard select.isHittable else { return false }
+                select.tap()
+            } else {
+                tab.tap()
+            }
+        }
+        guard workPage.waitForExistence(timeout: 3) else { return false }
+        let fixture = app.buttons.matching(NSPredicate(
+            format: "identifier MATCHES %@ AND enabled == true AND label CONTAINS %@",
+            "snip-[0-9A-Fa-f-]{36}", token
+        )).firstMatch
+        guard fixture.exists else { return true }
+        fixture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1)
+        let delete = app.buttons["delete-context-snip"]
+        guard delete.waitForExistence(timeout: 3) else { return false }
+        delete.tap()
+        return fixture.waitForNonExistence(timeout: 3)
+    }
+
+    private static func openShareFixtureListManager(in app: XCUIApplication) -> XCUIElement? {
+        let panel = app.descendants(matching: .any)["list-management-panel"]
+        if !panel.exists {
+            let selected = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'list-tab-' AND selected == true"
+            )).firstMatch
+            selected.press(forDuration: 0.7)
+        }
+        return panel.waitForExistence(timeout: 3) ? panel : nil
+    }
+
+    private static func revealShareFixtureControl(_ control: XCUIElement, in panel: XCUIElement, tabCount: Int) {
+        let list = panel.collectionViews.firstMatch
+        for _ in 0..<tabCount {
+            if control.isHittable { return }
+            list.swipeUp()
+        }
+    }
+
+    private func darkShareScreenshot(in safari: XCUIApplication, preview: XCUIElement) throws -> XCUIScreenshot {
+        let frame = preview.frame
+        let appFrame = safari.frame
+        XCTAssertTrue(appFrame.contains(frame) && !frame.isEmpty, "The Share preview must be on screen.")
+        let screenshot = safari.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let xScale = CGFloat(image.width) / appFrame.width
+        let yScale = CGFloat(image.height) / appFrame.height
+        // The editor's top inset is blank even when the fixture URL wraps into multiple lines.
+        let background = CGRect(x: frame.minX + frame.width * 0.25, y: frame.minY + 2,
+                                width: frame.width * 0.5, height: 4)
+        let crop = try XCTUnwrap(image.cropping(to: CGRect(
+            x: (background.minX - appFrame.minX) * xScale,
+            y: (background.minY - appFrame.minY) * yScale,
+            width: background.width * xScale,
+            height: background.height * yScale
+        ).integral))
+
+        let sampleSize = 16
+        var levels = [UInt8](repeating: 255, count: sampleSize * sampleSize)
+        try levels.withUnsafeMutableBytes { pixels in
+            let context = try XCTUnwrap(CGContext(
+                data: pixels.baseAddress, width: sampleSize, height: sampleSize, bitsPerComponent: 8,
+                bytesPerRow: sampleSize, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ))
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+        }
+        let darkPercent = levels.filter { $0 < 96 }.count * 100 / levels.count
+        if darkPercent < 75 {
+            let mismatch = XCTAttachment(screenshot: screenshot)
+            mismatch.name = "Share preview appearance mismatch"
+            mismatch.lifetime = .keepAlways
+            add(mismatch)
+        }
+        XCTAssertGreaterThanOrEqual(darkPercent, 75, "Expected a dark Share preview, observed \(darkPercent)% dark pixels.")
+        return screenshot
     }
 
     private func shareActivityCell(in host: XCUIApplication) -> XCUIElement {
@@ -2188,7 +2340,10 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertFalse(send.isEnabled)
 
         composer.tap()
-        composer.typeText("Sent")
+        let opening = "Sent"
+        let continuation = " from a quick composer entry that is long enough to wrap "
+            + "onto another line even on a wide iPhone display"
+        composer.typeText(opening)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         let composerAboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let keyboard = app.keyboards.firstMatch
@@ -2210,23 +2365,26 @@ final class SnipSnapiOSUITests: XCTestCase {
         filledComposerScreenshot.name = "Filled Quick Composer"
         filledComposerScreenshot.lifetime = .keepAlways
         add(filledComposerScreenshot)
-        composer.typeText(
-            " from a quick composer entry that is long enough to wrap "
-                + "onto another line even on a wide iPhone display"
-        )
+        composer.typeText(continuation)
         XCTAssertGreaterThan(composer.frame.height, addAttachments.frame.height)
         XCTAssertEqual(addAttachments.frame.maxY, send.frame.maxY, accuracy: 1)
         send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
-        let savedText = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Sent")
-        ).firstMatch
-        XCTAssertTrue(savedText.waitForExistence(timeout: 5))
+        let rows = activeSnipRows(in: app)
+        let saved = rows.firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(saved.label, opening + continuation)
+        XCTAssertFalse(app.descendants(matching: .any)["edit-snip-text"].exists)
+        let savedID = saved.identifier
 
         app.terminate()
         app.launch()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertFalse(send.isEnabled)
+        let persisted = rows.matching(identifier: savedID).firstMatch
+        XCTAssertTrue(persisted.waitForExistence(timeout: 5))
+        XCTAssertEqual(persisted.label, opening + continuation)
     }
 
     private func assertPhotosPickerReady(in app: XCUIApplication, presentedWithin timeout: TimeInterval = 5) {
@@ -3888,18 +4046,14 @@ final class SnipSnapiOSUITests: XCTestCase {
         let snip = row(named: "Undo expires", in: app)
         try visibleTouchCenter(of: snip, in: app).press(forDuration: 1)
         app.buttons["delete-context-snip"].tap()
-        let deletedAt = Date()
-
-        let toast = app.descendants(matching: .any)["app-toast"]
-        XCTAssertTrue(toast.waitForExistence(timeout: 3))
+        let latestExpiry = ProcessInfo.processInfo.systemUptime + 7
+        let toast = app.descendants(matching: .any).matching(identifier: "app-toast").firstMatch
+        XCTAssertTrue(toast.waitForExistence(timeout: 3), "Delete must offer Undo before Search opens.")
+        XCTAssertFalse(snip.exists, "The delete must remove the snip before Search opens.")
         app.buttons["Search"].tap()
         XCTAssertTrue(app.searchFields["Search"].waitForExistence(timeout: 3))
-        XCTAssertTrue(toast.exists)
-        XCTAssertTrue(toast.waitForNonExistence(timeout: 8))
-        XCTAssertLessThan(
-            Date().timeIntervalSince(deletedAt), 7.0,
-            "Search must not pause the delete Undo countdown."
-        )
+        let remaining = max(0, latestExpiry - ProcessInfo.processInfo.systemUptime)
+        XCTAssertTrue(toast.waitForNonExistence(timeout: remaining), "Search extended the delete Undo window.")
     }
 
     private func hasDarkLabelOnLightBackground(_ image: UIImage) -> Bool {

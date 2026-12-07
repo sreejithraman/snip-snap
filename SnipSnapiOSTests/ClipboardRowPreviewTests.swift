@@ -12,8 +12,6 @@ import XCTest
 @MainActor
 final class ClipboardRowPreviewTests: XCTestCase {
     func testInlineImageRowReusesThumbnailsAfterRefreshAndCopiesOriginalBytes() async throws {
-        let previousPasteboard = UIPasteboard.general.items
-        defer { UIPasteboard.general.items = previousPasteboard }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let originals = try [(1024, 512), (512, 1024), (1024, 1024)].map {
@@ -53,8 +51,15 @@ final class ClipboardRowPreviewTests: XCTestCase {
         XCTAssertEqual(cached().count, 3)
         XCTAssertTrue(zip(before, cached()).allSatisfy { $0 === $1 })
         XCTAssertTrue(cached().allSatisfy { max($0.width, $0.height) <= Int(64 * scale) })
-        await model.copy(entry)
-        XCTAssertEqual(UIPasteboard.general.data(forPasteboardType: UTType.png.identifier, inItemSet: IndexSet(integersIn: 0..<3)), originals)
+        guard await model.copy(entry) else {
+            XCTFail("The preview fixture could not publish its original images.")
+            return
+        }
+        let copiedImages = try await ClipboardTestPasteboard.read {
+            $0.data(forPasteboardType: UTType.png.identifier, inItemSet: IndexSet(integersIn: 0..<3))
+        }
+        XCTAssertEqual(copiedImages, originals)
+        UIPasteboard.general.items = []
         XCTAssertEqual(model.entries.first?.items, entry.items)
     }
 
