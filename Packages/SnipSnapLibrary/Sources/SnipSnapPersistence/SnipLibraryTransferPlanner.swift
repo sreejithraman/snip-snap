@@ -31,17 +31,17 @@ package enum SnipLibraryTransferPlanner {
     let sourceBundle = try CloudDormantAcceptedBaseBundle.decode(source.opaqueSyncStatePayload)
     let mergedSyncPayload = try targetBundle.merging(sourceBundle).encoded()
     let sourceAttachments = attachmentMap(source.snips)
-    var peerAttachmentsBySnip: [UUID: [SnipAttachment]] = [:]
+    var peerAttachmentsBySnip: [UUID: [(offset: Int, element: SnipAttachment)]] = [:]
     for snip in target.snips where replacingTargetSnipIDs.contains(snip.id) {
       // A store with no saved baseline cannot infer a local removal.
       let sharedIDs = sharedAttachmentIDsBySnip[snip.id, default: []]
-      peerAttachmentsBySnip[snip.id] = snip.attachments.filter {
-        sourceAttachments[$0.id] == nil && !sharedIDs.contains($0.id)
+      peerAttachmentsBySnip[snip.id] = snip.attachments.enumerated().filter { _, attachment in
+        sourceAttachments[attachment.id] == nil && !sharedIDs.contains(attachment.id)
       }
     }
     let retainedTargetSnips = target.snips.filter { !replacingTargetSnipIDs.contains($0.id) }
     let retainedAttachmentIDs = Set(retainedTargetSnips.flatMap(\.attachments).map(\.id))
-      .union(peerAttachmentsBySnip.values.flatMap { $0.map(\.id) })
+      .union(peerAttachmentsBySnip.values.joined().map { $0.element.id })
     let target = SnipLibraryTransferSnapshot(
       revision: target.revision,
       snips: retainedTargetSnips,
@@ -104,7 +104,9 @@ package enum SnipLibraryTransferPlanner {
     var recovered: Set<UUID> = []
     for var sourceSnip in source.snips {
       sourceSnip.attachments = sourceSnip.attachments.map { replacementDownloads[$0.id] ?? $0 }
-      sourceSnip.attachments += peerAttachmentsBySnip[sourceSnip.id, default: []]
+      for (position, attachment) in peerAttachmentsBySnip[sourceSnip.id, default: []] {
+        sourceSnip.attachments.insert(attachment, at: min(position, sourceSnip.attachments.count))
+      }
       guard let targetSnip = targetByID[sourceSnip.id] else {
         snips.append(sourceSnip)
         approved.insert(sourceSnip.id)

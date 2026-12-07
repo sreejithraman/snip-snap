@@ -275,16 +275,23 @@ private struct AttachmentReenableFixture {
     }
 
     func assertPeerAttachmentSurvivesSync(_ attachmentID: UUID, with original: Snip) async throws {
+        let expectedAttachments = [attachmentID] + original.attachments.map(\.id)
         let store = try await cloudStore(for: first)
         let pending = try await store.pendingChanges()
         XCTAssertFalse(pending.operations.contains { if case .delete = $0 { true } else { false } })
+        for case .save(let draft) in pending.operations where draft.recordType == CloudAttachmentRecordCodec.metadataRecordType {
+            let metadata = try CloudAttachmentRecordCodec.metadata(
+                from: draft, metadataZone: metadataZone, payloadZone: payloadZone
+            )
+            XCTAssertEqual(metadata.position, expectedAttachments.firstIndex(of: metadata.attachmentID))
+        }
         try await sync(first)
         try await sync(peer)
         let deleteCount = await server.acceptedDeletionCount()
         XCTAssertEqual(deleteCount, 0)
         for client in [first, peer] {
             let attachments = try await snip(original.id, on: client).attachments
-            XCTAssertEqual(attachments.map(\.id), original.attachments.map(\.id) + [attachmentID])
+            XCTAssertEqual(attachments.map(\.id), expectedAttachments)
             let bytes = try await openAttachment(attachmentID, on: client)
             XCTAssertEqual(bytes, peerBytes)
         }
@@ -325,11 +332,11 @@ private struct AttachmentReenableFixture {
         let snip = try await snip(snipID, on: peer)
         let edited = try await library.perform(.editAttachments(
             snipID: snipID, content: snip.content,
-            edits: snip.attachments.map { .existing(attachmentID: $0.id) } + [.added(sourceURL: peerURL)],
+            edits: [.added(sourceURL: peerURL)] + snip.attachments.map { .existing(attachmentID: $0.id) },
             expectedUpdatedAt: snip.updatedAt, now: Date()
         ), sortedBy: .manual)
         try await sync(peer)
-        return try XCTUnwrap(edited.snapshot.snips.first(where: { $0.id == snipID })?.attachments.last)
+        return try XCTUnwrap(edited.snapshot.snips.first(where: { $0.id == snipID })?.attachments.first)
     }
 
     func removeAttachments(from snipID: UUID) async throws {
