@@ -21,6 +21,7 @@ package enum SnipLibraryTransferPlanner {
     target: SnipLibraryTransferSnapshot,
     transitionID: UUID,
     replacingTargetSnipIDs: Set<UUID> = [],
+    sharedAttachmentIDsBySnip: [UUID: Set<UUID>] = [:],
     replacingTargetListIDs: Set<UUID> = [],
     acceptedTargetSnipIDs: Set<UUID> = [],
     keepingUnavailableDownloads: Bool = false
@@ -29,8 +30,18 @@ package enum SnipLibraryTransferPlanner {
     let targetBundle = try CloudDormantAcceptedBaseBundle.decode(target.opaqueSyncStatePayload)
     let sourceBundle = try CloudDormantAcceptedBaseBundle.decode(source.opaqueSyncStatePayload)
     let mergedSyncPayload = try targetBundle.merging(sourceBundle).encoded()
+    let sourceAttachments = attachmentMap(source.snips)
+    var peerAttachmentsBySnip: [UUID: [SnipAttachment]] = [:]
+    for snip in target.snips where replacingTargetSnipIDs.contains(snip.id) {
+      // A store with no saved baseline cannot infer a local removal.
+      let sharedIDs = sharedAttachmentIDsBySnip[snip.id, default: []]
+      peerAttachmentsBySnip[snip.id] = snip.attachments.filter {
+        sourceAttachments[$0.id] == nil && !sharedIDs.contains($0.id)
+      }
+    }
     let retainedTargetSnips = target.snips.filter { !replacingTargetSnipIDs.contains($0.id) }
     let retainedAttachmentIDs = Set(retainedTargetSnips.flatMap(\.attachments).map(\.id))
+      .union(peerAttachmentsBySnip.values.flatMap { $0.map(\.id) })
     let target = SnipLibraryTransferSnapshot(
       revision: target.revision,
       snips: retainedTargetSnips,
@@ -59,7 +70,6 @@ package enum SnipLibraryTransferPlanner {
     lists = SnipListNameAllocator.resolving(lists)
 
     let targetAttachments = attachmentMap(target.snips)
-    let sourceAttachments = attachmentMap(source.snips)
     var unavailableDownloadIDs: Set<UUID> = []
     var replacementDownloads: [UUID: SnipAttachment] = [:]
     for (id, sourceAttachment) in sourceAttachments {
@@ -94,6 +104,7 @@ package enum SnipLibraryTransferPlanner {
     var recovered: Set<UUID> = []
     for var sourceSnip in source.snips {
       sourceSnip.attachments = sourceSnip.attachments.map { replacementDownloads[$0.id] ?? $0 }
+      sourceSnip.attachments += peerAttachmentsBySnip[sourceSnip.id, default: []]
       guard let targetSnip = targetByID[sourceSnip.id] else {
         snips.append(sourceSnip)
         approved.insert(sourceSnip.id)

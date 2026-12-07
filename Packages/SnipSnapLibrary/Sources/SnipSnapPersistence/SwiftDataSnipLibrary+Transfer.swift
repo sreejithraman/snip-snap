@@ -77,6 +77,19 @@ extension SwiftDataSnipLibrary {
     _ = try applyTransferPlan(plan.transfer, reenable: plan)
   }
 
+  package func acceptedAttachmentMetadataShadows(
+    namespaceKey: CloudSyncNamespaceKey
+  ) throws -> [Data] {
+    guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
+    let lock = try SnipStoreFileLock(url: lockURL)
+    defer { withExtendedLifetime(lock) {} }
+    let context = Self.makeContext(container: container)
+    let shadows = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey.rawValue, context: context)
+      .compactMap(\.metadataShadowData)
+    try lock.check()
+    return shadows
+  }
+
   private func applyTransferPlan(
     _ plan: SnipLibraryTransferPlan, reenable: CloudFullReenableApplyPlan?
   ) throws -> SnipLibraryTransferResult {

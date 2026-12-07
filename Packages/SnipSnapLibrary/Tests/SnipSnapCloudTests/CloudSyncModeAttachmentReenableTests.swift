@@ -4,6 +4,71 @@ import SnipSnapCore
 import XCTest
 
 extension ICloudSyncModeCoordinatorTests {
+    func testFullReenableKeepsAttachmentAddedByPeerWhileLocalOnly() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(optedOut.state, .off)
+        let peerAttachment = try await fixture.addPeerAttachment(to: snip.id)
+
+        let reenabled = try await fixture.mode(for: fixture.first).enableOrRetry()
+
+        XCTAssertEqual(reenabled.state, .on)
+        try await fixture.assertPeerAttachmentSurvivesSync(peerAttachment.id, with: snip)
+    }
+
+    func testFullReenablePropagatesLocalRemovalWithSavedAttachmentBaseline() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        let removed = try XCTUnwrap(snip.attachments.first)
+        let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(optedOut.state, .off)
+        try await fixture.removeAttachments(from: snip.id)
+        let peerAttachment = try await fixture.addPeerAttachment(to: snip.id)
+        let reopened = try SwiftDataSyncModePersistence(rootURL: fixture.firstRoot)
+
+        let reenabled = try await fixture.mode(for: reopened).enableOrRetry()
+
+        XCTAssertEqual(reenabled.state, .on)
+        let store = try await fixture.cloudStore(for: reopened)
+        let pending = try await store.pendingChanges()
+        let metadataID = CloudRecordID(zone: fixture.metadataZone, name: "a-\(removed.id.uuidString.lowercased())")
+        let deletedIDs = pending.operations.compactMap { operation -> CloudRecordID? in
+            guard case .delete(let id, _) = operation else { return nil }
+            return id
+        }
+        XCTAssertEqual(deletedIDs, [metadataID])
+        try await fixture.sync(reopened)
+        try await fixture.sync(fixture.peer)
+        let removedRecord = await fixture.server.fullSnapshot(for: metadataID)
+        XCTAssertNil(removedRecord)
+        for client in [reopened, fixture.peer] {
+            let attachments = try await fixture.snip(snip.id, on: client).attachments
+            XCTAssertEqual(attachments.map(\.id), [peerAttachment.id])
+        }
+    }
+
+    func testFullReenableKeepsPeerAttachmentsWithoutSavedAttachmentBaseline() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(optedOut.state, .off)
+        try await fixture.useLegacyDormantBundle(for: snip.id)
+        try await fixture.removeAttachments(from: snip.id)
+        let peerAttachment = try await fixture.addPeerAttachment(to: snip.id)
+
+        let reenabled = try await fixture.mode(for: fixture.first).enableOrRetry()
+
+        XCTAssertEqual(reenabled.state, .on)
+        try await fixture.assertPeerAttachmentSurvivesSync(peerAttachment.id, with: snip)
+    }
+
     func testSecondDeviceCanEnableSyncWithAnUncachedRemoteAttachment() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -150,5 +215,148 @@ extension ICloudSyncModeCoordinatorTests {
         )
         let copiedURL = try await downloads.prepare(attachmentID: attachment.id, for: .open)
         XCTAssertEqual(try Data(contentsOf: copiedURL), bytes)
+    }
+}
+
+private struct AttachmentReenableFixture {
+    let firstRoot: URL
+    let first: SwiftDataSyncModePersistence
+    let peer: SwiftDataSyncModePersistence
+    let metadataZone = CloudZoneID(name: "metadata", ownerName: "owner")
+    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
+    let namespace: CloudSyncNamespace
+    let server = FakeCloudServer()
+    let peerBytes = Data("added by the peer".utf8)
+    let initialURL: URL
+    let peerURL: URL
+
+    init(root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        firstRoot = root.appendingPathComponent("first")
+        first = try SwiftDataSyncModePersistence(rootURL: firstRoot)
+        peer = try SwiftDataSyncModePersistence(rootURL: root.appendingPathComponent("peer"))
+        namespace = CloudSyncNamespace(
+            cloudScope: "private", accountLineage: "account", generation: UUID(),
+            zones: [metadataZone, payloadZone]
+        )
+        initialURL = root.appendingPathComponent("shared.txt")
+        peerURL = root.appendingPathComponent("peer.txt")
+        try Data("shared before opt-out".utf8).write(to: initialURL)
+        try peerBytes.write(to: peerURL)
+    }
+
+    func transport() -> FakeCloudRecordTransport {
+        FakeCloudRecordTransport(server: server, namespace: namespace, automaticallyFetchedZones: [metadataZone])
+    }
+
+    func mode(for client: SwiftDataSyncModePersistence) -> ICloudSyncModeCoordinator {
+        ICloudSyncModeCoordinator(
+            persistence: client, namespace: namespace, textZone: metadataZone, payloadZone: payloadZone,
+            makeTransport: { self.transport() }
+        )
+    }
+
+    func cloudStore(for client: SwiftDataSyncModePersistence) async throws -> CloudFullSyncPersistence {
+        let storeID = try await client.snapshot().activeStore.id
+        return CloudFullSyncPersistence(
+            library: try await client.libraryForTransition(storeID: storeID), namespace: namespace,
+            dataZone: metadataZone, payloadZone: payloadZone,
+            activeMutation: try await client.activeCloudMutation(storeID: storeID)
+        )
+    }
+
+    func sync(_ client: SwiftDataSyncModePersistence) async throws {
+        let driver = CloudFullSyncCoordinator(store: try await cloudStore(for: client), transport: transport())
+        let fetched = try await driver.fetchRemote()
+        if let issue = fetched.issue, fetched.blocksOutbound { throw CloudSyncIssueError(issue) }
+        let sent = try await driver.sendPendingUntilSettled()
+        if let issue = sent.issue { throw CloudSyncIssueError(issue) }
+        XCTAssertTrue(sent.settled)
+    }
+
+    func assertPeerAttachmentSurvivesSync(_ attachmentID: UUID, with original: Snip) async throws {
+        let store = try await cloudStore(for: first)
+        let pending = try await store.pendingChanges()
+        XCTAssertFalse(pending.operations.contains { if case .delete = $0 { true } else { false } })
+        try await sync(first)
+        try await sync(peer)
+        let deleteCount = await server.acceptedDeletionCount()
+        XCTAssertEqual(deleteCount, 0)
+        for client in [first, peer] {
+            let attachments = try await snip(original.id, on: client).attachments
+            XCTAssertEqual(attachments.map(\.id), original.attachments.map(\.id) + [attachmentID])
+            let bytes = try await openAttachment(attachmentID, on: client)
+            XCTAssertEqual(bytes, peerBytes)
+        }
+    }
+
+    func snip(_ id: UUID, on client: SwiftDataSyncModePersistence) async throws -> Snip {
+        let library = try await client.activeLibrary()
+        let snapshot = try await library.checkedSnapshot(sortedBy: .manual)
+        return try XCTUnwrap(snapshot.snips.first(where: { $0.id == id }))
+    }
+
+    func openAttachment(_ id: UUID, on client: SwiftDataSyncModePersistence) async throws -> Data {
+        let store = try await cloudStore(for: client)
+        let downloads = CloudAttachmentTransferCoordinator(
+            library: await store.library, namespace: namespace, payloadZone: payloadZone,
+            transport: transport(), maximumCacheBytes: 1_048_576
+        )
+        let url = try await downloads.prepare(attachmentID: id, for: .open)
+        return try Data(contentsOf: url)
+    }
+
+    func publishInitialSnip() async throws -> Snip {
+        let local = try await first.activeLibrary()
+        let added = try await local.perform(.add(
+            content: "shared snip", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+            attachmentURLs: [initialURL], requestID: UUID(), now: .distantPast
+        ), sortedBy: .manual)
+        let status = try await mode(for: first).enableOrRetry()
+        XCTAssertEqual(status.state, .on)
+        try await sync(first)
+        let peerStatus = try await mode(for: peer).enableOrRetry()
+        XCTAssertEqual(peerStatus.state, .on)
+        return try XCTUnwrap(added.snapshot.snips.first)
+    }
+
+    func addPeerAttachment(to snipID: UUID) async throws -> SnipAttachment {
+        let library = try await peer.activeLibrary()
+        let snip = try await snip(snipID, on: peer)
+        let edited = try await library.perform(.editAttachments(
+            snipID: snipID, content: snip.content,
+            edits: snip.attachments.map { .existing(attachmentID: $0.id) } + [.added(sourceURL: peerURL)],
+            expectedUpdatedAt: snip.updatedAt, now: Date()
+        ), sortedBy: .manual)
+        try await sync(peer)
+        return try XCTUnwrap(edited.snapshot.snips.first(where: { $0.id == snipID })?.attachments.last)
+    }
+
+    func removeAttachments(from snipID: UUID) async throws {
+        let library = try await first.activeLibrary()
+        let snip = try await snip(snipID, on: first)
+        _ = try await library.perform(.editAttachments(
+            snipID: snipID, content: snip.content, edits: [],
+            expectedUpdatedAt: snip.updatedAt, now: Date()
+        ), sortedBy: .manual)
+    }
+
+    func useLegacyDormantBundle(for snipID: UUID) async throws {
+        let storeID = try await first.snapshot().activeStore.id
+        let library = try await first.libraryForTransition(storeID: storeID)
+        let snapshot = try await library.transferSnapshot(revision: 0)
+        let bundle = try CloudDormantAcceptedBaseBundle.decode(snapshot.opaqueSyncStatePayload)
+        XCTAssertTrue(bundle.entries.contains { $0.reference.kind == .snip && $0.reference.domainID == snipID })
+        let entries = try bundle.entries.map { entry in
+            let input = try JSONDecoder().decode(CloudAcceptedEntityInput.self, from: entry.payload)
+            return CloudDormantAcceptedBaseBundle.Entry(
+                namespaceKey: entry.namespaceKey, reference: entry.reference, identity: entry.identity,
+                payload: try JSONEncoder().encode(input)
+            )
+        }
+        let legacy = try CloudDormantAcceptedBaseBundle(entries: entries).encoded()
+        _ = try await library.mergeTransferSnapshot(
+            snapshot.replacingOpaqueSyncStatePayload(legacy), transitionID: UUID(), expectedTargetDigest: nil
+        )
     }
 }
