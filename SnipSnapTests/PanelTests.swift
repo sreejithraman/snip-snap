@@ -1943,14 +1943,27 @@ final class PanelTests: StoreBackedTestCase {
         )
         XCTAssertLessThanOrEqual(largeLoading, shortLoading * 2, "Loading card")
 
-        let shortPanel = try await largeSnipPanel(short)
-        let largePanel = try await largeSnipPanel(large)
+        let shortDocument = SnipMarkdownDocuments.shared.acquire(short)
+        let largeDocument = SnipMarkdownDocuments.shared.acquire(large)
+        await shortDocument.prepare()
+        await largeDocument.prepare()
+        let previewLines = ItemRowText.previewLineLimit
+
+        // The add command turns large text into an attachment. Seed the saved inline snips.
+        let shortPanel = try await snipLayoutPanel(InMemorySnipLibrary(snips: [
+            Snip(content: short, origin: .quickEntry, listID: SnipList.inboxID)
+        ]))
+        let shortPanelHeight = initialTextLayoutHeight(shortPanel, minimumDrawnLines: previewLines)
+        let largePanel = try await snipLayoutPanel(InMemorySnipLibrary(snips: [
+            Snip(content: large, origin: .quickEntry, listID: SnipList.inboxID)
+        ]))
+        let largePanelHeight = initialTextLayoutHeight(largePanel, minimumDrawnLines: previewLines)
         XCTAssertLessThanOrEqual(
-            initialTextLayoutHeight(largePanel), initialTextLayoutHeight(shortPanel) * 2, "Panel"
+            largePanelHeight, shortPanelHeight * 2, "Panel"
         )
 
-        let shortPrepared = await SnipMarkdown.prepare(short)
-        let largePrepared = await SnipMarkdown.prepare(large)
+        let shortPrepared = shortDocument.content
+        let largePrepared = largeDocument.content
         XCTAssertFalse(largePrepared.isLoading)
         XCTAssertLessThanOrEqual(
             initialTextLayoutHeight(ItemRowText(content: largePrepared).frame(width: 420)),
@@ -1962,7 +1975,9 @@ final class PanelTests: StoreBackedTestCase {
     // SwiftUI measures the hidden expansion probes even when it draws only the preview.
     private final class TextLayoutProbe: TextRenderer, Sendable {
         private let tallest = Mutex<CGFloat>(0)
+        private let mostDrawnLines = Mutex<Int>(0)
         var tallestHeight: CGFloat { tallest.withLock { $0 } }
+        var drawnLines: Int { mostDrawnLines.withLock { $0 } }
 
         func sizeThatFits(proposal: ProposedViewSize, text: TextProxy) -> CGSize {
             let size = text.sizeThatFits(proposal)
@@ -1971,16 +1986,20 @@ final class PanelTests: StoreBackedTestCase {
         }
 
         func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+            mostDrawnLines.withLock { $0 = max($0, layout.count) }
             for line in layout { context.draw(line) }
         }
     }
 
     @MainActor
-    private func initialTextLayoutHeight<Content: View>(_ view: Content) -> CGFloat {
+    private func initialTextLayoutHeight<Content: View>(
+        _ view: Content, minimumDrawnLines: Int = 0
+    ) -> CGFloat {
         let probe = TextLayoutProbe()
         _ = firstLayoutTime(view.textRenderer(probe))
         let height = probe.tallestHeight
         XCTAssertGreaterThan(height, 0, "Expected SwiftUI to measure the hosted text")
+        XCTAssertGreaterThanOrEqual(probe.drawnLines, minimumDrawnLines, "Expected to draw the snip preview")
         return height
     }
 
@@ -1998,7 +2017,7 @@ final class PanelTests: StoreBackedTestCase {
             }
         )
 
-        let panel = try await largeSnipPanel(text)
+        let panel = try await snipLayoutPanel(JSONSnipLibrary(fileURL: storeURL()), adding: text)
         let panelTime = firstLayoutTime(panel)
 
         let report = "bytes=\(text.utf8.count) card=\(cardTime) panel=\(panelTime)"
@@ -2015,12 +2034,12 @@ final class PanelTests: StoreBackedTestCase {
     }
 
     @MainActor
-    private func largeSnipPanel(_ text: String) async throws -> some View {
+    private func snipLayoutPanel(_ library: any SnipLibrary, adding text: String? = nil) async throws -> some View {
         let defaultsName = "SnipSnapLargePromptLayout-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: defaultsName) }
         let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: try storeURL()),
+            library: library,
             defaults: defaults,
             clipboardHistory: ClipboardHistory(
                 pasteboard: NSPasteboard(name: .init(defaultsName)),
@@ -2030,12 +2049,17 @@ final class PanelTests: StoreBackedTestCase {
                     .appendingPathComponent("clipboard.json")
             )
         )
-        let added = await model.add(content: text, origin: .quickEntry)
-        XCTAssertTrue(added)
+        if let text {
+            let added = await model.add(content: text, origin: .quickEntry)
+            XCTAssertTrue(added)
+        } else {
+            await model.waitForInitialLoad()
+        }
         return ContentView(
             coordinator: AppCoordinator(
                 model: model,
-                shortcutSettings: ShortcutSettings(defaults: defaults)
+                shortcutSettings: ShortcutSettings(defaults: defaults),
+                isAccessibilityTrusted: { true }
             ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()

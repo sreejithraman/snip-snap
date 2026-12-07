@@ -305,10 +305,20 @@ private struct DatabaseCall: Equatable, Sendable {
     let kind: CloudKitCallBound.Kind
 }
 
-private struct RecordWrite: Equatable, Sendable {
+private struct RecordWrite: Equatable, Sendable, CustomStringConvertible {
     let recordTypes: [CKRecord.RecordType]
     let policy: CKModifyRecordsOperation.RecordSavePolicy
     let atomically: Bool
+
+    var description: String {
+        let policyName: String = switch policy {
+        case .ifServerRecordUnchanged: ".ifServerRecordUnchanged"
+        case .changedKeys: ".changedKeys"
+        case .allKeys: ".allKeys"
+        @unknown default: "rawValue(\(policy.rawValue))"
+        }
+        return "\(recordTypes), policy: \(policyName), atomically: \(atomically)"
+    }
 }
 
 private final class DatabaseCallLog: Sendable {
