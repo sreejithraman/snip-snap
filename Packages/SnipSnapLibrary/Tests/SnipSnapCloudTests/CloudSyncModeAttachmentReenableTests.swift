@@ -1,9 +1,121 @@
 import SnipSnapCore
+import Synchronization
 @testable import SnipSnapPersistence
 @testable import SnipSnapCloud
 import XCTest
 
 extension ICloudSyncModeCoordinatorTests {
+    func testOptOutKeepsAttachmentsReadableWhenBackgroundFetchWaitsForPromotion() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        _ = try await addAttachmentOnFirstClient(to: snip, from: fixture.peerURL, fixture: fixture)
+        try await fixture.sync(fixture.peer)
+        let localBefore = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        let original = try XCTUnwrap(localBefore.snips.first(where: { $0.id == snip.id }))
+        XCTAssertEqual(original.attachments.count, 2)
+        let uncached = try XCTUnwrap(original.attachments.last)
+        XCTAssertNil(localBefore.attachmentURLs[uncached.id])
+        let lateFile = root.appendingPathComponent("late.txt")
+        try Data("arrived after promotion started".utf8).write(to: lateFile)
+        let newRecord = try await addAttachmentOnFirstClient(to: snip, from: lateFile, fixture: fixture)
+
+        let transport = AutomaticSyncTransportProbe()
+        let automaticSync = CloudFullSyncCoordinator(
+            store: try await fixture.cloudStore(for: fixture.peer), transport: transport
+        )
+        _ = try await automaticSync.prepareAutomaticSync()
+        let assetPause = OptOutAssetPause()
+        let mode = ICloudSyncModeCoordinator(
+            persistence: fixture.peer, namespace: fixture.namespace,
+            textZone: fixture.metadataZone, payloadZone: fixture.payloadZone,
+            makeTransport: { OptOutAssetTransport(raw: fixture.transport(), pause: assetPause) }
+        )
+        let executor = OptOutStepExecutor()
+        let backgroundExecutor = OptOutStepExecutor()
+        let optOut = Task(executorPreference: executor) {
+            try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        }
+        do {
+            try await executor.runUntil("opt-out requests uncached bytes") { assetPause.entered.withLock { $0 } }
+            let fetched = CloudFetchedBatch(
+                id: UUID(), items: [.record(newRecord)],
+                zoneEvents: [.fetched(fixture.metadataZone)], engineState: nil
+            )
+            await transport.setPending(.fetched(fetched))
+            let backgroundFinished = Mutex(false)
+            let background = Task(executorPreference: backgroundExecutor) {
+                defer { backgroundFinished.withLock { $0 = true } }
+                return try await automaticSync.processAutomaticChanges()
+            }
+            defer {
+                background.cancel()
+                backgroundExecutor.resumeAutomatically()
+            }
+            let admissionObserved = Mutex(false)
+            let admission = Task {
+                defer { admissionObserved.withLock { $0 = true } }
+                try await waitForQueuedMutations(fixture.peer, count: 1) { backgroundFinished.withLock { $0 } }
+            }
+            defer { admission.cancel() }
+            try await backgroundExecutor.runUntil("background fetch attempts admission") { admissionObserved.withLock { $0 } }
+            try await admission.value
+            await assetPause.resume()
+
+            // The waiter is resumed by promotion's lease release. Run it to
+            // completion before allowing opt-out to try the pointer transition.
+            try await executor.runUntil("promotion grants the background turn") {
+                backgroundExecutor.hasJobs || backgroundFinished.withLock { $0 }
+            }
+            try await backgroundExecutor.runUntil("background fetch finishes") { backgroundFinished.withLock { $0 } }
+            do {
+                _ = try await background.value
+            } catch SyncModePersistenceError.transitionInProgress {
+                // A declared opt-out transition protects the source from a late apply.
+            }
+            executor.resumeAutomatically()
+            let optedOut = try await optOut.value
+            XCTAssertEqual(optedOut.state, .off)
+        } catch {
+            optOut.cancel()
+            executor.resumeAutomatically()
+            await assetPause.resume()
+            _ = await optOut.result
+            throw error
+        }
+
+        let stillOnServer = await fixture.server.fullSnapshot(for: newRecord.id)
+        XCTAssertNotNil(stillOnServer)
+        let localAfter = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        let copied = try XCTUnwrap(localAfter.snips.first(where: { $0.id == snip.id }))
+        XCTAssertTrue(Set(original.attachments.map(\.id)).isSubset(of: Set(copied.attachments.map(\.id))))
+        for attachment in copied.attachments {
+            let url = try XCTUnwrap(
+                localAfter.attachmentURLs[attachment.id],
+                "Opt-out left \(attachment.fileName) visible but unavailable in local-only mode"
+            )
+            XCTAssertNoThrow(try Data(contentsOf: url))
+        }
+    }
+
+    private func addAttachmentOnFirstClient(
+        to snip: Snip, from sourceURL: URL, fixture: AttachmentReenableFixture
+    ) async throws -> CloudRecordSnapshot {
+        let publisher = try await fixture.first.activeLibrary()
+        let shared = try await fixture.snip(snip.id, on: fixture.first)
+        let updated = try await publisher.perform(.editAttachments(
+            snipID: snip.id, content: shared.content,
+            edits: shared.attachments.map { .existing(attachmentID: $0.id) } + [.added(sourceURL: sourceURL)],
+            expectedUpdatedAt: shared.updatedAt, now: Date()
+        ), sortedBy: .manual)
+        try await fixture.sync(fixture.first)
+        let id = try XCTUnwrap(updated.snapshot.snips.first(where: { $0.id == snip.id })?.attachments.last?.id)
+        let recordID = CloudRecordID(zone: fixture.metadataZone, name: "a-\(id.uuidString.lowercased())")
+        let record = await fixture.server.fullSnapshot(for: recordID)
+        return try XCTUnwrap(record)
+    }
+
     func testFullReenableKeepsAttachmentAddedByPeerWhileLocalOnly() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -365,5 +477,93 @@ private struct AttachmentReenableFixture {
         _ = try await library.mergeTransferSnapshot(
             snapshot.replacingOpaqueSyncStatePayload(legacy), transitionID: UUID(), expectedTargetDigest: nil
         )
+    }
+}
+
+/// Controls only the opt-out task's scheduling. Background apply uses the normal executor.
+private final class OptOutStepExecutor: TaskExecutor, Sendable {
+    private struct State {
+        var jobs: [UnownedJob] = []
+        var automatic = false
+    }
+
+    private let state = Mutex(State())
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let unowned = UnownedJob(job)
+        let runAutomatically = state.withLock { state in
+            if state.automatic { return true }
+            state.jobs.append(unowned)
+            return false
+        }
+        if runAutomatically { dispatch(unowned) }
+    }
+
+    var hasJobs: Bool { state.withLock { !$0.jobs.isEmpty } }
+
+    func runUntil(_ step: String, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw Failure.timedOut(step) }
+            let job = state.withLock { $0.jobs.isEmpty ? nil : $0.jobs.removeFirst() }
+            if let job {
+                job.runSynchronously(on: asUnownedTaskExecutor())
+            } else {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+    }
+
+    func resumeAutomatically() {
+        let jobs = state.withLock { state in
+            state.automatic = true
+            let jobs = state.jobs
+            state.jobs = []
+            return jobs
+        }
+        for job in jobs { dispatch(job) }
+    }
+
+    private func dispatch(_ job: UnownedJob) {
+        DispatchQueue.global().async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+
+    private enum Failure: Error { case timedOut(String) }
+}
+
+private actor OptOutAssetPause {
+    nonisolated let entered = Mutex(false)
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func hold() async {
+        entered.withLock { $0 = true }
+        if !released { await withCheckedContinuation { waiter = $0 } }
+    }
+
+    func resume() {
+        released = true
+        waiter?.resume()
+        waiter = nil
+    }
+}
+
+private struct OptOutAssetTransport: CloudRecordTransport {
+    let raw: FakeCloudRecordTransport
+    let pause: OptOutAssetPause
+
+    func start(state: CloudEngineStateEnvelope?) async throws { try await raw.start(state: state) }
+    func fetch(scope: CloudFetchScope) async throws -> CloudFetchedBatch { try await raw.fetch(scope: scope) }
+    func send(_ batch: CloudOutboundBatch) async throws -> CloudSentBatch { try await raw.send(batch) }
+    func confirmApplied(_ batchID: UUID) async throws { try await raw.confirmApplied(batchID) }
+    func fetchRecord(_ id: CloudRecordID, fields: Set<String>) async throws -> CloudRecordSnapshot? {
+        try await raw.fetchRecord(id, fields: fields)
+    }
+
+    func fetchAsset(
+        _ id: CloudRecordID, field: String, destination: CloudAssetDestination
+    ) async throws -> CloudAssetReceipt? {
+        await pause.hold()
+        return try await raw.fetchAsset(id, field: field, destination: destination)
     }
 }

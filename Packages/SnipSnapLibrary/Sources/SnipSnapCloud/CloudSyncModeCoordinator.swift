@@ -359,21 +359,19 @@ package actor ICloudSyncModeCoordinator {
             }
         }
 
-        if initial.transition == nil {
-            do {
-                try await preserveAttachmentsForLocalCopy(storeID: initial.activeStore.id)
-            } catch {
-                if error is ICloudAccountGateError {
-                    return try await updateAccountStatus(await accountStateSource.currentAccountState())
-                }
-                if !isRetryableConnectivity(error) {
-                    try? await persistence.recordAttention(.terminalFetchFailure)
-                }
-                throw error
+        let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
+        // Keep remote writes out from the start of file promotion through the copy.
+        do {
+            _ = try await preserveAttachments(storeID: transition.sourceStoreID)
+        } catch {
+            let reason: ICloudSyncAttentionReason? = isRetryableConnectivity(error) ? nil : .terminalFetchFailure
+            await discardCandidate(transition, reason: reason)
+            if error is ICloudAccountGateError {
+                return try await updateAccountStatus(await accountStateSource.currentAccountState())
             }
+            throw error
         }
 
-        let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
         do {
             var source = try await persistence.sourceSnapshot(for: transition)
             let sourceAdapter = try await adapter(storeID: transition.sourceStoreID)
@@ -409,14 +407,6 @@ package actor ICloudSyncModeCoordinator {
         )
         return FullRecordSyncAdapter(raw: raw, transport: makeTransport()) {
             try await self.requireMatchingAccount()
-        }
-    }
-
-    private func preserveAttachmentsForLocalCopy(storeID: UUID) async throws {
-        guard payloadZone != nil else { return }
-        let lease = try await persistence.activeCloudMutation(storeID: storeID)
-        try await lease.run {
-            _ = try await self.preserveAttachments(storeID: storeID)
         }
     }
 
