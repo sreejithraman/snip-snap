@@ -5,7 +5,7 @@ import Synchronization
 import XCTest
 
 extension ICloudSyncModeCoordinatorTests {
-    func testOptOutKeepsAttachmentsReadableWhenBackgroundFetchWaitsForPromotion() async throws {
+    func testOptOutKeepsAttachmentsReadableWhenBackgroundFetchOverlapsPromotion() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = try AttachmentReenableFixture(root: root)
@@ -37,6 +37,7 @@ extension ICloudSyncModeCoordinatorTests {
         let optOut = Task(executorPreference: executor) {
             try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
         }
+        var backgroundBlocked = false
         do {
             try await executor.runUntil("opt-out requests uncached bytes") { assetPause.entered.withLock { $0 } }
             let fetched = CloudFetchedBatch(
@@ -63,16 +64,18 @@ extension ICloudSyncModeCoordinatorTests {
             try await admission.value
             await assetPause.resume()
 
-            // The waiter is resumed by promotion's lease release. Run it to
-            // completion before allowing opt-out to try the pointer transition.
-            try await executor.runUntil("promotion grants the background turn") {
+            // With the old ordering the fetch takes a turn after promotion.
+            // Let it finish before opt-out can copy the source.
+            try await executor.runUntil("background can complete") {
                 backgroundExecutor.hasJobs || backgroundFinished.withLock { $0 }
             }
             try await backgroundExecutor.runUntil("background fetch finishes") { backgroundFinished.withLock { $0 } }
             do {
                 _ = try await background.value
             } catch SyncModePersistenceError.transitionInProgress {
-                // A declared opt-out transition protects the source from a late apply.
+                backgroundBlocked = true
+                let pending = await transport.pendingEvent()
+                XCTAssertEqual(pending?.id, fetched.id)
             }
             executor.resumeAutomatically()
             let optedOut = try await optOut.value
@@ -97,6 +100,99 @@ extension ICloudSyncModeCoordinatorTests {
             )
             XCTAssertNoThrow(try Data(contentsOf: url))
         }
+        XCTAssertTrue(backgroundBlocked, "The fetched batch must wait for another sync opportunity")
+        XCTAssertEqual(copied.attachments.map(\.id), original.attachments.map(\.id))
+    }
+
+    func testOptOutCompletesWhenLocalEditRemovesAttachmentDuringDownload() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        _ = try await addAttachmentOnFirstClient(to: snip, from: fixture.peerURL, fixture: fixture)
+        try await fixture.sync(fixture.peer)
+        let library = try await fixture.peer.activeLibrary()
+        let before = try await library.checkedSnapshot(sortedBy: .manual)
+        let shared = try XCTUnwrap(before.snips.first(where: { $0.id == snip.id }))
+        let kept = try XCTUnwrap(shared.attachments.first)
+        let removed = try XCTUnwrap(shared.attachments.last)
+        XCTAssertNotEqual(kept.id, removed.id)
+        XCTAssertNil(before.attachmentURLs[removed.id])
+
+        let pause = OptOutAssetPause()
+        let mode = ICloudSyncModeCoordinator(
+            persistence: fixture.peer, namespace: fixture.namespace,
+            textZone: fixture.metadataZone, payloadZone: fixture.payloadZone,
+            makeTransport: { OptOutAssetTransport(raw: fixture.transport(), pause: pause) }
+        )
+        let executor = OptOutStepExecutor()
+        let optOut = Task(executorPreference: executor) {
+            try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        }
+        do {
+            try await executor.runUntil("opt-out requests the attachment to be removed") { pause.entered.withLock { $0 } }
+            let editFinished = Mutex(false)
+            let edit = Task {
+                defer { editFinished.withLock { $0 = true } }
+                return try await library.perform(.editAttachments(
+                    snipID: snip.id, content: shared.content, edits: [.existing(attachmentID: kept.id)],
+                    expectedUpdatedAt: shared.updatedAt, now: Date()
+                ), sortedBy: .manual)
+            }
+            defer { edit.cancel() }
+            try await waitForQueuedMutations(fixture.peer, count: 1) { editFinished.withLock { $0 } }
+            guard editFinished.withLock({ $0 }) else {
+                XCTFail("The local edit is waiting on the paused attachment download")
+                throw CancellationError()
+            }
+            _ = try await edit.value
+            executor.resumeAutomatically()
+            await pause.resume()
+            let optedOut = try await optOut.value
+            XCTAssertEqual(optedOut.state, .off)
+            XCTAssertNil(optedOut.attentionReason)
+        } catch {
+            optOut.cancel()
+            executor.resumeAutomatically()
+            await pause.resume()
+            _ = await optOut.result
+            throw error
+        }
+        let after = try await library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(after.snips.first(where: { $0.id == snip.id })?.attachments.map(\.id), [kept.id])
+        let url = try XCTUnwrap(after.attachmentURLs[kept.id])
+        XCTAssertNoThrow(try Data(contentsOf: url))
+    }
+
+    func testRetryableOptOutDownloadFailurePreservesSourceAndAttention() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        _ = try await addAttachmentOnFirstClient(to: snip, from: fixture.peerURL, fixture: fixture)
+        try await fixture.sync(fixture.peer)
+        try await fixture.peer.recordAttention(.terminalFetchFailure)
+        let before = try await fixture.peer.snapshot()
+        let pause = OptOutAssetPause()
+        await pause.resume()
+        let mode = ICloudSyncModeCoordinator(
+            persistence: fixture.peer, namespace: fixture.namespace,
+            textZone: fixture.metadataZone, payloadZone: fixture.payloadZone,
+            makeTransport: {
+                OptOutAssetTransport(raw: fixture.transport(), pause: pause, failure: .fetchFailed)
+            }
+        )
+
+        do {
+            _ = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+            XCTFail("Expected the uncached attachment download to fail")
+        } catch {
+            XCTAssertEqual(error as? CloudTransportError, .fetchFailed)
+        }
+        let after = try await fixture.peer.snapshot()
+        XCTAssertEqual(after.activeStore.id, before.activeStore.id)
+        XCTAssertNil(after.transition)
+        XCTAssertEqual(after.attentionReason, .terminalFetchFailure)
     }
 
     private func addAttachmentOnFirstClient(
@@ -480,7 +576,7 @@ private struct AttachmentReenableFixture {
     }
 }
 
-/// Controls only the opt-out task's scheduling. Background apply uses the normal executor.
+/// Lets a test step a task through specific suspension points.
 private final class OptOutStepExecutor: TaskExecutor, Sendable {
     private struct State {
         var jobs: [UnownedJob] = []
@@ -551,6 +647,7 @@ private actor OptOutAssetPause {
 private struct OptOutAssetTransport: CloudRecordTransport {
     let raw: FakeCloudRecordTransport
     let pause: OptOutAssetPause
+    var failure: CloudTransportError? = nil
 
     func start(state: CloudEngineStateEnvelope?) async throws { try await raw.start(state: state) }
     func fetch(scope: CloudFetchScope) async throws -> CloudFetchedBatch { try await raw.fetch(scope: scope) }
@@ -564,6 +661,7 @@ private struct OptOutAssetTransport: CloudRecordTransport {
         _ id: CloudRecordID, field: String, destination: CloudAssetDestination
     ) async throws -> CloudAssetReceipt? {
         await pause.hold()
+        if let failure { throw failure }
         return try await raw.fetchAsset(id, field: field, destination: destination)
     }
 }

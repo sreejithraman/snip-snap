@@ -359,12 +359,13 @@ package actor ICloudSyncModeCoordinator {
             }
         }
 
+        let priorAttention = try await persistence.snapshot().attentionReason
+        // Close cloud admission before promoting files so the local copy cannot see a late fetch.
         let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
-        // Keep remote writes out from the start of file promotion through the copy.
         do {
-            _ = try await preserveAttachments(storeID: transition.sourceStoreID)
+            try await preserveOptOutAttachments(storeID: transition.sourceStoreID)
         } catch {
-            let reason: ICloudSyncAttentionReason? = isRetryableConnectivity(error) ? nil : .terminalFetchFailure
+            let reason = isRetryableConnectivity(error) ? priorAttention : .terminalFetchFailure
             await discardCandidate(transition, reason: reason)
             if error is ICloudAccountGateError {
                 return try await updateAccountStatus(await accountStateSource.currentAccountState())
@@ -407,6 +408,17 @@ package actor ICloudSyncModeCoordinator {
         )
         return FullRecordSyncAdapter(raw: raw, transport: makeTransport()) {
             try await self.requireMatchingAccount()
+        }
+    }
+
+    private func preserveOptOutAttachments(storeID: UUID) async throws {
+        do {
+            _ = try await preserveAttachments(storeID: storeID)
+        } catch where (error as? SnipLibraryError) == .attachmentCopyFailed
+            || (error as? CloudAttachmentStorageError) == .missingPublication {
+            // Local edits can remove an attachment during promotion. Only retry against a fresh
+            // snapshot once, so a file failure for a still-present attachment still stops opt-out.
+            _ = try await preserveAttachments(storeID: storeID)
         }
     }
 
