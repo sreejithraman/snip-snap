@@ -242,15 +242,17 @@ final class IOSSelectionModelTests: IOSModelTestCase {
         model.selectSnips(Set(model.snips.map(\.id)))
         let selectedIDs = model.selectedSnipIDs
         model.requestNewListMove(snips: model.selectedSnips, fromSelection: true)
+        let request = try XCTUnwrap(model.newListMoveRequest)
 
-        let failed = await model.createListAndMove(try XCTUnwrap(model.newListMoveRequest), name: "Work")
+        let failed = await model.createListAndMove(request, name: "Work")
         XCTAssertFalse(failed)
         let work = try XCTUnwrap(model.lists.first { $0.name == "Work" })
         XCTAssertEqual(model.snips.map(\.listID), [SnipList.inboxID])
         XCTAssertEqual(model.selectedSnipIDs, selectedIDs)
 
-        // The sheet stays up, and its button submits the request as the model now holds it.
-        let moved = await model.createListAndMove(try XCTUnwrap(model.newListMoveRequest), name: "Work")
+        // The sheet stays up; its retry reaches the list the failed attempt created.
+        XCTAssertNotNil(model.newListMoveRequest)
+        let moved = await model.createListAndMove(request, name: "Work")
         XCTAssertTrue(moved)
         XCTAssertEqual(model.lists.filter { $0.name == "Work" }.map(\.id), [work.id])
         XCTAssertEqual(model.snips.map(\.listID), [work.id])

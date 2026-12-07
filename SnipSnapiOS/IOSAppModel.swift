@@ -229,7 +229,8 @@ final class IOSAppModel {
     var selectedSnipIDs: Set<UUID> { gathering?.snipIDs ?? [] }
     var isSelectionExpanded: Bool { gathering?.isExpanded ?? false }
     var gatheringSessionID: UUID? { gathering?.id }
-    struct NewListMoveRequest: Equatable {
+    struct NewListMoveRequest {
+        let id = UUID()
         let ids: [UUID]
         let sortMode: SnipSortMode
         let selectionSessionID: UUID?
@@ -568,7 +569,8 @@ final class IOSAppModel {
             let ids = request.ids.filter { id in snips.contains { $0.id == id } }
             guard !ids.isEmpty else { return (false, nil) }
             let listID: UUID
-            if let created = lists.first(where: { $0.id == request.createdListID }),
+            let createdListID = newListMoveRequest.flatMap { $0.id == request.id ? $0.createdListID : nil }
+            if let created = lists.first(where: { $0.id == createdListID }),
                SnipListNameAllocator.matching(name, in: [created]) != nil {
                 listID = created.id
             } else if let createdID = await createListUnlocked(
@@ -589,7 +591,7 @@ final class IOSAppModel {
             return (moved, listID)
         }
         guard attempt.moved else {
-            if let listID = attempt.listID, newListMoveRequest == request {
+            if let listID = attempt.listID, newListMoveRequest?.id == request.id {
                 newListMoveRequest?.createdListID = listID
             }
             return false

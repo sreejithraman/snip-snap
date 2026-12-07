@@ -27,8 +27,12 @@ final class IOSListModelTests: IOSModelTestCase {
 
         XCTAssertTrue(prompt.isPresented)
         XCTAssertEqual(prompt.list.displayName, "Work")
-        let deleted = await model.deleteList(id: prompt.list.id)
-        XCTAssertTrue(deleted)
+        let deleted = expectation(description: "The confirmation's Delete action ran")
+        prompt.deleteAction { id in
+            _ = await model.deleteList(id: id)
+            deleted.fulfill()
+        }()
+        await fulfillment(of: [deleted], timeout: TestReadiness.timeout)
         XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, reading.id])
         XCTAssertEqual(model.snips.map(\.listID), [reading.id])
     }

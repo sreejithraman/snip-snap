@@ -103,6 +103,12 @@ struct ListDeletionPrompt {
         self.list = list
         isPresented = true
     }
+
+    /// The confirmation's Delete action, bound to the presented list.
+    func deleteAction(_ deleteList: @escaping (UUID) async -> Void) -> () -> Void {
+        let listID = list.id
+        return { Task { await deleteList(listID) } }
+    }
 }
 
 private struct ListDeletionConfirmation: ViewModifier {
@@ -110,10 +116,9 @@ private struct ListDeletionConfirmation: ViewModifier {
     let deleteList: (UUID) async -> Void
 
     func body(content: Content) -> some View {
-        let listID = prompt.list.id
-        content.listDeletionConfirmation(list: prompt.list, isPresented: $prompt.isPresented) {
-            Task { await deleteList(listID) }
-        }
+        content.listDeletionConfirmation(
+            list: prompt.list, isPresented: $prompt.isPresented, delete: prompt.deleteAction(deleteList)
+        )
     }
 }
 
