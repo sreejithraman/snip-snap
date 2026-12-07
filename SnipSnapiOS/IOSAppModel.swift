@@ -628,7 +628,16 @@ final class IOSAppModel {
     }
 
     func doneSection(in listID: UUID) -> SnipDoneSection? {
-        doneLayout(of: matchingSnips(in: listID, query: ""), in: listID, query: "").section
+        let matching = matchingSnips(in: listID, query: "")
+        let layout = doneLayout(of: matching, in: listID, query: "")
+        // `visibleSnips` keeps the snip being edited on screen, so it isn't hidden.
+        guard let section = layout.section, section.hiddenCount > 0,
+              let editingID = snipEditorDraft?.original.id,
+              matching.contains(where: { $0.id == editingID && $0.isDone }),
+              !layout.snips.contains(where: { $0.id == editingID }) else { return layout.section }
+        return SnipDoneSection(
+            doneCount: section.doneCount, hiddenCount: section.hiddenCount - 1, isCollapsed: section.isCollapsed
+        )
     }
 
     private func doneLayout(of ordered: [Snip], in listID: UUID, query: String) -> SnipDoneLayout {
