@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SnipSnapCore
 import SnipSnapPersistence
@@ -9,18 +10,23 @@ package enum CloudFullReenableError: Error, Equatable, Sendable {
 private struct DormantAcceptedBase: Codable {
   let input: CloudAcceptedEntityInput
   let attachmentIDs: [UUID]?
+  let attachmentDigests: [String: Data]?
 
-  private enum CodingKeys: String, CodingKey { case attachmentIDs }
+  private enum CodingKeys: String, CodingKey { case attachmentIDs, attachmentDigests }
 
-  init(input: CloudAcceptedEntityInput, attachmentIDs: [UUID]?) {
+  init(input: CloudAcceptedEntityInput, attachments: [CloudAttachmentMetadataValue]?) {
     self.input = input
-    self.attachmentIDs = attachmentIDs
+    attachmentIDs = attachments?.map(\.attachmentID)
+    attachmentDigests = attachments?.reduce(into: [String: Data]()) {
+      $0[$1.attachmentID.uuidString] = $1.sha256
+    }
   }
 
   init(from decoder: Decoder) throws {
     input = try CloudAcceptedEntityInput(from: decoder)
     let fields = try decoder.container(keyedBy: CodingKeys.self)
     attachmentIDs = try fields.decodeIfPresent([UUID].self, forKey: .attachmentIDs)
+    attachmentDigests = try? fields.decode([String: Data].self, forKey: .attachmentDigests)
   }
 
   func encode(to encoder: Encoder) throws {
@@ -28,6 +34,7 @@ private struct DormantAcceptedBase: Codable {
     try input.encode(to: encoder)
     var fields = encoder.container(keyedBy: CodingKeys.self)
     try fields.encodeIfPresent(attachmentIDs, forKey: .attachmentIDs)
+    try fields.encodeIfPresent(attachmentDigests, forKey: .attachmentDigests)
   }
 }
 
@@ -100,7 +107,7 @@ extension CloudFullSyncPersistence {
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     let prior = try await library.dormantCloudBases()
-    let attachmentIDs = try await sharedAttachmentIDsBySnip()
+    let attachmentsBySnip = try await sharedAttachmentsBySnip()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let priorBundle = try CloudDormantAcceptedBaseBundle(entries: prior.map {
@@ -119,8 +126,8 @@ extension CloudFullSyncPersistence {
           identity: entity.identity,
           payload: try encoder.encode(DormantAcceptedBase(
             input: Self.acceptedInput(entity),
-            attachmentIDs: entity.reference.kind == .snip
-              ? attachmentIDs[entity.reference.domainID] : nil
+            attachments: entity.reference.kind == .snip
+              ? attachmentsBySnip[entity.reference.domainID] : nil
           ))
         )
       }
@@ -128,19 +135,19 @@ extension CloudFullSyncPersistence {
     return try priorBundle.merging(acceptedBundle).encoded()
   }
 
-  private func sharedAttachmentIDsBySnip() async throws -> [UUID: [UUID]] {
+  private func sharedAttachmentsBySnip() async throws -> [UUID: [CloudAttachmentMetadataValue]] {
     guard let payloadZone else { return [:] }
     let shadows = try await library.acceptedAttachmentMetadataShadows(namespaceKey: namespaceKey)
-    // A working publication row can already reflect a local move to another snip.
-    let accepted = shadows.compactMap { data -> CloudAttachmentMetadataValue? in
+    // A working publication row can already reflect a local move or byte replacement.
+    let accepted = shadows.compactMap { id, data -> CloudAttachmentMetadataValue? in
       guard let shadow = try? CloudRecordShadow(data: data),
-        let record = try? CloudKitRecordMapper.snapshot(shadow.record())
+        let record = try? CloudKitRecordMapper.snapshot(shadow.record()),
+        let metadata = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
+        metadata.attachmentID == id
       else { return nil }
-      return try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone)
+      return metadata
     }
-    return Dictionary(grouping: accepted, by: \.snipID).mapValues { metadata in
-      metadata.map(\.attachmentID).sorted { $0.uuidString < $1.uuidString }
-    }
+    return Dictionary(grouping: accepted.sorted { $0.attachmentID.uuidString < $1.attachmentID.uuidString }, by: \.snipID)
   }
 
   package func isReenableReady() async throws -> Bool {
@@ -158,6 +165,7 @@ extension CloudFullSyncPersistence {
     let allowedZones = Set(namespace.zones.map { "\($0.ownerName)|\($0.name)" })
     var bases: [CloudEntityReference: CloudAcceptedEntity] = [:]
     var sharedAttachmentIDs: [UUID: Set<UUID>] = [:]
+    var sharedAttachmentDigests: [CloudEntityReference: [UUID: Data]] = [:]
     for entry in exactEntries {
       guard allowedZones.contains("\(entry.identity.ownerName)|\(entry.identity.zoneName)"),
         let base = try? JSONDecoder().decode(DormantAcceptedBase.self, from: entry.payload),
@@ -167,6 +175,12 @@ extension CloudFullSyncPersistence {
       bases[entry.reference] = Self.materializedEntity(base.input)
       if entry.reference.kind == .snip, let ids = base.attachmentIDs {
         sharedAttachmentIDs[entry.reference.domainID] = Set(ids)
+        if let digests = base.attachmentDigests {
+          for id in ids {
+            guard let digest = digests[id.uuidString], digest.count == SHA256.Digest.byteCount else { continue }
+            sharedAttachmentDigests[entry.reference, default: [:]][id] = digest
+          }
+        }
       }
     }
     guard !bases.isEmpty else { return nil }
@@ -178,8 +192,12 @@ extension CloudFullSyncPersistence {
     }
     let acceptedValues = stored.readyEntities + stored.deferredEntities
     let accepted = Dictionary(uniqueKeysWithValues: acceptedValues.map { ($0.reference, $0) })
+    let attachmentEdits = try await resolvePeerAttachmentDeletes(
+      source: source, transitionID: transitionID, bases: bases, accepted: accepted,
+      sharedAttachmentDigests: sharedAttachmentDigests
+    )
     var adjustedLists = source.lists
-    var adjustedSnips = source.snips
+    var adjustedSnips = attachmentEdits.snips
     var replacingLists: Set<UUID> = []
     var replacingSnips: Set<UUID> = []
     var deletedLists: Set<UUID> = []
@@ -336,7 +354,7 @@ extension CloudFullSyncPersistence {
       revision: source.revision,
       snips: adjustedSnips,
       lists: adjustedLists,
-      attachmentData: source.attachmentData,
+      attachmentData: attachmentEdits.data,
       opaqueSyncStateDigest: source.opaqueSyncStateDigest,
       opaqueSyncStatePayload: source.opaqueSyncStatePayload,
       additionalSeenRequestIDs: source.additionalSeenRequestIDs
@@ -356,6 +374,55 @@ extension CloudFullSyncPersistence {
       conflicts: conflicts,
       recoveryInputs: recoveryInputs
     )
+  }
+
+  private func resolvePeerAttachmentDeletes(
+    source: SnipLibraryTransferSnapshot,
+    transitionID: UUID,
+    bases: [CloudEntityReference: CloudAcceptedEntity],
+    accepted: [CloudEntityReference: CloudAcceptedEntity],
+    sharedAttachmentDigests: [CloudEntityReference: [UUID: Data]]
+  ) async throws -> (snips: [Snip], data: [UUID: Data]) {
+    guard payloadZone != nil, !sharedAttachmentDigests.isEmpty else {
+      return (source.snips, source.attachmentData)
+    }
+    let peerAttachments = try await library.acceptedAttachmentMetadataShadows(namespaceKey: namespaceKey)
+    let localOwners = source.snips.reduce(into: [UUID: Set<UUID>]()) { owners, snip in
+      for attachment in snip.attachments {
+        owners[attachment.id, default: []].insert(snip.id)
+      }
+    }
+    var data = source.attachmentData
+    var deletedIDs: Set<UUID> = []
+    var replacementIDs: [UUID: UUID] = [:]
+    // A deleted snip follows its existing recovery path. Only infer attachment
+    // deletions from a fully fetched collection with the original parent still present.
+    for (reference, digests) in sharedAttachmentDigests where accepted[reference]?.identity == bases[reference]?.identity {
+      for (id, sharedDigest) in digests where peerAttachments[id] == nil {
+        guard let bytes = data.removeValue(forKey: id) else { continue }
+        if localOwners[id] == [reference.domainID], Data(SHA256.hash(data: bytes)) == sharedDigest {
+          deletedIDs.insert(id)
+        } else {
+          let newID = SnipLibraryTransferPlanner.derivedUUID(transitionID: transitionID, sourceID: id)
+          replacementIDs[id] = newID
+          data[newID] = bytes
+        }
+      }
+    }
+    let snips = source.snips.map { original in
+      var snip = original
+      snip.attachments = original.attachments.compactMap { attachment in
+        guard !deletedIDs.contains(attachment.id) else { return nil }
+        guard let newID = replacementIDs[attachment.id], let bytes = data[newID] else { return attachment }
+        let fileName = URL(fileURLWithPath: attachment.fileName).lastPathComponent
+        return SnipAttachment(
+          id: newID, fileName: attachment.fileName, relativePath: "\(newID.uuidString)/\(fileName)",
+          contentType: attachment.contentType, byteCount: Int64(bytes.count)
+        )
+      }
+      return snip
+    }
+    return (snips, data)
   }
 
   package func clearRetryableEvents(_ keys: Set<String>) async throws {
