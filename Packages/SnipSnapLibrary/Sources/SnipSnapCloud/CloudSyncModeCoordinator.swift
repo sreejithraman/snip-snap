@@ -359,21 +359,20 @@ package actor ICloudSyncModeCoordinator {
             }
         }
 
-        if initial.transition == nil {
-            do {
-                try await preserveAttachmentsForLocalCopy(storeID: initial.activeStore.id)
-            } catch {
-                if error is ICloudAccountGateError {
-                    return try await updateAccountStatus(await accountStateSource.currentAccountState())
-                }
-                if !isRetryableConnectivity(error) {
-                    try? await persistence.recordAttention(.terminalFetchFailure)
-                }
-                throw error
+        let priorAttention = try await persistence.snapshot().attentionReason
+        // Close cloud admission before promoting files so the local copy cannot see a late fetch.
+        let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
+        do {
+            try await preserveOptOutAttachments(storeID: transition.sourceStoreID)
+        } catch {
+            let reason = isRetryableConnectivity(error) ? priorAttention : .terminalFetchFailure
+            await discardCandidate(transition, reason: reason)
+            if error is ICloudAccountGateError {
+                return try await updateAccountStatus(await accountStateSource.currentAccountState())
             }
+            throw error
         }
 
-        let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
         do {
             var source = try await persistence.sourceSnapshot(for: transition)
             let sourceAdapter = try await adapter(storeID: transition.sourceStoreID)
@@ -412,11 +411,14 @@ package actor ICloudSyncModeCoordinator {
         }
     }
 
-    private func preserveAttachmentsForLocalCopy(storeID: UUID) async throws {
-        guard payloadZone != nil else { return }
-        let lease = try await persistence.activeCloudMutation(storeID: storeID)
-        try await lease.run {
-            _ = try await self.preserveAttachments(storeID: storeID)
+    private func preserveOptOutAttachments(storeID: UUID) async throws {
+        do {
+            _ = try await preserveAttachments(storeID: storeID)
+        } catch where (error as? SnipLibraryError) == .attachmentCopyFailed
+            || (error as? CloudAttachmentStorageError) == .missingPublication {
+            // Local edits can remove an attachment during promotion. Only retry against a fresh
+            // snapshot once, so a file failure for a still-present attachment still stops opt-out.
+            _ = try await preserveAttachments(storeID: storeID)
         }
     }
 
