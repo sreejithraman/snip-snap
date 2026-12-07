@@ -6,6 +6,31 @@ package enum CloudFullReenableError: Error, Equatable, Sendable {
   case deferredDependencies
 }
 
+private struct DormantAcceptedBase: Codable {
+  let input: CloudAcceptedEntityInput
+  let attachmentIDs: [UUID]?
+
+  private enum CodingKeys: String, CodingKey { case attachmentIDs }
+
+  init(input: CloudAcceptedEntityInput, attachmentIDs: [UUID]?) {
+    self.input = input
+    self.attachmentIDs = attachmentIDs
+  }
+
+  init(from decoder: Decoder) throws {
+    input = try CloudAcceptedEntityInput(from: decoder)
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    attachmentIDs = try fields.decodeIfPresent([UUID].self, forKey: .attachmentIDs)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    // Older builds still read the accepted entity from the top-level fields.
+    try input.encode(to: encoder)
+    var fields = encoder.container(keyedBy: CodingKeys.self)
+    try fields.encodeIfPresent(attachmentIDs, forKey: .attachmentIDs)
+  }
+}
+
 private struct ICloudSyncRecoveryPayload: Codable, Equatable {
   let storageVersion: Int
   let sourceID: UUID
@@ -75,6 +100,7 @@ extension CloudFullSyncPersistence {
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     let prior = try await library.dormantCloudBases()
+    let attachmentIDs = try await sharedAttachmentIDsBySnip()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let priorBundle = try CloudDormantAcceptedBaseBundle(entries: prior.map {
@@ -91,11 +117,30 @@ extension CloudFullSyncPersistence {
           namespaceKey: namespaceKey.rawValue,
           reference: entity.reference,
           identity: entity.identity,
-          payload: try encoder.encode(Self.acceptedInput(entity))
+          payload: try encoder.encode(DormantAcceptedBase(
+            input: Self.acceptedInput(entity),
+            attachmentIDs: entity.reference.kind == .snip
+              ? attachmentIDs[entity.reference.domainID] : nil
+          ))
         )
       }
     )
     return try priorBundle.merging(acceptedBundle).encoded()
+  }
+
+  private func sharedAttachmentIDsBySnip() async throws -> [UUID: [UUID]] {
+    guard let payloadZone else { return [:] }
+    let shadows = try await library.acceptedAttachmentMetadataShadows(namespaceKey: namespaceKey)
+    // A working publication row can already reflect a local move to another snip.
+    let accepted = shadows.compactMap { data -> CloudAttachmentMetadataValue? in
+      guard let shadow = try? CloudRecordShadow(data: data),
+        let record = try? CloudKitRecordMapper.snapshot(shadow.record())
+      else { return nil }
+      return try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone)
+    }
+    return Dictionary(grouping: accepted, by: \.snipID).mapValues { metadata in
+      metadata.map(\.attachmentID).sorted { $0.uuidString < $1.uuidString }
+    }
   }
 
   package func isReenableReady() async throws -> Bool {
@@ -112,13 +157,17 @@ extension CloudFullSyncPersistence {
     guard !exactEntries.isEmpty else { return nil }
     let allowedZones = Set(namespace.zones.map { "\($0.ownerName)|\($0.name)" })
     var bases: [CloudEntityReference: CloudAcceptedEntity] = [:]
+    var sharedAttachmentIDs: [UUID: Set<UUID>] = [:]
     for entry in exactEntries {
       guard allowedZones.contains("\(entry.identity.ownerName)|\(entry.identity.zoneName)"),
-        let input = try? JSONDecoder().decode(CloudAcceptedEntityInput.self, from: entry.payload),
-        input.reference == entry.reference,
-        input.identity == entry.identity
+        let base = try? JSONDecoder().decode(DormantAcceptedBase.self, from: entry.payload),
+        base.input.reference == entry.reference,
+        base.input.identity == entry.identity
       else { continue }
-      bases[entry.reference] = Self.materializedEntity(input)
+      bases[entry.reference] = Self.materializedEntity(base.input)
+      if entry.reference.kind == .snip, let ids = base.attachmentIDs {
+        sharedAttachmentIDs[entry.reference.domainID] = Set(ids)
+      }
     }
     guard !bases.isEmpty else { return nil }
 
@@ -297,6 +346,7 @@ extension CloudFullSyncPersistence {
       target: target,
       transitionID: transitionID,
       replacingTargetSnipIDs: replacingSnips,
+      sharedAttachmentIDsBySnip: sharedAttachmentIDs,
       replacingTargetListIDs: replacingLists,
       keepingUnavailableDownloads: true
     )
