@@ -40,14 +40,16 @@ final class IOSListModelTests: IOSModelTestCase {
     func testListDeletionPromptStaysClosedWhenTheSelectedListVanished() async throws {
         let model = makeModel(library: ModelTestLibrary())
         await model.load()
-        _ = await model.createList(name: "Work")
-        let work = model.selectedList
+        let created = await model.createList(name: "Work")
+        XCTAssertTrue(created)
+        let workID = try XCTUnwrap(model.lists.first(where: { $0.name == "Work" })?.id)
+        XCTAssertEqual(model.selectedPage, .list(workID))
         // The menu was opened for Work; the list goes away before Delete List is tapped.
-        let deleted = await model.deleteList(id: work.id)
+        let deleted = await model.deleteList(id: workID)
         XCTAssertTrue(deleted)
 
         var prompt = ListDeletionPrompt()
-        prompt.present(work.id, in: model.lists)
+        prompt.present(workID, in: model.lists)
 
         XCTAssertFalse(prompt.isPresented, "Delete List must not offer to delete Inbox")
     }
