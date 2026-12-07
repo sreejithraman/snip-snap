@@ -1,6 +1,7 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require 'fileutils'
+require 'json'
 require_relative 'release-notes'
 
 class ReleaseNotesTest < Minitest::Test
@@ -132,6 +133,66 @@ class ReleaseNotesTest < Minitest::Test
     git('tag', 'v0.5.0-beta.2')
     commit('Shared/Later.swift', 'Do not include this later change')
     assert_equal original, notes('beta', source)
+  end
+
+  def test_beta_uses_wrapped_note_in_squash_body_before_evidence
+    commit('SnipSnapiOS/Done.swift', <<~MESSAGE)
+      Stop counting the edited Done snip as hidden on iOS (#433)
+
+      ## Summary
+
+      Release-Note: While you edit a Done snip that the Done section would
+      hide, the footer no longer counts that snip as hidden.
+
+      ## Evidence
+
+      The iOS unit tests passed.
+
+      ---------
+
+      Co-authored-by: Test <test@example.invalid>
+    MESSAGE
+
+    result = notes('beta')
+    assert_includes result.fetch('ios'),
+      '- While you edit a Done snip that the Done section would hide, the footer no longer counts that snip as hidden.'
+    refute_includes result.fetch('ios'), 'Stop counting the edited Done snip as hidden on iOS'
+    refute_includes result.fetch('mac'), 'While you edit a Done snip'
+  end
+
+  def test_beta_generate_reads_merged_pr_note_when_squash_keeps_only_the_title
+    commit('SnipSnapiOS/Paste.swift', 'Reconcile the clipboard queue (#433)')
+    sha = git('rev-parse', 'HEAD')
+    pull_requests = [
+      {'base' => {'ref' => 'main'}, 'merged_at' => nil, 'body' => 'Release-Note: Unmerged draft.'},
+      {'base' => {'ref' => 'staging'}, 'merged_at' => '2026-12-07T03:30:00Z', 'body' => 'Release-Note: Staging change.'},
+      {'base' => {'ref' => 'main'}, 'merged_at' => '2026-12-07T03:35:29Z',
+       'body' => "## Summary\r\n\r\nRelease-Note: Paste keeps the most recent clipboard entry.\r\n\r\n## Evidence"}
+    ]
+    gh_fixture = File.join(@dir, 'gh-fixture')
+    File.write(gh_fixture, <<~SH)
+      #!/bin/sh
+      [ "$1" = api ] || exit 1
+      case "$2" in
+        repos/owner/repo/commits/#{sha}/pulls) cat <<'JSON'
+      #{JSON.generate(pull_requests)}
+      JSON
+          ;;
+        repos/owner/repo/commits/*/pulls) echo '[]' ;;
+        *) exit 1 ;;
+      esac
+    SH
+    File.chmod(0o755, gh_fixture)
+
+    output_directory = File.join(@dir, 'generated-notes')
+    environment = {'SNIP_SNAP_GH' => gh_fixture, 'SNIP_SNAP_RELEASE_NOTES_GITHUB_REPO' => 'owner/repo'}
+    output, status = Open3.capture2e(environment, '/usr/bin/ruby', File.join(__dir__, 'release-notes.rb'),
+                                    'generate', @dir, sha, '0.5.0', '2', 'beta', output_directory)
+    assert status.success?, output
+    ios = File.read(File.join(output_directory, 'Snip-Snap-0.5.0-beta.2-ios.txt'), encoding: 'UTF-8')
+    assert_includes ios, '- Paste keeps the most recent clipboard entry.'
+    assert_includes ios, '- Fix iPhone paste'
+    refute_includes ios, 'Reconcile the clipboard queue'
   end
 
   def test_platform_specific_changes_in_shared_files

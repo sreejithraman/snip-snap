@@ -99,8 +99,11 @@ Keep app-change commit titles useful to users and name the platform when needed.
 The generator omits version bumps, revert titles, and internal conventional
 commit titles such as `ci:` or `test:`. Add a final `Release-Note: <sentence>`
 commit trailer to supply user-facing wording, including a user-visible revert.
-Use `Release-Note: none` to omit internal work. Platform selection still follows
-the changed paths and title. Published notes remain unchanged.
+For beta notes, you can also put `Release-Note: <sentence>` in its own paragraph
+in the PR description. Beta delivery uses the commit trailer first, then the
+paragraph in the commit body, then the paragraph in the associated PR merged into
+`main`. Use `Release-Note: none` to omit internal work. Platform selection still
+follows the changed paths and title. Published notes remain unchanged.
 
 GitHub release notes contain Mac and iOS sections. Sparkle embeds the Mac text
 in the appcast, so the update window does not need to fetch a notes file.
