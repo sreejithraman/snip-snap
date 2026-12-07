@@ -26,7 +26,7 @@ private struct DormantAcceptedBase: Codable {
     input = try CloudAcceptedEntityInput(from: decoder)
     let fields = try decoder.container(keyedBy: CodingKeys.self)
     attachmentIDs = try fields.decodeIfPresent([UUID].self, forKey: .attachmentIDs)
-    attachmentDigests = try fields.decodeIfPresent([String: Data].self, forKey: .attachmentDigests)
+    attachmentDigests = try? fields.decode([String: Data].self, forKey: .attachmentDigests)
   }
 
   func encode(to encoder: Encoder) throws {
@@ -387,6 +387,11 @@ extension CloudFullSyncPersistence {
       return (source.snips, source.attachmentData)
     }
     let peerAttachments = try await library.acceptedAttachmentMetadataShadows(namespaceKey: namespaceKey)
+    let localOwners = source.snips.reduce(into: [UUID: Set<UUID>]()) { owners, snip in
+      for attachment in snip.attachments {
+        owners[attachment.id, default: []].insert(snip.id)
+      }
+    }
     var data = source.attachmentData
     var deletedIDs: Set<UUID> = []
     var replacementIDs: [UUID: UUID] = [:]
@@ -395,7 +400,7 @@ extension CloudFullSyncPersistence {
     for (reference, digests) in sharedAttachmentDigests where accepted[reference]?.identity == bases[reference]?.identity {
       for (id, sharedDigest) in digests where peerAttachments[id] == nil {
         guard let bytes = data.removeValue(forKey: id) else { continue }
-        if Data(SHA256.hash(data: bytes)) == sharedDigest {
+        if localOwners[id] == [reference.domainID], Data(SHA256.hash(data: bytes)) == sharedDigest {
           deletedIDs.insert(id)
         } else {
           let newID = SnipLibraryTransferPlanner.derivedUUID(transitionID: transitionID, sourceID: id)

@@ -50,6 +50,38 @@ extension ICloudSyncModeCoordinatorTests {
         }
     }
 
+    func testFullReenablePreservesLocallyMovedPeerDeletedAttachmentUnderNewID() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let (original, attachmentID) = try await fixture.publishThenDeleteOnPeer()
+        let local = try await fixture.first.activeLibrary()
+        let added = try await local.perform(.add(
+            content: "another snip", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let other = try XCTUnwrap(added.snapshot.snips.first(where: { $0.id != original.id }))
+        let result = try await local.perform(.merge(ids: [original.id, other.id], now: Date()), sortedBy: .manual)
+        let merged = try XCTUnwrap(result.snapshot.snips.first(where: { $0.id != original.id && $0.id != other.id }))
+        XCTAssertEqual(merged.attachments.map(\.id), [attachmentID])
+
+        try await fixture.reenableAndSyncBoth()
+
+        let deletedRecord = await fixture.server.fullSnapshot(for: fixture.metadataRecordID(attachmentID))
+        XCTAssertNil(deletedRecord)
+        let moved = try await fixture.snip(merged.id, on: fixture.first).attachments
+        XCTAssertEqual(moved.count, 1)
+        let newID = try XCTUnwrap(moved.first?.id)
+        XCTAssertNotEqual(newID, attachmentID)
+        let expectedBytes = try Data(contentsOf: fixture.initialURL)
+        for client in [fixture.first, fixture.peer] {
+            let ids = try await fixture.snip(merged.id, on: client).attachments.map(\.id)
+            XCTAssertEqual(ids, [newID])
+            let bytes = try await fixture.openAttachment(newID, on: client)
+            XCTAssertEqual(bytes, expectedBytes)
+        }
+    }
+
     func testFullReenableKeepsLocalAttachmentWhenDormantBundleHasNoDigest() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
