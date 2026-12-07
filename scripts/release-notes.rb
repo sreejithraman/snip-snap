@@ -76,9 +76,11 @@ module ReleaseNotes
 
   def self.body_note(body, source)
     # GitHub may wrap the PR note and put other sections after it in a squash body.
-    notes = body.gsub("\r\n", "\n").split(/\n[ \t]*\n/).map do |paragraph|
-      next unless paragraph.start_with?('Release-Note:')
-      note = paragraph.delete_prefix('Release-Note:').lines.map(&:strip).join(' ').strip
+    paragraphs = body.gsub("\r\n", "\n").sub(/\A(?:[ \t]*\n)+/, '').split(/\n(?:[ \t]*\n)+/)
+    notes = paragraphs.map do |paragraph|
+      value = paragraph[/\ARelease-Note:(.*)\z/im, 1]
+      next unless value
+      note = value.lines.map(&:strip).join(' ').strip
       note unless note.empty?
     end.compact
     raise "#{source} has more than one Release-Note paragraph" if notes.length > 1
@@ -89,6 +91,8 @@ module ReleaseNotes
     output, error, status = Open3.capture3(ENV.fetch('SNIP_SNAP_GH', 'gh'), 'api', "repos/#{repo}/commits/#{sha}/pulls")
     raise "Could not read merged PR for #{sha}: #{error.strip}" unless status.success?
     pulls = JSON.parse(output).select { |pull| pull['merged_at'] && pull.dig('base', 'ref') == 'main' }
+    exact_merges = pulls.select { |pull| pull['merge_commit_sha'] == sha }
+    pulls = exact_merges unless exact_merges.empty?
     raise "Commit #{sha} has more than one associated PR merged into main" if pulls.length > 1
     pull = pulls.first
     body_note(pull['body'].to_s, "PR ##{pull['number']}") if pull

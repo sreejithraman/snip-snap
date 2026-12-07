@@ -6,6 +6,7 @@ require_relative 'release-notes'
 
 class ReleaseNotesTest < Minitest::Test
   def setup
+    @github_repo = ENV.delete('SNIP_SNAP_RELEASE_NOTES_GITHUB_REPO')
     @dir = Dir.mktmpdir('snip-snap-notes-')
     git('init', '-q', '--initial-branch=main')
     git('config', 'maintenance.auto', 'false')
@@ -27,6 +28,7 @@ class ReleaseNotesTest < Minitest::Test
   end
 
   def teardown
+    ENV['SNIP_SNAP_RELEASE_NOTES_GITHUB_REPO'] = @github_repo
     FileUtils.remove_entry(@dir)
   end
 
@@ -110,7 +112,15 @@ class ReleaseNotesTest < Minitest::Test
 
   def test_authored_commit_notes_describe_the_visible_change_and_can_omit_internal_work
     commit('SnipSnap/Panel.swift', "Centralize native editor reconciliation\n\nRelease-Note: Keep unsaved snip edits when returning to the Mac app.")
-    commit('Shared/Internal.swift', "Replace internal library adapter\n\nRelease-Note: none")
+    commit('Shared/Internal.swift', <<~MESSAGE)
+      Replace internal library adapter
+
+      Release-Note: Superseded draft wording.
+
+      ## Evidence
+
+      Release-Note: none
+    MESSAGE
     commit('SnipSnapiOS/Paste.swift', "Revert iPhone paste change\n\nRelease-Note: Restore pasting images into the iPhone composer.")
 
     %w[beta stable].each do |channel|
@@ -122,6 +132,7 @@ class ReleaseNotesTest < Minitest::Test
       %w[mac ios github].each do |platform|
         refute_includes result.fetch(platform), 'Centralize native editor reconciliation'
         refute_includes result.fetch(platform), 'Replace internal library adapter'
+        refute_includes result.fetch(platform), 'Superseded draft wording'
         refute_includes result.fetch(platform), 'Revert iPhone paste change'
       end
     end
@@ -141,7 +152,8 @@ class ReleaseNotesTest < Minitest::Test
 
       ## Summary
 
-      Release-Note: While you edit a Done snip that the Done section would
+
+      release-note: While you edit a Done snip that the Done section would
       hide, the footer no longer counts that snip as hidden.
 
       ## Evidence
@@ -158,6 +170,9 @@ class ReleaseNotesTest < Minitest::Test
       '- While you edit a Done snip that the Done section would hide, the footer no longer counts that snip as hidden.'
     refute_includes result.fetch('ios'), 'Stop counting the edited Done snip as hidden on iOS'
     refute_includes result.fetch('mac'), 'While you edit a Done snip'
+    stable = notes('stable').fetch('ios')
+    assert_includes stable, 'Stop counting the edited Done snip as hidden on iOS'
+    refute_includes stable, 'While you edit a Done snip'
   end
 
   def test_beta_generate_reads_merged_pr_note_when_squash_keeps_only_the_title
@@ -166,8 +181,10 @@ class ReleaseNotesTest < Minitest::Test
     pull_requests = [
       {'base' => {'ref' => 'main'}, 'merged_at' => nil, 'body' => 'Release-Note: Unmerged draft.'},
       {'base' => {'ref' => 'staging'}, 'merged_at' => '2026-12-07T03:30:00Z', 'body' => 'Release-Note: Staging change.'},
-      {'base' => {'ref' => 'main'}, 'merged_at' => '2026-12-07T03:35:29Z',
-       'body' => "## Summary\r\n\r\nRelease-Note: Paste keeps the most recent clipboard entry.\r\n\r\n## Evidence"}
+      {'base' => {'ref' => 'main'}, 'merged_at' => '2026-12-07T03:33:00Z', 'merge_commit_sha' => git('rev-parse', 'HEAD^'),
+       'body' => 'Release-Note: An earlier merge.'},
+      {'base' => {'ref' => 'main'}, 'merged_at' => '2026-12-07T03:35:29Z', 'merge_commit_sha' => sha,
+       'body' => "\r\n\r\nRelease-Note: Paste keeps the most recent clipboard entry.\r\n\r\n## Evidence"}
     ]
     gh_fixture = File.join(@dir, 'gh-fixture')
     File.write(gh_fixture, <<~SH)
