@@ -22,7 +22,7 @@ final class IOSListModelTests: IOSModelTestCase {
         model.selectPage(.list(work.id))
 
         var prompt = ListDeletionPrompt()
-        prompt.present(model.selectedList)
+        prompt.present(work.id, in: model.lists)
         model.selectPage(.list(reading.id))
 
         XCTAssertTrue(prompt.isPresented)
@@ -35,6 +35,21 @@ final class IOSListModelTests: IOSModelTestCase {
         await fulfillment(of: [deleted], timeout: TestReadiness.timeout)
         XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, reading.id])
         XCTAssertEqual(model.snips.map(\.listID), [reading.id])
+    }
+
+    func testListDeletionPromptStaysClosedWhenTheSelectedListVanished() async throws {
+        let model = makeModel(library: ModelTestLibrary())
+        await model.load()
+        _ = await model.createList(name: "Work")
+        let work = model.selectedList
+        // The menu was opened for Work; the list goes away before Delete List is tapped.
+        let deleted = await model.deleteList(id: work.id)
+        XCTAssertTrue(deleted)
+
+        var prompt = ListDeletionPrompt()
+        prompt.present(work.id, in: model.lists)
+
+        XCTAssertFalse(prompt.isPresented, "Delete List must not offer to delete Inbox")
     }
 
     func testPageSelectionKeepsTheLastListWhileClipboardIsActive() async throws {

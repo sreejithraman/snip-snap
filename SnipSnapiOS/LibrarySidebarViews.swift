@@ -70,7 +70,7 @@ struct LibraryActionsMenu: View {
                 Button("Edit List…", systemImage: "pencil", action: editSelectedList)
                 Button("Delete List", systemImage: "trash", role: .destructive) {
                     model.haptics.invalidatePendingFeedback()
-                    deletion.present(model.selectedList)
+                    deletion.present(listID, in: model.lists)
                 }
                 Divider()
             }
@@ -99,7 +99,9 @@ struct ListDeletionPrompt {
     var isPresented = false
     private(set) var list = SnipList.inbox
 
-    mutating func present(_ list: SnipList) {
+    /// Presents the confirmation for the menu's list, or does nothing if that list has since gone.
+    mutating func present(_ listID: UUID, in lists: [SnipList]) {
+        guard let list = lists.first(where: { $0.id == listID }) else { return }
         self.list = list
         isPresented = true
     }
