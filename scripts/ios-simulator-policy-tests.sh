@@ -223,18 +223,28 @@ SIMLOCK_IOS_DEVICE_SET="$simlock_set" "$script_dir/run.sh" --ios-simulator --sim
  --unit-test IOSAppModelTests > "$test_dir/output" 2>&1 || { cat "$test_dir/output" >&2; exit 1; }
 assert_whole_set_arguments settings settings list build test
 cp "$FAKE_SIM_LOG" "$test_dir/before-test-selection"
+assert_unit_test_timeouts() {
+ [[ "$(tail -n 1 "$FAKE_BUILD_LOG")" == *' -test-timeouts-enabled YES '* &&
+    "$(tail -n 1 "$FAKE_BUILD_LOG")" == *' -default-test-execution-time-allowance 180 '* ]] || {
+  print -u2 'A unit test action did not enable the 180-second XCTest timeout'; exit 1
+ }
+}
 "$script_dir/run.sh" --ios-simulator --simulator-id TEST-SIM --unit-test IOSAppModelTests > "$test_dir/output" 2>&1 || {
  cat "$test_dir/output" >&2; exit 1
 }
 grep -F -- '-only-testing:SnipSnapiOSTests/IOSAppModelTests' "$FAKE_BUILD_LOG" >/dev/null
+assert_unit_test_timeouts
 if ! cmp -s "$test_dir/before-test-selection" "$FAKE_SIM_LOG"; then
  print -u2 'Selected tests must let XCTest manage Dev app installation and launch'; exit 1
 fi
 "$script_dir/run.sh" --ios-simulator --unit-test all > "$test_dir/output"
+assert_unit_test_timeouts
 [[ "$(tail -n 1 "$FAKE_BUILD_LOG")" == *'-only-testing:SnipSnapiOSTests test' ]] || {
  print -u2 'The full unit selection did not select the unit target'; exit 1
 }
 "$script_dir/run.sh" --ios-simulator --ui-group smoke > "$test_dir/output"
+[[ "$(tail -n 1 "$FAKE_BUILD_LOG")" != *'-test-timeouts-enabled'* &&
+   "$(tail -n 1 "$FAKE_BUILD_LOG")" != *'-default-test-execution-time-allowance'* ]]
 if ! cmp -s "$test_dir/before-test-selection" "$FAKE_SIM_LOG"; then
  print -u2 'A UI group manually opened the app before XCTest'; exit 1
 fi
@@ -258,7 +268,10 @@ fi
  cat "$test_dir/output" >&2; exit 1
 }
 grep -F -- '-enableCodeCoverage NO clean build-for-testing' "$FAKE_BUILD_LOG" >/dev/null
-grep -F -- '-enableCodeCoverage NO -collect-test-diagnostics on-failure -parallel-testing-enabled NO -only-testing:SnipSnapiOSTests/IOSAppModelTests test-without-building' "$FAKE_BUILD_LOG" >/dev/null
+performance_test="$(tail -n 1 "$FAKE_BUILD_LOG")"
+[[ "$performance_test" == *'-enableCodeCoverage NO -collect-test-diagnostics on-failure '* &&
+   "$performance_test" == *'-parallel-testing-enabled NO -only-testing:SnipSnapiOSTests/IOSAppModelTests test-without-building' ]]
+assert_unit_test_timeouts
 evidence="$SNIP_SNAP_DEV_STATE_DIR/build/ios-slot-1/build-performance.json"
 /usr/bin/ruby -rjson -e '
  evidence = JSON.parse(File.read(ARGV.fetch(0)))

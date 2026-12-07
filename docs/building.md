@@ -413,11 +413,12 @@ If an interrupted run leaves a lock, confirm that its recorded process and any
 surviving build subprocesses using that cache have stopped before removing it.
 
 The iPhone must be paired, connected, unlocked, and have Developer Mode enabled.
-Enable Settings → Synced Content → iCloud Sync in each Cloud Dev app. Check with
-disposable snips and a test list: create a snip on each device, move one from
-Inbox into the list on iPhone, and verify the changes on Mac. Observe automatic
-delivery separately from a subsequent Sync Now recovery attempt. Relaunch and
-check again to verify persistence. Record the build, OS versions, outcomes, and
+In Settings, open the **iCloud** tab on Mac or find the **iCloud** section on
+iPhone, then turn on **Sync with iCloud**. Create a disposable snip on each device,
+move one from Inbox into a test list on iPhone, and verify the changes on Mac.
+Check automatic delivery first. If sync fails and **Try Again** appears, use it
+and record the retry result separately. Relaunch and check again to verify
+persistence. Record the build, OS versions, outcomes, and
 any failures in ignored local evidence. These Development apps do not sync with
 TestFlight or installed Production releases.
 

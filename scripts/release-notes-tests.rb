@@ -230,4 +230,31 @@ class ReleaseNotesTest < Minitest::Test
     end
     assert_raises(RuntimeError) { ReleaseNotes.set_appcast_notes(path, '0.5.0', '999', File.join(@dir, 'stable-mac.txt')) }
   end
+
+  def test_appcast_reads_utf8_without_changing_the_c_locale
+    path = File.join(@dir, 'feed.xml')
+    notes_path = File.join(@dir, 'mac.txt')
+    older_item = '<item><title>Older — unchanged</title></item>'
+    notes = "- Sync fixes — available now.\n"
+    File.write(notes_path, notes)
+    File.write(path, <<~XML)
+      <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+        <item><sparkle:version>2</sparkle:version><sparkle:shortVersionString>0.5.0</sparkle:shortVersionString></item>
+        #{older_item}
+      </channel></rss>
+    XML
+
+    script = File.expand_path('release-notes.rb', __dir__)
+    output, status = Open3.capture2e({ 'LC_ALL' => 'C' }, RbConfig.ruby, '-e', <<~RUBY, script, path, notes_path)
+      abort 'Expected a US-ASCII locale' unless Encoding.default_external == Encoding::US_ASCII
+      require ARGV[0]
+      ReleaseNotes.set_appcast_notes(ARGV[1], '0.5.0', '2', ARGV[2])
+      ReleaseNotes.verify_appcast_notes(ARGV[1], '0.5.0', '2', ARGV[2])
+      abort 'Release notes changed the caller encoding' unless Encoding.default_external == Encoding::US_ASCII
+    RUBY
+    assert status.success?, output
+    xml = File.read(path, encoding: 'UTF-8')
+    assert_includes xml, older_item
+    assert_equal notes, REXML::Document.new(xml).elements['rss/channel/item/description'].text
+  end
 end

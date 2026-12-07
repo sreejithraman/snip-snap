@@ -83,4 +83,33 @@ if failure_output="$(
 fi
 [[ "$failure_output" != *"Compile checks passed."* ]]
 
+mkdir -p "$test_dir/argument-check"
+cp "$script_dir/build.sh" "$test_dir/argument-check/"
+print -r -- 'snip_snap_claim_derived_data() { touch "$script_dir/claimed"; exit 1; }' \
+    > "$test_dir/argument-check/derived-data.sh"
+print -r -- '#!/bin/zsh
+touch "${0:h}/delegated"
+exit 1' > "$test_dir/argument-check/dev-app.sh"
+chmod +x "$test_dir/argument-check/dev-app.sh"
+for dev_slot in '' 1; do
+    for help in --help -h; do
+        output="$(SNIP_SNAP_DEV_SLOT="$dev_slot" "$test_dir/argument-check/build.sh" "$help")" || {
+            print -u2 "Build help failed for $help."
+            exit 1
+        }
+        [[ "$output" == Usage:* ]]
+    done
+    for unexpected in --unknown --help; do
+        args=("$unexpected")
+        [[ "$unexpected" != --help ]] || args+=(extra)
+        if output="$(SNIP_SNAP_DEV_SLOT="$dev_slot" \
+            "$test_dir/argument-check/build.sh" "${args[@]}" 2>&1)"; then
+            print -u2 "Build accepted unexpected arguments."
+            exit 1
+        fi
+        [[ "$output" == *Usage:* ]]
+    done
+done
+[[ ! -e "$test_dir/argument-check/claimed" && ! -e "$test_dir/argument-check/delegated" ]]
+
 print "Build script checks passed."
