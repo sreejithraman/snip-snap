@@ -21,7 +21,7 @@ struct SnipCollectionView: View {
     var blocksPageSwipe: Binding<Bool> = .constant(false)
     var selectionDockFrameChanged: (CGRect) -> Void = { _ in }
     var dismissComposerKeyboard: () -> Void = {}
-    var libraryActions: LibraryActionsMenu?
+    let libraryActions: LibraryActionsMenu
     private var inlineEditDraft: SnipEditorDraft? { model.snipEditorDraft }
     @State private var previewURLs: [URL] = []
     @State private var selectedPreviewURL: URL?
@@ -79,7 +79,7 @@ struct SnipCollectionView: View {
             recedesControls: showsListEditor,
             trailingControls: collectionToolbar,
             libraryActions: showsLibraryActions
-                ? libraryActions.map { $0.disabled(model.isPerformingGatheredAction) } : nil
+                ? libraryActions.disabled(model.isPerformingGatheredAction) : nil
         ))
         .overlay(alignment: .top) {
             if isEditingList {

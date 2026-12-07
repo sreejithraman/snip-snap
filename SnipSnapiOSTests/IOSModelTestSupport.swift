@@ -176,6 +176,7 @@ actor ModelTestLibrary: SnipLibrary {
     private var failsReopenOnce: Bool
     private var failsRestoreOnce: Bool
     private let failsListDeletion: Bool
+    private var failsMoveOnce: Bool
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
     private var suspendsNextSnapshot = false
@@ -204,6 +205,7 @@ actor ModelTestLibrary: SnipLibrary {
         failsReopenOnce: Bool = false,
         failsRestoreOnce: Bool = false,
         failsListDeletion: Bool = false,
+        failsMoveOnce: Bool = false,
         rejectsCancelledCommands: Bool = false
     ) {
         self.snips = snips
@@ -217,6 +219,7 @@ actor ModelTestLibrary: SnipLibrary {
         self.failsReopenOnce = failsReopenOnce
         self.failsRestoreOnce = failsRestoreOnce
         self.failsListDeletion = failsListDeletion
+        self.failsMoveOnce = failsMoveOnce
         self.rejectsCancelledCommands = rejectsCancelledCommands
     }
 
@@ -435,6 +438,9 @@ actor ModelTestLibrary: SnipLibrary {
                 snips[index].updatedAt = Date()
             }
             outcome = .none
+        case .place where failsMoveOnce, .moveChronologically where failsMoveOnce:
+            failsMoveOnce = false
+            throw SnipLibraryError.storeUnavailable
         case .place(let ids, let listID, let destinationID, let sortMode):
             let moving = Set(ids)
             var destination = Snip.sorted(

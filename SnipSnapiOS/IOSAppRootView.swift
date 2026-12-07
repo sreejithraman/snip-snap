@@ -20,7 +20,7 @@ struct IOSAppRootView: View {
     @State private var compactComposerStorage: CompactComposerStorage
     @State private var listPageMotionState = ListPageMotionState()
     @State private var edgeCreation = ListEdgeCreationRequest()
-    @State private var clipboardViewState = ClipboardViewState()
+    @State private var clipboardViewState: ClipboardViewState
     @State private var isCompactComposerFocused = false
 #if DEBUG
     @State private var isUITestStartupComplete = false
@@ -34,7 +34,8 @@ struct IOSAppRootView: View {
         uiTestAttachmentURLs: [URL] = [],
         seedsCopyShareFixtures: Bool = false,
         shareProcessToken: String? = nil,
-        composerStorage: CompactComposerStorage = CompactComposerStorage()
+        composerStorage: CompactComposerStorage = CompactComposerStorage(),
+        clipboardViewState: ClipboardViewState = ClipboardViewState()
     ) {
 #if DEBUG
         if let store = ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_STORE"] {
@@ -43,6 +44,7 @@ struct IOSAppRootView: View {
 #endif
         self.session = session
         _compactComposerStorage = State(initialValue: composerStorage)
+        _clipboardViewState = State(initialValue: clipboardViewState)
         self.uiTestAttachmentURLs = uiTestAttachmentURLs
         self.seedsCopyShareFixtures = seedsCopyShareFixtures
         self.shareProcessToken = shareProcessToken
@@ -492,7 +494,8 @@ struct IOSAppRootView: View {
                         syncedContentSettings: session.syncedContentSettings,
                         syncNow: { await session.retrySyncWhenPossible() },
                         sheet: $sheet,
-                        settings: { sheet = .settings }
+                        settings: { sheet = .settings },
+                        viewState: clipboardViewState
                     )
                 } else {
                     SnipCollectionView(

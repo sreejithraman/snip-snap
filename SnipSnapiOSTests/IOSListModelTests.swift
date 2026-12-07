@@ -11,6 +11,32 @@ import XCTest
 
 @MainActor
 final class IOSListModelTests: IOSModelTestCase {
+    func testListDeletionPromptDeletesTheListItNamedWhenSelectionChanges() async throws {
+        let model = makeModel(library: ModelTestLibrary())
+        await model.load()
+        _ = await model.createList(name: "Work")
+        let work = model.selectedList
+        _ = await model.createList(name: "Reading")
+        let reading = model.selectedList
+        _ = await model.createSnip(content: "Keep", in: reading.id)
+        model.selectPage(.list(work.id))
+
+        var prompt = ListDeletionPrompt()
+        prompt.present(model.selectedList)
+        model.selectPage(.list(reading.id))
+
+        XCTAssertTrue(prompt.isPresented)
+        XCTAssertEqual(prompt.list.displayName, "Work")
+        let deleted = expectation(description: "The confirmation's Delete action ran")
+        prompt.deleteAction { id in
+            _ = await model.deleteList(id: id)
+            deleted.fulfill()
+        }()
+        await fulfillment(of: [deleted], timeout: TestReadiness.timeout)
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, reading.id])
+        XCTAssertEqual(model.snips.map(\.listID), [reading.id])
+    }
+
     func testPageSelectionKeepsTheLastListWhileClipboardIsActive() async throws {
         let model = makeModel(library: ModelTestLibrary())
         await model.load()

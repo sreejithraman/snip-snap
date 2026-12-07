@@ -642,9 +642,10 @@ struct CompactLibraryControls: View {
               model.lists.contains(where: { $0.id == destinationID }),
               canSend(draft: draft(for: sourceID)) else { return }
         replaceComposerField()
-        shownDraft.draft = ComposerDraft()
         let saved = await storage.save(listID: sourceID) { saving in
-            await model.createSnip(
+            // Storage calls this only once it admits the save, so a rejected send keeps the shown draft.
+            shownDraft.draft = ComposerDraft()
+            return await model.createSnip(
                 content: saving.text,
                 in: destinationID,
                 attachmentURLs: saving.attachments,
