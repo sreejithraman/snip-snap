@@ -14,8 +14,14 @@ struct LibraryActionsMenu: View {
     var anchorsDevelopmentBadge = false
     @State private var deletion = ListDeletionPrompt()
 
-    @ViewBuilder
     var body: some View {
+        menu.listDeletionConfirmation(
+            list: deletion.list, isPresented: $deletion.isPresented, delete: deletion.deleteAction(deleteList)
+        )
+    }
+
+    @ViewBuilder
+    private var menu: some View {
 #if DEBUG
         if anchorsDevelopmentBadge {
             Menu {
@@ -27,7 +33,6 @@ struct LibraryActionsMenu: View {
             }
             .anchorPreference(key: DevelopmentMenuBoundsKey.self, value: .bounds) { $0 }
             .accessibilityIdentifier("library-actions")
-            .modifier(deletionConfirmation)
         } else {
             standardMenu
         }
@@ -39,11 +44,6 @@ struct LibraryActionsMenu: View {
     private var standardMenu: some View {
         Menu("Library actions", systemImage: "ellipsis") { menuActions }
             .accessibilityIdentifier("library-actions")
-            .modifier(deletionConfirmation)
-    }
-
-    private var deletionConfirmation: ListDeletionConfirmation {
-        ListDeletionConfirmation(prompt: $deletion, deleteList: deleteList)
     }
 
     @ViewBuilder
@@ -109,17 +109,6 @@ struct ListDeletionPrompt {
     func deleteAction(_ deleteList: @escaping (UUID) async -> Void) -> () -> Void {
         let listID = list.id
         return { Task { await deleteList(listID) } }
-    }
-}
-
-private struct ListDeletionConfirmation: ViewModifier {
-    @Binding var prompt: ListDeletionPrompt
-    let deleteList: (UUID) async -> Void
-
-    func body(content: Content) -> some View {
-        content.listDeletionConfirmation(
-            list: prompt.list, isPresented: $prompt.isPresented, delete: prompt.deleteAction(deleteList)
-        )
     }
 }
 
