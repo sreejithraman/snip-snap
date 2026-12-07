@@ -12,7 +12,7 @@ struct LibraryActionsMenu: View {
     var editSelectedList: (() -> Void)?
     let deleteList: (UUID) async -> Void
     var anchorsDevelopmentBadge = false
-    @State private var confirmsDeleteList = false
+    @State private var deletion = ListDeletionPrompt()
 
     @ViewBuilder
     var body: some View {
@@ -27,9 +27,7 @@ struct LibraryActionsMenu: View {
             }
             .anchorPreference(key: DevelopmentMenuBoundsKey.self, value: .bounds) { $0 }
             .accessibilityIdentifier("library-actions")
-            .listDeletionConfirmation(list: model.selectedList, isPresented: $confirmsDeleteList) {
-                Task { await deleteList(model.lastSelectedListID) }
-            }
+            .modifier(deletionConfirmation)
         } else {
             standardMenu
         }
@@ -41,9 +39,11 @@ struct LibraryActionsMenu: View {
     private var standardMenu: some View {
         Menu("Library actions", systemImage: "ellipsis") { menuActions }
             .accessibilityIdentifier("library-actions")
-            .listDeletionConfirmation(list: model.selectedList, isPresented: $confirmsDeleteList) {
-                Task { await deleteList(model.lastSelectedListID) }
-            }
+            .modifier(deletionConfirmation)
+    }
+
+    private var deletionConfirmation: ListDeletionConfirmation {
+        ListDeletionConfirmation(prompt: $deletion, deleteList: deleteList)
     }
 
     @ViewBuilder
@@ -70,7 +70,7 @@ struct LibraryActionsMenu: View {
                 Button("Edit List…", systemImage: "pencil", action: editSelectedList)
                 Button("Delete List", systemImage: "trash", role: .destructive) {
                     model.haptics.invalidatePendingFeedback()
-                    confirmsDeleteList = true
+                    deletion.present(model.selectedList)
                 }
                 Divider()
             }
@@ -90,6 +90,30 @@ struct LibraryActionsMenu: View {
         }
         Button("Settings", systemImage: "gearshape", action: settings)
             .accessibilityIdentifier("settings")
+    }
+}
+
+/// The Delete List confirmation's target, fixed when it's presented, so a selection change while it's
+/// up can't change which list it names or deletes.
+struct ListDeletionPrompt {
+    var isPresented = false
+    private(set) var list = SnipList.inbox
+
+    mutating func present(_ list: SnipList) {
+        self.list = list
+        isPresented = true
+    }
+}
+
+private struct ListDeletionConfirmation: ViewModifier {
+    @Binding var prompt: ListDeletionPrompt
+    let deleteList: (UUID) async -> Void
+
+    func body(content: Content) -> some View {
+        let listID = prompt.list.id
+        content.listDeletionConfirmation(list: prompt.list, isPresented: $prompt.isPresented) {
+            Task { await deleteList(listID) }
+        }
     }
 }
 

@@ -154,6 +154,21 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft())
     }
 
+    func testClipboardViewOptionsSurviveOpeningTheDuo() async throws {
+        let viewState = ClipboardViewState()
+        let root = try RootHarness(test: self, storage: makeComposerStorage(), clipboardViewState: viewState)
+        await root.session.clipboard.capture([NSItemProvider(object: "Unpinned" as NSString)])
+        XCTAssertEqual(root.session.clipboard.entries.map(\.isPinned), [false])
+        root.session.model.selectPage(.clipboard)
+        viewState.onlyPinned = true
+
+        await root.swap(to: .regular)
+        await root.settle()
+        XCTAssertEqual(root.listRowCount, 0, "The regular Clipboard must keep the Pinned filter. \(root.diagnostics)")
+        viewState.onlyPinned = false
+        await root.expect("the regular Clipboard follows the shared view options") { root.listRowCount == 1 }
+    }
+
     func testSelectedPageSearchAndGatheredSnipsSurviveSizeClassSwaps() async throws {
         let root = try RootHarness(test: self, storage: makeComposerStorage())
         let model = root.session.model
@@ -554,10 +569,15 @@ private final class RootHarness {
     private let window: UIWindow
     private let storage: CompactComposerStorage
 
-    init(test: IOSFoldContinuityTests, storage: CompactComposerStorage, library: ModelTestLibrary = ModelTestLibrary()) throws {
+    init(
+        test: IOSFoldContinuityTests, storage: CompactComposerStorage, library: ModelTestLibrary = ModelTestLibrary(),
+        clipboardViewState: ClipboardViewState = ClipboardViewState()
+    ) throws {
         session = IOSAppSession(library: library)
         self.storage = storage
-        host = UIHostingController(rootView: IOSAppRootView(session: session, composerStorage: storage))
+        host = UIHostingController(rootView: IOSAppRootView(
+            session: session, composerStorage: storage, clipboardViewState: clipboardViewState
+        ))
         host.traitOverrides.horizontalSizeClass = .compact
         window = try makeWindow(host)
         test.addTeardownBlock { @MainActor [self] in await close() }
@@ -633,6 +653,13 @@ private final class RootHarness {
 
     var composer: ComposerTextView? {
         allViews(ComposerTextView.self).first { $0.window != nil && !$0.isHidden }
+    }
+
+    /// Rows in the mounted lists. On the regular tree's Clipboard page, these are its entries.
+    var listRowCount: Int {
+        allViews(UICollectionView.self).filter { $0.window != nil && !$0.isHidden }.reduce(0) { count, list in
+            count + (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }
+        }
     }
 
     var visibleSearchFieldTexts: [String] {

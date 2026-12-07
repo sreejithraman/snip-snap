@@ -200,7 +200,7 @@ struct ListPageMotion: Equatable {
         reachedThreshold && rawProgress < 1 ? sqrt(rawProgress) : rawProgress
     }
 
-    private enum Gesture: Equatable {
+    private enum ActiveGesture: Equatable {
         /// Resting or settling: `transition` alone describes the motion.
         case none
         case selector(Drag)
@@ -216,7 +216,7 @@ struct ListPageMotion: Equatable {
     private enum SelectorGestureAdmission: Equatable { case open, rejected }
 
     private(set) var transition: Transition?
-    private var gesture = Gesture.none
+    private var gesture = ActiveGesture.none
     private var selectorGesture = SelectorGestureAdmission.open
 
     var isDragging: Bool {

@@ -229,10 +229,12 @@ final class IOSAppModel {
     var selectedSnipIDs: Set<UUID> { gathering?.snipIDs ?? [] }
     var isSelectionExpanded: Bool { gathering?.isExpanded ?? false }
     var gatheringSessionID: UUID? { gathering?.id }
-    struct NewListMoveRequest {
+    struct NewListMoveRequest: Equatable {
         let ids: [UUID]
         let sortMode: SnipSortMode
         let selectionSessionID: UUID?
+        /// The list an earlier attempt created before its move failed. A retry with its name moves into it.
+        var createdListID: UUID?
     }
     // Separate from the session: it also serves single-snip moves.
     private(set) var newListMoveRequest: NewListMoveRequest?
@@ -561,12 +563,21 @@ final class IOSAppModel {
         guard !isPerformingGatheredAction else { return false }
         isPerformingGatheredAction = true
         defer { isPerformingGatheredAction = false }
-        let didMove = await withUserMutation { interaction in
-            guard request.selectionSessionID.map({ $0 == gatheringSessionID }) ?? true else { return false }
+        let attempt: (moved: Bool, listID: UUID?) = await withUserMutation { interaction in
+            guard request.selectionSessionID.map({ $0 == gatheringSessionID }) ?? true else { return (false, nil) }
             let ids = request.ids.filter { id in snips.contains { $0.id == id } }
-            guard !ids.isEmpty, let listID = await createListUnlocked(
+            guard !ids.isEmpty else { return (false, nil) }
+            let listID: UUID
+            if let created = lists.first(where: { $0.id == request.createdListID }),
+               SnipListNameAllocator.matching(name, in: [created]) != nil {
+                listID = created.id
+            } else if let createdID = await createListUnlocked(
                 name: name, systemImage: "", color: nil, selectCreatedList: false
-            ) else { return false }
+            ) {
+                listID = createdID
+            } else {
+                return (false, nil)
+            }
             let moved = await moveSelectionUnlocked(
                 ids: ids, to: listID, sortedBy: request.sortMode, feedbackInteraction: interaction,
                 selectionSessionID: request.selectionSessionID
@@ -575,9 +586,14 @@ final class IOSAppModel {
                 rememberSelectedList(listID)
                 selectedSnipID = ids.first
             }
-            return moved
+            return (moved, listID)
         }
-        guard didMove else { return false }
+        guard attempt.moved else {
+            if let listID = attempt.listID, newListMoveRequest == request {
+                newListMoveRequest?.createdListID = listID
+            }
+            return false
+        }
         newListMoveRequest = nil
         if let sessionID = request.selectionSessionID, sessionID == gatheringSessionID,
            selectedSnipIDs.isEmpty {
