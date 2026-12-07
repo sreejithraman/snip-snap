@@ -766,10 +766,11 @@ final class ClipboardHistoryTests: XCTestCase {
         let run = Task { await history.syncNow() }
         let uploadHeld = await cloud.uploadHeld()
         XCTAssertTrue(uploadHeld, "The upload never started")
+        XCTAssertFalse(service.pendingEntryIDs.isEmpty)
 
         // The alert's Turn off sync button.
         let disabling = Task.immediate { await settings.disableICloudSync(.useCurrentCache) }
-        try await waitUntil { !service.isSyncing }
+        try await waitUntil { service.pendingEntryIDs.isEmpty }
         await cloud.resumeUpload()
         await run.value
 

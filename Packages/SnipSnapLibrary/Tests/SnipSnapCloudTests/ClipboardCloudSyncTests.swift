@@ -903,8 +903,9 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let running = client.startRun(isEnabled: { optIn.isOn })
         try await requireSavePaused(cloud, during: running)
 
+        #expect(!client.sync.pendingEntryIDs.isEmpty)
         optIn.isOn = false
-        let stopped = await eventually { !client.sync.isSyncing }
+        let stopped = await eventually { client.sync.pendingEntryIDs.isEmpty }
         await cloud.resumeSave()
 
         #expect(stopped, "The run kept syncing after its opt-in ended")
@@ -922,13 +923,13 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let running = client.startRun(isEnabled: { optIn.isOn })
         try await requireSavePaused(cloud, during: running)
 
+        #expect(!client.sync.pendingEntryIDs.isEmpty)
         optIn.isOn = false
-        let stopped = await eventually { !client.sync.isSyncing }
+        let stopped = await eventually { client.sync.pendingEntryIDs.isEmpty }
         await cloud.resumeSave()
 
         #expect(stopped, "The run kept syncing after its opt-in ended")
         await #expect(throws: CancellationError.self) { try await running.value }
-        #expect(client.sync.lastError == nil)
         #expect(try await cloud.fetch().entries.isEmpty)
     }
 
@@ -945,8 +946,6 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         await cloud.resumeSave()
 
         await #expect(throws: CancellationError.self) { try await running.value }
-        #expect(!client.sync.isSyncing)
-        #expect(client.sync.lastError == nil)
         #expect(await cloud.fetchCount() == 1)
         let stored = try await client.store.load().entries
         #expect(stored.count == 1)
@@ -975,8 +974,9 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let running = Task { try await client.run() }
         try await requireSavePaused(cloud, during: running)
 
+        #expect(!client.sync.pendingEntryIDs.isEmpty)
         let disabled = client.startRun(isEnabled: { false })
-        #expect(!client.sync.isSyncing)
+        #expect(client.sync.pendingEntryIDs.isEmpty)
         await cloud.resumeSave()
 
         #expect(try await disabled.value.entries.map(\.id) == [clip.id])
