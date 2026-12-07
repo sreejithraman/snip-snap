@@ -4,59 +4,69 @@ import SnipSnapCore
 import XCTest
 
 extension ICloudSyncModeCoordinatorTests {
-    func testFullReenableRepublishesPeerDeletedAttachmentWithOriginalOrReplacedBytes() async throws {
-        for replaceBytes in [false, true] {
-            let scenario = replaceBytes ? "locally replaced bytes" : "unchanged local attachment"
-            let root = temporaryDirectory()
-            defer { try? FileManager.default.removeItem(at: root) }
-            let fixture = try AttachmentReenableFixture(root: root)
-            let snip = try await fixture.publishInitialSnip()
-            let attachment = try XCTUnwrap(snip.attachments.first)
-            let metadataID = CloudRecordID(
-                zone: fixture.metadataZone, name: "a-\(attachment.id.uuidString.lowercased())"
-            )
-            let originalRecord = await fixture.server.fullSnapshot(for: metadataID)
-            XCTAssertNotNil(originalRecord, scenario)
-            let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
-            XCTAssertEqual(optedOut.state, .off, scenario)
+    func testFullReenableKeepsPeerDeletedUnchangedAttachmentDeleted() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let (snip, originalID) = try await fixture.publishThenDeleteOnPeer()
 
-            let peerLibrary = try await fixture.peer.activeLibrary()
-            let peerSnip = try await fixture.snip(snip.id, on: fixture.peer)
-            _ = try await peerLibrary.perform(.editAttachments(
-                snipID: snip.id, content: peerSnip.content, edits: [],
-                expectedUpdatedAt: peerSnip.updatedAt, now: Date()
-            ), sortedBy: .manual)
-            try await fixture.sync(fixture.peer)
-            let deletedRecord = await fixture.server.fullSnapshot(for: metadataID)
-            XCTAssertNil(deletedRecord, scenario)
+        try await fixture.reenableAndSyncBoth()
 
-            let local = try await fixture.first.activeLibrary()
-            let localSnapshot = try await local.checkedSnapshot(sortedBy: .manual)
-            let localFile = try XCTUnwrap(localSnapshot.attachmentURLs[attachment.id])
-            let originalBytes = try Data(contentsOf: fixture.initialURL)
-            let expectedBytes: Data
-            if replaceBytes {
-                expectedBytes = Data(repeating: 0x52, count: originalBytes.count)
-                try expectedBytes.write(to: localFile, options: .atomic)
-            } else {
-                expectedBytes = originalBytes
-            }
-            let localAttachmentIDs = try await fixture.snip(snip.id, on: fixture.first).attachments.map(\.id)
-            XCTAssertEqual(localAttachmentIDs, [attachment.id], scenario)
+        let deletedRecord = await fixture.server.fullSnapshot(for: fixture.metadataRecordID(originalID))
+        XCTAssertNil(deletedRecord)
+        for client in [fixture.first, fixture.peer] {
+            let attachments = try await fixture.snip(snip.id, on: client).attachments
+            XCTAssertTrue(attachments.isEmpty)
+        }
+    }
 
-            let reenabled = try await fixture.mode(for: fixture.first).enableOrRetry()
+    func testFullReenablePreservesEditedPeerDeletedAttachmentUnderNewID() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let (snip, originalID) = try await fixture.publishThenDeleteOnPeer()
+        let local = try await fixture.first.activeLibrary()
+        let localSnapshot = try await local.checkedSnapshot(sortedBy: .manual)
+        let localFile = try XCTUnwrap(localSnapshot.attachmentURLs[originalID])
+        let expectedBytes = Data(repeating: 0x52, count: try Data(contentsOf: fixture.initialURL).count)
+        try expectedBytes.write(to: localFile, options: .atomic)
+        let reopened = try SwiftDataSyncModePersistence(rootURL: fixture.firstRoot)
 
-            XCTAssertEqual(reenabled.state, .on, scenario)
-            try await fixture.sync(fixture.first)
-            try await fixture.sync(fixture.peer)
-            let republishedRecord = await fixture.server.fullSnapshot(for: metadataID)
-            XCTAssertNotNil(republishedRecord, scenario)
-            for client in [fixture.first, fixture.peer] {
-                let attachmentIDs = try await fixture.snip(snip.id, on: client).attachments.map(\.id)
-                XCTAssertEqual(attachmentIDs, [attachment.id], scenario)
-                let actualBytes = try await fixture.openAttachment(attachment.id, on: client)
-                XCTAssertEqual(actualBytes, expectedBytes, scenario)
-            }
+        try await fixture.reenableAndSyncBoth(first: reopened)
+
+        let deletedRecord = await fixture.server.fullSnapshot(for: fixture.metadataRecordID(originalID))
+        XCTAssertNil(deletedRecord)
+        let attachments = try await fixture.snip(snip.id, on: reopened).attachments
+        XCTAssertEqual(attachments.count, 1)
+        let newID = try XCTUnwrap(attachments.first?.id)
+        XCTAssertNotEqual(newID, originalID)
+        let newRecord = await fixture.server.fullSnapshot(for: fixture.metadataRecordID(newID))
+        XCTAssertNotNil(newRecord)
+        for client in [reopened, fixture.peer] {
+            let attachmentIDs = try await fixture.snip(snip.id, on: client).attachments.map(\.id)
+            XCTAssertEqual(attachmentIDs, [newID])
+            let actualBytes = try await fixture.openAttachment(newID, on: client)
+            XCTAssertEqual(actualBytes, expectedBytes)
+        }
+    }
+
+    func testFullReenableKeepsLocalAttachmentWhenDormantBundleHasNoDigest() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let (snip, originalID) = try await fixture.publishThenDeleteOnPeer()
+        try await fixture.removeDormantAttachmentFields(["attachmentDigests"], for: snip.id)
+
+        try await fixture.reenableAndSyncBoth()
+
+        let republished = await fixture.server.fullSnapshot(for: fixture.metadataRecordID(originalID))
+        XCTAssertNotNil(republished)
+        let expectedBytes = try Data(contentsOf: fixture.initialURL)
+        for client in [fixture.first, fixture.peer] {
+            let attachmentIDs = try await fixture.snip(snip.id, on: client).attachments.map(\.id)
+            XCTAssertEqual(attachmentIDs, [originalID])
+            let actualBytes = try await fixture.openAttachment(originalID, on: client)
+            XCTAssertEqual(actualBytes, expectedBytes)
         }
     }
 
@@ -115,7 +125,7 @@ extension ICloudSyncModeCoordinatorTests {
         let snip = try await fixture.publishInitialSnip()
         let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
         XCTAssertEqual(optedOut.state, .off)
-        try await fixture.useLegacyDormantBundle(for: snip.id)
+        try await fixture.removeDormantAttachmentFields(["attachmentIDs", "attachmentDigests"], for: snip.id)
         try await fixture.removeAttachments(from: snip.id)
         let peerAttachment = try await fixture.addPeerAttachment(to: snip.id)
 
@@ -404,17 +414,55 @@ private struct AttachmentReenableFixture {
         ), sortedBy: .manual)
     }
 
-    func useLegacyDormantBundle(for snipID: UUID) async throws {
+    func metadataRecordID(_ attachmentID: UUID) -> CloudRecordID {
+        CloudRecordID(zone: metadataZone, name: "a-\(attachmentID.uuidString.lowercased())")
+    }
+
+    func publishThenDeleteOnPeer() async throws -> (Snip, UUID) {
+        let snip = try await publishInitialSnip()
+        let originalID = try XCTUnwrap(snip.attachments.first?.id)
+        let recordID = metadataRecordID(originalID)
+        let originalRecord = await server.fullSnapshot(for: recordID)
+        XCTAssertNotNil(originalRecord)
+        let optedOut = try await mode(for: first).optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(optedOut.state, .off)
+        let peerLibrary = try await peer.activeLibrary()
+        let peerSnip = try await self.snip(snip.id, on: peer)
+        _ = try await peerLibrary.perform(.editAttachments(
+            snipID: snip.id, content: peerSnip.content, edits: [],
+            expectedUpdatedAt: peerSnip.updatedAt, now: Date()
+        ), sortedBy: .manual)
+        try await sync(peer)
+        let deletedRecord = await server.fullSnapshot(for: recordID)
+        XCTAssertNil(deletedRecord)
+        return (snip, originalID)
+    }
+
+    func reenableAndSyncBoth(first reopened: SwiftDataSyncModePersistence? = nil) async throws {
+        let client = reopened ?? first
+        let status = try await mode(for: client).enableOrRetry()
+        XCTAssertEqual(status.state, .on)
+        try await sync(client)
+        try await sync(peer)
+    }
+
+    func removeDormantAttachmentFields(_ keys: [String], for snipID: UUID) async throws {
         let storeID = try await first.snapshot().activeStore.id
         let library = try await first.libraryForTransition(storeID: storeID)
         let snapshot = try await library.transferSnapshot(revision: 0)
         let bundle = try CloudDormantAcceptedBaseBundle.decode(snapshot.opaqueSyncStatePayload)
-        XCTAssertTrue(bundle.entries.contains { $0.reference.kind == .snip && $0.reference.domainID == snipID })
+        let reference = CloudEntityReference(kind: .snip, domainID: snipID)
+        XCTAssertTrue(bundle.entries.contains { $0.reference == reference })
         let entries = try bundle.entries.map { entry in
-            let input = try JSONDecoder().decode(CloudAcceptedEntityInput.self, from: entry.payload)
+            guard entry.reference == reference else { return entry }
+            _ = try JSONDecoder().decode(CloudAcceptedEntityInput.self, from: entry.payload)
+            let payload = try JSONSerialization.jsonObject(with: entry.payload)
+            var fields = try XCTUnwrap(payload as? [String: Any])
+            XCTAssertNotNil(fields["attachmentIDs"])
+            for key in keys { fields.removeValue(forKey: key) }
             return CloudDormantAcceptedBaseBundle.Entry(
                 namespaceKey: entry.namespaceKey, reference: entry.reference, identity: entry.identity,
-                payload: try JSONEncoder().encode(input)
+                payload: try JSONSerialization.data(withJSONObject: fields)
             )
         }
         let legacy = try CloudDormantAcceptedBaseBundle(entries: entries).encoded()

@@ -79,13 +79,13 @@ extension SwiftDataSnipLibrary {
 
   package func acceptedAttachmentMetadataShadows(
     namespaceKey: CloudSyncNamespaceKey
-  ) throws -> [Data] {
+  ) throws -> [UUID: Data] {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
     let shadows = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey.rawValue, context: context)
-      .compactMap(\.metadataShadowData)
+      .reduce(into: [UUID: Data]()) { $0[$1.attachmentID] = $1.metadataShadowData }
     try lock.check()
     return shadows
   }
