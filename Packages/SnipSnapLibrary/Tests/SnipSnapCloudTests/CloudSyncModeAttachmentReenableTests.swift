@@ -33,11 +33,9 @@ extension ICloudSyncModeCoordinatorTests {
             makeTransport: { OptOutAssetTransport(raw: fixture.transport(), pause: assetPause) }
         )
         let executor = OptOutStepExecutor()
-        let backgroundExecutor = OptOutStepExecutor()
         let optOut = Task(executorPreference: executor) {
             try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
         }
-        var backgroundBlocked = false
         do {
             try await executor.runUntil("opt-out requests uncached bytes") { assetPause.entered.withLock { $0 } }
             let fetched = CloudFetchedBatch(
@@ -46,38 +44,26 @@ extension ICloudSyncModeCoordinatorTests {
             )
             await transport.setPending(.fetched(fetched))
             let backgroundFinished = Mutex(false)
-            let background = Task(executorPreference: backgroundExecutor) {
+            let background = Task {
                 defer { backgroundFinished.withLock { $0 = true } }
-                return try await automaticSync.processAutomaticChanges()
+                do {
+                    _ = try await automaticSync.processAutomaticChanges()
+                    XCTFail("A background fetch entered the source during the mode change")
+                } catch {
+                    XCTAssertEqual(error as? SyncModePersistenceError, .transitionInProgress)
+                }
             }
-            defer {
-                background.cancel()
-                backgroundExecutor.resumeAutomatically()
+            defer { background.cancel() }
+            try await waitForQueuedMutations(fixture.peer, count: 1) { backgroundFinished.withLock { $0 } }
+            guard backgroundFinished.withLock({ $0 }) else {
+                XCTFail("The background fetch waited on the paused promotion instead of being rejected")
+                throw CancellationError()
             }
-            let admissionObserved = Mutex(false)
-            let admission = Task {
-                defer { admissionObserved.withLock { $0 = true } }
-                try await waitForQueuedMutations(fixture.peer, count: 1) { backgroundFinished.withLock { $0 } }
-            }
-            defer { admission.cancel() }
-            try await backgroundExecutor.runUntil("background fetch attempts admission") { admissionObserved.withLock { $0 } }
-            try await admission.value
-            await assetPause.resume()
-
-            // With the old ordering the fetch takes a turn after promotion.
-            // Let it finish before opt-out can copy the source.
-            try await executor.runUntil("background can complete") {
-                backgroundExecutor.hasJobs || backgroundFinished.withLock { $0 }
-            }
-            try await backgroundExecutor.runUntil("background fetch finishes") { backgroundFinished.withLock { $0 } }
-            do {
-                _ = try await background.value
-            } catch SyncModePersistenceError.transitionInProgress {
-                backgroundBlocked = true
-                let pending = await (transport as any CloudRecordTransport).pendingEvent()
-                XCTAssertEqual(pending?.id, fetched.id)
-            }
+            await background.value
+            let pending = await (transport as any CloudRecordTransport).pendingEvent()
+            XCTAssertEqual(pending?.id, fetched.id)
             executor.resumeAutomatically()
+            await assetPause.resume()
             let optedOut = try await optOut.value
             XCTAssertEqual(optedOut.state, .off)
         } catch {
@@ -92,7 +78,7 @@ extension ICloudSyncModeCoordinatorTests {
         XCTAssertNotNil(stillOnServer)
         let localAfter = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
         let copied = try XCTUnwrap(localAfter.snips.first(where: { $0.id == snip.id }))
-        XCTAssertTrue(Set(original.attachments.map(\.id)).isSubset(of: Set(copied.attachments.map(\.id))))
+        XCTAssertEqual(copied.attachments.map(\.id), original.attachments.map(\.id))
         for attachment in copied.attachments {
             let url = try XCTUnwrap(
                 localAfter.attachmentURLs[attachment.id],
@@ -100,8 +86,6 @@ extension ICloudSyncModeCoordinatorTests {
             )
             XCTAssertNoThrow(try Data(contentsOf: url))
         }
-        XCTAssertTrue(backgroundBlocked, "The fetched batch must wait for another sync opportunity")
-        XCTAssertEqual(copied.attachments.map(\.id), original.attachments.map(\.id))
     }
 
     func testOptOutCompletesWhenLocalEditRemovesAttachmentDuringDownload() async throws {
@@ -594,8 +578,6 @@ private final class OptOutStepExecutor: TaskExecutor, Sendable {
         }
         if runAutomatically { dispatch(unowned) }
     }
-
-    var hasJobs: Bool { state.withLock { !$0.jobs.isEmpty } }
 
     func runUntil(_ step: String, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
