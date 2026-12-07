@@ -511,7 +511,7 @@ final class IOSDoneLimitTests: IOSModelTestCase {
         let done = doneSnips()
         let limited = IOSAppModel(library: ModelTestLibrary(snips: done), defaults: displayDefaults())
         await limited.load()
-        XCTAssertTrue(limited.beginInlineSnipEdit(done[11]))
+        XCTAssertTrue(limited.beginInlineSnipEdit(done[0]))
         XCTAssertEqual(limited.doneSection(in: SnipList.inboxID)?.hiddenCount, 1, "Only the edited snip leaves the count")
     }
 
