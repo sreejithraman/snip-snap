@@ -41,7 +41,12 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
-          /usr/bin/ruby scripts/ci-changes.rb current "$SOURCE_SHA" FETCH_HEAD >> "$GITHUB_OUTPUT"
+          freshness="$(/usr/bin/ruby scripts/ci-changes.rb current "$SOURCE_SHA" FETCH_HEAD)"
+          printf '%s\n' "$freshness" >> "$GITHUB_OUTPUT"
+          if [[ "$freshness" == current=false ]]; then
+            printf "### Beta delivery skipped\n\nThe tested candidate was superseded.\n\n- Tested candidate: \`%s\`\n- Observed \`main\`: \`%s\`\n" \
+              "$SOURCE_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Resolve version and build
         id: release
