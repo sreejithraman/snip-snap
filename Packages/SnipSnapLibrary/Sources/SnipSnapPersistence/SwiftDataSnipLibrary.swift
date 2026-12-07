@@ -351,6 +351,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           }
         }
       )
+      for index in state.snips.indices where state.snips[index].origin == .agent {
+        let snip = state.snips[index]
+        state.snips[index].source = StoredSnipRecord.persistedSource(for: snip).decoded(origin: snip.origin)
+      }
       let storedRequestIDs = Set(loaded.requests.map(\.id))
       let hasNewRequestIDs = !state.seenRequestIDs.subtracting(storedRequestIDs).isEmpty
       if state.snips != loaded.state.snips || state.lists != loaded.state.lists
