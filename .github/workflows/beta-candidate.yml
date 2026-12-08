@@ -30,12 +30,8 @@ permissions:
 jobs:
   test:
     name: Test beta candidate
-    # Near-simultaneous pushes can be admitted in either order, so candidates queue rather than cancel.
-    # An older candidate stops itself once a newer commit replaces it. A rerun joins only its own group.
-    concurrency:
-      group: ${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || format('beta-candidate-rerun-{0}', github.run_id) }}
-      cancel-in-progress: false
-      queue: max
+    # No concurrency group: GitHub may admit back-to-back pushes in either order, so no candidate
+    # cancels another. An older candidate, or a rerun of one, stops itself once a newer commit replaces it.
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -55,7 +51,6 @@ jobs:
 
       - name: Run tests
         run: |
-          set -o pipefail
           mkdir -p "$RUNNER_TEMP/snip-snap-ci"
           /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" -- /bin/bash -o pipefail -c \
             '{ ./scripts/test.sh && ./scripts/build-matrix.sh; } 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate.log"'

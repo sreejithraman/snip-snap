@@ -366,37 +366,35 @@ class CIChangesTest < Minitest::Test
   end
 
   def assert_stopped_as_stale(output, summary, source, main)
-    assert_includes output, 'This candidate is no longer current'
+    assert_includes output, 'A newer commit on main replaced this candidate'
     text = File.read(summary)
     assert_includes text, 'Beta candidate stopped'
     assert_includes text, "Candidate: `#{source}`"
     assert_includes text, "Observed `main`: `#{main}`"
   end
 
-  def test_candidates_never_cancel_on_entry_and_reruns_stay_isolated
-    test_job = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
-                   .fetch('jobs').fetch('test')
-    refute YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).key?('concurrency')
-    # Admission order between near-simultaneous pushes is not guaranteed, so no entrant may cancel another.
-    assert_equal({ 'group' => "${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || " \
-                              "format('beta-candidate-rerun-{0}', github.run_id) }}",
-                   'cancel-in-progress' => false, 'queue' => 'max' }, test_job.fetch('concurrency'))
+  def test_candidates_never_cancel_each_other
+    workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
+    test_job = workflow.fetch('jobs').fetch('test')
+    # GitHub may admit back-to-back pushes in either order, so no candidate or rerun may cancel another.
+    refute workflow.key?('concurrency')
+    refute test_job.key?('concurrency')
     steps = test_job.fetch('steps')
     assert_equal 0, steps.first.fetch('with').fetch('fetch-depth')
     check = steps.index { |entry| entry['name'] == 'Check current source' }
-    run = steps.index { |entry| entry['name'] == 'Run tests' }
     assert_operator check, :<, steps.index { |entry| entry['run'].to_s.include?('MetalToolchain') }
-    assert_includes steps.fetch(run).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" --'
+    assert_includes steps.fetch(check).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"'
   end
 
-  def test_back_to_back_pushes_keep_the_newest_candidate_in_either_admission_order
+  # Without cancellation, the newest head survives whichever candidate starts first,
+  # because each candidate's own decision does not depend on the other.
+  def test_older_candidate_stops_and_newer_proceeds_whichever_starts_first
     steps = candidate_fixture.fetch('steps')
     check = steps.find { |entry| entry['name'] == 'Check current source' }
     older = git('rev-parse', 'HEAD')
     newer = push_to_main('SnipSnap/Panel.swift')
     git('fetch', '-q', 'origin', 'main')
     summary = File.join(@repo, 'step-summary')
-    # Newer admitted first, then older; and older admitted first, then newer. Neither may stop the newer one.
     [[newer, older], [older, newer]].each do |order|
       order.each do |source|
         git('checkout', '-q', '--detach', source)
@@ -412,18 +410,29 @@ class CIChangesTest < Minitest::Test
     end
   end
 
+  # Stub suite for the real Run tests step: it logs, then leaves a grandchild that ignores TERM.
+  def stub_suite(exit_code = nil)
+    suite = exit_code ? "exit #{exit_code}" : <<~SH
+      /bin/sh -c 'trap "" TERM; echo $$ > "$SUITE_CHILD"; while :; do sleep 0.1; done' &
+      wait
+    SH
+    File.write(File.join(@repo, 'scripts/test.sh'), "#!/bin/bash\necho 'suite started'\n#{suite}\n")
+    File.write(File.join(@repo, 'scripts/build-matrix.sh'), "#!/bin/bash\necho 'matrix built'\n")
+    File.chmod(0o755, File.join(@repo, 'scripts/test.sh'), File.join(@repo, 'scripts/build-matrix.sh'))
+  end
+
   def test_running_older_candidate_stops_itself_when_a_newer_push_lands
-    steps = candidate_fixture.fetch('steps')
+    run = candidate_fixture.fetch('steps').find { |entry| entry['name'] == 'Run tests' }
     older = git('rev-parse', 'HEAD')
     git('checkout', '-q', '--detach', older)
+    stub_suite
     summary = File.join(@repo, 'step-summary')
-    child = File.join(@repo, 'test-pid')
-    # Stand-in for the test suite: records its own pid, then runs until stopped.
-    tests = "/bin/sh -c 'echo $$ > #{child}; while :; do sleep 0.1; done'"
-    command = "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- #{tests}"
-    log = File.join(@repo, 'candidate.log')
-    runner = Process.spawn(candidate_env(older, summary), '/bin/bash', '-c', command,
-                           chdir: @repo, %i[out err] => log)
+    child = File.join(@repo, 'suite-child')
+    log = File.join(@repo, 'step.log')
+    script = File.join(@repo, '.run-tests.sh')
+    File.write(script, run.fetch('run'))
+    runner = Process.spawn(candidate_env(older, summary).merge('SUITE_CHILD' => child), '/bin/bash', '-e', script,
+                           chdir: @repo, %i[out err] => log, pgroup: true)
     finished = lambda do |seconds|
       deadline = Time.now + seconds
       until (status = Process.wait2(runner, Process::WNOHANG)&.last) || Time.now > deadline
@@ -432,8 +441,8 @@ class CIChangesTest < Minitest::Test
       status
     end
     deadline = Time.now + 30
-    sleep 0.1 until (File.exist?(child) && !File.read(child).empty?) || Time.now > deadline
-    refute File.read(child).empty?, "The candidate did not start its tests: #{File.read(log)}"
+    sleep 0.1 until (File.exist?(child) && !File.read(child).strip.empty?) || Time.now > deadline
+    assert File.exist?(child), "The suite did not start: #{File.read(log)}"
     push_to_main('docs/notes.md')
     assert_nil finished.call(1), 'A docs-only push stopped a current candidate'
     newer = push_to_main('SnipSnap/Panel.swift')
@@ -441,24 +450,54 @@ class CIChangesTest < Minitest::Test
     refute_nil status, 'The older candidate kept testing after a newer push'
     refute status.success?
     assert_stopped_as_stale(File.read(log), summary, older, newer)
-    pid = Integer(File.read(child))
-    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+    assert_raises(Errno::ESRCH, 'A suite process outlived the stopped candidate') { Process.kill(0, Integer(File.read(child))) }
+    assert_includes File.read(File.join(@repo, 'snip-snap-ci/beta-candidate.log')), 'suite started'
 
-    # The newer head's own candidate runs its tests to completion.
+    # The newer head's candidate runs the real step to completion, and a failing suite still fails it.
     git('fetch', '-q', 'origin', 'main')
     git('checkout', '-q', '--detach', newer)
-    run = steps.find { |entry| entry['name'] == 'Run tests' }
-    assert_includes run.fetch('run'), '/usr/bin/ruby scripts/ci-changes.rb candidate'
-    output, status = Open3.capture2e(candidate_env(newer, summary), '/bin/bash', '-c',
-      "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- /bin/sh -c 'sleep 0.5; exit 0'",
-      chdir: @repo)
+    { nil => true, 7 => false }.each do |code, passes|
+      code ? stub_suite(code) : File.write(File.join(@repo, 'scripts/test.sh'), "#!/bin/bash\necho 'suite passed'\n")
+      output, status = run_step(run, candidate_env(newer, summary))
+      assert_equal passes, status.success?, output
+      assert_empty File.read(summary)
+    end
+    assert_includes File.read(File.join(@repo, 'snip-snap-ci/beta-candidate.log')), 'suite started'
+  ensure
+    if runner
+      [-runner, (Integer(File.read(child)) if child && File.exist?(child) && !File.read(child).strip.empty?)].compact.each do |pid|
+        Process.kill('KILL', pid) rescue nil
+      end
+      Process.wait(runner) rescue nil
+    end
+  end
+
+  def test_stalled_recheck_leaves_the_current_candidate_testing
+    candidate_fixture
+    source = git('rev-parse', 'HEAD')
+    git('checkout', '-q', '--detach', source)
+    git('config', 'protocol.ext.allow', 'always')
+    summary = File.join(@repo, 'step-summary')
+    started = File.join(@repo, 'started')
+    tests = "/bin/sh -c 'touch #{started}; sleep 3'"
+    command = "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- #{tests}"
+    runner = Process.spawn(candidate_env(source, summary), '/bin/bash', '-c', command,
+                           chdir: @repo, %i[out err] => File.join(@repo, 'candidate.log'))
+    deadline = Time.now + 30
+    sleep 0.05 until File.exist?(started) || Time.now > deadline
+    # Every later recheck now hangs on a remote that never answers.
+    git('remote', 'set-url', 'origin', 'ext::sleep 31.7')
+    _, status = Process.wait2(runner)
+    output = File.read(File.join(@repo, 'candidate.log'))
     assert status.success?, output
+    assert_includes output, 'Could not recheck the candidate; tests continue'
     assert_empty File.read(summary)
-    output, status = Open3.capture2e(candidate_env(newer, summary), '/bin/bash', '-c',
-      "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- /bin/sh -c 'exit 7'",
-      chdir: @repo)
-    refute status.success?, 'A failing test run passed the candidate'
-    assert_empty File.read(summary)
+    output, status = Open3.capture2e('/usr/bin/pgrep', '-f', 'sleep 31.7')
+    refute status.success?, "A stalled fetch outlived its recheck: #{output}"
+    output, status = Open3.capture2e(candidate_env(source, summary), '/usr/bin/ruby', SCRIPT, 'candidate', source,
+                                     'refs/heads/main', chdir: @repo)
+    refute status.success?, 'A candidate started without a completed freshness check'
+    assert_includes output, 'did not finish within'
   end
 
   def test_partial_retry_rejects_an_older_build_after_a_newer_beta_published

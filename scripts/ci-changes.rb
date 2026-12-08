@@ -44,55 +44,72 @@ module CIChanges
     changed.empty?
   end
 
-  def self.fetched_current?(source, ref)
-    git('fetch', '--quiet', '--no-tags', 'origin', ref)
+  # Runs git fetch for at most `limit` seconds, so a stalled network cannot hold a candidate.
+  def self.fetched_current?(source, ref, limit)
+    fetch = Process.spawn('git', 'fetch', '--quiet', '--no-tags', 'origin', ref, pgroup: true)
+    waiter = Process.detach(fetch)
+    unless waiter.join(limit)
+      stop_group(fetch)
+      raise "git fetch origin #{ref} did not finish within #{limit} seconds"
+    end
+    raise "git fetch origin #{ref} failed" unless waiter.value.success?
     current?(source, 'FETCH_HEAD')
   end
 
   def self.report_stale(source, ref)
     name = ref.delete_prefix('refs/heads/')
     observed = git('rev-parse', 'FETCH_HEAD').strip
-    if ENV['GITHUB_STEP_SUMMARY']
-      File.write(ENV['GITHUB_STEP_SUMMARY'], <<~SUMMARY, mode: 'a')
+    summary = ENV['GITHUB_STEP_SUMMARY'].to_s
+    unless summary.empty?
+      File.write(summary, <<~SUMMARY, mode: 'a')
         ### Beta candidate stopped
 
-        A newer commit replaced this candidate's release inputs. Dispatch Beta candidate on `#{name}` instead of rerunning this run.
+        A newer commit on `#{name}` replaced this candidate's release inputs, and its own candidate tests it. To deliver the current commit without a new push, dispatch Beta candidate on `#{name}`.
 
         - Candidate: `#{source}`
         - Observed `#{name}`: `#{observed}`
       SUMMARY
     end
-    warn "::error::This candidate is no longer current. Dispatch Beta candidate on #{name} instead."
+    warn "::error::A newer commit on #{name} replaced this candidate."
     false
   end
 
-  # Candidates queue instead of cancelling each other, so an older one stops itself
-  # once a newer commit replaces its release inputs, before or while its tests run.
+  # Candidates never cancel each other, because GitHub may admit back-to-back pushes in either order.
+  # An older candidate stops itself once a newer commit replaces its release inputs, before or while
+  # its tests run. A recheck that fails or stalls leaves the tests running.
   def self.candidate(source, ref, command, interval)
-    return report_stale(source, ref) unless fetched_current?(source, ref)
+    return report_stale(source, ref) unless fetched_current?(source, ref, 2 * interval)
     return true if command.empty?
 
-    pid = Process.spawn(*command, pgroup: true)
-    waiter = Process.detach(pid)
-    %w[INT TERM].each { |signal| trap(signal) { stop(pid, signal) } }
+    tests = Process.spawn(*command, pgroup: true)
+    waiter = Process.detach(tests)
     until waiter.join(interval)
       begin
-        next if fetched_current?(source, ref)
+        next if fetched_current?(source, ref, 2 * interval)
       rescue StandardError => error
         warn "Could not recheck the candidate; tests continue: #{error.message}"
         next
       end
-      stop(pid, 'TERM')
-      stop(pid, 'KILL') unless waiter.join(30)
+      stop_group(tests, [30, 10 * interval].min)
       return report_stale(source, ref)
     end
     waiter.value.success?
   end
 
-  def self.stop(pid, signal)
-    Process.kill(signal, -pid)
+  # Stops every process in the group, including descendants that outlive the group leader.
+  def self.stop_group(leader, grace = 30)
+    signal_group(leader, 'TERM')
+    deadline = Time.now + grace
+    sleep 0.1 while signal_group(leader, 0) && Time.now < deadline
+    signal_group(leader, 'KILL')
+    sleep 0.05 while signal_group(leader, 0)
+  end
+
+  def self.signal_group(leader, signal)
+    Process.kill(signal, -leader)
+    true
   rescue Errno::ESRCH
-    nil
+    false
   end
 end
 
@@ -110,6 +127,7 @@ if $PROGRAM_NAME == __FILE__
     when 'candidate'
       raise usage unless ARGV.length == 3 || (separator == '--' && !command.empty?)
       interval = Float(ENV.fetch('SNIP_SNAP_CANDIDATE_POLL_SECONDS', '60'))
+      raise 'SNIP_SNAP_CANDIDATE_POLL_SECONDS must be positive' unless interval.positive?
       exit(CIChanges.candidate(base, head, command, interval) ? 0 : 1)
     else
       raise usage
