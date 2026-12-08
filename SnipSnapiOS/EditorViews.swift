@@ -16,8 +16,14 @@ final class SnipEditorDraft {
     /// Saving and staging both read the staging directory, so one runs at a time.
     private enum Work {
         case idle
-        case staging(session: UUID, task: Task<Void, Never>)
+        case staging(session: UUID, task: Task<Void, Never>, pending: PendingStaging)
         case saving(session: UUID)
+    }
+
+    /// Pending thumbnails for the attachments a staging pass adds, or for the one it replaces.
+    private struct PendingStaging {
+        let attachments: PendingAttachments
+        let replacing: UUID?
     }
 
     /// A discarded draft keeps its staging directory until running work stops reading it.
@@ -45,6 +51,8 @@ final class SnipEditorDraft {
     private var pendingPick: AttachmentTarget? = nil
     /// The camera can't redraw for a new size, so a layout swap rebuilds it under a new identity.
     private(set) var cameraIdentity = 0
+    /// Tests replace this to hold staging open.
+    @ObservationIgnored var mediaStager: AttachmentMediaStage = AttachmentMediaStager.stage(_:in:reportingTo:)
     private let stagingDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("SnipSnapAttachmentDrafts", isDirectory: true)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -77,6 +85,15 @@ final class SnipEditorDraft {
     var isStaging: Bool {
         if case .staging = work { true } else { false }
     }
+
+    private var pendingStaging: PendingStaging? {
+        if case .staging(_, _, let pending) = work { pending } else { nil }
+    }
+
+    var pendingAttachments: PendingAttachments? { pendingStaging?.attachments }
+
+    /// The attachment a running replacement stands in for.
+    var pendingReplacementID: UUID? { pendingStaging?.replacing }
 
     var previewURL: URL? {
         if case .preview(let url) = presentation { url } else { nil }
@@ -133,7 +150,7 @@ final class SnipEditorDraft {
     }
 
     func stopImport() {
-        if case .staging(session: _, task: let task) = work { task.cancel() }
+        if case .staging(session: _, task: let task, pending: _) = work { task.cancel() }
     }
 
     func discard() {
@@ -143,7 +160,7 @@ final class SnipEditorDraft {
         pendingPick = nil
         switch work {
         case .idle: cleanStagingDirectory()
-        case .staging(session: _, task: let task): task.cancel()
+        case .staging(session: _, task: let task, pending: _): task.cancel()
         case .saving: break
         }
     }
@@ -220,8 +237,14 @@ final class SnipEditorDraft {
         } else {
             selectedInput = input
         }
-        startStaging(failureOperation: "attachment.import_stage", using: model) { [stagingDirectory] in
-            let staged = try await AttachmentMediaStager.stage(selectedInput, in: stagingDirectory)
+        let replacing: UUID? = if case .replace(let id) = target { id } else { nil }
+        let pending = PendingAttachments(count: selectedInput.itemCount)
+        startStaging(
+            failureOperation: "attachment.import_stage",
+            pending: PendingStaging(attachments: pending, replacing: replacing),
+            using: model
+        ) { [mediaStager, stagingDirectory] in
+            let staged = try await mediaStager(selectedInput, stagingDirectory, pending)
             return (staged, { $0.applyStaged(staged, to: target) })
         }
     }
@@ -230,7 +253,14 @@ final class SnipEditorDraft {
     func stagePastedAttachments(_ providers: [NSItemProvider], at selection: NSRange, using model: IOSAppModel) {
         guard case .editing(.idle) = phase, presentation == .none else { return }
         let body = content
-        startStaging(failureOperation: "composer.paste_stage", using: model) { [stagingDirectory] in
+        startStaging(
+            failureOperation: "composer.paste_stage",
+            pending: PendingStaging(
+                attachments: PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count),
+                replacing: nil
+            ),
+            using: model
+        ) { [stagingDirectory] in
             let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
             return (pasted.files, { draft in
                 draft.content = pasted.inserting(into: body, at: selection)
@@ -242,6 +272,7 @@ final class SnipEditorDraft {
     /// Runs one staging pass; its files apply only if the draft is still being edited.
     private func startStaging(
         failureOperation: StaticString,
+        pending: PendingStaging,
         using model: IOSAppModel,
         _ stage: @escaping @MainActor () async throws -> ([StagedAttachment], (SnipEditorDraft) -> Void)
     ) {
@@ -259,13 +290,14 @@ final class SnipEditorDraft {
                     return
                 }
                 apply(self)
-            } catch is CancellationError {
-                AttachmentDraftStager.clean(staged)
             } catch {
+                AttachmentDraftStager.clean(staged)
+                // A stopped pass reports nothing, even when it fails while stopping.
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 model.presentError(error, operation: failureOperation)
             }
         }
-        phase = .editing(.staging(session: session, task: task))
+        phase = .editing(.staging(session: session, task: task, pending: pending))
     }
 
     private func finishSaving(_ session: UUID, succeeded: Bool) {
@@ -282,9 +314,9 @@ final class SnipEditorDraft {
 
     private func finishStaging(_ session: UUID) {
         switch phase {
-        case .editing(.staging(session: let current, task: _)) where current == session:
+        case .editing(.staging(session: let current, task: _, pending: _)) where current == session:
             phase = .editing(.idle)
-        case .discarded(finishing: .staging(session: let current, task: _)) where current == session:
+        case .discarded(finishing: .staging(session: let current, task: _, pending: _)) where current == session:
             finishDiscardedWork()
         default:
             break
@@ -382,29 +414,34 @@ struct SnipEditComposer: View {
                     VStack(alignment: .leading, spacing: 0) {
                         header
 
-                        if !draft.attachments.isEmpty {
-                            AttachmentEditorControls(
-                                attachments: draft.attachments,
-                                model: model,
-                                isDisabled: !draft.canDismiss,
-                                preview: { draft.previewAttachment($0, using: model) },
-                                replace: { attachment, source in
-                                    draft.presentAttachmentPicker(source, replacing: attachment.id)
-                                },
-                                remove: { draft.removeAttachment(id: $0.id) }
-                            )
-                            .padding(.horizontal, SnipSnapSpacing.cardContentInset)
-                            .padding(.bottom, SnipSnapSpacing.relatedContent)
-                        }
-
-                        if draft.isStaging {
-                            HStack {
-                                ProgressView()
-                                Text("Adding files…").foregroundStyle(.secondary)
+                        if !draft.attachments.isEmpty || draft.pendingAttachments != nil {
+                            ScrollViewReader { proxy in
+                                AttachmentEditorControls(
+                                    attachments: draft.attachments,
+                                    model: model,
+                                    isDisabled: !draft.canDismiss,
+                                    pendingReplacementID: draft.pendingReplacementID,
+                                    preview: { draft.previewAttachment($0, using: model) },
+                                    replace: { attachment, source in
+                                        draft.presentAttachmentPicker(source, replacing: attachment.id)
+                                    },
+                                    remove: { draft.removeAttachment(id: $0.id) }
+                                ) {
+                                    if let pending = draft.pendingAttachments {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            ForEach(pending.progress.indices, id: \.self) { index in
+                                                PendingAttachmentThumbnail(progress: pending.progress[index])
+                                                    .frame(width: 112, height: 112)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                                    .accessibilityIdentifier("edit-snip-pending-attachment")
+                                            }
+                                        }
+                                        .modifier(RevealPendingAttachments(proxy: proxy))
+                                    }
+                                }
                             }
                             .padding(.horizontal, SnipSnapSpacing.cardContentInset)
                             .padding(.bottom, SnipSnapSpacing.relatedContent)
-                            .accessibilityIdentifier("copying-attachments")
                         }
 
                         HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
@@ -498,7 +535,7 @@ struct SnipEditComposer: View {
             model.haptics.invalidatePendingFeedback()
             draft.presentAttachmentPicker(source)
         }) {
-            Image(systemName: draft.isStaging ? "hourglass" : "plus")
+            Image(systemName: "plus")
                 .appFont(.title3, weight: .medium)
                 .frame(width: controlLength, height: controlLength)
                 .contentShape(Circle())

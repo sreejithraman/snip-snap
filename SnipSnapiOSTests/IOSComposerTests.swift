@@ -17,6 +17,144 @@ final class IOSComposerTests: IOSModelTestCase {
         await TestKeyboard.warmUp()
     }
 
+    func testPendingThumbnailsShowProgressThenBecomeTheStagedAttachments() async throws {
+        let (storage, model, held) = try await makeHeldComposer()
+        let other = try await makeList("Other", in: model)
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("one.txt"), try makePickedFile("two.txt")])),
+                                 to: SnipList.inboxID, model: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        let pending = try XCTUnwrap(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(pending.progress, [nil, nil])
+        XCTAssertNil(storage.pendingAttachments(for: other.id), "Only the picking list shows pending thumbnails")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+
+        held.pending?.report(0.5, forItemAt: 0)
+        XCTAssertEqual(pending.progress, [0.5, nil])
+
+        held.release()
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(
+            storage.draftStore.draft(for: SnipList.inboxID).attachments.map(\.lastPathComponent), ["one.txt", "two.txt"]
+        )
+        XCTAssertNil(model.latestFailure)
+    }
+
+    func testStoppingAPendingImportAddsNothingAndLeavesNoPendingThumbnail() async throws {
+        let (storage, model, held) = try await makeHeldComposer()
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("stopped.txt")])), to: SnipList.inboxID, model: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        XCTAssertNotNil(storage.pendingAttachments(for: SnipList.inboxID))
+
+        storage.stopStaging()
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.stagingTask)
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("failing.txt")])), to: SnipList.inboxID, model: model)
+        let holdingAgain = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holdingAgain)
+        storage.stopStaging()
+        held.fail(CocoaError(.fileReadNoPermission))
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertNil(model.latestFailure, "A pass that fails while stopping reports nothing")
+    }
+
+    func testFailedImportPresentsItsErrorAndLeavesNoPendingThumbnail() async throws {
+        let (storage, model, held) = try await makeHeldComposer()
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("failed.txt")])), to: SnipList.inboxID, model: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+
+        held.fail(CocoaError(.fileReadNoPermission))
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertEqual(model.latestFailure?.operation, "attachment.import_stage")
+    }
+
+    func testPendingAttachmentsFollowAFoundationProgress() async throws {
+        let pending = PendingAttachments(count: 2)
+        let source = Progress(totalUnitCount: 4)
+        let observation = pending.track(source, forItemAt: 1)
+        defer { observation.invalidate() }
+
+        DispatchQueue.global().async { source.completedUnitCount = 2 }
+        let halfway = await TestReadiness.wait { pending.progress == [nil, 0.5] }
+        XCTAssertTrue(halfway, "\(pending.progress)")
+
+        DispatchQueue.global().async { source.completedUnitCount = 0 }
+        let restarted = await TestReadiness.wait { pending.progress == [nil, nil] }
+        XCTAssertTrue(restarted, "Zero progress keeps the spinner: \(pending.progress)")
+
+        DispatchQueue.global().async { source.completedUnitCount = 2 }
+        let resumed = await TestReadiness.wait { pending.progress == [nil, 0.5] }
+        XCTAssertTrue(resumed, "\(pending.progress)")
+
+        DispatchQueue.global().async { source.totalUnitCount = -1 }
+        let indeterminate = await TestReadiness.wait { pending.progress == [nil, nil] }
+        XCTAssertTrue(indeterminate, "An indeterminate progress keeps the spinner: \(pending.progress)")
+    }
+
+    func testStagingThatFinishesAfterStopAddsNothingAndRemovesItsFiles() async throws {
+        let (storage, model) = try await makeComposer { input, root, pending in
+            let staged = try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
+            // Stop lands during the last copy, which can't be interrupted.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return staged
+        }
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("late.txt")])), to: SnipList.inboxID, model: model)
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
+        XCTAssertNil(model.latestFailure)
+    }
+
+    private func makeHeldComposer() async throws -> (CompactComposerStorage, IOSAppModel, HeldMediaStaging) {
+        let held = HeldMediaStaging()
+        let (storage, model) = try await makeComposer(mediaStager: held.stage(_:in:reportingTo:))
+        return (storage, model, held)
+    }
+
+    private func makeComposer(
+        mediaStager: @escaping AttachmentMediaStage
+    ) async throws -> (CompactComposerStorage, IOSAppModel) {
+        let suite = "pending-attachments-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let storage = CompactComposerStorage(defaults: defaults, mediaStager: mediaStager)
+        addTeardownBlock { [storage] in try? FileManager.default.removeItem(at: storage.stagingDirectory) }
+        let model = makeModel(library: ModelTestLibrary())
+        await model.load()
+        return (storage, model)
+    }
+
+    private func makeList(_ name: String, in model: IOSAppModel) async throws -> SnipList {
+        let created = await model.createList(name: name)
+        XCTAssertTrue(created)
+        return try XCTUnwrap(model.lists.first { $0.name == name })
+    }
+
+    private func makePickedFile(_ name: String) throws -> URL {
+        let directory = stagingRoot()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(name)
+        try Data(name.utf8).write(to: file)
+        return file
+    }
+
     func testComposerPasteStagesCopiedPhotoWithoutPastingItsFileURL() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -170,8 +308,11 @@ final class IOSComposerTests: IOSModelTestCase {
     func testPhotoImportCancelledBeforeItStartsThrowsCancellation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        let pending = PendingAttachments(count: 1)
         let task = Task {
-            try await AttachmentMediaStager.stagePhotos([PhotosPickerItem(itemIdentifier: UUID().uuidString)], in: root)
+            try await AttachmentMediaStager.stagePhotos(
+                [PhotosPickerItem(itemIdentifier: UUID().uuidString)], in: root, reportingTo: pending
+            )
         }
         task.cancel()
         let settled = await settledResult(of: task)

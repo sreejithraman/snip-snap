@@ -115,23 +115,69 @@ enum AttachmentMediaInput {
     case files([URL])
     case photos([PhotosPickerItem])
     case camera(UIImage)
+
+    var itemCount: Int {
+        switch self {
+        case .files(let urls): urls.count
+        case .photos(let items): items.count
+        case .camera: 1
+        }
+    }
 }
 
+/// The attachments a staging pass is adding. The attachment strip shows one pending thumbnail for each
+/// until the pass returns.
+@MainActor @Observable
+final class PendingAttachments {
+    /// Each item's fraction complete, or nil while its source reports none. Photos loads report progress;
+    /// copying files, encoding a camera photo, and pasting don't.
+    private(set) var progress: [Double?]
+
+    init(count: Int) {
+        progress = Array(repeating: nil, count: count)
+    }
+
+    func report(_ fraction: Double?, forItemAt index: Int) {
+        progress[index] = fraction
+    }
+
+    /// Follows a Foundation progress, such as a Photos load's, until the returned observation is invalidated.
+    nonisolated func track(_ source: Progress, forItemAt index: Int) -> NSKeyValueObservation {
+        source.observe(\.fractionCompleted, options: [.initial, .new]) { [self] source, _ in
+            // The spinner stays until the load reports progress; an indeterminate progress reports 0.
+            let fraction = source.fractionCompleted > 0 ? source.fractionCompleted : nil
+            // The main queue keeps reports in order.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.report(fraction, forItemAt: index) }
+            }
+        }
+    }
+}
+
+/// Stages picked media into a directory and reports each item's progress to its pending thumbnail.
+typealias AttachmentMediaStage = @MainActor (
+    AttachmentMediaInput, URL, PendingAttachments
+) async throws -> [StagedAttachment]
+
 enum AttachmentMediaStager {
-    static func stage(_ input: AttachmentMediaInput, in root: URL) async throws -> [StagedAttachment] {
+    static func stage(
+        _ input: AttachmentMediaInput, in root: URL, reportingTo pending: PendingAttachments
+    ) async throws -> [StagedAttachment] {
         switch input {
         case .files(let urls): try await AttachmentDraftStager.stage(urls, in: root)
-        case .photos(let items): try await stagePhotos(items, in: root)
+        case .photos(let items): try await stagePhotos(items, in: root, reportingTo: pending)
         case .camera(let image): [try await stageCameraImage(image, in: root)]
         }
     }
 
-    static func stagePhotos(_ items: [PhotosPickerItem], in root: URL) async throws -> [StagedAttachment] {
+    static func stagePhotos(
+        _ items: [PhotosPickerItem], in root: URL, reportingTo pending: PendingAttachments
+    ) async throws -> [StagedAttachment] {
         var imports: [PickedPhotoFile] = []
         defer { imports.removeAll() }
-        for item in items {
+        for (index, item) in items.enumerated() {
             try Task.checkCancellation()
-            let loaded = try await loadPhoto(item)
+            let loaded = try await loadPhoto(item, reportingTo: pending, at: index)
             try Task.checkCancellation()
             guard let file = loaded else {
                 throw SnipLibraryError.attachmentCopyFailed
@@ -141,11 +187,17 @@ enum AttachmentMediaStager {
         return try await AttachmentDraftStager.stage(imports.map(\.url), in: root)
     }
 
-    private static func loadPhoto(_ item: PhotosPickerItem) async throws -> PickedPhotoFile? {
-        try await ProviderLoad<PickedPhotoFile?>.run { finish in
-            item.loadTransferable(type: PickedPhotoFile.self) { result in
+    private static func loadPhoto(
+        _ item: PhotosPickerItem, reportingTo pending: PendingAttachments, at index: Int
+    ) async throws -> PickedPhotoFile? {
+        var observation: NSKeyValueObservation?
+        defer { observation?.invalidate() }
+        return try await ProviderLoad<PickedPhotoFile?>.run { finish in
+            let progress = item.loadTransferable(type: PickedPhotoFile.self) { result in
                 finish { try result.get() }
             }
+            observation = pending.track(progress, forItemAt: index)
+            return progress
         }
     }
 
@@ -180,5 +232,60 @@ enum AttachmentMediaStager {
             throw CancellationError()
         }
         return staged
+    }
+}
+
+/// Scrolls the strip once to show its pending thumbnails, which may start past its edge.
+struct RevealPendingAttachments: ViewModifier {
+    let proxy: ScrollViewProxy
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .id("pending-attachments")
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("pending-attachments") }
+            }
+    }
+}
+
+/// An attachment that's still being added: the strip's thumbnail shape with circular progress.
+struct PendingAttachmentThumbnail: View {
+    /// Nil shows indeterminate progress.
+    let progress: Double?
+
+    var body: some View {
+        Rectangle()
+            .fill(.quaternary)
+            .overlay {
+                if let progress {
+                    PendingAttachmentProgressRing(progress: progress)
+                } else {
+                    ProgressView()
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Adding Attachment")
+            .accessibilityValue(progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "")
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// iOS draws a circular `ProgressView` as a spinner even with a value, so known progress fills a ring.
+private struct PendingAttachmentProgressRing: View {
+    let progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(.tertiary, lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 26, height: 26)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress)
     }
 }

@@ -454,7 +454,7 @@ struct CompactLibraryControls: View {
                     source: source, listID: model.lastSelectedListID
                 ))
             }) {
-                Image(systemName: isPreview ? "plus" : (storage.isStaging ? "hourglass" : "plus"))
+                Image(systemName: "plus")
                     .appFont(.title3, weight: .medium)
                     .frame(width: controlLength, height: controlLength)
                     .contentShape(Circle())
@@ -468,8 +468,9 @@ struct CompactLibraryControls: View {
 
             GlassEffectContainer {
                 VStack(spacing: SnipSnapSpacing.relatedContent) {
-                    if !draft.attachments.isEmpty {
-                        attachmentStrip(for: draft, isPreview: isPreview)
+                    let pending = storage.pendingAttachments(for: list.id)
+                    if !draft.attachments.isEmpty || pending != nil {
+                        attachmentStrip(for: draft, pending: pending, isPreview: isPreview)
                             .padding(.horizontal, SnipSnapSpacing.cardContentInset)
                             .padding(.top, 10)
                     }
@@ -553,28 +554,44 @@ struct CompactLibraryControls: View {
         }
     }
 
-    private func attachmentStrip(for draft: ComposerDraft, isPreview: Bool) -> some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(draft.attachments, id: \.self) { url in
-                    CompactDraftAttachment(
-                        url: url,
-                        preview: {
-                            guard !isPreview else { return }
-                            model.haptics.invalidatePendingFeedback()
-                            storage.presentAttachmentPreview(ComposerAttachmentPreviewRequest(
-                                url: url, listID: model.lastSelectedListID
-                            ))
-                        },
-                        remove: {
-                            guard !isPreview else { return }
-                            removeAttachment(url)
+    private func attachmentStrip(
+        for draft: ComposerDraft, pending: PendingAttachments?, isPreview: Bool
+    ) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(draft.attachments, id: \.self) { url in
+                        CompactDraftAttachment(
+                            url: url,
+                            preview: {
+                                guard !isPreview else { return }
+                                model.haptics.invalidatePendingFeedback()
+                                storage.presentAttachmentPreview(ComposerAttachmentPreviewRequest(
+                                    url: url, listID: model.lastSelectedListID
+                                ))
+                            },
+                            remove: {
+                                guard !isPreview else { return }
+                                removeAttachment(url)
+                            }
+                        )
+                    }
+                    if let pending {
+                        HStack(spacing: 8) {
+                            ForEach(pending.progress.indices, id: \.self) { index in
+                                CompactPendingAttachment(progress: pending.progress[index]) {
+                                    guard !isPreview else { return }
+                                    model.haptics.invalidatePendingFeedback()
+                                    storage.stopStaging()
+                                }
+                            }
                         }
-                    )
+                        .modifier(RevealPendingAttachments(proxy: proxy))
+                    }
                 }
             }
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 
     /// The composer edits a saved snip on that snip's list. Other lists keep their new-snip drafts.
@@ -662,10 +679,11 @@ struct CompactLibraryControls: View {
         guard !storage.isStaging, !storage.isSaving else { return }
         let body = storage.draftStore.draft(for: listID).text
         let scope = storage.draftStore.scope
-        storage.stage(blocksTyping: true) {
+        let pending = PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count)
+        storage.stage(blocksTyping: true, pending: (listID, pending)) {
             do {
                 let pasted = try await ComposerPasteboard.stage(providers, in: storage.stagingDirectory)
-                guard storage.draftStore.scope == scope,
+                guard !Task.isCancelled, storage.draftStore.scope == scope,
                       model.lists.contains(where: { $0.id == listID }) else {
                     AttachmentDraftStager.clean(pasted.files)
                     return
@@ -673,6 +691,7 @@ struct CompactLibraryControls: View {
                 storage.draftStore.setText(pasted.inserting(into: body, at: selection), for: listID)
                 storage.addStagedAttachments(pasted.files.map(\.url), to: listID)
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 model.presentError(error, operation: "composer.paste_stage")
             }
         }
@@ -743,7 +762,13 @@ final class CompactComposerStorage {
 
     private enum Staging {
         case idle
-        case active(session: UUID, task: Task<Void, Never>, blocksTyping: Bool)
+        case active(session: UUID, task: Task<Void, Never>, blocksTyping: Bool, pending: PendingDraftAttachments?)
+    }
+
+    /// Staging that adds attachments to a list's draft shows them as pending thumbnails in that list's composer.
+    private struct PendingDraftAttachments {
+        let listID: UUID
+        let attachments: PendingAttachments
     }
 
     /// The picker and preview share one modal slot.
@@ -755,6 +780,7 @@ final class CompactComposerStorage {
 
     let draftStore: ComposerDraftStore
     let stagingDirectory: URL
+    @ObservationIgnored private let mediaStager: AttachmentMediaStage
     private var saving = Save.idle
     /// Staging outlives a composer that a size-class change replaces, such as opening an iPhone Duo.
     private var staging = Staging.idle
@@ -771,14 +797,19 @@ final class CompactComposerStorage {
     }
 
     var stagingTask: Task<Void, Never>? {
-        if case .active(_, let task, _) = staging { task } else { nil }
+        if case .active(_, let task, _, _) = staging { task } else { nil }
     }
 
     var isStaging: Bool { stagingTask != nil }
 
     /// Pasted attachments rewrite the draft's text when they finish, so typing waits for them.
     var isStagingPaste: Bool {
-        if case .active(_, _, let blocksTyping) = staging { blocksTyping } else { false }
+        if case .active(_, _, let blocksTyping, _) = staging { blocksTyping } else { false }
+    }
+
+    func pendingAttachments(for listID: UUID) -> PendingAttachments? {
+        guard case .active(_, _, _, let pending?) = staging, pending.listID == listID else { return nil }
+        return pending.attachments
     }
 
     var attachmentPicker: ComposerAttachmentPickerRequest? {
@@ -791,7 +822,10 @@ final class CompactComposerStorage {
 
     var isPresentingAttachment: Bool { attachmentPresentation != .idle }
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        mediaStager: @escaping AttachmentMediaStage = AttachmentMediaStager.stage(_:in:reportingTo:)
+    ) {
         let stagingDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SnipSnapCompactDrafts", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -809,6 +843,7 @@ final class CompactComposerStorage {
         textDefaultsKey = "snipsnap.ios.composer.text.v1"
 #endif
         self.stagingDirectory = stagingDirectory
+        self.mediaStager = mediaStager
         draftStore = ComposerDraftStore(
             defaults: defaults,
             textDefaultsKey: textDefaultsKey,
@@ -823,8 +858,13 @@ final class CompactComposerStorage {
         draftRevision += 1
     }
 
-    /// Runs `work` unless another staging is running.
-    func stage(blocksTyping: Bool = false, _ work: @escaping @MainActor () async -> Void) {
+    /// Runs `work` unless another staging is running. `pending` shows its pending thumbnails in the
+    /// list's composer until `work` returns.
+    func stage(
+        blocksTyping: Bool = false,
+        pending: (listID: UUID, attachments: PendingAttachments)? = nil,
+        _ work: @escaping @MainActor () async -> Void
+    ) {
         guard case .idle = staging else { return }
         let session = UUID()
         // The task runs on the main actor, so it starts only after `staging` is set.
@@ -832,7 +872,15 @@ final class CompactComposerStorage {
             await work()
             finishStaging(session)
         }
-        staging = .active(session: session, task: task, blocksTyping: blocksTyping)
+        staging = .active(
+            session: session, task: task, blocksTyping: blocksTyping,
+            pending: pending.map { PendingDraftAttachments(listID: $0.listID, attachments: $0.attachments) }
+        )
+    }
+
+    /// Stops the running staging. What it staged is removed, and it adds nothing.
+    func stopStaging() {
+        stagingTask?.cancel()
     }
 
     /// Stages into the list that opened the picker, which may no longer be the selected one.
@@ -851,15 +899,17 @@ final class CompactComposerStorage {
             }
             return
         }
-        stage { [self] in
+        let pending = PendingAttachments(count: input.itemCount)
+        stage(pending: (listID, pending)) { [self] in
             do {
-                let stagedFiles = try await AttachmentMediaStager.stage(input, in: stagingDirectory)
-                guard model.lists.contains(where: { $0.id == listID }) else {
+                let stagedFiles = try await mediaStager(input, stagingDirectory, pending)
+                guard !Task.isCancelled, model.lists.contains(where: { $0.id == listID }) else {
                     AttachmentDraftStager.clean(stagedFiles)
                     return
                 }
                 addStagedAttachments(stagedFiles.map(\.url), to: listID)
             } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 model.presentError(error, operation: "attachment.import_stage")
             }
         }
@@ -924,7 +974,7 @@ final class CompactComposerStorage {
     }
 
     private func finishStaging(_ session: UUID) {
-        guard case .active(let current, _, _) = staging, current == session else { return }
+        guard case .active(let current, _, _, _) = staging, current == session else { return }
         staging = .idle
     }
 
@@ -1090,7 +1140,7 @@ private struct CompactDraftAttachment: View {
     let remove: () -> Void
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        CompactAttachmentTile {
             Button(action: preview) {
                 AttachmentThumbnail(url: url)
                     .frame(width: 62, height: 62)
@@ -1099,22 +1149,61 @@ private struct CompactDraftAttachment: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Preview \(url.lastPathComponent)")
             .accessibilityIdentifier("composer-attachment-\(url.lastPathComponent)")
+        } remove: {
+            CompactAttachmentRemoveButton(action: remove)
+                .accessibilityLabel("Remove \(url.lastPathComponent)")
+                .accessibilityIdentifier("composer-remove-attachment-\(url.lastPathComponent)")
+        }
+    }
+}
 
-            Button(action: remove) {
-                Image(systemName: "xmark")
-                    .appFont(.caption2, weight: .bold)
-                    .foregroundStyle(.primary)
-                    .frame(width: 22, height: 22)
-                    .background(.thickMaterial, in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .offset(x: 16, y: -16)
-            .accessibilityLabel("Remove \(url.lastPathComponent)")
-            .accessibilityIdentifier("composer-remove-attachment-\(url.lastPathComponent)")
+/// Stands in for an attachment while it's being added. Its remove button stops the import.
+private struct CompactPendingAttachment: View {
+    let progress: Double?
+    let stop: () -> Void
+
+    var body: some View {
+        CompactAttachmentTile {
+            PendingAttachmentThumbnail(progress: progress)
+                .frame(width: 62, height: 62)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("composer-pending-attachment")
+        } remove: {
+            CompactAttachmentRemoveButton(action: stop)
+                .accessibilityLabel("Stop Import")
+                .accessibilityIdentifier("composer-stop-attachment-import")
+        }
+    }
+}
+
+private struct CompactAttachmentTile<Thumbnail: View, Remove: View>: View {
+    @ViewBuilder let thumbnail: () -> Thumbnail
+    @ViewBuilder let remove: () -> Remove
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            thumbnail()
+            remove()
+                .offset(x: 16, y: -16)
         }
         .padding(.top, 5)
         .padding(.trailing, 5)
+    }
+}
+
+private struct CompactAttachmentRemoveButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .appFont(.caption2, weight: .bold)
+                .foregroundStyle(.primary)
+                .frame(width: 22, height: 22)
+                .background(.thickMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
