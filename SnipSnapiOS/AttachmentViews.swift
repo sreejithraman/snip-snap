@@ -190,9 +190,15 @@ struct PendingAttachmentEditorTile: View {
                 PendingAttachmentThumbnail(progress: progress)
                     .accessibilityIdentifier("edit-snip-pending-attachment")
             }
-            // Holds the finished tile's Replace and Remove row.
-            Color.clear
-                .frame(height: 44)
+            // Holds the height of the finished tile's Replace and Remove row at any text size.
+            HStack {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .frame(minWidth: 44, minHeight: 44)
+                Spacer()
+                Image(systemName: "trash")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .hidden()
         }
         .frame(width: 112)
     }
@@ -377,12 +383,12 @@ private struct AttachmentTileCard<Thumbnail: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
             Group {
-                // Most names fill both lines.
+                // Every card keeps two name lines, so a pending card is a finished card's height.
                 Text(file?.name ?? "Adding\nAttachment")
                     .appFont(.body)
                     .fontWeight(.medium)
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
 
                 Text(ByteCountFormatter.string(fromByteCount: file?.byteCount ?? 0, countStyle: .file))
                     .appFont(.caption)

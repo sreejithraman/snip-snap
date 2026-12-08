@@ -141,7 +141,8 @@ final class IOSComposerTests: IOSModelTestCase {
 
         await fulfillment(of: [held.didStart], timeout: TestReadiness.timeout)
         storage.stopStaging()
-        await storage.stagingTask?.value
+        let stopped = await TestReadiness.wait { storage.stagingTask == nil }
+        XCTAssertTrue(stopped, "Stop ends the paste while its photo is still loading")
         XCTAssertNil(storage.pendingImport)
         XCTAssertFalse(storage.isStagingPaste)
         XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Body")
