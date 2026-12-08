@@ -514,12 +514,10 @@ struct IOSAppRootView: View {
                 }
             }
             .libraryToast(model: model, isHidden: sheet != nil || model.newListMoveRequest != nil || model.errorDetails != nil)
-            // Bar hosting drops field focus updates on iOS 26.5.
+            // Bar hosting drops field focus updates on iOS 26.5. Like the rail's New List button,
+            // the glass controls float over rows, which stay visible under and below them.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 libraryControls(showsListTabs: false)
-                    .background {
-                        if !model.isSearchPresented { regularControlsFade }
-                    }
             }
         }
     }
@@ -592,21 +590,6 @@ struct IOSAppRootView: View {
             deleteList: deleteList,
             anchorsDevelopmentBadge: anchorsDevelopmentBadge
         )
-    }
-
-    // A plain safe-area inset gets no scroll-edge effect, so rows fade out under the controls here.
-    private var regularControlsFade: some View {
-        Rectangle()
-            .fill(.background)
-            .mask {
-                LinearGradient(
-                    stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)],
-                    startPoint: .top, endPoint: .bottom
-                )
-            }
-            .ignoresSafeArea(.container, edges: .bottom)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     private func libraryControls(
