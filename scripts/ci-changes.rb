@@ -48,7 +48,7 @@ module CIChanges
   # Betas of the source commit published after `since`, the candidate run's creation time. Such a
   # beta came from another candidate testing the same commit at the same time, so this one would
   # ship it twice. A beta published earlier leaves a later dispatch free to deliver the commit again.
-  # The beta numbered `build` is this delivery's own from an earlier attempt, which a rerun resumes.
+  # The beta numbered `build` is this delivery's own, from an earlier attempt of the same run.
   def self.delivered(source, since, build)
     commit = git('rev-parse', "#{source}^{commit}").strip
     started = Time.iso8601(since)

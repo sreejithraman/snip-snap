@@ -272,7 +272,7 @@ class CIChangesTest < Minitest::Test
       git('tag', '-d', 'v0.6.1-beta.140')
     end
 
-    # A rerun of this delivery resumes the beta its earlier attempt published.
+    # A rerun of this delivery isn't stopped by the beta its earlier attempt published.
     git('tag', 'v0.6.1-beta.150', source)
     git('push', '-q', 'origin', 'v0.6.1-beta.150')
     File.write(File.join(published, 'v0.6.1-beta.150'), "2026-12-08T12:30:00Z\n")

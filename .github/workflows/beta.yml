@@ -59,7 +59,7 @@ jobs:
               "$SOURCE_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
           else
             # Deliveries run one at a time, so a candidate that tested this commit alongside another finds
-            # the beta the other one shipped. A rerun of this delivery keeps its build, so it resumes its own.
+            # the beta the other one shipped. A rerun of this delivery keeps its build, so it ignores its own tag.
             build="$(./scripts/release-build-number.sh "$GITHUB_RUN_NUMBER")"
             delivered="$(/usr/bin/ruby scripts/ci-changes.rb delivered "$SOURCE_SHA" "$SOURCE_CREATED" "$build")"
             if [[ -n "$delivered" ]]; then
