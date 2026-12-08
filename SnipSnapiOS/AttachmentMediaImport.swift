@@ -251,23 +251,43 @@ enum AttachmentMediaStager {
     }
 }
 
-/// An attachment that's still being added: the strip's thumbnail shape with a circular progress view.
+/// An attachment that's still being added: the strip's thumbnail shape with circular progress.
 struct PendingAttachmentThumbnail: View {
     /// Nil shows indeterminate progress.
     let progress: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Rectangle()
             .fill(.quaternary)
             .overlay {
-                ProgressView(value: progress)
-                    .progressViewStyle(.circular)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress)
+                if let progress {
+                    PendingAttachmentProgressRing(progress: progress)
+                } else {
+                    ProgressView()
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Adding Attachment")
             .accessibilityValue(progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "")
             .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// iOS draws a circular `ProgressView` as a spinner even with a value, so known progress fills a ring.
+private struct PendingAttachmentProgressRing: View {
+    let progress: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(.tertiary, lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 26, height: 26)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress)
     }
 }
