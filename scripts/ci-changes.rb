@@ -48,20 +48,24 @@ module CIChanges
   # Betas of the source commit published after `since`, the candidate run's creation time. Such a
   # beta came from another candidate testing the same commit at the same time, so this one would
   # ship it twice. A beta published earlier leaves a later dispatch free to deliver the commit again.
-  def self.delivered(source, since)
+  # The beta numbered `build` is this delivery's own from an earlier attempt, which a rerun resumes.
+  def self.delivered(source, since, build)
     commit = git('rev-parse', "#{source}^{commit}").strip
     started = Time.iso8601(since)
     tags = git('ls-remote', '--tags', 'origin', 'refs/tags/v*-beta.*').lines.map do |line|
       sha, ref = line.chomp.split("\t")
       tag = ref.delete_prefix('refs/tags/').delete_suffix('^{}')
-      tag if sha == commit && tag.match?(/\Av\d+\.\d+\.\d+-beta\.\d+\z/)
+      tag if sha == commit && tag.match?(/\Av\d+\.\d+\.\d+-beta\.\d+\z/) && !tag.end_with?("-beta.#{build}")
     end.compact.uniq
     tags.select do |tag|
       output, status = Open3.capture2e(ENV.fetch('SNIP_SNAP_GH', 'gh'), 'api',
                                        "repos/#{ENV.fetch('GITHUB_REPOSITORY')}/releases/tags/#{tag}",
                                        '--jq', '.published_at')
+      # A tag whose release was deleted has no published beta.
+      next false if !status.success? && output.include?('HTTP 404')
       raise "Could not read the #{tag} release: #{output.strip}" unless status.success?
-      Time.iso8601(output.strip) >= started
+
+      Time.iso8601(output.strip) > started
     end
   end
 
@@ -126,7 +130,7 @@ module CIChanges
 end
 
 if $PROGRAM_NAME == __FILE__
-  usage = 'Use pr BASE HEAD, current SOURCE MAIN, delivered SOURCE SINCE, or candidate SOURCE REF [-- COMMAND...]'
+  usage = 'Use pr BASE HEAD, current SOURCE MAIN, delivered SOURCE SINCE BUILD, or candidate SOURCE REF [-- COMMAND...]'
   begin
     mode, base, head, separator, *command = ARGV
     case mode
@@ -137,8 +141,8 @@ if $PROGRAM_NAME == __FILE__
       raise usage unless ARGV.length == 3
       puts "current=#{CIChanges.current?(base, head)}"
     when 'delivered'
-      raise usage unless ARGV.length == 3
-      puts CIChanges.delivered(base, head)
+      raise usage unless ARGV.length == 4
+      puts CIChanges.delivered(base, head, ARGV[3])
     when 'candidate'
       raise usage unless ARGV.length == 3 || (separator == '--' && !command.empty?)
       interval = Float(ENV.fetch('SNIP_SNAP_CANDIDATE_POLL_SECONDS', '60'))

@@ -59,11 +59,12 @@ jobs:
               "$SOURCE_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
           else
             # Deliveries run one at a time, so a candidate that tested this commit alongside another finds
-            # the beta the other one shipped.
-            delivered="$(/usr/bin/ruby scripts/ci-changes.rb delivered "$SOURCE_SHA" "$SOURCE_CREATED")"
+            # the beta the other one shipped. A rerun of this delivery keeps its build, so it resumes its own.
+            build="$(./scripts/release-build-number.sh "$GITHUB_RUN_NUMBER")"
+            delivered="$(/usr/bin/ruby scripts/ci-changes.rb delivered "$SOURCE_SHA" "$SOURCE_CREATED" "$build")"
             if [[ -n "$delivered" ]]; then
               freshness=current=false
-              printf "### Beta delivery skipped\n\nThe tested candidate \`%s\` already shipped as \`%s\` while this candidate was testing it.\n" \
+              printf "### Beta delivery skipped\n\nThe tested candidate \`%s\` already shipped as \`%s\` after this candidate run was created.\n" \
                 "$SOURCE_SHA" "${delivered//$'\n'/\`, \`}" >> "$GITHUB_STEP_SUMMARY"
             fi
           fi

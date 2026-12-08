@@ -158,7 +158,9 @@ Dispatch on current `main` only if no current candidate exists. Reruns keep the
 original source and scripts.
 
 Rerunning a delivery keeps its build number and files. Rerunning a candidate
-starts a new delivery run and therefore gets a new build number.
+starts a new delivery run and therefore gets a new build number. That delivery
+skips when the commit's beta shipped after the candidate run was first created;
+dispatch on `main` to deliver the commit again.
 
 Publish in that order. If a later step fails, keep the prior beta live and rerun
 the failed job with the same build and files.

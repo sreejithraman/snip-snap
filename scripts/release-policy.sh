@@ -48,7 +48,7 @@ release_policy_load_manifest() {
         release_policy_fail "version must use stable MAJOR.MINOR.PATCH without leading zeroes"
         return 1
     }
-    if /usr/bin/ruby -rjson -e 'exit JSON.parse(File.read(ARGV.fetch(0))).key?("build")' \
+    if /usr/bin/ruby -rjson -e 'exit !JSON.parse(File.read(ARGV.fetch(0)))["build"].nil?' \
         "$manifest_path" 2>/dev/null; then
         release_policy_fail "release.json must not contain a build counter"
         return 1
