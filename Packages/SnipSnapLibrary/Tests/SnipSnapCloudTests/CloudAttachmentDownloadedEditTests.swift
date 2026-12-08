@@ -201,13 +201,7 @@ extension CloudAttachmentTransferTests {
       "The edit must still wait to sync after the reopen."
     )
     let fetches = AssetFetchCountingTransport(base: pair.assetFetches)
-    let downloads = CloudAttachmentTransferCoordinator(
-      library: reopened,
-      namespace: pair.namespace,
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner"),
-      transport: fetches,
-      maximumCacheBytes: 1_024
-    )
+    let downloads = transferCoordinator(reopened, pair.namespace, transport: fetches)
 
     for attachment in [pair.first, pair.second] {
       let opened = try await downloads.prepare(attachmentID: attachment.id, for: .open)

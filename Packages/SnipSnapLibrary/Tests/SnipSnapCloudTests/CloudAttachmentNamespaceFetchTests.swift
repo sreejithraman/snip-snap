@@ -7,25 +7,13 @@ import XCTest
 
 extension CloudAttachmentTransferTests {
   func testNewNamespaceCannotSendOldQueuedWorkAndOldOfflineBytesSurvive() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("offline.txt")
     let bytes = Data("not uploaded yet".utf8)
-    try bytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "offline",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "offline.txt", bytes: bytes)],
+      content: "offline"
     )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let library = seed.library
     let oldNamespace = namespaceValue()
     let oldStore = CloudFullSyncPersistence(
       library: library,
@@ -66,52 +54,14 @@ extension CloudAttachmentTransferTests {
 
   func testDestructiveFetchBlocksQueuedAttachmentBeforeAnySameRunSend() async throws {
     for reason in [CloudZoneDeletionReason.purged, .encryptedDataReset] {
-      let root = temporaryDirectory()
-      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-      defer { try? FileManager.default.removeItem(at: root) }
-      let namespace = namespaceValue()
-      let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-      let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-      let source = root.appendingPathComponent("offline.txt")
-      try Data("keep local".utf8).write(to: source)
-      let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-      let added = try await library.perform(
-        .add(
-          content: "not uploaded after reset",
-          origin: .quickEntry,
-          source: nil,
-          listID: SnipList.inbox.id,
-          attachmentURLs: [source],
-          requestID: UUID(),
-          now: .distantPast
-        ),
-        sortedBy: .manual
+      let seed = try await makeLocalAttachmentSeed(
+        files: [(name: "offline.txt", bytes: Data("keep local".utf8))],
+        content: "not uploaded after reset"
       )
-      guard case .add(.added(let snipID)) = added.outcome else {
-        return XCTFail("Expected a saved snip")
-      }
-      let server = FakeCloudServer()
-      await server.emitZoneDeletion(dataZone, reason: reason)
-      let transport = FakeCloudRecordTransport(
-        server: server,
-        namespace: namespace,
-        automaticallyFetchedZones: [dataZone]
-      )
-      let store = CloudFullSyncPersistence(
-        library: library,
-        namespace: namespace,
-        dataZone: dataZone,
-        payloadZone: payloadZone
-      )
-      try await store.approveEnrollment(references: [
-        CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-        CloudEntityReference(kind: .snip, domainID: snipID),
-      ])
-      let sync = CloudFullSyncCoordinator(
-        store: store,
-        transport: transport,
-        fetchScope: .zones([dataZone])
-      )
+      defer { try? FileManager.default.removeItem(at: seed.root) }
+      let client = try await enroll(seed)
+      await client.server.emitZoneDeletion(Self.dataZone, reason: reason)
+      let (store, transport, sync) = (client.store, client.transport, client.sync)
 
       try await sync.fetchThenSend()
 
@@ -120,7 +70,7 @@ extension CloudAttachmentTransferTests {
         return ids
       }.flatMap { $0 }
       XCTAssertTrue(sent.isEmpty)
-      XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(added.snapshot.attachmentURLs.values.first)), Data("keep local".utf8))
+      XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(seed.saved.attachmentURLs.values.first)), Data("keep local".utf8))
       let pending = try await store.pendingChanges()
       XCTAssertTrue(pending.operations.isEmpty)
     }
@@ -130,50 +80,22 @@ extension CloudAttachmentTransferTests {
     let root = temporaryDirectory()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let namespace = CloudSyncNamespace(
-      cloudScope: "private",
-      accountLineage: "account",
-      generation: UUID(),
-      zones: [dataZone, payloadZone]
-    )
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let persistence = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    let transport = FakeCloudRecordTransport(
-      server: FakeCloudServer(),
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let coordinator = CloudFullSyncCoordinator(
-      store: persistence,
-      transport: transport,
-      fetchScope: .zones([dataZone])
+    let client = try attachmentClient(
+      root: root, storeURL: root.appendingPathComponent("store"),
+      namespace: namespaceValue(), server: FakeCloudServer(), snipID: UUID()
     )
 
-    try await coordinator.fetchRemote()
+    try await client.sync.fetchRemote()
 
-    let scopes = await transport.fetchScopes()
-    XCTAssertEqual(scopes, [.zones([dataZone])])
+    let scopes = await client.transport.fetchScopes()
+    XCTAssertEqual(scopes, [.zones([Self.dataZone])])
   }
 
   func testRemoteMetadataAcceptanceIsDurableAndHistoryReplaySafeWithoutFetchingPayload() async throws {
     let root = temporaryDirectory()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let namespace = CloudSyncNamespace(
-      cloudScope: "private",
-      accountLineage: "account",
-      generation: UUID(),
-      zones: [dataZone, payloadZone]
-    )
+    let namespace = namespaceValue()
     let attachmentID = UUID()
     let publication = CloudAttachmentPublication(
       metadata: CloudAttachmentMetadataValue(
@@ -184,17 +106,9 @@ extension CloudAttachmentTransferTests {
         contentType: "application/pdf",
         byteCount: 42,
         sha256: Data(repeating: 7, count: 32),
-        payloadIdentity: CloudTextStorageIdentity(
-          zoneName: payloadZone.name,
-          ownerName: payloadZone.ownerName,
-          recordName: UUID().uuidString.lowercased()
-        )
+        payloadIdentity: newPayloadIdentity()
       ),
-      metadataIdentity: CloudTextStorageIdentity(
-        zoneName: dataZone.name,
-        ownerName: dataZone.ownerName,
-        recordName: "a-\(attachmentID.uuidString.lowercased())"
-      ),
+      metadataIdentity: metadataIdentity(of: attachmentID),
       sourceURL: nil,
       payloadAccepted: true,
       payloadShadowData: nil,
@@ -208,28 +122,15 @@ extension CloudAttachmentTransferTests {
       operations: [.save(try CloudAttachmentRecordCodec.metadataDraft(publication))]
     ))
     try await writer.confirmApplied(sent.id)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let persistence = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    let reader = FakeCloudRecordTransport(
-      server: server,
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let coordinator = CloudFullSyncCoordinator(
-      store: persistence,
-      transport: reader,
-      fetchScope: .zones([dataZone])
+    let reader = try attachmentClient(
+      root: root, storeURL: root.appendingPathComponent("store"),
+      namespace: namespace, server: server, snipID: publication.metadata.snipID
     )
 
-    try await coordinator.fetchRemote()
-    try await coordinator.fetchRemote()
+    try await reader.sync.fetchRemote()
+    try await reader.sync.fetchRemote()
 
-    let accepted = try await snapshot(library, namespace)
+    let accepted = try await snapshot(reader.library, namespace)
     XCTAssertEqual(accepted.publications.count, 1)
     XCTAssertEqual(accepted.publications.first?.metadata, publication.metadata)
     XCTAssertTrue(accepted.publications.first?.metadataAccepted == true)

@@ -27,20 +27,8 @@ extension CloudAttachmentTransferTests {
         now: .distantPast
       ), sortedBy: .manual
     )
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
-    let coordinator = CloudAttachmentTransferCoordinator(
-      library: library,
-      namespace: namespace,
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner"),
-      transport: FakeCloudRecordTransport(server: FakeCloudServer()),
-      maximumCacheBytes: 1024
-    )
+    try await reconcileAttachments(in: library, namespace)
+    let coordinator = transferCoordinator(library, namespace)
     let unsupported = try await coordinator.unsupportedFiles(
       policy: CloudAttachmentCompatibilityPolicy(
         maximumFileBytes: 10,
@@ -77,13 +65,7 @@ extension CloudAttachmentTransferTests {
       return XCTFail("Expected a saved snip")
     }
     let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    try await reconcileAttachments(in: library, namespace)
     let remoteID = UUID()
     try await library.commitCloudAttachmentTransitions(
       namespaceKey: namespace.namespaceKey,
@@ -113,13 +95,7 @@ extension CloudAttachmentTransferTests {
         )
       ]
     )
-    let coordinator = CloudAttachmentTransferCoordinator(
-      library: library,
-      namespace: namespace,
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner"),
-      transport: FakeCloudRecordTransport(server: FakeCloudServer()),
-      maximumCacheBytes: 1024
-    )
+    let coordinator = transferCoordinator(library, namespace)
     let unsupported = try await coordinator.unsupportedFiles(
       policy: CloudAttachmentCompatibilityPolicy(
         maximumAttachmentBytesPerSnip: 100

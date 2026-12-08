@@ -8,113 +8,42 @@ import XCTest
 
 extension CloudAttachmentTransferTests {
   func testTwentyFiveMiBDownloadVerifiesHashRetriesInterruptionAndUsesBoundedCache() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("payload.txt")
     let bytes = Data(
       repeating: 0xA5,
       count: Int(SnipSnapCloudAttachmentLimits.maximumFileBytes)
     )
     let expectedSHA256 = Data(SHA256.hash(data: bytes))
-    try bytes.write(to: source)
-    let storeURL = root.appendingPathComponent("store")
-    let library = try SwiftDataSnipLibrary(storeURL: storeURL)
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    _ = try await library.perform(
-      .add(
-        content: "file",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ), sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "payload.txt", bytes: bytes)], content: "file"
     )
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: dataZone.name,
-      metadataOwnerName: dataZone.ownerName,
-      payloadZoneName: payloadZone.name,
-      payloadOwnerName: payloadZone.ownerName
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (root, library, namespace) = (seed.root, seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let initialSnapshot = try await snapshot(library, namespace)
     let initial = try XCTUnwrap(initialSnapshot.publications.first)
     XCTAssertEqual(initial.metadata.byteCount, SnipSnapCloudAttachmentLimits.maximumFileBytes)
     XCTAssertEqual(initial.metadata.sha256, expectedSHA256)
     let server = FakeCloudServer()
     let transport = FakeCloudRecordTransport(server: server, namespace: namespace)
-    let payloadResult = try await transport.send(CloudOutboundBatch(
-      operations: [.save(try CloudAttachmentRecordCodec.payloadDraft(initial))],
-      zonesToSave: [payloadZone]
-    ))
-    guard case .saved(let payloadSnapshot) = try XCTUnwrap(payloadResult.items.first) else {
-      return XCTFail("Expected payload save")
-    }
-    try await transport.confirmApplied(payloadResult.id)
-    try await library.commitCloudAttachmentTransitions(
-      namespaceKey: namespace.namespaceKey,
-      transitions: [.payloadAccepted(
-        attachmentID: initial.metadata.attachmentID,
-        expectedRevision: initial.revision,
-        shadowData: payloadSnapshot.shadow.data,
-        systemFields: payloadSnapshot.shadow.systemFields
-      )]
-    )
-    let acceptedSnapshot = try await snapshot(library, namespace)
-    let payloadAccepted = try XCTUnwrap(acceptedSnapshot.publications.first)
-    let metadataResult = try await transport.send(CloudOutboundBatch(
-      operations: [.save(try CloudAttachmentRecordCodec.metadataDraft(payloadAccepted))],
-      zonesToSave: [dataZone]
-    ))
-    guard case .saved(let metadataSnapshot) = try XCTUnwrap(metadataResult.items.first) else {
-      return XCTFail("Expected metadata save")
-    }
-    try await transport.confirmApplied(metadataResult.id)
-    try await library.commitCloudAttachmentTransitions(
-      namespaceKey: namespace.namespaceKey,
-      transitions: [.metadataAccepted(
-        attachmentID: initial.metadata.attachmentID,
-        expectedRevision: payloadAccepted.revision,
-        shadowData: metadataSnapshot.shadow.data,
-        systemFields: metadataSnapshot.shadow.systemFields
-      )]
-    )
+    let metadataSnapshot = try await publishByHand(initial, through: transport, in: library, namespace)
+      .metadata
 
-    let receiverLibrary = try SwiftDataSnipLibrary(
-      storeURL: root.appendingPathComponent("receiver.store")
+    let receiver = try attachmentClient(
+      root: root, storeURL: root.appendingPathComponent("receiver.store"),
+      namespace: namespace, server: server, snipID: seed.snipID
     )
-    let receiverStore = CloudFullSyncPersistence(
-      library: receiverLibrary,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    let receiver = CloudFullSyncCoordinator(
-      store: receiverStore,
-      transport: FakeCloudRecordTransport(
-        server: server,
-        namespace: namespace,
-        automaticallyFetchedZones: [dataZone]
-      ),
-      fetchScope: .zones([dataZone])
-    )
-    try await receiver.fetchRemote()
-    let downloads = CloudAttachmentTransferCoordinator(
-      library: receiverLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
+    let receiverLibrary = receiver.library
+    try await receiver.sync.fetchRemote()
+    let downloads = transferCoordinator(
+      receiverLibrary,
+      namespace,
       transport: transport,
       maximumCacheBytes: SnipSnapCloudAttachmentLimits.maximumFileBytes,
       now: { Date(timeIntervalSince1970: 10) }
     )
-    let invalidReceiptDownloads = CloudAttachmentTransferCoordinator(
-      library: receiverLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
+    let invalidReceiptDownloads = transferCoordinator(
+      receiverLibrary,
+      namespace,
       transport: MismatchedAssetReceiptTransport(base: transport),
       maximumCacheBytes: SnipSnapCloudAttachmentLimits.maximumFileBytes
     )
@@ -141,10 +70,9 @@ extension CloudAttachmentTransferTests {
     XCTAssertTrue(stagedFiles.isEmpty)
     let outsideReceiptFile = root.appendingPathComponent("outside-receipt.txt")
     try bytes.write(to: outsideReceiptFile)
-    let outsideReceiptDownloads = CloudAttachmentTransferCoordinator(
-      library: receiverLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
+    let outsideReceiptDownloads = transferCoordinator(
+      receiverLibrary,
+      namespace,
       transport: OutsideAssetReceiptTransport(fileURL: outsideReceiptFile),
       maximumCacheBytes: SnipSnapCloudAttachmentLimits.maximumFileBytes
     )
@@ -160,10 +88,9 @@ extension CloudAttachmentTransferTests {
       storeURL: root.appendingPathComponent("receiver.store"),
       afterMutationBeforeSave: { throw InjectedLocalStorageFailure.full }
     )
-    let failingDownloads = CloudAttachmentTransferCoordinator(
-      library: failingLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
+    let failingDownloads = transferCoordinator(
+      failingLibrary,
+      namespace,
       transport: transport,
       maximumCacheBytes: SnipSnapCloudAttachmentLimits.maximumFileBytes
     )
@@ -200,10 +127,9 @@ extension CloudAttachmentTransferTests {
       at: interrupted.deletingLastPathComponent(), withIntermediateDirectories: true
     )
     try Data("partial".utf8).write(to: interrupted)
-    let reopenedDownloads = CloudAttachmentTransferCoordinator(
-      library: receiverLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
+    let reopenedDownloads = transferCoordinator(
+      receiverLibrary,
+      namespace,
       transport: transport,
       maximumCacheBytes: SnipSnapCloudAttachmentLimits.maximumFileBytes,
       now: { Date(timeIntervalSince1970: 11) }
@@ -238,11 +164,7 @@ extension CloudAttachmentTransferTests {
     let replacementBytes = Data("replacement from another client".utf8)
     let replacementSource = root.appendingPathComponent("remote-replacement.txt")
     try replacementBytes.write(to: replacementSource)
-    let replacementPayloadIdentity = CloudTextStorageIdentity(
-      zoneName: payloadZone.name,
-      ownerName: payloadZone.ownerName,
-      recordName: UUID().uuidString.lowercased()
-    )
+    let replacementPayloadIdentity = newPayloadIdentity()
     let replacementMetadata = CloudAttachmentMetadataValue(
       attachmentID: initial.metadata.attachmentID,
       snipID: initial.metadata.snipID,
@@ -272,7 +194,7 @@ extension CloudAttachmentTransferTests {
       operations: [.save(try CloudAttachmentRecordCodec.metadataDraft(replacementPublication))]
     ))
     try await otherClient.confirmApplied(replacementMetadataResult.id)
-    try await receiver.fetchRemote()
+    try await receiver.sync.fetchRemote()
     XCTAssertFalse(FileManager.default.fileExists(atPath: redownloaded.path))
     let invalidatedDownload = try await downloads.downloadedURL(
       attachmentID: initial.metadata.attachmentID
@@ -296,59 +218,23 @@ extension CloudAttachmentTransferTests {
   }
 
   func testCacheInstallRejectsOversizeAndCleansStagedFile() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("source.txt")
     let bytes = Data("too large for this cache".utf8)
-    try bytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "oversize",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "source.txt", bytes: bytes)],
+      content: "oversize"
     )
-    let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (library, namespace) = (seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let stored = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(stored.publications.first)
-    let stagingRoot = try await library.cloudAttachmentStagingRoot(
-      namespaceKey: namespace.namespaceKey
-    )
-    let staged = stagingRoot.appendingPathComponent("oversize/payload")
-    try FileManager.default.createDirectory(
-      at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
-    )
-    try bytes.write(to: staged)
+    let staged = try await stageDownload(bytes, named: "oversize", in: library, namespace)
 
     do {
-      _ = try await library.installCloudAttachmentDownload(
-        namespaceKey: namespace.namespaceKey,
-        attachmentID: publication.metadata.attachmentID,
-        expectedPayloadIdentity: publication.metadata.payloadIdentity,
-        expectedField: CloudAttachmentRecordCodec.assetField,
-        download: CloudAttachmentCacheDownload(
-          payloadIdentity: publication.metadata.payloadIdentity,
-          field: CloudAttachmentRecordCodec.assetField,
-          fileURL: staged,
-          byteCount: Int64(bytes.count),
-          sha256: Data(SHA256.hash(data: bytes))
-        ),
-        maximumBytes: Int64(bytes.count - 1),
-        now: .distantPast
+      _ = try await installDownload(
+        staged, bytes: bytes, attachmentID: publication.metadata.attachmentID,
+        payloadIdentity: publication.metadata.payloadIdentity,
+        maximumBytes: Int64(bytes.count - 1), in: library, namespace
       )
       XCTFail("An oversize file must not enter the cache.")
     } catch {
@@ -358,43 +244,17 @@ extension CloudAttachmentTransferTests {
   }
 
   func testCacheInstallRejectsPayloadReplacedDuringDownload() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("source.txt")
     let oldBytes = Data("old payload".utf8)
-    try oldBytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "race",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "source.txt", bytes: oldBytes)],
+      content: "race"
     )
-    let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (library, namespace) = (seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let before = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(before.publications.first)
-    let stagingRoot = try await library.cloudAttachmentStagingRoot(
-      namespaceKey: namespace.namespaceKey
-    )
-    let staged = stagingRoot.appendingPathComponent("race/payload")
-    try FileManager.default.createDirectory(
-      at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
-    )
-    try oldBytes.write(to: staged)
+    let staged = try await stageDownload(oldBytes, named: "race", in: library, namespace)
     let replacementBytes = Data("new payload".utf8)
     let replacement = CloudAttachmentMetadataValue(
       attachmentID: publication.metadata.attachmentID,
@@ -404,11 +264,7 @@ extension CloudAttachmentTransferTests {
       contentType: publication.metadata.contentType,
       byteCount: Int64(replacementBytes.count),
       sha256: Data(SHA256.hash(data: replacementBytes)),
-      payloadIdentity: CloudTextStorageIdentity(
-        zoneName: "payload",
-        ownerName: "owner",
-        recordName: UUID().uuidString.lowercased()
-      )
+      payloadIdentity: newPayloadIdentity()
     )
     try await library.commitCloudAttachmentTransitions(
       namespaceKey: namespace.namespaceKey,
@@ -421,20 +277,9 @@ extension CloudAttachmentTransferTests {
     )
 
     do {
-      _ = try await library.installCloudAttachmentDownload(
-        namespaceKey: namespace.namespaceKey,
-        attachmentID: publication.metadata.attachmentID,
-        expectedPayloadIdentity: publication.metadata.payloadIdentity,
-        expectedField: CloudAttachmentRecordCodec.assetField,
-        download: CloudAttachmentCacheDownload(
-          payloadIdentity: publication.metadata.payloadIdentity,
-          field: CloudAttachmentRecordCodec.assetField,
-          fileURL: staged,
-          byteCount: Int64(oldBytes.count),
-          sha256: Data(SHA256.hash(data: oldBytes))
-        ),
-        maximumBytes: 1_024,
-        now: .distantPast
+      _ = try await installDownload(
+        staged, bytes: oldBytes, attachmentID: publication.metadata.attachmentID,
+        payloadIdentity: publication.metadata.payloadIdentity, in: library, namespace
       )
       XCTFail("A replaced payload must not enter the cache.")
     } catch {
@@ -444,57 +289,20 @@ extension CloudAttachmentTransferTests {
   }
 
   func testTouchRemovesCachedFileWhenPublicationIsNotAvailable() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("source.txt")
     let bytes = Data("not published yet".utf8)
-    try bytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "waiting",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "source.txt", bytes: bytes)],
+      content: "waiting"
     )
-    let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (library, namespace) = (seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let stored = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(stored.publications.first)
-    let stagingRoot = try await library.cloudAttachmentStagingRoot(
-      namespaceKey: namespace.namespaceKey
-    )
-    let staged = stagingRoot.appendingPathComponent("unavailable/payload")
-    try FileManager.default.createDirectory(
-      at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
-    )
-    try bytes.write(to: staged)
-    let cached = try await library.installCloudAttachmentDownload(
-      namespaceKey: namespace.namespaceKey,
-      attachmentID: publication.metadata.attachmentID,
-      expectedPayloadIdentity: publication.metadata.payloadIdentity,
-      expectedField: CloudAttachmentRecordCodec.assetField,
-      download: CloudAttachmentCacheDownload(
-        payloadIdentity: publication.metadata.payloadIdentity,
-        field: CloudAttachmentRecordCodec.assetField,
-        fileURL: staged,
-        byteCount: Int64(bytes.count),
-        sha256: Data(SHA256.hash(data: bytes))
-      ),
-      maximumBytes: 1_024,
-      now: .distantPast
+    let staged = try await stageDownload(bytes, named: "unavailable", in: library, namespace)
+    let cached = try await installDownload(
+      staged, bytes: bytes, attachmentID: publication.metadata.attachmentID,
+      payloadIdentity: publication.metadata.payloadIdentity, in: library, namespace
     )
     XCTAssertTrue(FileManager.default.fileExists(atPath: cached.path))
 
@@ -539,43 +347,17 @@ extension CloudAttachmentTransferTests {
   }
 
   func testPreparedLocalSourceRejectsBytesChangedAfterPublicationWasPrepared() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("source.txt")
-    try Data("original".utf8).write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "local source",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "source.txt", bytes: Data("original".utf8))], content: "local source"
     )
-    let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (library, namespace) = (seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let stored = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(stored.publications.first)
     let localURL = try XCTUnwrap(publication.localSourceURL)
     try Data("tampered".utf8).write(to: localURL)
-    let coordinator = CloudAttachmentTransferCoordinator(
-      library: library,
-      namespace: namespace,
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner"),
-      transport: FakeCloudRecordTransport(server: FakeCloudServer()),
-      maximumCacheBytes: 1024
-    )
+    let coordinator = transferCoordinator(library, namespace)
 
     do {
       _ = try await coordinator.prepare(
@@ -589,83 +371,23 @@ extension CloudAttachmentTransferTests {
   }
 
   func testDeletedPreparedLocalSourceDownloadsAcceptedCloudPayload() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let source = root.appendingPathComponent("source.txt")
     let bytes = Data("remote fallback".utf8)
-    try bytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: "local source",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "source.txt", bytes: bytes)],
+      content: "local source"
     )
-    let namespace = namespaceValue()
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: payloadZone.name,
-      payloadOwnerName: payloadZone.ownerName
-    )
+    defer { try? FileManager.default.removeItem(at: seed.root) }
+    let (library, namespace) = (seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let prepared = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(prepared.publications.first)
     let server = FakeCloudServer()
     let transport = FakeCloudRecordTransport(server: server, namespace: namespace)
-    let payloadResult = try await transport.send(CloudOutboundBatch(
-      operations: [.save(try CloudAttachmentRecordCodec.payloadDraft(publication))],
-      zonesToSave: [payloadZone]
-    ))
-    guard case .saved(let payloadSnapshot) = try XCTUnwrap(payloadResult.items.first) else {
-      return XCTFail("Expected payload save")
-    }
-    try await transport.confirmApplied(payloadResult.id)
-    try await library.commitCloudAttachmentTransitions(
-      namespaceKey: namespace.namespaceKey,
-      transitions: [.payloadAccepted(
-        attachmentID: publication.metadata.attachmentID,
-        expectedRevision: publication.revision,
-        shadowData: payloadSnapshot.shadow.data,
-        systemFields: payloadSnapshot.shadow.systemFields
-      )]
-    )
-    let afterPayload = try await snapshot(library, namespace)
-    let accepted = try XCTUnwrap(afterPayload.publications.first)
-    let metadataResult = try await transport.send(CloudOutboundBatch(
-      operations: [.save(try CloudAttachmentRecordCodec.metadataDraft(accepted))],
-      zonesToSave: [CloudZoneID(name: "data", ownerName: "owner")]
-    ))
-    guard case .saved(let metadataSnapshot) = try XCTUnwrap(metadataResult.items.first) else {
-      return XCTFail("Expected metadata save")
-    }
-    try await transport.confirmApplied(metadataResult.id)
-    try await library.commitCloudAttachmentTransitions(
-      namespaceKey: namespace.namespaceKey,
-      transitions: [.metadataAccepted(
-        attachmentID: accepted.metadata.attachmentID,
-        expectedRevision: accepted.revision,
-        shadowData: metadataSnapshot.shadow.data,
-        systemFields: metadataSnapshot.shadow.systemFields
-      )]
-    )
+    let accepted = try await publishByHand(publication, through: transport, in: library, namespace)
+      .payloadAccepted
     let localURL = try XCTUnwrap(accepted.localSourceURL)
     try FileManager.default.removeItem(at: localURL)
-    let coordinator = CloudAttachmentTransferCoordinator(
-      library: library,
-      namespace: namespace,
-      payloadZone: payloadZone,
-      transport: transport,
-      maximumCacheBytes: 1024
-    )
+    let coordinator = transferCoordinator(library, namespace, transport: transport)
 
     let downloaded = try await coordinator.prepare(
       attachmentID: publication.metadata.attachmentID,
@@ -679,32 +401,12 @@ extension CloudAttachmentTransferTests {
   private func makeAvailableCacheFixture(
     named name: String
   ) async throws -> AvailableCacheFixture {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let bytes = Data("verified cache bytes".utf8)
-    let source = root.appendingPathComponent("\(name).txt")
-    try bytes.write(to: source)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    _ = try await library.perform(
-      .add(
-        content: name,
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [source],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let seed = try await makeLocalAttachmentSeed(
+      files: [(name: "\(name).txt", bytes: bytes)], content: name
     )
-    let namespace = namespaceValue()
-    try await library.reconcileCloudAttachments(
-      namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    let (root, library, namespace) = (seed.root, seed.library, seed.namespace)
+    try await reconcileAttachments(in: library, namespace)
     let storage = try await snapshot(library, namespace)
     let publication = try XCTUnwrap(storage.publications.first)
     try await library.commitCloudAttachmentTransitions(
@@ -716,28 +418,10 @@ extension CloudAttachmentTransferTests {
         systemFields: Data()
       )]
     )
-    let stagingRoot = try await library.cloudAttachmentStagingRoot(
-      namespaceKey: namespace.namespaceKey
-    )
-    let staged = stagingRoot.appendingPathComponent("\(name)/payload")
-    try FileManager.default.createDirectory(
-      at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
-    )
-    try bytes.write(to: staged)
-    let cachedURL = try await library.installCloudAttachmentDownload(
-      namespaceKey: namespace.namespaceKey,
-      attachmentID: publication.metadata.attachmentID,
-      expectedPayloadIdentity: publication.metadata.payloadIdentity,
-      expectedField: CloudAttachmentRecordCodec.assetField,
-      download: CloudAttachmentCacheDownload(
-        payloadIdentity: publication.metadata.payloadIdentity,
-        field: CloudAttachmentRecordCodec.assetField,
-        fileURL: staged,
-        byteCount: Int64(bytes.count),
-        sha256: Data(SHA256.hash(data: bytes))
-      ),
-      maximumBytes: 1_024,
-      now: .distantPast
+    let staged = try await stageDownload(bytes, named: name, in: library, namespace)
+    let cachedURL = try await installDownload(
+      staged, bytes: bytes, attachmentID: publication.metadata.attachmentID,
+      payloadIdentity: publication.metadata.payloadIdentity, in: library, namespace
     )
     return AvailableCacheFixture(
       root: root,

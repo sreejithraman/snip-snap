@@ -8,10 +8,25 @@ import XCTest
 @testable import SnipSnapCloud
 
 final class CloudAttachmentTransferTests: XCTestCase {
+  static let dataZone = CloudZoneID(name: "data", ownerName: "owner")
+  static let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
+
 
   /// One client with one snip whose attachments come from local files, enrolled but not synced.
   func makeAttachmentClient(fileNames: [String]) async throws -> AttachmentClient {
-    let seed = try await makeLocalAttachmentSeed(names: fileNames)
+    try await enroll(makeLocalAttachmentSeed(names: fileNames))
+  }
+
+  func makeAttachmentClient(
+    files: [(name: String, bytes: Data)],
+    content: String,
+    storeName: String = "store"
+  ) async throws -> AttachmentClient {
+    try await enroll(makeLocalAttachmentSeed(files: files, content: content, storeName: storeName))
+  }
+
+  /// Approves the seed's Inbox and snip for sync with a new fake server, before any send.
+  func enroll(_ seed: LocalAttachmentSeed) async throws -> AttachmentClient {
     let client = attachmentClient(
       root: seed.root,
       storeURL: seed.storeURL,
@@ -63,17 +78,11 @@ final class CloudAttachmentTransferTests: XCTestCase {
     server: FakeCloudServer,
     snipID: UUID
   ) -> AttachmentClient {
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
-    )
+    let store = syncStore(library, namespace)
     let transport = FakeCloudRecordTransport(
       server: server,
       namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
+      automaticallyFetchedZones: [Self.dataZone]
     )
     return AttachmentClient(
       root: root,
@@ -84,7 +93,54 @@ final class CloudAttachmentTransferTests: XCTestCase {
       library: library,
       store: store,
       transport: transport,
-      sync: CloudFullSyncCoordinator(store: store, transport: transport, fetchScope: .zones([dataZone]))
+      sync: CloudFullSyncCoordinator(store: store, transport: transport, fetchScope: .zones([Self.dataZone]))
+    )
+  }
+
+  /// A fake transport to `server` and a coordinator that syncs `store` through it.
+  func syncCoordinator(
+    _ store: CloudFullSyncPersistence,
+    _ namespace: CloudSyncNamespace,
+    server: FakeCloudServer
+  ) -> (transport: FakeCloudRecordTransport, sync: CloudFullSyncCoordinator) {
+    let transport = FakeCloudRecordTransport(
+      server: server,
+      namespace: namespace,
+      automaticallyFetchedZones: [Self.dataZone]
+    )
+    return (transport, CloudFullSyncCoordinator(store: store, transport: transport, fetchScope: .zones([Self.dataZone])))
+  }
+
+  /// The data-zone identity the app gives an attachment's metadata record.
+  func metadataIdentity(of attachmentID: UUID) -> CloudTextStorageIdentity {
+    CloudTextStorageIdentity(
+      zoneName: "data",
+      ownerName: "owner",
+      recordName: "a-\(attachmentID.uuidString.lowercased())"
+    )
+  }
+
+  /// A new opaque payload identity in the payload zone.
+  func newPayloadIdentity() -> CloudTextStorageIdentity {
+    CloudTextStorageIdentity(
+      zoneName: "payload",
+      ownerName: "owner",
+      recordName: UUID().uuidString.lowercased()
+    )
+  }
+
+  /// Sync persistence for this library in the namespace's data and payload zones.
+  func syncStore(
+    _ library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace,
+    attachmentPolicy: CloudAttachmentCompatibilityPolicy = .openSourceDefault
+  ) -> CloudFullSyncPersistence {
+    CloudFullSyncPersistence(
+      library: library,
+      namespace: namespace,
+      dataZone: Self.dataZone,
+      payloadZone: Self.payloadZone,
+      attachmentPolicy: attachmentPolicy
     )
   }
 
@@ -240,18 +296,29 @@ final class CloudAttachmentTransferTests: XCTestCase {
   }
 
   func makeLocalAttachmentSeed(names: [String]) async throws -> LocalAttachmentSeed {
+    try await makeLocalAttachmentSeed(
+      files: names.map { (name: "\($0).txt", bytes: Data("\($0) payload".utf8)) }
+    )
+  }
+
+  /// A new store in a fresh temporary folder, holding one Inbox snip saved from these files.
+  func makeLocalAttachmentSeed(
+    files: [(name: String, bytes: Data)],
+    content: String = "attachment fixture",
+    storeName: String = "store"
+  ) async throws -> LocalAttachmentSeed {
     let root = temporaryDirectory()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let sources = try names.map { name in
-      let url = root.appendingPathComponent("\(name).txt")
-      try Data("\(name) payload".utf8).write(to: url)
+    let sources = try files.map { file in
+      let url = root.appendingPathComponent(file.name)
+      try file.bytes.write(to: url)
       return url
     }
-    let storeURL = root.appendingPathComponent("store")
+    let storeURL = root.appendingPathComponent(storeName)
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let added = try await library.perform(
       .add(
-        content: "attachment fixture",
+        content: content,
         origin: .quickEntry,
         source: nil,
         listID: SnipList.inbox.id,
@@ -266,7 +333,143 @@ final class CloudAttachmentTransferTests: XCTestCase {
       storeURL: storeURL,
       library: library,
       namespace: namespaceValue(),
-      snipID: try XCTUnwrap(added.snapshot.snips.first?.id, "The fixture must save its snip.")
+      snipID: try XCTUnwrap(added.snapshot.snips.first?.id, "The fixture must save its snip."),
+      saved: added.snapshot
+    )
+  }
+
+  /// Plans publications for the library's attachments in this namespace's data and payload zones.
+  func reconcileAttachments(
+    in library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace
+  ) async throws {
+    try await library.reconcileCloudAttachments(
+      namespaceKey: namespace.namespaceKey,
+      metadataZoneName: "data",
+      metadataOwnerName: "owner",
+      payloadZoneName: "payload",
+      payloadOwnerName: "owner"
+    )
+  }
+
+  /// Writes bytes where an asset fetch stages a download.
+  func stageDownload(
+    _ bytes: Data,
+    named name: String,
+    in library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace
+  ) async throws -> URL {
+    let stagingRoot = try await library.cloudAttachmentStagingRoot(
+      namespaceKey: namespace.namespaceKey
+    )
+    let staged = stagingRoot.appendingPathComponent("\(name)/payload")
+    try FileManager.default.createDirectory(
+      at: staged.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try bytes.write(to: staged)
+    return staged
+  }
+
+  /// Installs staged bytes in the cache as the download of this payload.
+  func installDownload(
+    _ staged: URL,
+    bytes: Data,
+    attachmentID: UUID,
+    payloadIdentity: CloudTextStorageIdentity,
+    maximumBytes: Int64 = 1_024,
+    in library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace
+  ) async throws -> URL {
+    try await library.installCloudAttachmentDownload(
+      namespaceKey: namespace.namespaceKey,
+      attachmentID: attachmentID,
+      expectedPayloadIdentity: payloadIdentity,
+      expectedField: CloudAttachmentRecordCodec.assetField,
+      download: CloudAttachmentCacheDownload(
+        payloadIdentity: payloadIdentity,
+        field: CloudAttachmentRecordCodec.assetField,
+        fileURL: staged,
+        byteCount: Int64(bytes.count),
+        sha256: Data(SHA256.hash(data: bytes))
+      ),
+      maximumBytes: maximumBytes,
+      now: .distantPast
+    )
+  }
+
+  /// Saves the payload and then the metadata through `transport`, accepting each like a send.
+  func publishByHand(
+    _ publication: CloudAttachmentPublication,
+    through transport: FakeCloudRecordTransport,
+    in library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace
+  ) async throws -> (payloadAccepted: CloudAttachmentPublication, metadata: CloudRecordSnapshot) {
+    let payload = try await sendAndConfirm(
+      CloudAttachmentRecordCodec.payloadDraft(publication), zone: Self.payloadZone, via: transport
+    )
+    try await library.commitCloudAttachmentTransitions(
+      namespaceKey: namespace.namespaceKey,
+      transitions: [.payloadAccepted(
+        attachmentID: publication.metadata.attachmentID,
+        expectedRevision: publication.revision,
+        shadowData: payload.shadow.data,
+        systemFields: payload.shadow.systemFields
+      )]
+    )
+    let afterPayload = try await snapshot(library, namespace)
+    let payloadAccepted = try XCTUnwrap(afterPayload.publications.first)
+    let metadata = try await sendAndConfirm(
+      CloudAttachmentRecordCodec.metadataDraft(payloadAccepted), zone: Self.dataZone, via: transport
+    )
+    try await library.commitCloudAttachmentTransitions(
+      namespaceKey: namespace.namespaceKey,
+      transitions: [.metadataAccepted(
+        attachmentID: publication.metadata.attachmentID,
+        expectedRevision: payloadAccepted.revision,
+        shadowData: metadata.shadow.data,
+        systemFields: metadata.shadow.systemFields
+      )]
+    )
+    return (payloadAccepted, metadata)
+  }
+
+  private func sendAndConfirm(
+    _ draft: CloudRecordDraft,
+    zone: CloudZoneID,
+    via transport: FakeCloudRecordTransport
+  ) async throws -> CloudRecordSnapshot {
+    let result = try await transport.send(CloudOutboundBatch(
+      operations: [.save(draft)],
+      zonesToSave: [zone]
+    ))
+    let saved: CloudRecordSnapshot? =
+      if case .saved(let snapshot) = result.items.first { snapshot } else { nil }
+    try await transport.confirmApplied(result.id)
+    return try XCTUnwrap(saved, "Expected \(draft.recordType) save")
+  }
+
+  /// Every record ID the transport sent, in order, across all its sends.
+  func sentRecordIDs(_ transport: FakeCloudRecordTransport) async -> [CloudRecordID] {
+    await transport.events().compactMap { event -> [CloudRecordID]? in
+      guard case .sent(let ids) = event else { return nil }
+      return ids
+    }.flatMap { $0 }
+  }
+
+  func transferCoordinator(
+    _ library: SwiftDataSnipLibrary,
+    _ namespace: CloudSyncNamespace,
+    transport: any CloudRecordTransport = FakeCloudRecordTransport(server: FakeCloudServer()),
+    maximumCacheBytes: Int64 = 1_024,
+    now: @escaping @Sendable () -> Date = Date.init
+  ) -> CloudAttachmentTransferCoordinator {
+    CloudAttachmentTransferCoordinator(
+      library: library,
+      namespace: namespace,
+      payloadZone: Self.payloadZone,
+      transport: transport,
+      maximumCacheBytes: maximumCacheBytes,
+      now: now
     )
   }
 
@@ -274,12 +477,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
     names: [String]
   ) async throws -> PendingAttachmentFixture {
     let seed = try await makeLocalAttachmentSeed(names: names)
-    let store = CloudFullSyncPersistence(
-      library: seed.library,
-      namespace: seed.namespace,
-      dataZone: CloudZoneID(name: "data", ownerName: "owner"),
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
-    )
+    let store = syncStore(seed.library, seed.namespace)
     _ = try await store.pendingChanges()
     return PendingAttachmentFixture(
       root: seed.root,
@@ -292,58 +490,18 @@ final class CloudAttachmentTransferTests: XCTestCase {
   /// Client 1 publishes one snip with two attachments from its local files. Client 2 fetches
   /// the snip, so both of its copies are remote-only, and downloads both into its cache.
   func makeDownloadedAttachmentPair() async throws -> DownloadedAttachmentPair {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let server = FakeCloudServer()
     let contents = [
-      (fileName: "first.txt", bytes: Data("first downloaded attachment".utf8)),
-      (fileName: "second.txt", bytes: Data("second downloaded attachment".utf8)),
+      (name: "first.txt", bytes: Data("first downloaded attachment".utf8)),
+      (name: "second.txt", bytes: Data("second downloaded attachment".utf8)),
     ]
-    let sources = try contents.map { content in
-      let url = root.appendingPathComponent(content.fileName)
-      try content.bytes.write(to: url)
-      return url
-    }
-    let senderLibrary = try SwiftDataSnipLibrary(
-      storeURL: root.appendingPathComponent("sender.store")
+    let seed = try await makeLocalAttachmentSeed(
+      files: contents, content: "two attachments", storeName: "sender.store"
     )
-    _ = try await senderLibrary.perform(
-      .add(
-        content: "two attachments",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: sources,
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
-    )
-    let added = try await senderLibrary.checkedSnapshot(sortedBy: .manual)
-    let savedSnip = try XCTUnwrap(added.snips.first(where: { $0.content == "two attachments" }))
+    let savedSnip = try XCTUnwrap(seed.saved.snips.first(where: { $0.id == seed.snipID }))
     let snipID = savedSnip.id
-    let senderStore = CloudFullSyncPersistence(
-      library: senderLibrary,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    try await senderStore.approveEnrollment(references: [
-      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-      CloudEntityReference(kind: .snip, domainID: snipID),
-    ])
-    let sender = CloudFullSyncCoordinator(
-      store: senderStore,
-      transport: FakeCloudRecordTransport(
-        server: server,
-        namespace: namespace,
-        automaticallyFetchedZones: [dataZone]
-      ),
-      fetchScope: .zones([dataZone])
-    )
+    let senderClient = try await enroll(seed)
+    let (root, namespace, server) = (seed.root, seed.namespace, senderClient.server)
+    let (senderLibrary, sender) = (seed.library, senderClient.sync)
     // The first sync accepts the payloads; the second publishes the metadata that names them.
     try await sender.fetchThenSend()
     try await sender.fetchThenSend()
@@ -351,38 +509,18 @@ final class CloudAttachmentTransferTests: XCTestCase {
     XCTAssertEqual(published.publications.count, contents.count)
     XCTAssertTrue(published.publications.allSatisfy(\.metadataAccepted))
 
-    let receiverLibrary = try SwiftDataSnipLibrary(
-      storeURL: root.appendingPathComponent("receiver.store")
+    let receiverClient = try attachmentClient(
+      root: root, storeURL: root.appendingPathComponent("receiver.store"),
+      namespace: namespace, server: server, snipID: snipID
     )
-    let receiverStore = CloudFullSyncPersistence(
-      library: receiverLibrary,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    let receiverTransport = FakeCloudRecordTransport(
-      server: server,
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let receiver = CloudFullSyncCoordinator(
-      store: receiverStore,
-      transport: receiverTransport,
-      fetchScope: .zones([dataZone])
-    )
+    let (receiverLibrary, receiver) = (receiverClient.library, receiverClient.sync)
     try await receiver.fetchRemote()
-    let assetFetches = AssetFetchCountingTransport(base: receiverTransport)
-    let downloads = CloudAttachmentTransferCoordinator(
-      library: receiverLibrary,
-      namespace: namespace,
-      payloadZone: payloadZone,
-      transport: assetFetches,
-      maximumCacheBytes: 1_024
-    )
+    let assetFetches = AssetFetchCountingTransport(base: receiverClient.transport)
+    let downloads = transferCoordinator(receiverLibrary, namespace, transport: assetFetches)
     let received = try await receiverLibrary.checkedSnapshot(sortedBy: .manual)
     let receivedSnip = try XCTUnwrap(received.snips.first(where: { $0.id == snipID }))
     XCTAssertEqual(receivedSnip.attachments.map(\.id), savedSnip.attachments.map(\.id))
-    XCTAssertEqual(receivedSnip.attachments.map(\.fileName), contents.map { $0.fileName })
+    XCTAssertEqual(receivedSnip.attachments.map(\.fileName), contents.map { $0.name })
     let receivedStorage = try await snapshot(receiverLibrary, namespace)
     var attachments: [DownloadedPairAttachment] = []
     for (attachment, content) in zip(receivedSnip.attachments, contents) {
@@ -396,7 +534,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
       XCTAssertEqual(try Data(contentsOf: cachedURL), content.bytes)
       attachments.append(DownloadedPairAttachment(
         id: attachment.id,
-        fileName: content.fileName,
+        fileName: content.name,
         bytes: content.bytes,
         metadataIdentity: original.metadataIdentity,
         payloadIdentity: original.metadata.payloadIdentity,
@@ -415,9 +553,8 @@ final class CloudAttachmentTransferTests: XCTestCase {
       senderLibrary: senderLibrary,
       sender: sender,
       receiverLibrary: receiverLibrary,
-      receiverStore: receiverStore,
+      receiverStore: receiverClient.store,
       receiver: receiver,
-      receiverTransport: receiverTransport,
       downloads: downloads,
       assetFetches: assetFetches
     )
@@ -443,10 +580,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
       cloudScope: "private",
       accountLineage: "account",
       generation: UUID(),
-      zones: [
-        CloudZoneID(name: "data", ownerName: "owner"),
-        CloudZoneID(name: "payload", ownerName: "owner"),
-      ]
+      zones: [Self.dataZone, Self.payloadZone]
     )
   }
 
@@ -482,6 +616,8 @@ struct LocalAttachmentSeed {
   let library: SwiftDataSnipLibrary
   let namespace: CloudSyncNamespace
   let snipID: UUID
+  /// The library right after the snip was saved.
+  let saved: SnipLibrarySnapshot
 }
 
 struct PendingAttachmentFixture {
@@ -507,7 +643,6 @@ struct DownloadedAttachmentPair {
   let receiverLibrary: SwiftDataSnipLibrary
   let receiverStore: CloudFullSyncPersistence
   let receiver: CloudFullSyncCoordinator
-  let receiverTransport: FakeCloudRecordTransport
   let downloads: CloudAttachmentTransferCoordinator
   let assetFetches: AssetFetchCountingTransport
 }

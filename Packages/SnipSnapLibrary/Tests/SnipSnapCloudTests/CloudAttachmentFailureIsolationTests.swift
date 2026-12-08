@@ -7,48 +7,16 @@ import XCTest
 
 extension CloudAttachmentTransferTests {
   func testTerminalPayloadFailureDoesNotStarveAnotherAttachmentMetadata() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let first = root.appendingPathComponent("first.txt")
-    let second = root.appendingPathComponent("second.txt")
-    try Data("first".utf8).write(to: first)
-    try Data("second".utf8).write(to: second)
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let added = try await library.perform(
-      .add(
-        content: "fair send",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [first, second],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let client = try await makeAttachmentClient(
+      files: [
+        (name: "first.txt", bytes: Data("first".utf8)),
+        (name: "second.txt", bytes: Data("second".utf8)),
+      ],
+      content: "fair send"
     )
-    guard case .add(.added(let snipID)) = added.outcome else {
-      return XCTFail("Expected a saved snip")
-    }
-    let server = FakeCloudServer()
-    let transport = FakeCloudRecordTransport(
-      server: server,
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    try await store.approveEnrollment(references: [
-      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-      CloudEntityReference(kind: .snip, domainID: snipID),
-    ])
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    let (library, namespace, store, transport, sync) =
+      (client.library, client.namespace, client.store, client.transport, client.sync)
     _ = try await store.pendingChanges()
     let initial = try await snapshot(library, namespace)
     let ordered = initial.publications.sorted {
@@ -59,11 +27,6 @@ extension CloudAttachmentTransferTests {
     await transport.failNextSentItem(
       CloudAttachmentRecordCodec.recordID(failed.metadata.payloadIdentity),
       failure: .rejected
-    )
-    let sync = CloudFullSyncCoordinator(
-      store: store,
-      transport: transport,
-      fetchScope: .zones([dataZone])
     )
 
     try await sync.sendPendingUntilSettled()
@@ -100,12 +63,7 @@ extension CloudAttachmentTransferTests {
       }
       let retryable = try XCTUnwrap(publications.first)
       let terminal = try XCTUnwrap(publications.last)
-      let server = FakeCloudServer()
-      let transport = FakeCloudRecordTransport(
-        server: server,
-        namespace: fixture.namespace,
-        automaticallyFetchedZones: [CloudZoneID(name: "data", ownerName: "owner")]
-      )
+      let (transport, sync) = syncCoordinator(fixture.store, fixture.namespace, server: FakeCloudServer())
       await transport.failNextSentItem(
         CloudAttachmentRecordCodec.recordID(retryable.metadata.payloadIdentity),
         failure: .retryable
@@ -114,24 +72,14 @@ extension CloudAttachmentTransferTests {
         CloudAttachmentRecordCodec.recordID(terminal.metadata.payloadIdentity),
         failure: failure
       )
-      let sync = CloudFullSyncCoordinator(
-        store: fixture.store,
-        transport: transport,
-        fetchScope: .zones([CloudZoneID(name: "data", ownerName: "owner")])
-      )
 
       try await sync.sendPendingUntilSettled()
 
       let mixedIssue = try await fixture.store.unresolvedSyncIssue()
       XCTAssertEqual(mixedIssue, expectedIssue, "Wrong mixed-failure priority for \(failure)")
-      let reopenedLibrary = try SwiftDataSnipLibrary(
-        storeURL: fixture.root.appendingPathComponent("store")
-      )
-      let reopenedStore = CloudFullSyncPersistence(
-        library: reopenedLibrary,
-        namespace: fixture.namespace,
-        dataZone: CloudZoneID(name: "data", ownerName: "owner"),
-        payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
+      let reopenedStore = syncStore(
+        try SwiftDataSnipLibrary(storeURL: fixture.root.appendingPathComponent("store")),
+        fixture.namespace
       )
       _ = try await reopenedStore.clearRetryableRecoveryEvents(kind: .retryableSend)
       let reopenedIssue = try await reopenedStore.unresolvedSyncIssue()
@@ -167,42 +115,15 @@ extension CloudAttachmentTransferTests {
   }
 
   func testPendingPayloadDoesNotDelayAnotherAttachmentMetadata() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let first = root.appendingPathComponent("first.txt")
-    let second = root.appendingPathComponent("second.txt")
-    try Data("first".utf8).write(to: first)
-    try Data("second".utf8).write(to: second)
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let added = try await library.perform(
-      .add(
-        content: "independent stages",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [first, second],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let client = try await makeAttachmentClient(
+      files: [
+        (name: "first.txt", bytes: Data("first".utf8)),
+        (name: "second.txt", bytes: Data("second".utf8)),
+      ],
+      content: "independent stages"
     )
-    guard case .add(.added(let snipID)) = added.outcome else {
-      return XCTFail("Expected a saved snip")
-    }
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    try await store.approveEnrollment(references: [
-      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-      CloudEntityReference(kind: .snip, domainID: snipID),
-    ])
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    let (library, namespace, store) = (client.library, client.namespace, client.store)
     _ = try await store.pendingChanges()
     let initial = try await snapshot(library, namespace)
     let readyForMetadata = try XCTUnwrap(initial.publications.last)
@@ -227,53 +148,16 @@ extension CloudAttachmentTransferTests {
   }
 
   func testTerminalMetadataSaveDoesNotRetryOrBlockLaterDeleteAndCleanup() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let first = root.appendingPathComponent("first.txt")
-    let second = root.appendingPathComponent("second.txt")
-    try Data("first".utf8).write(to: first)
-    try Data("second".utf8).write(to: second)
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let added = try await library.perform(
-      .add(
-        content: "metadata fairness",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: [first, second],
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let client = try await makeAttachmentClient(
+      files: [
+        (name: "first.txt", bytes: Data("first".utf8)),
+        (name: "second.txt", bytes: Data("second".utf8)),
+      ],
+      content: "metadata fairness"
     )
-    guard case .add(.added(let snipID)) = added.outcome else {
-      return XCTFail("Expected a saved snip")
-    }
-    let server = FakeCloudServer()
-    let transport = FakeCloudRecordTransport(
-      server: server,
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    try await store.approveEnrollment(references: [
-      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-      CloudEntityReference(kind: .snip, domainID: snipID),
-    ])
-    let sync = CloudFullSyncCoordinator(
-      store: store,
-      transport: transport,
-      fetchScope: .zones([dataZone])
-    )
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    let (library, namespace, server, snipID, transport, sync) =
+      (client.library, client.namespace, client.server, client.snipID, client.transport, client.sync)
     try await sync.fetchThenSendOneBatch()
     let payloadsAccepted = try await snapshot(library, namespace)
     let ordered = payloadsAccepted.publications.sorted {
@@ -299,28 +183,14 @@ extension CloudAttachmentTransferTests {
     XCTAssertTrue(afterFailure.publications.first(where: {
       $0.metadata.attachmentID == removable.metadata.attachmentID
     })?.metadataAccepted == true)
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first(where: { $0.id == snipID }))
-    _ = try await library.perform(
-      .editAttachments(
-        snipID: snipID,
-        content: snip.content,
-        edits: [.existing(attachmentID: failed.metadata.attachmentID)],
-        expectedUpdatedAt: snip.updatedAt,
-        now: Date(timeIntervalSince1970: 2)
-      ),
-      sortedBy: .manual
-    )
+    try await keepAttachments([failed.metadata.attachmentID], ofSnip: snipID, in: library)
 
     try await sync.sendOneBatch()
     try await sync.sendOneBatch()
 
     let removedPayload = await server.fullSnapshot(for: removablePayloadID)
     XCTAssertNil(removedPayload)
-    let failedMetadataSends = await transport.events().compactMap { event -> [CloudRecordID]? in
-      guard case .sent(let ids) = event else { return nil }
-      return ids
-    }.flatMap { $0 }.filter { $0 == failedMetadataID }
+    let failedMetadataSends = await sentRecordIDs(transport).filter { $0 == failedMetadataID }
     XCTAssertEqual(failedMetadataSends.count, 1)
   }
 
@@ -499,55 +369,15 @@ extension CloudAttachmentTransferTests {
   }
 
   func testTerminalMetadataDeleteAndCleanupFailuresDoNotRetryOrStarveOtherCleanup() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let sources = ["first", "second", "third"].map { name in
-      root.appendingPathComponent("\(name).txt")
-    }
-    for (index, source) in sources.enumerated() {
-      try Data("payload-\(index)".utf8).write(to: source)
-    }
-    let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
-    let added = try await library.perform(
-      .add(
-        content: "delete fairness",
-        origin: .quickEntry,
-        source: nil,
-        listID: SnipList.inbox.id,
-        attachmentURLs: sources,
-        requestID: UUID(),
-        now: .distantPast
-      ),
-      sortedBy: .manual
+    let client = try await makeAttachmentClient(
+      files: ["first", "second", "third"].enumerated().map { index, name in
+        (name: "\(name).txt", bytes: Data("payload-\(index)".utf8))
+      },
+      content: "delete fairness"
     )
-    guard case .add(.added(let snipID)) = added.outcome else {
-      return XCTFail("Expected a saved snip")
-    }
-    let server = FakeCloudServer()
-    let transport = FakeCloudRecordTransport(
-      server: server,
-      namespace: namespace,
-      automaticallyFetchedZones: [dataZone]
-    )
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone
-    )
-    try await store.approveEnrollment(references: [
-      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
-      CloudEntityReference(kind: .snip, domainID: snipID),
-    ])
-    let sync = CloudFullSyncCoordinator(
-      store: store,
-      transport: transport,
-      fetchScope: .zones([dataZone])
-    )
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    let (library, namespace, server, snipID, transport, sync) =
+      (client.library, client.namespace, client.server, client.snipID, client.transport, client.sync)
     try await sync.fetchThenSend()
     try await sync.fetchThenSend()
     let accepted = try await snapshot(library, namespace)
@@ -555,18 +385,7 @@ extension CloudAttachmentTransferTests {
     let failedDelete = try XCTUnwrap(ordered.first)
     let failedDeleteID = CloudAttachmentRecordCodec.recordID(failedDelete.metadataIdentity)
     await transport.failNextSentItem(failedDeleteID, failure: .rejected)
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first(where: { $0.id == snipID }))
-    _ = try await library.perform(
-      .editAttachments(
-        snipID: snipID,
-        content: snip.content,
-        edits: [],
-        expectedUpdatedAt: snip.updatedAt,
-        now: Date(timeIntervalSince1970: 2)
-      ),
-      sortedBy: .manual
-    )
+    try await keepAttachments([], ofSnip: snipID, in: library)
 
     try await sync.sendPendingUntilSettled()
 
@@ -586,10 +405,7 @@ extension CloudAttachmentTransferTests {
     let cleanedPayload = await server.fullSnapshot(for: successfulCleanupID)
     XCTAssertNotNil(failedPayload)
     XCTAssertNil(cleanedPayload)
-    let sentIDs = await transport.events().compactMap { event -> [CloudRecordID]? in
-      guard case .sent(let ids) = event else { return nil }
-      return ids
-    }.flatMap { $0 }
+    let sentIDs = await sentRecordIDs(transport)
     XCTAssertEqual(sentIDs.filter { $0 == failedDeleteID }.count, 2)
     XCTAssertEqual(sentIDs.filter { $0 == failedCleanupID }.count, 2)
   }

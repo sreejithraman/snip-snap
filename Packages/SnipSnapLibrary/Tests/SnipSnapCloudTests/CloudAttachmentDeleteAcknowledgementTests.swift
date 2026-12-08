@@ -265,13 +265,7 @@ extension CloudAttachmentTransferTests {
     defer { try? FileManager.default.removeItem(at: client.root) }
     try await client.store.stage(.sent(held.sent), outbound: held.outbound)
     try await restoreSnip(held.snip, in: client.library)
-    try await client.library.reconcileCloudAttachments(
-      namespaceKey: client.namespace.namespaceKey,
-      metadataZoneName: "data",
-      metadataOwnerName: "owner",
-      payloadZoneName: "payload",
-      payloadOwnerName: "owner"
-    )
+    try await reconcileAttachments(in: client.library, client.namespace)
     let relaunched = try reopened(client)
 
     do {
