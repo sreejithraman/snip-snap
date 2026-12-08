@@ -2169,6 +2169,8 @@ final class SnipSnapiOSUITests: XCTestCase {
         continueAfterFailure = false
         let app = launchApp(withRailLists: true)
         try requireCompactSelector(in: app)
+        // Ten destinations in all: more than the menu shows, whatever the row height.
+        for name in ["Errands", "Recipes", "Someday"] { createList(name, in: app) }
         let text = "Dragged to a list below the fold"
         let composer = app.descendants(matching: .any)["composer-text"]
         composer.tap()
@@ -2184,7 +2186,8 @@ final class SnipSnapiOSUITests: XCTestCase {
         let last = rows.element(boundBy: rows.count - 1)
         let name = last.label
         let pickerFrame = picker.frame
-        XCTAssertGreaterThan(last.frame.minY, pickerFrame.maxY, "The last list starts below the menu's visible rows.")
+        XCTAssertGreaterThan(rows.count, 9)
+        XCTAssertGreaterThan(last.frame.minY, pickerFrame.maxY, "The last list starts below the menu, out of the finger's reach.")
         app.buttons["composer-send-dismiss"].tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
 

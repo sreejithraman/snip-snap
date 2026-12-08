@@ -294,13 +294,14 @@ private struct SendPickerPanel: View {
                     dragSelection.setVisibleFrame($0)
                 }
                 // Like a system menu, resting against an edge scrolls hidden rows in, one at a time.
+                // Each step waits first, so a finger passing through the edge on its way in doesn't scroll.
                 .task(id: dragSelection.scrollEdge) {
                     guard let edge = dragSelection.scrollEdge else { return }
-                    while !Task.isCancelled, let id = dragSelection.nextHiddenRow(toward: edge) {
+                    while (try? await Task.sleep(for: .milliseconds(180))) != nil,
+                          let id = dragSelection.nextHiddenRow(toward: edge) {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                             proxy.scrollTo(id, anchor: edge == .top ? .top : .bottom)
                         }
-                        try? await Task.sleep(for: .milliseconds(180))
                     }
                 }
 #endif
