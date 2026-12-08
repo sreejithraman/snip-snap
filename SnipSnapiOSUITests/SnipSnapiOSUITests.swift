@@ -472,18 +472,50 @@ final class SnipSnapiOSUITests: XCTestCase {
 
     func testSearchPreservesListPositionAndTitle() throws {
         continueAfterFailure = false
-        let app = launchApp(withLongList: true)
+        let app = launchApp(withLongList: true, withPageLayoutProbe: true)
         try requireCompactSelector(in: app)
         let anchor = scrollToListAnchor(in: app)
+        let header = app.navigationBars["Inbox"]
         let originalY = anchor.frame.minY
-        let originalHeaderHeight = app.navigationBars["Inbox"].frame.height
+        let originalHeaderHeight = header.frame.height
+        let probe = app.otherElements["page-layout-Inbox"]
+        let before = try XCTUnwrap(pageLayoutSamples(from: probe).last)
+        let originalTitleHeight = before["visibleTitleHeight"] ?? 0
+        keepScreenshot(of: app, named: "Inbox before Search")
 
         let search = openSearch(in: app)
         search.typeText("No fixture matches this query")
         XCTAssertTrue(app.descendants(matching: .any)["empty-search"].waitForExistence(timeout: 3))
         closeSearch(in: app)
 
-        assertListAnchor(anchor, at: originalY, headerHeight: originalHeaderHeight, in: app)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard anchor.exists, abs(anchor.frame.minY - originalY) <= 3,
+                  header.exists, abs(header.frame.height - originalHeaderHeight) <= 1,
+                  let sample = try? self.pageLayoutSamples(from: probe).last else { return false }
+            return abs((sample["visibleTitleHeight"] ?? 0) - originalTitleHeight) <= 1
+        }, object: app)
+        let result = XCTWaiter.wait(for: [restored], timeout: 4)
+        let restoredY = anchor.exists ? anchor.frame.minY : nil
+        let restoredHeaderHeight = header.exists ? header.frame.height : nil
+        let position = "Inbox anchor minY before Search: \(originalY); after: \(String(describing: restoredY))."
+        let bar = "Inbox navigation bar height before Search: \(originalHeaderHeight); after: \(String(describing: restoredHeaderHeight))."
+        let layoutSamples = try pageLayoutSamples(from: probe)
+        let after = try XCTUnwrap(layoutSamples.last)
+        let restoredTitleHeight = after["visibleTitleHeight"] ?? 0
+        let title = "Inbox visible title height before Search: \(originalTitleHeight); after: \(restoredTitleHeight)."
+        let measurement = XCTAttachment(string: "\(position)\n\(bar)\n\(title)")
+        measurement.name = "Inbox position and title around Search"
+        measurement.lifetime = .keepAlways
+        add(measurement)
+        keepScreenshot(of: app, named: "Inbox after closing Search")
+        if result != .completed || abs(restoredTitleHeight - originalTitleHeight) > 1 {
+            let trace = XCTAttachment(data: try JSONEncoder().encode(layoutSamples), uniformTypeIdentifier: "public.json")
+            trace.name = "Native layout during Search dismissal"
+            trace.lifetime = .keepAlways
+            add(trace)
+        }
+        XCTAssertEqual(result, .completed, "\(position) \(bar) \(title)")
+        XCTAssertEqual(restoredTitleHeight, originalTitleHeight, accuracy: 1, title)
     }
 
     func testNewListCreationAndCancellationPreservePreviousListPosition() throws {
@@ -4752,16 +4784,35 @@ final class SnipSnapiOSUITests: XCTestCase {
         let workflowOptions = app.buttons["workflow-options"]
         XCTAssertTrue(workflowOptions.waitForExistence(timeout: 3))
 
-        let copied = row(named: "Copy text fixture", in: app)
+        let contents = selectedListContents(in: app)
+        let copied = collectionRow(named: "Copy text fixture", in: contents)
+        XCTAssertTrue(copied.exists)
         let completion = copied.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "completion-")
-        ).firstMatch
-        try visibleTouchCenter(of: completion, in: app).tap()
+        ).element
+        XCTAssertEqual(completion.value as? String, "Not Done")
+        let composer = app.buttons["composer-add-attachments"]
+        XCTAssertTrue(composer.exists)
+        // The list scrolls under the composer.
+        let listFrame = contents.frame
+        var visibleList = listFrame.intersection(app.frame)
+        visibleList.size.height = min(visibleList.maxY, composer.frame.minY) - visibleList.minY
+        if !visibleList.contains(completion.frame) {
+            let start = contents.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: visibleList.midX - listFrame.minX, dy: visibleList.midY - listFrame.minY)
+            )
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(
+                CGVector(dx: 0, dy: -visibleList.height / 3)
+            ))
+        }
+        try visibleTouchCenter(of: completion, clippedTo: visibleList, in: app).tap()
         let becameDone = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "Done"),
             object: copied
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [becameDone], timeout: 3), .completed)
+        let completionResult = XCTWaiter.wait(for: [becameDone], timeout: 3)
+        if completionResult != .completed { attachUIState("Inbox after tapping completion", in: app) }
+        XCTAssertEqual(completionResult, .completed, "The tapped snip must become Done.")
         let completionToast = app.descendants(matching: .any)["app-toast"]
         XCTAssertTrue(completionToast.waitForExistence(timeout: 3))
         XCTAssertTrue(completionToast.waitForNonExistence(timeout: 10),
@@ -5988,7 +6039,9 @@ final class SnipSnapiOSUITests: XCTestCase {
             button.tap()
         }
         XCTAssertTrue(field.waitForExistence(timeout: 3))
-        field.tap()
+        if field.value(forKey: "hasKeyboardFocus") as? Bool != true && !field.hasFocus {
+            field.tap()
+        }
         return field
     }
 
@@ -6005,6 +6058,27 @@ final class SnipSnapiOSUITests: XCTestCase {
 
     private func closeSearch(in app: XCUIApplication) {
         let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Cancel Search", "close"])).firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad, app.buttons["clipboard-sidebar"].exists, !cancel.exists {
+            let selectedPage = app.buttons.matching(NSPredicate(
+                format: "selected == true AND (identifier BEGINSWITH %@ OR identifier == %@)",
+                "list-", "clipboard-sidebar"
+            )).element
+            let pageID = selectedPage.identifier
+            let field = app.searchFields["Search"]
+            let clearQuery = field.buttons["Clear text"]
+            if clearQuery.exists {
+                clearQuery.tap()
+            }
+            if field.exists {
+                XCTAssertTrue(selectedPage.isHittable, "The current sidebar page must be reachable outside Search.")
+                selectedPage.tap()
+            }
+            let dismissed = field.waitForNonExistence(timeout: 3)
+            if !dismissed { attachUIState("iPad Search after dismissal", in: app) }
+            XCTAssertTrue(dismissed, "The expanded iPad Search field must close.")
+            XCTAssertTrue(app.buttons[pageID].isSelected, "Closing Search must keep the current page selected.")
+            return
+        }
         XCTAssertTrue(cancel.waitForExistence(timeout: 3))
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: cancel)
         let closeIsVisible = XCTWaiter.wait(for: [hittable], timeout: 10) == .completed
