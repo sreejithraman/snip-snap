@@ -393,7 +393,12 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         storage.presentAttachmentPicker(request)
         await root.expect("camera presented") { root.presented(UIImagePickerController.self) != nil }
 
-        await root.swap(to: .regular)
+        root.swapInOnePass(to: .regular)
+        XCTAssertTrue(root.isRegular)
+        XCTAssertEqual(
+            storage.attachmentPicker?.source, .camera,
+            "The camera must stay up until the window has turned; closing it mid-swap leaves the app sideways"
+        )
         await root.settle()
         XCTAssertNil(storage.attachmentPicker, "The root's layout swap must close the camera")
         await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
@@ -405,6 +410,49 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         await root.expect("camera presented again") { root.presented(UIImagePickerController.self) != nil }
         storage.dismissAttachmentPicker()
         await root.expect("camera dismissed again") { root.presented(UIImagePickerController.self) == nil }
+    }
+
+    /// A swap remounts the edit composer, but its camera presents from the root: the cover stays up and
+    /// the camera inside is rebuilt for the new size. Skips where the simulator has no camera.
+    func testRootKeepsTheEditorCameraUpAndRebuildsItWhenItSwapsLayouts() async throws {
+        try XCTSkipUnless(UIImagePickerController.isSourceTypeAvailable(.camera), "This simulator has no camera.")
+        let root = try RootHarness(test: self, storage: makeComposerStorage())
+        let model = root.session.model
+        await root.expect("compact library shown") { root.composer != nil }
+        let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let snip = try XCTUnwrap(model.snips.first { $0.content == "Saved" })
+        XCTAssertTrue(model.beginInlineSnipEdit(snip))
+        let draft = try XCTUnwrap(model.snipEditorDraft)
+        draft.content = "Saved, edited"
+        draft.presentAttachmentPicker(.camera)
+        await root.expect("camera presented") { root.presented(UIImagePickerController.self) != nil }
+
+        for sizeClass in [UIUserInterfaceSizeClass.regular, .compact] {
+            let cover = root.presentedCover
+            let camera = root.presented(UIImagePickerController.self)
+            let identity = draft.cameraIdentity
+            root.swapInOnePass(to: sizeClass)
+            XCTAssertEqual(root.isRegular, sizeClass == .regular)
+            XCTAssertEqual(draft.cameraIdentity, identity, "\(sizeClass): the camera must wait until the window has turned")
+            await root.expect("\(sizeClass) camera rebuilt") {
+                root.presented(UIImagePickerController.self).map { $0 !== camera } ?? false
+            }
+            XCTAssertTrue(root.presentedCover === cover, "\(sizeClass): the cover must stay up through the swap")
+            XCTAssertTrue(model.snipEditorDraft === draft, "\(sizeClass)")
+            XCTAssertEqual(draft.presentedPicker, .camera, "\(sizeClass)")
+            XCTAssertEqual(draft.content, "Saved, edited", "\(sizeClass)")
+        }
+
+        // The rebuilt camera still delivers its photo to the draft.
+        let camera = try XCTUnwrap(root.presented(UIImagePickerController.self))
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        let delegate = try XCTUnwrap(camera.delegate, "The rebuilt camera must keep its delegate")
+        let delivered: Void? = delegate.imagePickerController?(camera, didFinishPickingMediaWithInfo: [.originalImage: photo])
+        XCTAssertNotNil(delivered, "The camera's delegate must take a captured photo")
+        await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
+        await root.expect("photo staged") { draft.attachments.count == 1 && !draft.isStaging }
+        XCTAssertEqual(draft.content, "Saved, edited")
     }
 
     func testCancelledPickerClearsItsRequestAndStagesNothing() {
@@ -589,6 +637,7 @@ private final class RootHarness {
         // Clear SwiftUI's requests first, so a test that failed mid-presentation isn't presented again.
         storage.dismissAttachmentPicker()
         storage.dismissAttachmentPreview()
+        if let draft = session.model.snipEditorDraft { session.model.finishInlineSnipEdit(draft) }
         if host.presentedViewController != nil {
             host.dismiss(animated: false)
             await expect("presentations end before teardown") { host.presentedViewController == nil }
@@ -599,10 +648,17 @@ private final class RootHarness {
     }
 
     func swap(to sizeClass: UIUserInterfaceSizeClass, file: StaticString = #filePath, line: UInt = #line) async {
+        swapInOnePass(to: sizeClass)
+        await expect("\(sizeClass) tree mounted", file: file, line: line) { self.isRegular == (sizeClass == .regular) }
+    }
+
+    /// Swaps trees within one layout pass, without yielding to the main queue, as UIKit's scene update
+    /// does when a Duo folds.
+    func swapInOnePass(to sizeClass: UIUserInterfaceSizeClass) {
         host.traitOverrides.horizontalSizeClass = sizeClass
+        host.updateTraitsIfNeeded()
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        await expect("\(sizeClass) tree mounted", file: file, line: line) { self.isRegular == (sizeClass == .regular) }
     }
 
     // An async test runs as a job on the main queue. Spinning the run loop there (`XCTWaiter.wait`,
@@ -631,11 +687,14 @@ private final class RootHarness {
         return "regular=\(isRegular) composers=\(composers) windowFrame=\(window.frame)"
     }
 
+    /// Read from the host's own views: a full-screen cover, such as the camera, takes them out of the window.
     var isRegular: Bool {
         // The compact tree pages lists through `ListPagePanObserver`; the rail has none.
         first(UINavigationController.self, in: host) != nil
-            && allViews(ListPagePanObserver.AttachmentView.self).isEmpty
+            && allViews(ListPagePanObserver.AttachmentView.self, in: host.view).isEmpty
     }
+
+    var presentedCover: UIViewController? { host.presentedViewController }
 
     /// A controller the root presents, such as a system picker, or one anywhere inside a presented container,
     /// as a full-screen cover nests its content.
@@ -672,15 +731,15 @@ private final class RootHarness {
         }.joined(separator: "; ")
     }
 
-    private func allViews<View: UIView>(_ type: View.Type) -> [View] {
+    private func allViews<View: UIView>(_ type: View.Type, in root: UIView? = nil) -> [View] {
         func search(_ view: UIView) -> [View] {
             ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap(search)
         }
-        return search(window)
+        return search(root ?? window)
     }
 
     private func first<Controller: UIViewController>(_ type: Controller.Type, in controller: UIViewController) -> Controller? {
-        if let match = controller as? Controller, match.viewIfLoaded?.window != nil { return match }
+        if let match = controller as? Controller, match.viewIfLoaded?.isDescendant(of: host.view) == true { return match }
         return controller.children.lazy.compactMap { self.first(type, in: $0) }.first
     }
 }

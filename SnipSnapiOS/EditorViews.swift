@@ -44,6 +44,8 @@ final class SnipEditorDraft {
     private var presentation = Presentation.none
     /// A picker's result can arrive after it closes.
     private var pendingPick: AttachmentTarget? = nil
+    /// The camera can't redraw for a new size, so a layout swap rebuilds it under a new identity.
+    private(set) var cameraIdentity = 0
     private let stagingDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("SnipSnapAttachmentDrafts", isDirectory: true)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -156,6 +158,12 @@ final class SnipEditorDraft {
     func dismissAttachmentPicker(_ source: AttachmentSource) {
         guard presentation == .picker(source) else { return }
         presentation = .none
+    }
+
+    /// The root calls this after it swaps its compact and regular trees, as when an iPhone Duo folds. The
+    /// camera stays up, rebuilt for the new size. An unconfirmed photo is discarded; the draft stays.
+    func layoutDidSwap() {
+        if presentation == .picker(.camera) { cameraIdentity += 1 }
     }
 
     func finishCameraCapture(_ image: UIImage?, using model: IOSAppModel) {
@@ -463,9 +471,6 @@ struct SnipEditComposer: View {
             guard ownsPresentation, !items.isEmpty else { return }
             draft.selectedPhotos = []
             draft.stageMedia(.photos(items), using: model)
-        }
-        .fullScreenCover(isPresented: pickerBinding(.camera)) {
-            AttachmentCameraPicker { draft.finishCameraCapture($0, using: model) }
         }
         .attachmentPreview(previewBinding, in: draft.attachments.compactMap { attachment in
             if case .existing = attachment.source {

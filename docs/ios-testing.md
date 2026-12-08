@@ -197,15 +197,19 @@ Four tests fold the Duo:
 - `testComposerAttachmentPreviewSurvivesFoldingTheDuo` keeps a draft
   attachment's preview open through each pose, with no keyboard over it.
 
-The composer camera closes on a fold and keeps the draft. No UI test drives
-it; three checks cover it:
+The composer camera closes on a fold and keeps the draft. A saved snip's
+camera stays up and is rebuilt for the new panel. Both changes wait until the
+window has turned to the new panel; changing the camera mid-fold left the app
+sideways. No UI test drives them; these checks cover them:
 
-- `testLayoutSwapClosesOnlyTheCameraAndKeepsTheDraft` checks the rule in
-  storage and runs everywhere.
-- `testRootClosesTheCameraWhenItSwapsLayouts` swaps the real root with the
-  camera up. It runs only where `UIImagePickerController.isSourceTypeAvailable(.camera)`
+- `testLayoutSwapClosesOnlyTheCameraAndKeepsTheDraft` and
+  `testLayoutSwapRebuildsOnlyTheCamera` check the rules in composer storage
+  and the editor draft, and run everywhere.
+- `testRootClosesTheCameraWhenItSwapsLayouts` and
+  `testRootKeepsTheEditorCameraUpAndRebuildsItWhenItSwapsLayouts` swap the real
+  root with the camera up. They run only where `UIImagePickerController.isSourceTypeAvailable(.camera)`
   is true, such as the iPhone Duo simulator. The iPhone simulator and CI may
-  have no camera, and presenting one there raises, so it skips.
+  have no camera, and presenting one there raises, so they skip.
 - A hand check on the Duo covers a real fold.
 
 Each test asks for a pose by writing `NN-<pose>.request` into the directory

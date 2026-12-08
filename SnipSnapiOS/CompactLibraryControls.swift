@@ -916,7 +916,7 @@ final class CompactComposerStorage {
         attachmentPresentation = .idle
     }
 
-    /// The root calls this when it swaps its compact and regular trees. The camera can't redraw for the
+    /// The root calls this after it swaps its compact and regular trees. The camera can't redraw for the
     /// new size, and on a closed iPhone Duo it can't be cancelled, so it closes. An unconfirmed photo is
     /// discarded; the draft stays.
     func layoutDidSwap() {
@@ -947,7 +947,9 @@ struct ComposerAttachmentPreviewRequest: Equatable {
 }
 
 /// Applied beside the root's compact and regular trees, so a fold doesn't dismiss Files, Photos, or a preview.
-/// It sits in a sibling background, so the inline editor's own pickers aren't nested under it.
+/// It sits in a sibling background, so the inline editor's own pickers aren't nested under it. The editor's
+/// camera presents here too: a fold remounts the editor, and a camera torn down and presented again mid-fold
+/// lays out for the panel the app is leaving.
 struct ComposerAttachmentPresentations: ViewModifier {
     let model: IOSAppModel
     let storage: CompactComposerStorage
@@ -988,6 +990,23 @@ struct ComposerAttachmentPresentations: ViewModifier {
                 if let request { listID = request.listID }
             }
             .attachmentPreview(previewURL, in: previewAttachments)
+            .background {
+                Color.clear.fullScreenCover(isPresented: isPresentingEditorCamera) {
+                    if let draft = model.snipEditorDraft {
+                        AttachmentCameraPicker { draft.finishCameraCapture($0, using: model) }
+                            .id(draft.cameraIdentity)
+                    }
+                }
+            }
+    }
+
+    private var isPresentingEditorCamera: Binding<Bool> {
+        Binding(
+            get: { model.snipEditorDraft?.presentedPicker == .camera },
+            set: { presented in
+                if !presented { model.snipEditorDraft?.dismissAttachmentPicker(.camera) }
+            }
+        )
     }
 
     /// Quick Look can page to another of the list's attachments, so keep the list when the URL changes.
