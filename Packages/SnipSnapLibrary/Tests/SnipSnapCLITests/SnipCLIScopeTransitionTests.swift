@@ -301,7 +301,14 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     do {
       _ = try await execution.value
       XCTFail("A transition that ran must not report that nothing was queued")
-    } catch SnipSnapCLIError.resultPending(let id) { XCTAssertEqual(id, request.requestID) }
+    } catch SnipSnapCLIError.resultPending(let id) {
+      XCTAssertEqual(id, request.requestID)
+      let report = try JSONSerialization.jsonObject(
+        with: SnipCLIErrorReport(error: SnipSnapCLIError.resultPending(id)).data()) as? [String: Any]
+      XCTAssertEqual(report?["code"] as? String, "result_pending")
+    }
+    let unpublished = try await SnipCLIService.status(request.requestID, store: store)
+    XCTAssertEqual(unpublished, .missing, "Status finds the result only once its library is shown")
 
     try await store.publishActiveScopeToken("after")
     guard case .completed(let receipt) = try await SnipCLIService.status(request.requestID, store: store) else {

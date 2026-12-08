@@ -256,7 +256,7 @@ enum SnipCLIService {
     }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
-      // A transition can run before the app publishes its destination library.
+      // A transition's result stays hidden until the app shows the library it belongs to.
       if request.action.allowsScopeTransition, receipt.matches(request),
         try await store.activeScopeToken() != receipt.visibleScopeToken {
         throw SnipSnapCLIError.resultPending(request.requestID)

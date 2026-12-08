@@ -25,7 +25,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
     case .commandInProgress(let id):
       "The app is still processing request \(id). Check 'snipsnap status \(id)'."
     case .resultPending(let id):
-      "Snip Snap ran the command but hasn't finished switching libraries, so its result isn't available yet. Check 'snipsnap status \(id)' after the switch."
+      "Snip Snap ran the command, but its result is in a library Snip Snap isn't showing yet. Once it is, check 'snipsnap status \(id)'."
     case .outcomeUnknown(let id):
       "The outcome of request \(id) is unknown. Inspect the snip or list before retrying."
     case .requestNotFound: "No request with that UUID exists."
