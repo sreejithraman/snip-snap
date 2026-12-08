@@ -299,16 +299,6 @@ jobs:
       - name: Select Xcode
         uses: ./.github/actions/xcode
 
-      - name: Check current build
-        shell: zsh {0}
-        run: |
-          set -euo pipefail
-          source scripts/release-policy.sh
-          git fetch --no-tags --depth=1 origin main
-          git show FETCH_HEAD:appcast.xml > "$RUNNER_TEMP/published-appcast.xml"
-          release_policy_set_build_number "$SNIP_SNAP_BUILD_NUMBER"
-          release_policy_require_build_not_older "$RUNNER_TEMP/published-appcast.xml"
-
       - name: Set release paths
         run: echo "SNIP_SNAP_SPARKLE_PRIVATE_KEY_FILE=$RUNNER_TEMP/sparkle.key" >> "$GITHUB_ENV"
 

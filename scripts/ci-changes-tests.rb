@@ -229,7 +229,7 @@ class CIChangesTest < Minitest::Test
           line.start_with?('release_policy_preflight ')
         end,
         'ios-upload' => File.read(File.expand_path('testflight.sh', __dir__)).match(
-          /^        release_policy_require_source .*\\\n[^\n]+/)[0]
+          /^    release_policy_require_source .*\\\n[^\n]+/)[0]
       }
       jobs = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__)).fetch('jobs')
       guards.each do |job, guard|
@@ -249,7 +249,7 @@ class CIChangesTest < Minitest::Test
     end
   end
 
-  def test_partial_retry_rechecks_stable_version_before_upload_or_new_publication
+  def test_partial_retry_rechecks_stable_version_before_archive_upload_or_new_publication
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
     FileUtils.mkdir_p(File.join(@repo, 'Config'))
     FileUtils.cp(File.expand_path('release-policy.sh', __dir__), File.join(@repo, 'scripts/release-policy.sh'))
@@ -274,29 +274,42 @@ class CIChangesTest < Minitest::Test
         esac
       SH
       File.chmod(0755, gh)
-      upload = File.read(File.expand_path('testflight.sh', __dir__))[/^    upload\)\n(.*?)        \[\[ -d/m, 1]
+      testflight = File.read(File.expand_path('testflight.sh', __dir__))
+      preflight = testflight[/^require_upload_release\(\) \{\n.*?^\}\n/m]
+      upload = testflight[/^    upload\)\n(.*?)        \[\[ -d/m, 1]
+      archive = testflight[/^    archive\)\n(.*?)^        ;;/m, 1]
+      refute_nil preflight
+      refute_nil archive
       publish = File.read(File.expand_path('publish-beta.sh', __dir__))[/^if \(\( ! release_exists \)\); then\n.*?^fi/m]
       refute_nil upload
       refute_nil publish
       env = { 'SNIP_SNAP_GH' => gh, 'SNIP_SNAP_RELEASE_SOURCE_RELATION' => 'on-main',
               'SNIP_SNAP_RELEASE_CHECKS_PASSED' => 'YES', 'GITHUB_RUN_ATTEMPT' => '2', 'PUBLISH_MARKER' => marker }
+      archived = File.join(root, 'archived')
       prefix = 'source scripts/release-policy.sh; release_policy_load_release Config/release.json 7; ' \
-               'repo_dir="$PWD"; release_checkout="$PWD"; gh_tool="$SNIP_SNAP_GH"; release_repo=test/repo; release_exists=0; '
-      [upload, publish].each do |command|
-        output, status = Open3.capture2e(env, '/bin/zsh', '-e', '-c', prefix + command, chdir: @repo)
+               'repo_dir="$PWD"; release_checkout="$PWD"; gh_tool="$SNIP_SNAP_GH"; release_repo=test/repo; release_exists=0; ' \
+               "archive_and_check() { touch #{archived}; }; " + preflight
+      upload_archive = { 'SNIP_SNAP_CONFIRM_TESTFLIGHT_UPLOAD' => 'YES' }
+      [upload, publish, archive].each do |command|
+        output, status = Open3.capture2e(env.merge(upload_archive), '/bin/zsh', '-e', '-c', prefix + command, chdir: @repo)
         assert status.success?, output
       end
       File.delete(marker)
+      File.delete(archived)
       git('tag', 'v0.7.0')
       commit('appcast.xml')
       git('push', '-q', 'origin', 'main', '--tags')
       git('checkout', '-q', '--detach', source)
-      [upload, publish].each do |command|
-        output, status = Open3.capture2e(env, '/bin/zsh', '-e', '-c', prefix + command, chdir: @repo)
+      [upload, publish, archive].each do |command|
+        output, status = Open3.capture2e(env.merge(upload_archive), '/bin/zsh', '-e', '-c', prefix + command, chdir: @repo)
         refute status.success?, "Retry accepted a version already promoted stable: #{output}"
         assert_includes output, 'must be newer than v0.7.0'
       end
       refute File.exist?(marker), 'Retry created a new beta after stable promotion'
+      refute File.exist?(archived), 'Retry signed an archive for upload after stable promotion'
+      output, status = Open3.capture2e(env, '/bin/zsh', '-e', '-c', prefix + archive, chdir: @repo)
+      assert status.success?, "A local archive without an upload ran the upload checks: #{output}"
+      assert File.exist?(archived)
       output, status = Open3.capture2e(env, '/bin/zsh', '-e', '-c',
                                      prefix + 'release_exists=1; ' + publish, chdir: @repo)
       assert status.success?, "Recovery of an existing matching beta was blocked: #{output}"
@@ -315,15 +328,17 @@ class CIChangesTest < Minitest::Test
 
   def test_stale_candidate_attempt_stops_before_it_can_cancel_the_current_candidate
     workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
-    refute workflow.key?('concurrency'), 'A stale attempt must not join the cancelling group before its check'
-    jobs = workflow.fetch('jobs')
-    refute jobs.fetch('source').key?('concurrency')
-    test_job = jobs.fetch('test')
-    assert_equal 'source', test_job.fetch('needs')
-    assert_equal "needs.source.outputs.current == 'true'", test_job.fetch('if')
-    assert_equal({ 'group' => 'beta-candidate-${{ github.ref }}', 'cancel-in-progress' => true },
-                 test_job.fetch('concurrency'))
-    step = jobs.fetch('source').fetch('steps').find { |entry| entry['id'] == 'source' }
+    refute workflow.key?('concurrency'), 'A rerun must not join the shared group at workflow level'
+    test_job = workflow.fetch('jobs').fetch('test')
+    # First attempts share the cancelling group. Every rerun, including a failed-job rerun, gets its own.
+    assert_equal({ 'group' => "${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || " \
+                              "format('beta-candidate-rerun-{0}', github.run_id) }}",
+                   'cancel-in-progress' => true }, test_job.fetch('concurrency'))
+    steps = test_job.fetch('steps')
+    assert_equal 0, steps.first.fetch('with').fetch('fetch-depth')
+    check = steps.index { |entry| entry['name'] == 'Check current source' }
+    tests = steps.index { |entry| entry['run'].to_s.include?('scripts/test.sh') }
+    assert_operator check, :<, tests
 
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
     FileUtils.cp(SCRIPT, File.join(@repo, 'scripts/ci-changes.rb'))
@@ -337,23 +352,21 @@ class CIChangesTest < Minitest::Test
       git('checkout', '-q', 'main')
       main = commit(path)
       git('push', '-q', 'origin', 'main')
-      # Rerun of the old attempt, then the newest commit's own candidate.
+      # A rerun of the old attempt, then the newest commit's own candidate.
       [[old, current], [main, true]].each do |source, expected|
         git('checkout', '-q', '--detach', source)
-        output_file = File.join(@repo, 'source-output')
         summary_file = File.join(@repo, 'step-summary')
-        File.write(output_file, '')
         File.write(summary_file, '')
         env = { 'GITHUB_SHA' => source, 'GITHUB_REF' => 'refs/heads/main', 'GITHUB_REF_NAME' => 'main',
-                'GITHUB_OUTPUT' => output_file, 'GITHUB_STEP_SUMMARY' => summary_file }
-        output, status = run_step(step, env)
-        assert status.success?, output
-        assert_equal "current=#{expected}", File.read(output_file).strip, "#{path} #{source}"
+                'GITHUB_STEP_SUMMARY' => summary_file }
+        output, status = run_step(steps.fetch(check), env)
+        assert_equal expected, status.success?, "#{path} #{source}: #{output}"
         summary = File.read(summary_file)
         if expected
           assert_empty summary
         else
-          assert_includes summary, 'Beta candidate skipped'
+          assert_includes output, 'This candidate is no longer current'
+          assert_includes summary, 'Beta candidate stopped'
           assert_includes summary, "Candidate: `#{source}`"
           assert_includes summary, "Observed `main`: `#{main}`"
         end
@@ -379,7 +392,7 @@ class CIChangesTest < Minitest::Test
       git('push', '-q', 'origin', 'main')
       git('checkout', '-q', '--detach', source)
       jobs = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__)).fetch('jobs')
-      %w[mac-build ios-upload mac-publish].each do |name|
+      %w[mac-build ios-upload].each do |name|
         steps = jobs.fetch(name).fetch('steps')
         check = steps.index { |step| step['name'] == 'Check current build' }
         refute_nil check, "#{name} has no published-build check"
@@ -388,10 +401,11 @@ class CIChangesTest < Minitest::Test
             step['run'].to_s.match?(/ci-apple-setup\.sh setup|testflight\.sh|release\.sh|publish-beta\.sh/)
         end
         assert_operator check, :<, protected_work, "#{name} loads protected inputs or publishes before its check"
-        { ['7', '2'] => false, ['8', '2'] => true, ['9', '1'] => true }.each do |(build, attempt), accepted|
-          env = { 'SNIP_SNAP_BUILD_NUMBER' => build, 'GITHUB_RUN_ATTEMPT' => attempt, 'RUNNER_TEMP' => root }
+        # A retry of build 7 after 8 published, a same-build retry, and a newer build.
+        { '7' => false, '8' => true, '9' => true }.each do |build, accepted|
+          env = { 'SNIP_SNAP_BUILD_NUMBER' => build, 'RUNNER_TEMP' => root }
           output, status = run_step(steps.fetch(check), env)
-          assert_equal accepted, status.success?, "#{name} build #{build} attempt #{attempt}: #{output}"
+          assert_equal accepted, status.success?, "#{name} build #{build}: #{output}"
           assert_includes output, 'build 7 is older than published build 8' unless accepted
           assert_equal source, git('rev-parse', 'HEAD')
           assert_empty git('status', '--porcelain')
