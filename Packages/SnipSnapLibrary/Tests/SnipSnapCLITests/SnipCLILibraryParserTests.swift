@@ -57,4 +57,29 @@ final class SnipCLILibraryParserTests: XCTestCase {
     XCTAssertThrowsError(try SnipCLILibraryParser.parse(["search", "--limit", "0"]))
     XCTAssertThrowsError(try SnipCLILibraryParser.parse(["search", "--pinned", "toggle"]))
   }
+
+  func testListEditNamesUnsetColorAndClearsIconOnlyByFlag() throws {
+    let id = UUID(), revision = String(repeating: "d", count: 64)
+    func edit(_ options: [String]) throws -> SnipCLIAction? {
+      try SnipCLILibraryParser.parse(["lists", "edit", id.uuidString] + options + ["--if-list-revision", revision])
+    }
+    func expected(name: String? = nil, icon: String? = nil, color: String? = nil) -> SnipCLIAction {
+      .extended(.library(.editList(id: id, revision: revision, name: name, icon: icon, color: color)))
+    }
+    XCTAssertEqual(try edit(["--color", "automatic"]), expected(color: "automatic"))
+    XCTAssertEqual(try edit(["--color", "none"]), expected(color: "none"))
+    XCTAssertEqual(try edit(["--clear-icon"]), expected(icon: ""))
+    XCTAssertEqual(try edit(["--icon", "none", "--color", "blue"]), expected(icon: "none", color: "blue"),
+                   "A symbol name stays literal; only the flag clears.")
+    XCTAssertEqual(try edit(["--name", "Work"]), expected(name: "Work"))
+    for invalid in [["--icon", ""], ["--icon", "star", "--clear-icon"], ["--clear-icon", "--clear-icon"],
+                    ["--color", "Automatic"], ["--color", "auto"], []] {
+      XCTAssertThrowsError(try edit(invalid), "\(invalid)")
+    }
+    XCTAssertThrowsError(try SnipCLILibraryParser.parse(["lists", "move", id.uuidString, "--clear-icon",
+                                                         "--if-list-revision", revision]))
+    for help in ["[--icon SYMBOL|--clear-icon]", "[--color PRESET|automatic]"] {
+      XCTAssertTrue(SnipCLILibraryParser.usage.contains(help), help)
+    }
+  }
 }

@@ -24,8 +24,9 @@ enum SnipCLILibraryParser {
       attachments remove SNIP_ID ATTACHMENT_ID... --if-snip-revision REV --yes
       attachments export SNIP_ID ATTACHMENT_ID --output NEW_PATH
       attachments preview SNIP_ID ATTACHMENT_ID
-      lists edit LIST_ID [--name NAME] [--icon SYMBOL] [--color PRESET|none]
-        --if-list-revision REV
+      lists edit LIST_ID [--name NAME] [--icon SYMBOL|--clear-icon]
+        [--color PRESET|automatic] --if-list-revision REV
+        (--clear-icon shows the list's letters; none also means automatic)
       lists move LIST_ID [--before LIST_ID|end] --if-list-revision [ID:]REV...
         (supply a revision for the moved list and its before anchor)
     """
@@ -47,6 +48,9 @@ enum SnipCLILibraryParser {
       case .option("--yes", nil):
         guard !confirmed else { throw invalid("Duplicate --yes.") }
         confirmed = true
+      case .option("--clear-icon", nil):
+        guard options["--clear-icon"] == nil else { throw invalid("Duplicate --clear-icon.") }
+        options["--clear-icon"] = []
       case .option(let name, let value) where valueOptions.contains(name):
         guard let value else { throw invalid("\(name) requires a value.") }
         if options[name] != nil && !["--file", "--if-snip-revision", "--if-list-revision"].contains(name) {
@@ -166,14 +170,22 @@ enum SnipCLILibraryParser {
       guard values.count == 1 else { throw invalid("Supply one list UUID.") }
       let id = try oneID()
       if subcommand == "edit" {
-        try only(["--if-list-revision", "--name", "--icon", "--color"])
-        guard options["--name"] != nil || options["--icon"] != nil || options["--color"] != nil else { throw invalid("Choose a list detail to edit.") }
-        if let color = options["--color"]?.first, color != "none", SnipListColorPreset(rawValue: color) == nil { throw invalid("Unknown list color preset.") }
-        for key in ["--name", "--icon"] {
-          if let value = options[key]?.first, value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw invalid("\(key) cannot be empty.") }
+        try only(["--if-list-revision", "--name", "--icon", "--clear-icon", "--color"])
+        guard options["--name"] != nil || options["--icon"] != nil || options["--clear-icon"] != nil || options["--color"] != nil else {
+          throw invalid("Choose a list detail to edit.")
+        }
+        guard options["--icon"] == nil || options["--clear-icon"] == nil else { throw invalid("Use --icon or --clear-icon, not both.") }
+        if let color = options["--color"]?.first, !SnipCLILibraryAction.isListColorName(color) {
+          throw invalid("List color must be automatic or a preset name.")
+        }
+        if let name = options["--name"]?.first, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw invalid("--name cannot be empty.")
+        }
+        if let icon = options["--icon"]?.first, icon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          throw invalid("--icon cannot be empty. Use --clear-icon to remove the icon.")
         }
         action = .editList(id: id, revision: try listRevision(id), name: options["--name"]?.first,
-          icon: options["--icon"]?.first, color: options["--color"]?.first)
+          icon: options["--clear-icon"] != nil ? "" : options["--icon"]?.first, color: options["--color"]?.first)
       } else {
         try only(["--if-list-revision", "--before"])
         let anchor = try before()

@@ -146,7 +146,7 @@ public enum SnipCLILibraryAction: Codable, Equatable, Sendable {
       let list = try checkedList(id: id, revision: revision, in: snapshot)
       let change: SnipListColorChange
       if let color {
-        guard color == "none" || SnipListColorPreset(rawValue: color) != nil else { throw SnipLibraryError.invalidCommand }
+        guard Self.isListColorName(color) else { throw SnipLibraryError.invalidCommand }
         change = .set(SnipListColorPreset(rawValue: color))
       } else { change = .keep }
       return .guarded(expectation: .init(expectedLists: [list],
@@ -165,6 +165,11 @@ public enum SnipCLILibraryAction: Codable, Equatable, Sendable {
         })), command: .batch([.moveList(id: id, before: before)]))
     default: throw SnipLibraryError.invalidCommand
     }
+  }
+
+  /// The app calls an unset color Automatic; `none` is the CLI's earlier name for it.
+  public static func isListColorName(_ name: String) -> Bool {
+    name == "automatic" || name == "none" || SnipListColorPreset(rawValue: name) != nil
   }
 
   private func uuidKeys(_ values: [String: String]) throws -> [UUID: String] {
