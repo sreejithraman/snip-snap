@@ -407,6 +407,39 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         await root.expect("camera dismissed again") { root.presented(UIImagePickerController.self) == nil }
     }
 
+    /// A swap remounts the edit composer, but its camera presents from the root: the cover stays up and
+    /// the camera inside is rebuilt for the new size. Skips where the simulator has no camera.
+    func testRootKeepsTheEditorCameraUpAndRebuildsItWhenItSwapsLayouts() async throws {
+        try XCTSkipUnless(UIImagePickerController.isSourceTypeAvailable(.camera), "This simulator has no camera.")
+        let root = try RootHarness(test: self, storage: makeComposerStorage())
+        let model = root.session.model
+        await root.expect("compact library shown") { root.composer != nil }
+        let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let snip = try XCTUnwrap(model.snips.first { $0.content == "Saved" })
+        XCTAssertTrue(model.beginInlineSnipEdit(snip))
+        let draft = try XCTUnwrap(model.snipEditorDraft)
+        draft.content = "Saved, edited"
+        draft.presentAttachmentPicker(.camera)
+        await root.expect("camera presented") { root.presented(UIImagePickerController.self) != nil }
+
+        for sizeClass in [UIUserInterfaceSizeClass.regular, .compact] {
+            let cover = root.presentedCover
+            let camera = root.presented(UIImagePickerController.self)
+            await root.swap(to: sizeClass)
+            await root.expect("\(sizeClass) camera rebuilt") {
+                root.presented(UIImagePickerController.self).map { $0 !== camera } ?? false
+            }
+            XCTAssertTrue(root.presentedCover === cover, "\(sizeClass): the cover must stay up through the swap")
+            XCTAssertTrue(model.snipEditorDraft === draft, "\(sizeClass)")
+            XCTAssertEqual(draft.presentedPicker, .camera, "\(sizeClass)")
+            XCTAssertEqual(draft.content, "Saved, edited", "\(sizeClass)")
+        }
+
+        draft.dismissAttachmentPicker(.camera)
+        await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
+    }
+
     func testCancelledPickerClearsItsRequestAndStagesNothing() {
         let storage = makeComposerStorage()
         let model = makeModel(library: ModelTestLibrary())
@@ -636,6 +669,8 @@ private final class RootHarness {
         first(UINavigationController.self, in: host) != nil
             && allViews(ListPagePanObserver.AttachmentView.self).isEmpty
     }
+
+    var presentedCover: UIViewController? { host.presentedViewController }
 
     /// A controller the root presents, such as a system picker, or one anywhere inside a presented container,
     /// as a full-screen cover nests its content.

@@ -35,6 +35,32 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         }
     }
 
+    /// The camera can't redraw for a new size, so a layout swap rebuilds it. Other pickers and the draft stay.
+    func testLayoutSwapRebuildsOnlyTheCamera() async throws {
+        let snip = Snip(content: "Saved", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        let draft = try beginEditing(snip, in: model)
+        draft.content = "Saved, edited"
+
+        for source in [AttachmentSource.files, .photos] {
+            draft.presentAttachmentPicker(source)
+            let identity = draft.cameraIdentity
+            draft.layoutDidSwap()
+            XCTAssertEqual(draft.cameraIdentity, identity, "\(source)")
+            XCTAssertEqual(draft.presentedPicker, source, "\(source)")
+            draft.dismissAttachmentPicker(source)
+        }
+
+        draft.presentAttachmentPicker(.camera)
+        let identity = draft.cameraIdentity
+        draft.layoutDidSwap()
+        XCTAssertNotEqual(draft.cameraIdentity, identity)
+        XCTAssertEqual(draft.presentedPicker, .camera)
+        XCTAssertEqual(draft.content, "Saved, edited")
+        XCTAssertTrue(model.snipEditorDraft === draft)
+    }
+
     func testUnchangedDraftGivesWayToAnotherSnipButEditedDraftStays() async throws {
         let first = Snip(content: "First", origin: .quickEntry)
         let second = Snip(content: "Second", origin: .quickEntry)

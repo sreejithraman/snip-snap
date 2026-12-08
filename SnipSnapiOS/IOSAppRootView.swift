@@ -76,7 +76,14 @@ struct IOSAppRootView: View {
     private var searchNavigation: some View {
         appNavigation
         .background { Color.clear.frame(width: 0, height: 0).modifier(ComposerAttachmentPresentations(model: model, storage: compactComposerStorage)) }
-        .onChange(of: usesCompactLayout) { compactComposerStorage.layoutDidSwap() }
+        .onChange(of: usesCompactLayout) {
+            // An iPhone Duo fold reports the new size class before UIKit turns the window to the new panel.
+            // Closing or rebuilding a camera inside that update stops the turn and leaves the app sideways.
+            DispatchQueue.main.async {
+                compactComposerStorage.layoutDidSwap()
+                model.snipEditorDraft?.layoutDidSwap()
+            }
+        }
         .onChange(of: model.isSearchPresented) { _, presented in
             if presented {
                 isCompactComposerFocused = false
