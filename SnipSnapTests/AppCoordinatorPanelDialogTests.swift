@@ -9,18 +9,7 @@ import SwiftUI
 extension AppCoordinatorTests {
     @MainActor
     func testGlobalPanelActionsKeepDialogOwnershipAndHideWithoutReopeningParent() async throws {
-        let defaultsName = "Snip SnapPanelDialogTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         panel.setContentSize(NSSize(width: 382, height: 500))
         coordinator.attachPanelWindow(panel)
@@ -150,17 +139,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testDialogRequestedWhileParentIsHiddenWaitsForReopen() throws {
-        let defaultsName = "Snip SnapHiddenDialogTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let coordinator = AppCoordinator(
-            model: AppModel(
-                library: try JSONSnipLibrary(fileURL: storeURL()),
-                defaults: defaults
-            ),
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         let parent = NSWindow()
         coordinator.attachPanelWindow(parent)
 
@@ -181,17 +160,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testQueuedDialogRetriesWhenAppKitMakesParentUsable() async throws {
-        let defaultsName = "Snip SnapUsabilityDialogTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let coordinator = AppCoordinator(
-            model: AppModel(
-                library: try JSONSnipLibrary(fileURL: storeURL()),
-                defaults: defaults
-            ),
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         // Receive native key notifications even when the XCTest host is inactive.
         let parent = SnipSnapPanel(
             contentRect: NSRect(origin: .zero, size: AppWindowDefaults.defaultSize),
@@ -228,17 +197,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testNewDialogWaitsForActiveDialogToClose() async throws {
-        let defaultsName = "Snip SnapQueuedDialogTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let coordinator = AppCoordinator(
-            model: AppModel(
-                library: try JSONSnipLibrary(fileURL: storeURL()),
-                defaults: defaults
-            ),
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         let parent = NSWindow()
         coordinator.attachPanelWindow(parent)
         parent.orderFront(nil)
@@ -273,22 +232,10 @@ extension AppCoordinatorTests {
         let model = AppModel(library: InMemorySnipLibrary(snips: [snip]), defaults: defaults())
         await model.reload()
         await model.setDoneAfterExternalDropNow(versions: [snip.id: snip.updatedAt])
-        let coordinator = AppCoordinator(
-            model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
-        )
-        let parent = SnipSnapPanel.make(
-            contentViewController: NSHostingController(rootView: Text("Panel")),
-            frameAutosaveName: nil
-        )
-        coordinator.attachPanelWindow(parent)
-        parent.makeKeyAndOrderFront(nil)
+        let (coordinator, parent) = panelWithOpenDialog(for: model)
         defer {
             coordinator.dismissPanelDialog(id: .newList)
             parent.orderOut(nil)
-        }
-        coordinator.presentPanelDialog(id: .newList, title: "New list", onDismiss: {}) {
-            Text("Dialog stays open")
         }
         let dialog = try XCTUnwrap(parent.childWindows?.first)
         let root = try XCTUnwrap(dialog.contentView)
@@ -310,22 +257,10 @@ extension AppCoordinatorTests {
     @MainActor
     func testSnackbarDetailsActionClosesTheSnackbarBeforeOpeningDetails() async throws {
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
-        let coordinator = AppCoordinator(
-            model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
-        )
-        let parent = SnipSnapPanel.make(
-            contentViewController: NSHostingController(rootView: Text("Panel")),
-            frameAutosaveName: nil
-        )
-        coordinator.attachPanelWindow(parent)
-        parent.makeKeyAndOrderFront(nil)
+        let (coordinator, parent) = panelWithOpenDialog(for: model)
         defer {
             coordinator.dismissPanelDialog(id: .newList)
             parent.orderOut(nil)
-        }
-        coordinator.presentPanelDialog(id: .newList, title: "New list", onDismiss: {}) {
-            Text("Dialog stays open")
         }
         model.presentError(SnipLibraryError.attachmentCopyFailed, operation: "clipboard.export")
         let failure = try XCTUnwrap(model.latestFailure)
@@ -394,11 +329,7 @@ extension AppCoordinatorTests {
         let parent = NSWindow()
         parent.setContentSize(NSSize(width: 382, height: 500))
         defer { parent.orderOut(nil) }
-        let coordinator = AppCoordinator(
-            model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
-            shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         coordinator.attachPanelWindow(parent)
         parent.makeKeyAndOrderFront(nil)
         var cleanupCount = 0
@@ -436,11 +367,7 @@ extension AppCoordinatorTests {
         let parent = NSWindow()
         parent.setContentSize(NSSize(width: 382, height: 500))
         defer { parent.orderOut(nil) }
-        let coordinator = AppCoordinator(
-            model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
-            shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         coordinator.attachPanelWindow(parent)
         parent.makeKeyAndOrderFront(nil)
         var cleanupCount = 0
@@ -463,5 +390,24 @@ extension AppCoordinatorTests {
         XCTAssertTrue(parent.isVisible)
         XCTAssertNil(parent.childWindows?.first)
         XCTAssertFalse(coordinator.panelDialogs.isPresented)
+    }
+
+    /// Shows a key panel for `model` with the New list dialog open over it.
+    @MainActor
+    private func panelWithOpenDialog(for model: AppModel) -> (coordinator: AppCoordinator, parent: SnipSnapPanel) {
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
+            isAccessibilityTrusted: { true }
+        )
+        let parent = SnipSnapPanel.make(
+            contentViewController: NSHostingController(rootView: Text("Panel")),
+            frameAutosaveName: nil
+        )
+        coordinator.attachPanelWindow(parent)
+        parent.makeKeyAndOrderFront(nil)
+        coordinator.presentPanelDialog(id: .newList, title: "New list", onDismiss: {}) {
+            Text("Dialog stays open")
+        }
+        return (coordinator, parent)
     }
 }

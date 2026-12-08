@@ -5,7 +5,20 @@ import ApplicationServices
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
-final class AppCoordinatorTests: StoreBackedTestCase {}
+final class AppCoordinatorTests: StoreBackedTestCase {
+    /// A coordinator over a JSON-backed model, sharing one fresh defaults suite, before accessibility is trusted.
+    @MainActor
+    func untrustedCoordinator() throws -> (model: AppModel, coordinator: AppCoordinator) {
+        let suite = defaults()
+        let model = AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: suite)
+        let coordinator = AppCoordinator(
+            model: model,
+            shortcutSettings: ShortcutSettings(defaults: suite),
+            isAccessibilityTrusted: { false }
+        )
+        return (model, coordinator)
+    }
+}
 
 @MainActor
 struct MountedAccessibility {

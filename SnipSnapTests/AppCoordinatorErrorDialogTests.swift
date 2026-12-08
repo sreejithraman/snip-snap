@@ -183,18 +183,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testRootErrorUsesAnOwnedGlassDialog() throws {
-        let defaultsName = "Snip SnapPanelErrorTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.orderFront(nil)
@@ -230,18 +219,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testRootConfirmationsUseOwnedGlassDialogs() throws {
-        let defaultsName = "Snip SnapPanelConfirmationTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.orderFront(nil)
@@ -276,18 +254,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testPendingFormErrorMovesToAnOwnedDialogAfterHideAndReopen() async throws {
-        let defaultsName = "Snip SnapPendingPanelErrorTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.makeKeyAndOrderFront(nil)
@@ -321,18 +288,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testPendingFormErrorMovesToAnOwnedDialogAfterNormalDismissal() async throws {
-        let defaultsName = "Snip SnapDismissedFormErrorTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.makeKeyAndOrderFront(nil)
@@ -360,18 +316,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testErrorWaitsForTheUserToOpenAHiddenPanel() throws {
-        let defaultsName = "Snip SnapHiddenPanelErrorTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let model = AppModel(
-            library: try JSONSnipLibrary(fileURL: storeURL()),
-            defaults: defaults
-        )
-        let coordinator = AppCoordinator(
-            model: model,
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.orderOut(nil)
