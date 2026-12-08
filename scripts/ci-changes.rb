@@ -43,19 +43,85 @@ module CIChanges
                   *watched.map { |path| ":(glob)#{path}" })
     changed.empty?
   end
+
+  # Runs git fetch for at most `limit` seconds, so a stalled network cannot hold a candidate.
+  def self.fetched_current?(source, ref, limit)
+    fetch = Process.spawn('git', 'fetch', '--quiet', '--no-tags', 'origin', ref, pgroup: true)
+    waiter = Process.detach(fetch)
+    unless waiter.join(limit)
+      kill_group(fetch)
+      raise "git fetch origin #{ref} did not finish within #{limit} seconds"
+    end
+    raise "git fetch origin #{ref} failed" unless waiter.value.success?
+    current?(source, 'FETCH_HEAD')
+  end
+
+  def self.report_stale(source, ref)
+    name = ref.delete_prefix('refs/heads/')
+    observed = git('rev-parse', 'FETCH_HEAD').strip
+    summary = ENV['GITHUB_STEP_SUMMARY'].to_s
+    unless summary.empty?
+      File.write(summary, <<~SUMMARY, mode: 'a')
+        ### Beta candidate stopped
+
+        A newer commit on `#{name}` replaced this candidate's release inputs, and that commit's own candidate tests it.
+
+        - Candidate: `#{source}`
+        - Observed `#{name}`: `#{observed}`
+      SUMMARY
+    end
+    warn "::error::A newer commit on #{name} replaced this candidate."
+    false
+  end
+
+  # Candidates never cancel each other, because GitHub may admit back-to-back pushes in either order.
+  # An older candidate stops itself once a newer commit replaces its release inputs, before or while
+  # its tests run. A recheck that fails or stalls leaves the tests running.
+  def self.candidate(source, ref, command, interval)
+    return report_stale(source, ref) unless fetched_current?(source, ref, 2 * interval)
+    return true if command.empty?
+
+    tests = Process.spawn(*command, pgroup: true)
+    waiter = Process.detach(tests)
+    until waiter.join(interval)
+      begin
+        next if fetched_current?(source, ref, 2 * interval)
+      rescue StandardError => error
+        warn "Could not recheck the candidate; tests continue: #{error.message}"
+        next
+      end
+      kill_group(tests)
+      return report_stale(source, ref)
+    end
+    waiter.value.success?
+  end
+
+  # Kills the whole group at once, descendants included. The runner removes anything else at job end.
+  def self.kill_group(leader)
+    Process.kill('KILL', -leader)
+  rescue Errno::ESRCH, Errno::EPERM
+    # The group has already exited. macOS answers EPERM while its last members await reaping.
+  end
 end
 
 if $PROGRAM_NAME == __FILE__
+  usage = 'Use pr BASE HEAD, current SOURCE MAIN, or candidate SOURCE REF [-- COMMAND...]'
   begin
-    mode, base, head = ARGV
-    raise 'Use pr BASE HEAD or current SOURCE MAIN' unless ARGV.length == 3
+    mode, base, head, separator, *command = ARGV
     case mode
     when 'pr'
+      raise usage unless ARGV.length == 3
       CIChanges.pr_checks(base, head).each { |key, value| puts "#{key}=#{value}" }
     when 'current'
+      raise usage unless ARGV.length == 3
       puts "current=#{CIChanges.current?(base, head)}"
+    when 'candidate'
+      raise usage unless ARGV.length == 3 || (separator == '--' && !command.empty?)
+      interval = Float(ENV.fetch('SNIP_SNAP_CANDIDATE_POLL_SECONDS', '60'))
+      raise 'SNIP_SNAP_CANDIDATE_POLL_SECONDS must be positive' unless interval.positive?
+      exit(CIChanges.candidate(base, head, command, interval) ? 0 : 1)
     else
-      raise 'Use pr BASE HEAD or current SOURCE MAIN'
+      raise usage
     end
   rescue StandardError => error
     warn error.message

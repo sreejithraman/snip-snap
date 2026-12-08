@@ -30,10 +30,8 @@ permissions:
 jobs:
   test:
     name: Test beta candidate
-    # A rerun keeps its original commit. It joins only its own group, so it cannot cancel or replace a newer candidate.
-    concurrency:
-      group: ${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || format('beta-candidate-rerun-{0}', github.run_id) }}
-      cancel-in-progress: true
+    # No concurrency group: GitHub may admit back-to-back pushes in either order, so no candidate
+    # cancels another. An older candidate, or a rerun of one, stops itself once a newer commit replaces it.
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -46,25 +44,16 @@ jobs:
         uses: ./.github/actions/xcode
 
       - name: Check current source
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin "$GITHUB_REF"
-          freshness="$(/usr/bin/ruby scripts/ci-changes.rb current "$GITHUB_SHA" FETCH_HEAD)"
-          if [[ "$freshness" == current=false ]]; then
-            printf "### Beta candidate stopped\n\nA newer commit replaced this candidate's release inputs. Dispatch Beta candidate on \`%s\` instead of rerunning this run.\n\n- Candidate: \`%s\`\n- Observed \`%s\`: \`%s\`\n" \
-              "$GITHUB_REF_NAME" "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::This candidate is no longer current. Dispatch Beta candidate on $GITHUB_REF_NAME instead."
-            exit 1
-          fi
+        run: /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"
 
       - name: Install Metal compiler
         run: xcodebuild -downloadComponent MetalToolchain
 
       - name: Run tests
         run: |
-          set -o pipefail
           mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-          { ./scripts/test.sh && ./scripts/build-matrix.sh; } 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate.log"
+          /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" -- /bin/bash -o pipefail -c \
+            '{ ./scripts/test.sh && ./scripts/build-matrix.sh; } 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate.log"'
 
       - name: Preserve failed test output
         if: failure() || cancelled()
