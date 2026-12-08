@@ -64,7 +64,7 @@ module CIChanges
       File.write(summary, <<~SUMMARY, mode: 'a')
         ### Beta candidate stopped
 
-        A newer commit on `#{name}` replaced this candidate's release inputs, and its own candidate tests it. To deliver the current commit without a new push, dispatch Beta candidate on `#{name}`.
+        A newer commit on `#{name}` replaced this candidate's release inputs, and that commit's own candidate tests it.
 
         - Candidate: `#{source}`
         - Observed `#{name}`: `#{observed}`
@@ -97,18 +97,21 @@ module CIChanges
   end
 
   # Stops every process in the group, including descendants that outlive the group leader.
+  # Waits at most `grace` seconds after KILL; the runner removes anything left at job end.
   def self.stop_group(leader, grace = 30)
     signal_group(leader, 'TERM')
     deadline = Time.now + grace
     sleep 0.1 while signal_group(leader, 0) && Time.now < deadline
     signal_group(leader, 'KILL')
-    sleep 0.05 while signal_group(leader, 0)
+    deadline = Time.now + grace
+    sleep 0.05 while signal_group(leader, 0) && Time.now < deadline
   end
 
   def self.signal_group(leader, signal)
     Process.kill(signal, -leader)
     true
-  rescue Errno::ESRCH
+  # macOS answers EPERM, not ESRCH, while the group's last members await reaping.
+  rescue Errno::ESRCH, Errno::EPERM
     false
   end
 end

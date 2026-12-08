@@ -336,7 +336,7 @@ class CIChangesTest < Minitest::Test
     git('add', '.')
     git('commit', '-qm', 'CI tools')
     remote = File.join(@repo, 'origin.git')
-    git('init', '-q', '--bare', remote)
+    git('init', '-q', '--bare', '--initial-branch=main', remote)
     git('remote', 'add', 'origin', remote)
     git('push', '-q', 'origin', 'main')
     workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
@@ -362,7 +362,7 @@ class CIChangesTest < Minitest::Test
   def candidate_env(source, summary)
     File.write(summary, '')
     { 'GITHUB_SHA' => source, 'GITHUB_REF' => 'refs/heads/main', 'GITHUB_REF_NAME' => 'main',
-      'GITHUB_STEP_SUMMARY' => summary, 'RUNNER_TEMP' => @repo, 'SNIP_SNAP_CANDIDATE_POLL_SECONDS' => '0.2' }
+      'GITHUB_STEP_SUMMARY' => summary, 'RUNNER_TEMP' => @repo, 'SNIP_SNAP_CANDIDATE_POLL_SECONDS' => '0.5' }
   end
 
   def assert_stopped_as_stale(output, summary, source, main)
@@ -433,20 +433,13 @@ class CIChangesTest < Minitest::Test
     File.write(script, run.fetch('run'))
     runner = Process.spawn(candidate_env(older, summary).merge('SUITE_CHILD' => child), '/bin/bash', '-e', script,
                            chdir: @repo, %i[out err] => log, pgroup: true)
-    finished = lambda do |seconds|
-      deadline = Time.now + seconds
-      until (status = Process.wait2(runner, Process::WNOHANG)&.last) || Time.now > deadline
-        sleep 0.1
-      end
-      status
-    end
     deadline = Time.now + 30
     sleep 0.1 until (File.exist?(child) && !File.read(child).strip.empty?) || Time.now > deadline
     assert File.exist?(child), "The suite did not start: #{File.read(log)}"
     push_to_main('docs/notes.md')
-    assert_nil finished.call(1), 'A docs-only push stopped a current candidate'
+    assert_nil exit_status(runner, 2), 'A docs-only push stopped a current candidate'
     newer = push_to_main('SnipSnap/Panel.swift')
-    status = finished.call(30)
+    status = exit_status(runner, 30)
     refute_nil status, 'The older candidate kept testing after a newer push'
     refute status.success?
     assert_stopped_as_stale(File.read(log), summary, older, newer)
@@ -485,19 +478,35 @@ class CIChangesTest < Minitest::Test
                            chdir: @repo, %i[out err] => File.join(@repo, 'candidate.log'))
     deadline = Time.now + 30
     sleep 0.05 until File.exist?(started) || Time.now > deadline
-    # Every later recheck now hangs on a remote that never answers.
-    git('remote', 'set-url', 'origin', 'ext::sleep 31.7')
-    _, status = Process.wait2(runner)
+    # Every later recheck now hangs on a remote that never answers. The duration names this test's own fetch.
+    stalled = "sleep 31.#{Process.pid}"
+    git('remote', 'set-url', 'origin', "ext::#{stalled}")
+    status = exit_status(runner, 30)
     output = File.read(File.join(@repo, 'candidate.log'))
+    refute_nil status, "The candidate did not finish: #{output}"
+    runner = nil
     assert status.success?, output
     assert_includes output, 'Could not recheck the candidate; tests continue'
     assert_empty File.read(summary)
-    output, status = Open3.capture2e('/usr/bin/pgrep', '-f', 'sleep 31.7')
+    output, status = Open3.capture2e('/usr/bin/pgrep', '-f', stalled)
     refute status.success?, "A stalled fetch outlived its recheck: #{output}"
     output, status = Open3.capture2e(candidate_env(source, summary), '/usr/bin/ruby', SCRIPT, 'candidate', source,
                                      'refs/heads/main', chdir: @repo)
     refute status.success?, 'A candidate started without a completed freshness check'
     assert_includes output, 'did not finish within'
+  ensure
+    if runner
+      Process.kill('KILL', runner) rescue nil
+      Process.wait(runner) rescue nil
+    end
+  end
+
+  def exit_status(pid, seconds)
+    deadline = Time.now + seconds
+    until (status = Process.wait2(pid, Process::WNOHANG)&.last) || Time.now > deadline
+      sleep 0.1
+    end
+    status
   end
 
   def test_partial_retry_rejects_an_older_build_after_a_newer_beta_published
