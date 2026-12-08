@@ -447,7 +447,9 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         // The rebuilt camera still delivers its photo to the draft.
         let camera = try XCTUnwrap(root.presented(UIImagePickerController.self))
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
-        camera.delegate?.imagePickerController?(camera, didFinishPickingMediaWithInfo: [.originalImage: photo])
+        let delegate = try XCTUnwrap(camera.delegate, "The rebuilt camera must keep its delegate")
+        let delivered: Void? = delegate.imagePickerController?(camera, didFinishPickingMediaWithInfo: [.originalImage: photo])
+        XCTAssertNotNil(delivered, "The camera's delegate must take a captured photo")
         await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
         await root.expect("photo staged") { draft.attachments.count == 1 && !draft.isStaging }
         XCTAssertEqual(draft.content, "Saved, edited")
@@ -635,7 +637,7 @@ private final class RootHarness {
         // Clear SwiftUI's requests first, so a test that failed mid-presentation isn't presented again.
         storage.dismissAttachmentPicker()
         storage.dismissAttachmentPreview()
-        session.model.snipEditorDraft?.dismissAttachmentPicker(.camera)
+        if let draft = session.model.snipEditorDraft { session.model.finishInlineSnipEdit(draft) }
         if host.presentedViewController != nil {
             host.dismiss(animated: false)
             await expect("presentations end before teardown") { host.presentedViewController == nil }
@@ -654,6 +656,7 @@ private final class RootHarness {
     /// does when a Duo folds.
     func swapInOnePass(to sizeClass: UIUserInterfaceSizeClass) {
         host.traitOverrides.horizontalSizeClass = sizeClass
+        host.updateTraitsIfNeeded()
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
     }
@@ -684,10 +687,11 @@ private final class RootHarness {
         return "regular=\(isRegular) composers=\(composers) windowFrame=\(window.frame)"
     }
 
+    /// Read from the host's own views: a full-screen cover, such as the camera, takes them out of the window.
     var isRegular: Bool {
         // The compact tree pages lists through `ListPagePanObserver`; the rail has none.
         first(UINavigationController.self, in: host) != nil
-            && allViews(ListPagePanObserver.AttachmentView.self).isEmpty
+            && allViews(ListPagePanObserver.AttachmentView.self, in: host.view).isEmpty
     }
 
     var presentedCover: UIViewController? { host.presentedViewController }
@@ -727,15 +731,15 @@ private final class RootHarness {
         }.joined(separator: "; ")
     }
 
-    private func allViews<View: UIView>(_ type: View.Type) -> [View] {
+    private func allViews<View: UIView>(_ type: View.Type, in root: UIView? = nil) -> [View] {
         func search(_ view: UIView) -> [View] {
             ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap(search)
         }
-        return search(window)
+        return search(root ?? window)
     }
 
     private func first<Controller: UIViewController>(_ type: Controller.Type, in controller: UIViewController) -> Controller? {
-        if let match = controller as? Controller, match.viewIfLoaded?.window != nil { return match }
+        if let match = controller as? Controller, match.viewIfLoaded?.isDescendant(of: host.view) == true { return match }
         return controller.children.lazy.compactMap { self.first(type, in: $0) }.first
     }
 }
