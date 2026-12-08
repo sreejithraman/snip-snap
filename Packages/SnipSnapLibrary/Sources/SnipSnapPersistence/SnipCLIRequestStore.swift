@@ -388,9 +388,11 @@ public actor SnipCLIRequestStore {
     readingReceipt readReceipt: (UUID) throws -> SnipCLIReceipt?,
     shows: (SnipCLIReceipt) -> Bool
   ) throws -> StoredRequest {
-    if let receipt = try readReceipt(id), shows(receipt) { return .completed(receipt) }
+    let receipt = try readReceipt(id)
+    if let receipt, shows(receipt) { return .completed(receipt) }
     let processingURL = paths.processingURL(id)
-    if let processing = try readProcessing(at: processingURL) {
+    if let processing = try readProcessing(at: processingURL),
+      processing.fingerprint != receipt?.requestFingerprint {
       return .processing(processing, processingURL)
     }
     let pendingURL = paths.pendingURL(id)
@@ -516,7 +518,9 @@ public actor SnipCLIRequestStore {
   }
 
   /// A request's marker files in reader precedence: a shown receipt wins over a processing
-  /// marker left beside it, and a processing marker wins over a pending request.
+  /// marker left beside it, and a processing marker wins over a pending request. A receipt
+  /// hidden from this scope still hides its own leftover marker: a scope transition stores
+  /// its receipt for the destination, and readers here must not report it as uncertain.
   private enum StoredRequest {
     case completed(SnipCLIReceipt)
     case processing(ProcessingMarker, URL)
