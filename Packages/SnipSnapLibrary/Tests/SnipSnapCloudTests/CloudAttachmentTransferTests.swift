@@ -676,7 +676,8 @@ actor AssetFetchCountingTransport: AssetFetchWrappingTransport {
   }
 }
 
-/// A transport that forwards every call except `fetchAsset` to `base`.
+/// Forwards the required `CloudRecordTransport` calls except `fetchAsset` to `base`.
+/// Defaulted transport methods keep `CloudRecordTransport`'s defaults.
 protocol AssetFetchWrappingTransport: CloudRecordTransport {
   var base: any CloudRecordTransport { get }
 }
