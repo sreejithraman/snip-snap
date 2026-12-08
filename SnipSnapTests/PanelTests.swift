@@ -11,7 +11,8 @@ var processLifetimePanelSearchWindows: [NSWindow] = []
 
 final class PanelTests: StoreBackedTestCase {
     /// Lays out `host` until `condition` holds, for up to two seconds.
-    @MainActor
+    // `@nonobjc`: as an internal async XCTestCase method, emit-module rejects the non-escaping `condition`.
+    @MainActor @nonobjc
     func layOut(_ host: NSView, until condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(2)
         while true {
