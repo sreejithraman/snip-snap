@@ -4,7 +4,6 @@ import PhotosUI
 import QuickLook
 import SnipSnapCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 @Observable @MainActor
 final class SnipEditorDraft {
@@ -454,12 +453,6 @@ struct SnipEditComposer: View {
         .onChange(of: draft.content) {
             if ownsPresentation { model.haptics.invalidatePendingFeedback() }
         }
-        .fileImporter(
-            isPresented: pickerBinding(.files),
-            allowedContentTypes: [.data],
-            allowsMultipleSelection: !draft.pickerReplacesAttachment,
-            onCompletion: { draft.stage($0, using: model) }
-        )
         .photosPicker(
             isPresented: pickerBinding(.photos),
             selection: $draft.selectedPhotos,
@@ -472,12 +465,6 @@ struct SnipEditComposer: View {
             draft.selectedPhotos = []
             draft.stageMedia(.photos(items), using: model)
         }
-        .attachmentPreview(previewBinding, in: draft.attachments.compactMap { attachment in
-            if case .existing = attachment.source {
-                return model.usableAttachmentURL(for: attachment.id)
-            }
-            return attachment.url
-        })
     }
 
     private var header: some View {
@@ -502,20 +489,6 @@ struct SnipEditComposer: View {
             set: { isPresented in
                 guard ownsPresentation, !isPresented else { return }
                 draft.dismissAttachmentPicker(source)
-            }
-        )
-    }
-
-    private var previewBinding: Binding<URL?> {
-        Binding(
-            get: { ownsPresentation ? draft.previewURL : nil },
-            set: { url in
-                guard ownsPresentation else { return }
-                if let url {
-                    draft.pageAttachmentPreview(to: url)
-                } else {
-                    draft.dismissAttachmentPreview()
-                }
             }
         )
     }

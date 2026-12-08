@@ -947,9 +947,9 @@ struct ComposerAttachmentPreviewRequest: Equatable {
 }
 
 /// Applied beside the root's compact and regular trees, so a fold doesn't dismiss Files, Photos, or a preview.
-/// It sits in a sibling background, so the inline editor's own pickers aren't nested under it. The editor's
-/// camera presents here too: a fold remounts the editor, and a camera torn down and presented again mid-fold
-/// lays out for the panel the app is leaving.
+/// It sits in a sibling background, so the inline editor's Photos picker isn't nested under it. The editor's
+/// camera, Files picker, and preview present here too: a fold remounts the editor, and a presentation torn
+/// down and presented again mid-fold lays out for the panel the app is leaving or loses its callback.
 struct ComposerAttachmentPresentations: ViewModifier {
     let model: IOSAppModel
     let storage: CompactComposerStorage
@@ -998,6 +998,49 @@ struct ComposerAttachmentPresentations: ViewModifier {
                     }
                 }
             }
+            .background {
+                Color.clear.fileImporter(
+                    isPresented: isPresentingEditorFiles,
+                    allowedContentTypes: [.data],
+                    allowsMultipleSelection: model.snipEditorDraft?.pickerReplacesAttachment != true
+                ) { result in
+                    model.snipEditorDraft?.stage(result, using: model)
+                }
+            }
+            .background {
+                Color.clear.attachmentPreview(editorPreviewURL, in: editorPreviewAttachments)
+            }
+    }
+
+    private var isPresentingEditorFiles: Binding<Bool> {
+        Binding(
+            get: { model.snipEditorDraft?.presentedPicker == .files },
+            set: { presented in
+                if !presented { model.snipEditorDraft?.dismissAttachmentPicker(.files) }
+            }
+        )
+    }
+
+    private var editorPreviewURL: Binding<URL?> {
+        Binding(
+            get: { model.snipEditorDraft?.previewURL },
+            set: { url in
+                if let url {
+                    model.snipEditorDraft?.pageAttachmentPreview(to: url)
+                } else {
+                    model.snipEditorDraft?.dismissAttachmentPreview()
+                }
+            }
+        )
+    }
+
+    private var editorPreviewAttachments: [URL] {
+        model.snipEditorDraft?.attachments.compactMap { attachment in
+            if case .existing = attachment.source {
+                return model.usableAttachmentURL(for: attachment.id)
+            }
+            return attachment.url
+        } ?? []
     }
 
     private var isPresentingEditorCamera: Binding<Bool> {
