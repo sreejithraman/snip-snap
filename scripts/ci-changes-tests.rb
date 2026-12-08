@@ -475,7 +475,10 @@ class CIChangesTest < Minitest::Test
     git('config', 'protocol.ext.allow', 'always')
     summary = File.join(@repo, 'step-summary')
     started = File.join(@repo, 'started')
-    tests = "/bin/sh -c 'touch #{started}; sleep 3'"
+    rechecking = File.join(@repo, 'rechecking')
+    # The suite runs until a recheck reaches the stalled remote, so the recheck always happens mid-suite.
+    tests = "/bin/sh -c 'touch #{started}; i=0; " \
+            "while [ ! -e #{rechecking} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done'"
     command = "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- #{tests}"
     runner = Process.spawn(candidate_env(source, summary), '/bin/bash', '-c', command,
                            chdir: @repo, %i[out err] => File.join(@repo, 'candidate.log'))
@@ -483,7 +486,10 @@ class CIChangesTest < Minitest::Test
     sleep 0.05 until File.exist?(started) || Time.now > deadline
     # Every later recheck now hangs on a remote that never answers. The duration names this test's own fetch.
     stalled = "sleep 31.#{Process.pid}"
-    git('remote', 'set-url', 'origin', "ext::#{stalled}")
+    remote = File.join(@repo, 'stalled-remote')
+    File.write(remote, "#!/bin/sh\ntouch #{rechecking}\nexec #{stalled}\n")
+    File.chmod(0o755, remote)
+    git('remote', 'set-url', 'origin', "ext::#{remote}")
     status = exit_status(runner, 30)
     output = File.read(File.join(@repo, 'candidate.log'))
     refute_nil status, "The candidate did not finish: #{output}"
