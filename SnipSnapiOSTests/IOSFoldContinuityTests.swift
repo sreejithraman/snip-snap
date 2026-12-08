@@ -496,36 +496,6 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         }
     }
 
-    /// UIKit closes the Files picker before it delivers, so another snip's edit can open in between. The file
-    /// belongs to the snip that opened the picker, whose edit has ended, so nothing stages.
-    func testEditorFilesResultStaysWithTheDraftThatOpenedIt() async throws {
-        let root = try RootHarness(test: self, storage: makeComposerStorage())
-        let model = root.session.model
-        await root.expect("compact library shown") { root.composer != nil }
-        let opener = try await beginEditingSavedSnip(in: model)
-        opener.presentAttachmentPicker(.files)
-        await root.expect("Files picker presented") { root.presented(UIDocumentPickerViewController.self) != nil }
-        let picker = try XCTUnwrap(root.presented(UIDocumentPickerViewController.self))
-        let delegate = try XCTUnwrap(picker.delegate)
-        picker.dismiss(animated: false)
-        await root.expect("Files picker dismissed") { root.presented(UIDocumentPickerViewController.self) == nil }
-        // As the picker's binding does when it closes, before the result arrives.
-        opener.dismissAttachmentPicker(.files)
-
-        let created = await model.createSnip(content: "Other", in: SnipList.inboxID)
-        XCTAssertTrue(created)
-        let other = try XCTUnwrap(model.snips.first { $0.content == "Other" })
-        XCTAssertTrue(model.beginInlineSnipEdit(other))
-        let next = try XCTUnwrap(model.snipEditorDraft)
-        XCTAssertFalse(next === opener)
-
-        delegate.documentPicker?(picker, didPickDocumentsAt: [try makePickedFile()])
-        await root.settle()
-        XCTAssertEqual(next.attachments, [])
-        XCTAssertFalse(next.isStaging)
-        XCTAssertEqual(opener.attachments, [])
-    }
-
     /// The saved snip's image preview presents from the root too, so a swap keeps the same cover up instead of
     /// presenting it again for the panel the app is leaving.
     func testRootKeepsTheEditorPreviewUpAcrossSizeClassSwaps() async throws {

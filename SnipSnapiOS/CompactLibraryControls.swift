@@ -956,8 +956,6 @@ struct ComposerAttachmentPresentations: ViewModifier {
     @State private var selectedPhotos: [PhotosPickerItem] = []
     /// A picker can deliver its result after its dismissal clears the request.
     @State private var listID: UUID?
-    /// The same holds for the editor's Files picker, whose result belongs to the draft that opened it.
-    @State private var editorFilesDraft: SnipEditorDraft?
 
     func body(content: Content) -> some View {
         content
@@ -1006,12 +1004,7 @@ struct ComposerAttachmentPresentations: ViewModifier {
                     allowedContentTypes: [.data],
                     allowsMultipleSelection: model.snipEditorDraft?.pickerReplacesAttachment != true
                 ) { result in
-                    let draft = editorFilesDraft
-                    editorFilesDraft = nil
-                    draft?.stage(result, using: model)
-                }
-                .onChange(of: model.snipEditorDraft?.presentedPicker == .files, initial: true) { _, presenting in
-                    if presenting { editorFilesDraft = model.snipEditorDraft }
+                    model.snipEditorDraft?.stage(result, using: model)
                 }
             }
             .background {
