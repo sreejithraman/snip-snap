@@ -42,6 +42,79 @@ extension EnvironmentValues {
     }
 }
 
+/// Follows a press that opened a glass menu as it slides over the menu's rows, like a system menu:
+/// the row under the finger highlights, lifting on it chooses it, and lifting elsewhere after
+/// reaching the rows cancels. Lifting before reaching any row leaves the menu open.
+@MainActor
+@Observable
+final class GlassMenuDragSelection<ID: Hashable> {
+    enum Release: Equatable {
+        case choose(ID)
+        case cancel
+        case stayOpen
+    }
+
+    private(set) var highlighted: ID?
+    @ObservationIgnored private var hasReachedRows = false
+    @ObservationIgnored private var rowFrames: [ID: CGRect] = [:]
+    @ObservationIgnored private var visibleFrame = CGRect.null
+
+    func setRowFrame(_ frame: CGRect?, for id: ID) {
+        rowFrames[id] = frame
+    }
+
+    /// The menu's visible rows area. Rows scrolled outside it can't be chosen.
+    func setVisibleFrame(_ frame: CGRect) {
+        visibleFrame = frame
+    }
+
+    func begin() {
+        highlighted = nil
+        hasReachedRows = false
+    }
+
+    /// Returns true when the finger moves onto a different row.
+    @discardableResult
+    func track(to point: CGPoint) -> Bool {
+        let row = row(at: point)
+        guard row != highlighted else { return false }
+        highlighted = row
+        if row != nil { hasReachedRows = true }
+        return row != nil
+    }
+
+    func release() -> Release {
+        defer { begin() }
+        if let highlighted { return .choose(highlighted) }
+        return hasReachedRows ? .cancel : .stayOpen
+    }
+
+    func end() {
+        begin()
+    }
+
+    /// Spans the full menu width and the spacing between rows, so the highlight never flickers off between them.
+    private func row(at point: CGPoint) -> ID? {
+        guard visibleFrame.contains(point) else { return nil }
+        let rowSpacing: CGFloat = 2
+        return rowFrames.first { _, frame in
+            frame.minY - rowSpacing / 2 <= point.y && point.y < frame.maxY + rowSpacing / 2
+        }?.key
+    }
+}
+
+private struct GlassMenuSelectionFeedbackKey: EnvironmentKey {
+    static var defaultValue: (@MainActor () -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+    /// Plays the app's selection feedback as a press moves between glass menu rows.
+    var glassMenuSelectionFeedback: (@MainActor () -> Void)? {
+        get { self[GlassMenuSelectionFeedbackKey.self] }
+        set { self[GlassMenuSelectionFeedbackKey.self] = newValue }
+    }
+}
+
 private struct GlassMenuAnchor {
     let id: UUID
     let bounds: Anchor<CGRect>

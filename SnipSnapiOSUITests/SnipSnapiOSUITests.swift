@@ -2096,6 +2096,72 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertEqual(composer.label, "Add to \(name)…")
     }
 
+    /// Like a system menu: hold Send and slide across the destinations without lifting.
+    /// Lifting on one sends there once; sliding off the menu and lifting sends nothing.
+    func testQuickComposerPressAndDragChoosesOneDestinationOrCancels() throws {
+        continueAfterFailure = false
+        let app = launchApp(withHapticsTrace: true)
+        try requireCompactSelector(in: app)
+        createList("Work", in: app)
+        let workContents = listContents(for: compactListTab(named: "Work", in: app), in: app)
+        let inboxContents = listContents(for: compactListTab(named: "Inbox", in: app), in: app)
+        let text = "Dragged from Work to Inbox"
+        let composer = app.descendants(matching: .any)["composer-text"]
+        composer.tap()
+        composer.typeText(text)
+        try ensureOnscreenKeyboard(for: composer, in: app)
+
+        let send = app.buttons["composer-send"]
+        let picker = app.descendants(matching: .any)["composer-send-picker"]
+        func destination(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "composer-send-to-", name
+            )).firstMatch
+        }
+        // Holding and lifting without sliding leaves the menu open; measure its rows there.
+        try visibleTouchCenter(of: send, in: app).press(forDuration: 1)
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        XCTAssertTrue(destination("Inbox").waitForExistence(timeout: 3))
+        XCTAssertTrue(destination("Work").waitForExistence(timeout: 3))
+        let pickerFrame = picker.frame
+        let inboxFrame = destination("Inbox").frame
+        XCTAssertLessThanOrEqual(inboxFrame.maxY, destination("Work").frame.minY,
+                                 "Sliding up from Send crosses Work before Inbox.")
+        app.buttons["composer-send-dismiss"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let haptic = app.staticTexts["haptic-event"]
+        let hapticBeforeCancel = haptic.label
+        try visibleTouchCenter(of: send, in: app).press(
+            forDuration: 0.8,
+            thenDragTo: origin.withOffset(CGVector(dx: inboxFrame.midX, dy: pickerFrame.minY - 40)),
+            withVelocity: XCUIGestureVelocity(160),
+            thenHoldForDuration: 0.4
+        )
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "Sliding off the menu and lifting cancels it.")
+        XCTAssertTrue(haptic.label.hasPrefix("selection:"), "Each highlighted row asks for a selection tick.")
+        XCTAssertNotEqual(haptic.label, hapticBeforeCancel)
+        XCTAssertEqual(composer.value as? String, text)
+        XCTAssertTrue(send.isEnabled)
+
+        try visibleTouchCenter(of: send, in: app).press(
+            forDuration: 0.8,
+            thenDragTo: origin.withOffset(CGVector(dx: inboxFrame.midX, dy: inboxFrame.midY)),
+            withVelocity: XCUIGestureVelocity(160),
+            thenHoldForDuration: 0.4
+        )
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed)
+        XCTAssertEqual(composer.label, "Add to Work…")
+        XCTAssertEqual(collectionRows(named: text, in: workContents).count, 0)
+        dismissComposerKeyboard(in: app)
+        compactListTab(named: "Inbox", in: app).tap()
+        XCTAssertTrue(collectionRow(named: text, in: inboxContents).waitForExistence(timeout: 5))
+        XCTAssertEqual(collectionRows(named: text, in: inboxContents).count, 1, "Lifting on Inbox sends exactly once.")
+    }
+
     /// Large iPhones switch to the sidebar layout in landscape, which swaps the composer while it is focused.
     func testFocusedComposerSurvivesRotation() throws {
         continueAfterFailure = false

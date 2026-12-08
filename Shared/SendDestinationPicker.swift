@@ -69,6 +69,11 @@ struct AppMorphingSendControl: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isInteractionEnabled
     @AccessibilityFocusState private var sendIsAccessibilityFocused: Bool
+    @State private var dragSelection = GlassMenuDragSelection<UUID>()
+#if os(iOS)
+    @Environment(\.glassMenuSelectionFeedback) private var selectionFeedback
+    @GestureState private var isTrackingPress = false
+#endif
 
     private var projectsButton: Bool {
         isEnabled && isInteractionEnabled && usesRootSurface
@@ -90,6 +95,11 @@ struct AppMorphingSendControl: View {
             }
         }
         .frame(width: controlSize.width, height: controlSize.height)
+#if os(iOS)
+        // The press stays on this slot, which keeps its identity while the button moves above the menu.
+        .highPriorityGesture(pressAndDrag, including: canChoose ? .all : .subviews)
+        .onChange(of: isTrackingPress) { _, tracking in if !tracking { dragSelection.end() } }
+#endif
         .glassMenu(
             sourceID: sourceID, isPresented: $isPresented,
             label: ListDestinationPurpose.send.title, identifier: "composer-send-picker",
@@ -98,7 +108,7 @@ struct AppMorphingSendControl: View {
             sizeProbe: AnyView(SendPickerMeasure(destinations: destinations)),
             sourceFocus: { sendIsAccessibilityFocused = $0 }
         ) { isInteractive in
-            SendPickerPanel(destinations: destinations, isPresented: isPresented,
+            SendPickerPanel(destinations: destinations, isPresented: isPresented, dragSelection: dragSelection,
                             choose: choose, cancel: { isPresented = false }, isInteractive: isInteractive)
         }
         .onChange(of: isEnabled) { _, enabled in if !enabled { isPresented = false } }
@@ -129,6 +139,7 @@ struct AppMorphingSendControl: View {
         .accessibilityLabel(isPresented ? "Cancel Send to List" : "Send Snip")
         .accessibilityIdentifier(isPresented ? "composer-send-dismiss" : "composer-send")
         .accessibilityFocused($sendIsAccessibilityFocused)
+#if os(macOS)
         .highPriorityGesture(
             LongPressGesture(minimumDuration: 0.45)
                 .exclusively(before: TapGesture())
@@ -140,6 +151,7 @@ struct AppMorphingSendControl: View {
                 },
             including: isPresented ? .subviews : .all
         )
+#endif
         .accessibilityHint("Press and hold to send to another list", isEnabled: !isPresented && !destinations.isEmpty)
         .accessibilityActions {
             if !isPresented && !destinations.isEmpty { Button("Send to List", action: open) }
@@ -148,6 +160,37 @@ struct AppMorphingSendControl: View {
         .help(isPresented ? "Cancel Send to List (Escape)" : "Send Snip (Return); hold or press ⌘Return to choose a list")
 #endif
     }
+
+#if os(iOS)
+    private var canChoose: Bool { isEnabled && isInteractionEnabled }
+
+    /// Like a system menu: hold to open, slide across the destinations, and lift on one to send there.
+    private var pressAndDrag: some Gesture {
+        LongPressGesture(minimumDuration: 0.45)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .updating($isTrackingPress) { value, tracking, _ in
+                if case .second(true, _) = value { tracking = true }
+            }
+            .onChanged { value in
+                guard case .second(true, let drag) = value else { return }
+                if !isPresented {
+                    dragSelection.begin()
+                    open()
+                }
+                if let drag, dragSelection.track(to: drag.location) { selectionFeedback?() }
+            }
+            .onEnded { value in
+                guard case .second(true, let drag) = value else { return }
+                if let drag { dragSelection.track(to: drag.location) }
+                switch dragSelection.release() {
+                case .choose(let id): choose(id)
+                case .cancel: isPresented = false
+                case .stayOpen: break
+                }
+            }
+            .exclusively(before: TapGesture().onEnded { send() })
+    }
+#endif
 
     private func activate() {
         if isPresented { isPresented = false } else { send() }
@@ -193,6 +236,7 @@ private struct SendPickerHeading: View {
 private struct SendPickerPanel: View {
     let destinations: [SnipList]
     let isPresented: Bool
+    let dragSelection: GlassMenuDragSelection<UUID>
     let choose: (UUID) -> Void
     let cancel: () -> Void
     let isInteractive: Bool
@@ -216,18 +260,30 @@ private struct SendPickerPanel: View {
                             Button { choose(list.id) } label: {
                                 ListDestinationLabel(list: list)
                             }
-                            .buttonStyle(GlassMenuActionStyle(isHighlighted: selection == list.id))
+                            .buttonStyle(GlassMenuActionStyle(
+                                isHighlighted: selection == list.id || dragSelection.highlighted == list.id
+                            ))
                             .foregroundStyle(.primary)
                             .accessibilityLabel(list.displayName)
                             .accessibilityIdentifier("composer-send-to-\(list.id.uuidString)")
                             .id(list.id)
 #if os(macOS)
                             .onHover { if $0 { selection = list.id } }
+#else
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                dragSelection.setRowFrame($0, for: list.id)
+                            }
+                            .onDisappear { dragSelection.setRowFrame(nil, for: list.id) }
 #endif
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
+#if os(iOS)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    dragSelection.setVisibleFrame($0)
+                }
+#endif
                 .onChange(of: selection) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }

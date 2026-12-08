@@ -670,3 +670,61 @@ final class SharedTransitionHostTests: XCTestCase {
         XCTAssertEqual(text.probe.activations, activations + interruption.attempt)
     }
 }
+
+@MainActor
+final class GlassMenuDragSelectionTests: XCTestCase {
+    private let first = UUID()
+    private let second = UUID()
+
+    /// Two 44-point rows two points apart, in a menu whose visible rows end at y = 100.
+    private func menu() -> GlassMenuDragSelection<UUID> {
+        let selection = GlassMenuDragSelection<UUID>()
+        selection.setVisibleFrame(CGRect(x: 10, y: 0, width: 200, height: 100))
+        selection.setRowFrame(CGRect(x: 16, y: 0, width: 188, height: 44), for: first)
+        selection.setRowFrame(CGRect(x: 16, y: 46, width: 188, height: 44), for: second)
+        selection.setRowFrame(CGRect(x: 16, y: 120, width: 188, height: 44), for: UUID())
+        selection.begin()
+        return selection
+    }
+
+    func testDraggingAcrossRowsHighlightsEachOnceAndReleaseChoosesTheLast() {
+        let selection = menu()
+        XCTAssertFalse(selection.track(to: CGPoint(x: 100, y: 200)), "Below the menu highlights nothing.")
+        XCTAssertTrue(selection.track(to: CGPoint(x: 100, y: 20)))
+        XCTAssertEqual(selection.highlighted, first)
+        XCTAssertFalse(selection.track(to: CGPoint(x: 150, y: 30)), "Moving within a row is not a new selection.")
+        XCTAssertFalse(selection.track(to: CGPoint(x: 12, y: 44.5)), "The row edge and gap keep the highlight.")
+        XCTAssertEqual(selection.highlighted, first)
+        XCTAssertTrue(selection.track(to: CGPoint(x: 100, y: 60)))
+        XCTAssertEqual(selection.highlighted, second)
+        XCTAssertEqual(selection.release(), .choose(second))
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .stayOpen, "A release is consumed once.")
+    }
+
+    func testDraggingOffTheRowsAndReleasingCancels() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 20))
+        XCTAssertFalse(selection.track(to: CGPoint(x: 100, y: 140)), "Rows scrolled out of view can't be chosen.")
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .cancel)
+    }
+
+    func testHoldingAndLiftingBeforeReachingTheRowsLeavesTheMenuOpen() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 260, y: 300))
+        XCTAssertEqual(selection.release(), .stayOpen)
+    }
+
+    func testEndingAnInterruptedPressClearsTheHighlightAndRemovedRowsStopMatching() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 60))
+        selection.end()
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .stayOpen)
+
+        selection.setRowFrame(nil, for: second)
+        XCTAssertFalse(selection.track(to: CGPoint(x: 100, y: 60)))
+        XCTAssertEqual(selection.release(), .stayOpen)
+    }
+}

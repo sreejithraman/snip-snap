@@ -171,6 +171,7 @@ struct IOSAppRootView: View {
             }
         }
 #endif
+        .environment(\.glassMenuSelectionFeedback) { model.haptics.emit(.selection, for: model.haptics.beginInteraction()) }
         .glassMenuHost(isBlocked: sheet != nil || model.newListMoveRequest != nil || model.isSearchPresented || copyShare.shareRequest != nil)
         .sheet(item: $sheet, onDismiss: {
             settingsBackupLifetime.end(library: model)
