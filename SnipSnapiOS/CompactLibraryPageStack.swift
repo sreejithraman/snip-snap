@@ -63,6 +63,7 @@ struct CompactLibraryPageStack: View {
             GeometryReader { proxy in
                 ListPageMotionStage(
                     state: motionState, pages: model.pages, selectedPage: model.selectedPage,
+                    isSearchPresented: model.isSearchPresented,
                     width: proxy.size.width,
                     safeArea: pageSafeArea,
                     translationRegistry: pageTranslationRegistry,
@@ -100,6 +101,12 @@ struct CompactLibraryPageStack: View {
                         }
                     )
                 }
+                .overlay {
+                    if model.isSearchPresented {
+                        searchPage(bottomSafeArea: safeArea.safeAreaInsets.bottom)
+                            .safeAreaPadding(pageSafeArea)
+                    }
+                }
             }
             .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
         }
@@ -125,6 +132,7 @@ struct CompactLibraryPageStack: View {
                             sheet: $sheet,
                             settings: { sheet = .settings },
                             isActivePage: isActivePage,
+                            presentsSearchInline: false,
                             viewState: clipboardViewState
                         )
                     case .list(let listID):
@@ -148,9 +156,12 @@ struct CompactLibraryPageStack: View {
                 // NavigationStack resets ancestor bottom insets; preserve its own bar clearance.
                 .safeAreaPadding(.bottom, max(0, bottomSafeArea - geometry.safeAreaInsets.bottom))
                 .background {
-                    PageLayerTranslationAnchor(page: page, registry: pageTranslationRegistry)
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
+                    PageLayerTranslationAnchor(
+                        page: page, registry: pageTranslationRegistry,
+                        hidesAccessibility: model.isSearchPresented
+                    )
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
                 }
                 #if DEBUG
                 .background {
@@ -164,21 +175,23 @@ struct CompactLibraryPageStack: View {
                     }
                 }
                 #endif
-                .libraryToast(
-                    model: model,
-                    isHidden: !isActivePage || !model.isSearchPresented || sheet != nil
-                        || model.newListMoveRequest != nil || model.errorDetails != nil
-                )
-                .background {
-                    if isActivePage && model.isSearchPresented {
-                        CompactLibrarySearchHost(model: model)
-                    }
-                }
-                .toolbar {
-                    if isActivePage && model.isSearchPresented {
-                        DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                    }
-                }
+            }
+        }
+    }
+
+    // Search has its own navigation bar so UIKit can present it without relayout of the source title.
+    private func searchPage(bottomSafeArea: CGFloat) -> some View {
+        NavigationStack {
+            GeometryReader { geometry in
+                LibrarySearchView(model: model, clipboard: clipboard, copyShare: copyShare, keepsResultsListMounted: true)
+                    .disabled(model.selectedPage != .clipboard && model.isPerformingGatheredAction)
+                    .safeAreaPadding(.bottom, max(0, bottomSafeArea - geometry.safeAreaInsets.bottom))
+                    .libraryToast(
+                        model: model,
+                        isHidden: sheet != nil || model.newListMoveRequest != nil || model.errorDetails != nil
+                    )
+                    .background { CompactLibrarySearchHost(model: model) }
+                    .toolbar { DefaultToolbarItem(kind: .search, placement: .bottomBar) }
             }
         }
     }
@@ -384,13 +397,14 @@ private final class PageLayerTranslationRegistry {
 private struct PageLayerTranslationAnchor: UIViewControllerRepresentable {
     let page: LibraryPage
     let registry: PageLayerTranslationRegistry
+    let hidesAccessibility: Bool
 
     func makeUIViewController(context: Context) -> Controller {
-        Controller(page: page, registry: registry)
+        Controller(page: page, registry: registry, hidesAccessibility: hidesAccessibility)
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.update(page: page, registry: registry)
+        controller.update(page: page, registry: registry, hidesAccessibility: hidesAccessibility)
     }
 
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
@@ -400,11 +414,13 @@ private struct PageLayerTranslationAnchor: UIViewControllerRepresentable {
     final class Controller: UIViewController {
         private var page: LibraryPage
         private var registry: PageLayerTranslationRegistry
+        private var hidesAccessibility: Bool
         private weak var registeredController: UINavigationController?
 
-        init(page: LibraryPage, registry: PageLayerTranslationRegistry) {
+        init(page: LibraryPage, registry: PageLayerTranslationRegistry, hidesAccessibility: Bool) {
             self.page = page
             self.registry = registry
+            self.hidesAccessibility = hidesAccessibility
             super.init(nibName: nil, bundle: nil)
         }
 
@@ -425,17 +441,19 @@ private struct PageLayerTranslationAnchor: UIViewControllerRepresentable {
             sync()
         }
 
-        func update(page: LibraryPage, registry: PageLayerTranslationRegistry) {
+        func update(page: LibraryPage, registry: PageLayerTranslationRegistry, hidesAccessibility: Bool) {
             if self.page != page {
                 detach()
                 self.page = page
             }
             self.registry = registry
+            self.hidesAccessibility = hidesAccessibility
             sync()
         }
 
         func detach() {
             if let registeredController {
+                registeredController.view.accessibilityElementsHidden = false
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 registeredController.view.layer.sublayerTransform = CATransform3DIdentity
@@ -449,6 +467,8 @@ private struct PageLayerTranslationAnchor: UIViewControllerRepresentable {
             guard let navigationController else { return }
             registeredController = navigationController
             registry.register(navigationController, for: page)
+            // The source navigation bar and cells are native views behind the Search overlay.
+            navigationController.view.accessibilityElementsHidden = hidesAccessibility
         }
     }
 }
@@ -478,6 +498,7 @@ private struct ListPageMotionStage<PageContent: View>: View {
     let state: ListPageMotionState
     let pages: [LibraryPage]
     let selectedPage: LibraryPage
+    let isSearchPresented: Bool
     let width: CGFloat
     let safeArea: EdgeInsets
     let translationRegistry: PageLayerTranslationRegistry
@@ -509,6 +530,7 @@ private struct ListPageMotionStage<PageContent: View>: View {
                 }
                 ForEach(content) { page in
                     let isRetained = frame.retainedPages.contains(page.id)
+                    let isInteractive = !frame.isMoving && page.id == selectedPage && !isSearchPresented
                     let pageOffset = isRetained ? frame.offset(
                         for: page.id, width: width,
                         layoutDirection: layoutDirection, reduceMotion: reduceMotion
@@ -523,15 +545,15 @@ private struct ListPageMotionStage<PageContent: View>: View {
                             .accessibilityHidden(true)
                         }
                         .opacity(isRetained ? frame.opacity(for: page.id, reduceMotion: reduceMotion) : 0)
-                        .accessibilityHidden(frame.isMoving || page.id != selectedPage)
+                        .accessibilityHidden(!isInteractive)
                         // Native bars reach outside the page clip. Keep their slots mounted,
                         // but hide the controls until the selected page has settled.
                         .environment(
                             \.showsPageToolbar,
-                            !frame.isMoving && page.id == selectedPage
+                            isInteractive
                         )
                         .disabled(!isRetained)
-                        .allowsHitTesting(!frame.isMoving && page.id == selectedPage)
+                        .allowsHitTesting(isInteractive)
                         .zIndex(!reduceMotion && frame.edgeCancelProgress > 0 && page.id == cancelSource ? 1 : 0)
                 }
             }

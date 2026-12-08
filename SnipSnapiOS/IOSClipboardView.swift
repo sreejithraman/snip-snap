@@ -20,10 +20,12 @@ struct IOSClipboardView: View {
     @Binding var sheet: AppSheet?
     var settings: () -> Void = {}
     var isActivePage = true
+    var presentsSearchInline = true
     @State var viewState = ClipboardViewState()
     @State private var confirmsClear = false
 
     private var isSearching: Bool { isActivePage && libraryModel.isSearchPresented }
+    private var showsInlineSearch: Bool { presentsSearchInline && isSearching }
 
     private var entries: [ClipboardEntry] {
         ClipboardViewOptions(
@@ -80,16 +82,16 @@ struct IOSClipboardView: View {
         ZStack {
             clipboardContent
                 .environment(\.attachmentPreparationIsActive, isActivePage && !isSearching)
-                .opacity(isSearching ? 0 : 1)
+                .opacity(showsInlineSearch ? 0 : 1)
                 .allowsHitTesting(!isSearching)
                 .accessibilityHidden(isSearching)
-            if isSearching {
+            if showsInlineSearch {
                 LibrarySearchView(model: libraryModel, clipboard: model, copyShare: copyShare)
             }
         }
         .modifier(CollectionScreenPresentation(
             title: String(localized: "Clipboard"),
-            showsControls: !libraryModel.isSearchPresented,
+            showsControls: !presentsSearchInline || !libraryModel.isSearchPresented,
             trailingControls: viewOptionsMenu,
             libraryActions: clipboardActionsMenu
         ))

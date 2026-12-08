@@ -42,6 +42,7 @@ struct SnipCollectionView: View {
     // Global search owns its results; its query must not filter the hidden source list.
     private var displayedSnips: [Snip] { model.visibleSnips(in: displayedListID, matching: "") }
     private var isSearching: Bool { isActivePage && model.isSearchPresented }
+    private var showsInlineSearch: Bool { layout == .inlineList && isSearching }
     private var isEditingList: Bool {
         isActivePage && model.editingListID == displayedListID
     }
@@ -50,10 +51,10 @@ struct SnipCollectionView: View {
     private var collectionScreen: some View {
         ZStack {
             collectionList
-                .opacity(isSearching ? 0 : 1)
+                .opacity(showsInlineSearch ? 0 : 1)
                 .allowsHitTesting(!isSearching)
                 .accessibilityHidden(isSearching)
-            if isSearching {
+            if showsInlineSearch {
                 LibrarySearchView(model: model, clipboard: clipboard, copyShare: copyShare)
             }
         }
@@ -78,7 +79,7 @@ struct SnipCollectionView: View {
         .modifier(CollectionScreenPresentation(
             title: isEditingList ? "" : displayedList.name,
             titleColor: displayedList.accent.color,
-            showsControls: !model.isSearchPresented,
+            showsControls: layout == .compactStack || !model.isSearchPresented,
             recedesControls: showsListEditor,
             trailingControls: collectionToolbar,
             libraryActions: showsLibraryActions
@@ -634,6 +635,7 @@ struct LibrarySearchView: View {
     let model: IOSAppModel
     let clipboard: IOSClipboardModel
     let copyShare: IOSCopyShareCoordinator
+    var keepsResultsListMounted = false
     @State private var previewURL: URL?
     private var inlineEditDraft: SnipEditorDraft? { model.snipEditorDraft }
 
@@ -648,61 +650,65 @@ struct LibrarySearchView: View {
             originFilter: model.originFilter,
             sourceLabel: { $0.displaySourceLabel }
         )
+        let hasResults = !results.isEmpty
         Group {
-            if query.isEmpty {
-                CollectionEmptyState(
-                    title: String(localized: "Search"),
-                    systemImage: "magnifyingglass",
-                    detail: String(localized: "Search every list and Clipboard.")
-                )
-                .accessibilityIdentifier("search-prompt")
-            } else if results.isEmpty {
-                CollectionEmptyState(
-                    title: String(localized: "No results"),
-                    systemImage: "magnifyingglass",
-                    detail: String(localized: "Try another search.")
-                )
-                .accessibilityIdentifier("empty-search")
+            if keepsResultsListMounted || hasResults {
+                resultsList(results)
+                    .accessibilityIdentifier("global-search-results", isEnabled: hasResults)
+                    .overlay {
+                        if !hasResults { emptyState(hasQuery: !query.isEmpty) }
+                    }
             } else {
-                List {
-                    ForEach(results.lists) { group in
-                        Section {
-                            ForEach(group.snips) { snip in
-                                snipResult(snip)
-                            }
-                        } header: {
-                            Label {
-                                Text(group.list.displayName)
-                            } icon: {
-                                SnipListMarkView(list: group.list, diameter: 20)
-                            }
-                                .foregroundStyle(group.list.accent.color)
-                                .accessibilityIdentifier("search-section-\(group.list.id)")
-                        }
-                    }
-                    if !results.clipboard.isEmpty {
-                        Section {
-                            ForEach(results.clipboard) { entry in
-                                clipboardResult(entry)
-                            }
-                        } header: {
-                            Label("Clipboard", systemImage: "clipboard")
-                                .foregroundStyle(.primary)
-                                .accessibilityIdentifier("search-section-clipboard")
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .textCase(nil)
-                .scrollDismissesKeyboard(.immediately)
-                .accessibilityIdentifier("global-search-results")
+                emptyState(hasQuery: !query.isEmpty)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background)
         .attachmentPreview($previewURL)
         .task { await clipboard.load() }
+    }
 
+    private func emptyState(hasQuery: Bool) -> some View {
+        CollectionEmptyState(
+            title: hasQuery ? String(localized: "No results") : String(localized: "Search"),
+            systemImage: "magnifyingglass",
+            detail: hasQuery ? String(localized: "Try another search.") : String(localized: "Search every list and Clipboard.")
+        )
+        .accessibilityIdentifier(hasQuery ? "empty-search" : "search-prompt")
+    }
+
+    private func resultsList(_ results: LibrarySearchResults) -> some View {
+        List {
+            ForEach(results.lists) { group in
+                Section {
+                    ForEach(group.snips) { snip in
+                        snipResult(snip)
+                    }
+                } header: {
+                    Label {
+                        Text(group.list.displayName)
+                    } icon: {
+                        SnipListMarkView(list: group.list, diameter: 20)
+                    }
+                    .foregroundStyle(group.list.accent.color)
+                    .accessibilityIdentifier("search-section-\(group.list.id)")
+                }
+            }
+            if !results.clipboard.isEmpty {
+                Section {
+                    ForEach(results.clipboard) { entry in
+                        clipboardResult(entry)
+                    }
+                } header: {
+                    Label("Clipboard", systemImage: "clipboard")
+                        .foregroundStyle(.primary)
+                        .accessibilityIdentifier("search-section-clipboard")
+                }
+            }
+        }
+        .listStyle(.plain)
+        .textCase(nil)
+        .scrollDismissesKeyboard(.immediately)
     }
 
     private func snipResult(_ snip: Snip) -> some View {
