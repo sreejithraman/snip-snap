@@ -93,6 +93,14 @@ final class IOSComposerTests: IOSModelTestCase {
         let halfway = await TestReadiness.wait { pending.progress == [nil, 0.5] }
         XCTAssertTrue(halfway, "\(pending.progress)")
 
+        DispatchQueue.global().async { source.completedUnitCount = 0 }
+        let restarted = await TestReadiness.wait { pending.progress == [nil, nil] }
+        XCTAssertTrue(restarted, "Zero progress keeps the spinner: \(pending.progress)")
+
+        DispatchQueue.global().async { source.completedUnitCount = 2 }
+        let resumed = await TestReadiness.wait { pending.progress == [nil, 0.5] }
+        XCTAssertTrue(resumed, "\(pending.progress)")
+
         DispatchQueue.global().async { source.totalUnitCount = -1 }
         let indeterminate = await TestReadiness.wait { pending.progress == [nil, nil] }
         XCTAssertTrue(indeterminate, "An indeterminate progress keeps the spinner: \(pending.progress)")
