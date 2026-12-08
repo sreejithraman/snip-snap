@@ -289,6 +289,9 @@ class CIChangesTest < Minitest::Test
       prefix = 'source scripts/release-policy.sh; release_policy_load_release Config/release.json 7; ' \
                'repo_dir="$PWD"; release_checkout="$PWD"; gh_tool="$SNIP_SNAP_GH"; release_repo=test/repo; release_exists=0; ' \
                "archive_and_check() { touch #{archived}; }; " + preflight
+      # Ruby reads an unquoted YES as true; Actions passes the literal text the script compares.
+      ios_job = File.read(File.expand_path('../.github/workflows/beta.yml', __dir__))[/^  ios-upload:\n.*?^  ios-notes:/m]
+      assert_match(/^      SNIP_SNAP_CONFIRM_TESTFLIGHT_UPLOAD: YES$/, ios_job)
       upload_archive = { 'SNIP_SNAP_CONFIRM_TESTFLIGHT_UPLOAD' => 'YES' }
       [upload, publish, archive].each do |command|
         output, status = Open3.capture2e(env.merge(upload_archive), '/bin/zsh', '-e', '-c', prefix + command, chdir: @repo)
@@ -425,7 +428,8 @@ class CIChangesTest < Minitest::Test
     config = steps.fetch(symbols)
     assert config.fetch('uses').start_with?('actions/upload-artifact@')
     settings = config.fetch('with')
-    assert_equal 'ios-beta-symbols-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}',
+    assert_equal 'ios-beta-symbols-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}' \
+                 '-attempt-${{ github.run_attempt }}',
                  settings.fetch('name')
     archive_path = 'artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}' \
                    '/SnipSnap-iOS.xcarchive'

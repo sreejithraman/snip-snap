@@ -221,10 +221,11 @@ jobs:
         run: ./scripts/testflight.sh archive --build-number "${{ needs.prepare.outputs.build }}"
 
       # Keep symbols before Apple receives the build, so a failed copy never strands an uploaded build.
+      # The attempt in the name shows which retry's archive shipped.
       - name: Keep iOS beta symbols
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ios-beta-symbols-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}
+          name: ios-beta-symbols-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}-attempt-${{ github.run_attempt }}
           path: |
             artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/dSYMs/
             artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/SnipSnapSource.plist
