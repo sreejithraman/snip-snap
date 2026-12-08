@@ -67,27 +67,38 @@ struct AttachmentDraft: Equatable, Identifiable {
 
 }
 
-struct AttachmentEditorControls: View {
+struct AttachmentEditorControls<Pending: View>: View {
     let attachments: [AttachmentDraft]
     let model: IOSAppModel
     let isDisabled: Bool
+    /// The attachment `pending` stands in for while it's replaced. With none, `pending` follows the attachments.
+    /// Each pending tile sets its own width.
+    let pendingReplacementID: UUID?
     let preview: (AttachmentDraft) -> Void
     let replace: (AttachmentDraft, AttachmentSource) -> Void
     let remove: (AttachmentDraft) -> Void
+    @ViewBuilder let pending: () -> Pending
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(attachments) { attachment in
-                    AttachmentEditorTile(
-                        attachment: attachment,
-                        model: model,
-                        isDisabled: isDisabled,
-                        preview: { preview(attachment) },
-                        replace: { replace(attachment, $0) },
-                        remove: { remove(attachment) }
-                    )
-                    .frame(width: 112)
+                    if attachment.id == pendingReplacementID {
+                        pending()
+                    } else {
+                        AttachmentEditorTile(
+                            attachment: attachment,
+                            model: model,
+                            isDisabled: isDisabled,
+                            preview: { preview(attachment) },
+                            replace: { replace(attachment, $0) },
+                            remove: { remove(attachment) }
+                        )
+                        .frame(width: 112)
+                    }
+                }
+                if pendingReplacementID == nil {
+                    pending()
                 }
             }
         }

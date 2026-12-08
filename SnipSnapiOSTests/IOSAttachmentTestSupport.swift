@@ -55,3 +55,38 @@ func thumbnailTestImage(width: Int = 4, height: Int = 3) -> CGImage {
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     return context.makeImage()!
 }
+
+/// Stands in for media staging and holds each pass until the test releases or fails it, as a slow
+/// import would. A released pass stages its input for real.
+@MainActor
+final class HeldMediaStaging {
+    private(set) var pending: PendingAttachments?
+    private var gate: CheckedContinuation<Void, any Error>?
+    var releasesAutomatically = false
+
+    var isHolding: Bool { gate != nil }
+
+    func stage(
+        _ input: AttachmentMediaInput, in root: URL, reportingTo pending: PendingAttachments
+    ) async throws -> [StagedAttachment] {
+        self.pending = pending
+        if releasesAutomatically {
+            return try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { gate = $0 }
+        } onCancel: {
+            Task { @MainActor in self.open(.failure(CancellationError())) }
+        }
+        return try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
+    }
+
+    func release() { open(.success(())) }
+
+    func fail(_ error: any Error) { open(.failure(error)) }
+
+    private func open(_ result: Result<Void, any Error>) {
+        gate?.resume(with: result)
+        gate = nil
+    }
+}

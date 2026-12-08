@@ -252,6 +252,74 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path), keptBatches)
     }
 
+    func testPendingThumbnailShowsProgressThenBecomesTheStagedAttachment() async throws {
+        let (draft, model, held) = try await beginHeldEditing()
+        defer { draft.discard() }
+
+        draft.stageMedia(.files([try makeSourceFile("added.txt")]), using: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        let pending = try XCTUnwrap(draft.pendingAttachments)
+        XCTAssertEqual(pending.progress, [nil])
+        XCTAssertNil(draft.pendingReplacementID)
+        XCTAssertTrue(draft.attachments.isEmpty)
+
+        held.pending?.report(0.4, forItemAt: 0)
+        XCTAssertEqual(pending.progress, [0.4])
+
+        held.release()
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertEqual(draft.attachments.map(\.fileName), ["added.txt"])
+        XCTAssertNil(model.latestFailure)
+    }
+
+    func testPendingReplacementStandsInForTheAttachmentItReplaces() async throws {
+        let (draft, model, held) = try await beginHeldEditing()
+        defer { draft.discard() }
+        held.releasesAutomatically = true
+        draft.stageMedia(.files([try makeSourceFile("original.txt")]), using: model)
+        await waitUntilStagingStops(draft)
+        let original = try XCTUnwrap(draft.attachments.first)
+        held.releasesAutomatically = false
+
+        draft.presentAttachmentPicker(.files, replacing: original.id)
+        draft.dismissAttachmentPicker(.files)
+        draft.stageMedia(.files([try makeSourceFile("replacement.txt")]), using: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        XCTAssertEqual(draft.pendingReplacementID, original.id)
+        XCTAssertEqual(draft.pendingAttachments?.progress.count, 1)
+
+        held.release()
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingReplacementID)
+        XCTAssertEqual(draft.attachments.map(\.fileName), ["replacement.txt"])
+    }
+
+    func testStoppedOrFailedImportLeavesNoPendingThumbnail() async throws {
+        let (draft, model, held) = try await beginHeldEditing()
+        defer { draft.discard() }
+
+        draft.stageMedia(.files([try makeSourceFile("stopped.txt")]), using: model)
+        var holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        draft.stopImport()
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertTrue(draft.attachments.isEmpty)
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+
+        draft.stageMedia(.files([try makeSourceFile("failed.txt")]), using: model)
+        holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        held.fail(CocoaError(.fileReadNoPermission))
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertTrue(draft.attachments.isEmpty)
+        XCTAssertEqual(model.latestFailure?.operation, "attachment.import_stage")
+    }
+
     func testDiscardDuringStagingAppliesNothingAndRemovesStagedFilesWhenStagingStops() async throws {
         let snip = Snip(content: "Files", origin: .quickEntry)
         let model = makeModel(library: ModelTestLibrary(snips: [snip]))
@@ -477,6 +545,16 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
     }
 
     // MARK: - Helpers
+
+    private func beginHeldEditing() async throws -> (SnipEditorDraft, IOSAppModel, HeldMediaStaging) {
+        let snip = Snip(content: "Pending", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        let draft = try beginEditing(snip, in: model)
+        let held = HeldMediaStaging()
+        draft.stageMedia = held.stage(_:in:reportingTo:)
+        return (draft, model, held)
+    }
 
     private func beginEditing(_ snip: Snip, in model: IOSAppModel) throws -> SnipEditorDraft {
         XCTAssertTrue(model.beginInlineSnipEdit(snip))
