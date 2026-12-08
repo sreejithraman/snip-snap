@@ -1,9 +1,6 @@
 import XCTest
-import SnipSnapCore
-import Foundation
 import AppKit
-import Combine
-import UniformTypeIdentifiers
+import SnipSnapCore
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -532,25 +529,8 @@ extension AppModelTests {
 
     @MainActor
     func testPendingAttachmentEditDoesNotOpenAfterSearchHidesItsRow() async throws {
-        let store = try storeURL()
-        let source = store.deletingLastPathComponent().appendingPathComponent("search-edit.md")
-        try Data("Attachment".utf8).write(to: source)
-        let repository = try JSONSnipLibrary(fileURL: store)
-        let addedResult = try await repository.add(
-            content: "Edit me",
-            origin: .quickEntry,
-            attachmentURLs: [source]
-        )
-        let added = try XCTUnwrap(addedResult)
-        let attachment = try XCTUnwrap(added.attachments.first)
-        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
-        let handler = GatedMacAttachmentHandler(url: source)
-        let model = AppModel(
-            library: InMemorySnipLibrary(snips: [added]),
-            defaults: defaults(),
-            cloudSyncHandler: handler
-        )
-        await model.reload()
+        let (snips, handler, model) = try await gatedAttachmentEdit("Edit me", sourceName: "search-edit.md")
+        let added = snips[0]
 
         let pendingEdit = Task { @MainActor in await model.beginEditing(added.id) }
         await handler.waitUntilPreparationStarts()
@@ -565,26 +545,10 @@ extension AppModelTests {
 
     @MainActor
     func testSupersededEditOpeningStaysClosedAfterTheLaterEditEnds() async throws {
-        let store = try storeURL()
-        let source = store.deletingLastPathComponent().appendingPathComponent("superseded-edit.md")
-        try Data("Attachment".utf8).write(to: source)
-        let repository = try JSONSnipLibrary(fileURL: store)
-        let addedResult = try await repository.add(
-            content: "Edit me first",
-            origin: .quickEntry,
-            attachmentURLs: [source]
+        let (snips, handler, model) = try await gatedAttachmentEdit(
+            "Edit me first", sourceName: "superseded-edit.md", textOnly: ["Text only"]
         )
-        let a = try XCTUnwrap(addedResult)
-        let attachment = try XCTUnwrap(a.attachments.first)
-        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
-        let b = Snip(content: "Text only", origin: .quickEntry)
-        let handler = GatedMacAttachmentHandler(url: source)
-        let model = AppModel(
-            library: InMemorySnipLibrary(snips: [a, b]),
-            defaults: defaults(),
-            cloudSyncHandler: handler
-        )
-        await model.reload()
+        let a = snips[0], b = snips[1]
 
         let pendingA = Task { @MainActor in await model.beginEditing(a.id) }
         await handler.waitUntilPreparationStarts()
@@ -600,25 +564,8 @@ extension AppModelTests {
 
     @MainActor
     func testRepeatedOpeningOfTheSameSnipOpensItOnce() async throws {
-        let store = try storeURL()
-        let source = store.deletingLastPathComponent().appendingPathComponent("repeated-edit.md")
-        try Data("Attachment".utf8).write(to: source)
-        let repository = try JSONSnipLibrary(fileURL: store)
-        let addedResult = try await repository.add(
-            content: "Edit me",
-            origin: .quickEntry,
-            attachmentURLs: [source]
-        )
-        let a = try XCTUnwrap(addedResult)
-        let attachment = try XCTUnwrap(a.attachments.first)
-        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
-        let handler = GatedMacAttachmentHandler(url: source)
-        let model = AppModel(
-            library: InMemorySnipLibrary(snips: [a]),
-            defaults: defaults(),
-            cloudSyncHandler: handler
-        )
-        await model.reload()
+        let (snips, handler, model) = try await gatedAttachmentEdit("Edit me", sourceName: "repeated-edit.md")
+        let a = snips[0]
 
         let first = Task { @MainActor in await model.beginEditing(a.id) }
         await handler.waitUntilPreparationStarts()
@@ -635,25 +582,8 @@ extension AppModelTests {
 
     @MainActor
     func testRetryingAnEditAfterTheViewChangedOpensIt() async throws {
-        let store = try storeURL()
-        let source = store.deletingLastPathComponent().appendingPathComponent("retried-edit.md")
-        try Data("Attachment".utf8).write(to: source)
-        let repository = try JSONSnipLibrary(fileURL: store)
-        let addedResult = try await repository.add(
-            content: "Edit me",
-            origin: .quickEntry,
-            attachmentURLs: [source]
-        )
-        let a = try XCTUnwrap(addedResult)
-        let attachment = try XCTUnwrap(a.attachments.first)
-        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
-        let handler = GatedMacAttachmentHandler(url: source)
-        let model = AppModel(
-            library: InMemorySnipLibrary(snips: [a]),
-            defaults: defaults(),
-            cloudSyncHandler: handler
-        )
-        await model.reload()
+        let (snips, handler, model) = try await gatedAttachmentEdit("Edit me", sourceName: "retried-edit.md")
+        let a = snips[0]
         model.enterSearch()
         model.query = "Edit"
 
@@ -674,26 +604,10 @@ extension AppModelTests {
 
     @MainActor
     func testSupersededOpeningFailureLeavesTheNewerEditAlone() async throws {
-        let store = try storeURL()
-        let source = store.deletingLastPathComponent().appendingPathComponent("failed-edit.md")
-        try Data("Attachment".utf8).write(to: source)
-        let repository = try JSONSnipLibrary(fileURL: store)
-        let addedResult = try await repository.add(
-            content: "Edit me first",
-            origin: .quickEntry,
-            attachmentURLs: [source]
+        let (snips, handler, model) = try await gatedAttachmentEdit(
+            "Edit me first", sourceName: "failed-edit.md", textOnly: ["Text only"]
         )
-        let a = try XCTUnwrap(addedResult)
-        let attachment = try XCTUnwrap(a.attachments.first)
-        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
-        let b = Snip(content: "Text only", origin: .quickEntry)
-        let handler = GatedMacAttachmentHandler(url: source)
-        let model = AppModel(
-            library: InMemorySnipLibrary(snips: [a, b]),
-            defaults: defaults(),
-            cloudSyncHandler: handler
-        )
-        await model.reload()
+        let a = snips[0], b = snips[1]
 
         let pendingA = Task { @MainActor in await model.beginEditing(a.id) }
         await handler.waitUntilPreparationStarts()
@@ -739,6 +653,37 @@ extension AppModelTests {
         let content = await library.snapshot(sortedBy: .chronological).snips
             .first { $0.id == edited.id }?.content
         XCTAssertEqual(content, "Draft")
+    }
+
+    /// Loads a model whose first snip has an attachment that `handler` must download before an edit opens.
+    /// Snips with `textOnly` content follow it.
+    @MainActor
+    private func gatedAttachmentEdit(
+        _ content: String,
+        sourceName: String,
+        textOnly: [String] = []
+    ) async throws -> (snips: [Snip], handler: GatedMacAttachmentHandler, model: AppModel) {
+        let store = try storeURL()
+        let source = store.deletingLastPathComponent().appendingPathComponent(sourceName)
+        try Data("Attachment".utf8).write(to: source)
+        let repository = try JSONSnipLibrary(fileURL: store)
+        let addedResult = try await repository.add(
+            content: content,
+            origin: .quickEntry,
+            attachmentURLs: [source]
+        )
+        let added = try XCTUnwrap(addedResult)
+        let attachment = try XCTUnwrap(added.attachments.first)
+        try FileManager.default.removeItem(at: repository.attachmentURL(for: attachment))
+        let snips = [added] + textOnly.map { Snip(content: $0, origin: .quickEntry) }
+        let handler = GatedMacAttachmentHandler(url: source)
+        let model = AppModel(
+            library: InMemorySnipLibrary(snips: snips),
+            defaults: defaults(),
+            cloudSyncHandler: handler
+        )
+        await model.reload()
+        return (snips, handler, model)
     }
 }
 

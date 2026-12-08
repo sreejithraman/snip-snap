@@ -1,9 +1,5 @@
 import XCTest
 import SnipSnapCore
-import Foundation
-import AppKit
-import Combine
-import UniformTypeIdentifiers
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -50,12 +46,7 @@ extension AppModelTests {
         let first = try XCTUnwrap(firstResult)
         let second = try XCTUnwrap(secondResult)
         let review = try await repository.createList(name: "Review", systemImage: "star")
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let model = await loadedModel(over: repository)
         let token = first.updatedAt
 
         let movedFirst = await model.moveChronologically(ids: [first.id], to: review.id)
@@ -73,12 +64,7 @@ extension AppModelTests {
         let secondResult = try await repository.add(content: "Second", origin: .quickEntry)
         let first = try XCTUnwrap(firstResult)
         let second = try XCTUnwrap(secondResult)
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let model = await loadedModel(over: repository)
         model.setSortMode(.manual)
         XCTAssertEqual(model.snips.map(\.id), [second.id, first.id])
         model.selection = [first.id]
@@ -89,30 +75,7 @@ extension AppModelTests {
 
     @MainActor
     func testExactMoveFromChronologicalUsesVisibleOrderAsManualSeed() async throws {
-        let repository = try JSONSnipLibrary(fileURL: storeURL())
-        let oldResult = try await repository.add(
-            content: "Old", origin: .quickEntry, now: Date(timeIntervalSince1970: 100)
-        )
-        let middleResult = try await repository.add(
-            content: "Middle", origin: .quickEntry, now: Date(timeIntervalSince1970: 200)
-        )
-        let newResult = try await repository.add(
-            content: "New", origin: .quickEntry, now: Date(timeIntervalSince1970: 300)
-        )
-        let old = try XCTUnwrap(oldResult)
-        let middle = try XCTUnwrap(middleResult)
-        let new = try XCTUnwrap(newResult)
-        try await repository.place(
-            ids: [old.id, new.id, middle.id],
-            in: SnipList.inboxID,
-            before: nil
-        )
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let (old, middle, new, model) = try await chronologicalModelOverAnotherManualOrder()
         XCTAssertEqual(model.snips.map(\.id), [new.id, middle.id, old.id])
 
         let moved = await model.move(
@@ -134,12 +97,7 @@ extension AppModelTests {
         let moved = try XCTUnwrap(movedResult)
         let selected = try XCTUnwrap(selectedResult)
         let review = try await repository.createList(name: "Review", systemImage: "star")
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let model = await loadedModel(over: repository)
         model.selection = [selected.id]
 
         let didMove = await model.moveChronologically(
@@ -154,30 +112,7 @@ extension AppModelTests {
 
     @MainActor
     func testMoveUpFromChronologicalUsesVisibleOrder() async throws {
-        let repository = try JSONSnipLibrary(fileURL: storeURL())
-        let oldResult = try await repository.add(
-            content: "Old", origin: .quickEntry, now: Date(timeIntervalSince1970: 100)
-        )
-        let middleResult = try await repository.add(
-            content: "Middle", origin: .quickEntry, now: Date(timeIntervalSince1970: 200)
-        )
-        let newResult = try await repository.add(
-            content: "New", origin: .quickEntry, now: Date(timeIntervalSince1970: 300)
-        )
-        let old = try XCTUnwrap(oldResult)
-        let middle = try XCTUnwrap(middleResult)
-        let new = try XCTUnwrap(newResult)
-        try await repository.place(
-            ids: [old.id, new.id, middle.id],
-            in: SnipList.inboxID,
-            before: nil
-        )
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let (old, middle, new, model) = try await chronologicalModelOverAnotherManualOrder()
         model.selection = [middle.id]
 
         await model.moveSelectionNow(by: -1)
@@ -293,5 +228,33 @@ extension AppModelTests {
             settings.string(forKey: AppModel.activeListDefaultsKey),
             SnipList.inboxID.uuidString
         )
+    }
+
+    /// Loads Old, Middle and New under the default chronological sort, which shows them newest first,
+    /// over a saved manual order of Old, New, Middle.
+    @MainActor
+    private func chronologicalModelOverAnotherManualOrder() async throws
+        -> (old: Snip, middle: Snip, new: Snip, model: AppModel)
+    {
+        let repository = try JSONSnipLibrary(fileURL: storeURL())
+        let oldResult = try await repository.add(
+            content: "Old", origin: .quickEntry, now: Date(timeIntervalSince1970: 100)
+        )
+        let middleResult = try await repository.add(
+            content: "Middle", origin: .quickEntry, now: Date(timeIntervalSince1970: 200)
+        )
+        let newResult = try await repository.add(
+            content: "New", origin: .quickEntry, now: Date(timeIntervalSince1970: 300)
+        )
+        let old = try XCTUnwrap(oldResult)
+        let middle = try XCTUnwrap(middleResult)
+        let new = try XCTUnwrap(newResult)
+        try await repository.place(
+            ids: [old.id, new.id, middle.id],
+            in: SnipList.inboxID,
+            before: nil
+        )
+        let model = await loadedModel(over: repository)
+        return (old, middle, new, model)
     }
 }

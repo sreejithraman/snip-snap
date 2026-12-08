@@ -1,9 +1,6 @@
 import XCTest
-import SnipSnapCore
-import Foundation
 import AppKit
-import Combine
-import UniformTypeIdentifiers
+import SnipSnapCore
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -104,12 +101,7 @@ extension AppModelTests {
         )
         let snip = try XCTUnwrap(addedItem)
         let storedURL = repository.attachmentURL(for: try XCTUnwrap(snip.attachments.first))
-        let model = AppModel(
-            library: repository,
-            defaults: defaults(),
-            userActions: userActions(for: repository)
-        )
-        await model.reload()
+        let model = await loadedModel(over: repository)
         model.selection = [snip.id]
 
         await model.deleteSelectionNow()

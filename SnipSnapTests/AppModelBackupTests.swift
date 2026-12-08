@@ -1,9 +1,5 @@
 import XCTest
 import SnipSnapCore
-import Foundation
-import AppKit
-import Combine
-import UniformTypeIdentifiers
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -300,12 +296,7 @@ extension AppModelTests {
         try JSONSnipArchiveTransfer.write(try await source.archive(), to: backupFolder)
         let targetURL = root.appendingPathComponent("Target/target.json")
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = AppModel(
-            library: target,
-            defaults: defaults(),
-            userActions: userActions(for: target)
-        )
-        await model.reload()
+        let model = await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupFolder)
 
@@ -329,12 +320,7 @@ extension AppModelTests {
             sortedBy: .manual
         )
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = AppModel(
-            library: target,
-            defaults: defaults(),
-            userActions: userActions(for: target)
-        )
-        await model.reload()
+        let model = await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupURL)
 

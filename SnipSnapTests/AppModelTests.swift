@@ -1,9 +1,6 @@
 import XCTest
-import SnipSnapCore
-import Foundation
 import AppKit
-import Combine
-import UniformTypeIdentifiers
+import SnipSnapCore
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -38,6 +35,14 @@ final class AppModelTests: StoreBackedTestCase {
 
         model = AppModel(library: repository, defaults: defaults)
         XCTAssertEqual(model?.appearance, .dark)
+    }
+
+    /// Loads a model that reads and acts through `library` directly.
+    @MainActor
+    func loadedModel(over library: any SnipLibrary) async -> AppModel {
+        let model = AppModel(library: library, defaults: defaults(), userActions: userActions(for: library))
+        await model.reload()
+        return model
     }
 
     func userActions(for library: any SnipLibrary) -> DirectSnipLibraryUserActions {
