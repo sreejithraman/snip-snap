@@ -434,34 +434,11 @@ extension CloudAttachmentTransferTests {
   }
 }
 
-private actor MismatchedAssetReceiptTransport: CloudRecordTransport {
-  private let base: any CloudRecordTransport
+private actor MismatchedAssetReceiptTransport: AssetFetchWrappingTransport {
+  let base: any CloudRecordTransport
 
   init(base: any CloudRecordTransport) {
     self.base = base
-  }
-
-  func start(state: CloudEngineStateEnvelope?) async throws {
-    try await base.start(state: state)
-  }
-
-  func fetch(scope: CloudFetchScope) async throws -> CloudFetchedBatch {
-    try await base.fetch(scope: scope)
-  }
-
-  func send(_ batch: CloudOutboundBatch) async throws -> CloudSentBatch {
-    try await base.send(batch)
-  }
-
-  func confirmApplied(_ batchID: UUID) async throws {
-    try await base.confirmApplied(batchID)
-  }
-
-  func fetchRecord(
-    _ id: CloudRecordID,
-    fields: Set<String>
-  ) async throws -> CloudRecordSnapshot? {
-    try await base.fetchRecord(id, fields: fields)
   }
 
   func fetchAsset(

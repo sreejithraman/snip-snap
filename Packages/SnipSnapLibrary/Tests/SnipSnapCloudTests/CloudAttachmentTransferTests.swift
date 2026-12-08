@@ -658,14 +658,31 @@ struct DownloadedPairAttachment {
 }
 
 /// Counts payload fetches, so a test can tell an open served from the cache from a download.
-actor AssetFetchCountingTransport: CloudRecordTransport {
-  private let base: any CloudRecordTransport
+actor AssetFetchCountingTransport: AssetFetchWrappingTransport {
+  let base: any CloudRecordTransport
   private(set) var count = 0
 
   init(base: any CloudRecordTransport) {
     self.base = base
   }
 
+  func fetchAsset(
+    _ id: CloudRecordID,
+    field: String,
+    destination: CloudAssetDestination
+  ) async throws -> CloudAssetReceipt? {
+    count += 1
+    return try await base.fetchAsset(id, field: field, destination: destination)
+  }
+}
+
+/// Forwards the required `CloudRecordTransport` calls except `fetchAsset` to `base`.
+/// Defaulted transport methods keep `CloudRecordTransport`'s defaults.
+protocol AssetFetchWrappingTransport: CloudRecordTransport {
+  var base: any CloudRecordTransport { get }
+}
+
+extension AssetFetchWrappingTransport {
   func start(state: CloudEngineStateEnvelope?) async throws {
     try await base.start(state: state)
   }
@@ -687,14 +704,5 @@ actor AssetFetchCountingTransport: CloudRecordTransport {
     fields: Set<String>
   ) async throws -> CloudRecordSnapshot? {
     try await base.fetchRecord(id, fields: fields)
-  }
-
-  func fetchAsset(
-    _ id: CloudRecordID,
-    field: String,
-    destination: CloudAssetDestination
-  ) async throws -> CloudAssetReceipt? {
-    count += 1
-    return try await base.fetchAsset(id, field: field, destination: destination)
   }
 }
