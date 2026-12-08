@@ -144,8 +144,8 @@ final class PendingAttachments {
     /// Follows a Foundation progress, such as a Photos load's, until the returned observation is invalidated.
     nonisolated func track(_ source: Progress, forItemAt index: Int) -> NSKeyValueObservation {
         source.observe(\.fractionCompleted, options: [.initial, .new]) { [self] source, _ in
-            // An indeterminate progress reports 0 complete, so it keeps the spinner.
-            let fraction = source.isIndeterminate ? nil : source.fractionCompleted
+            // The spinner stays until the load reports progress; an indeterminate progress reports 0.
+            let fraction = source.fractionCompleted > 0 ? source.fractionCompleted : nil
             // The main queue keeps reports in order.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.report(fraction, forItemAt: index) }
@@ -252,7 +252,6 @@ enum AttachmentMediaStager {
     }
 }
 
-/// An attachment that's still being added: the strip's thumbnail shape with circular progress.
 /// Scrolls the strip once to show its pending thumbnails, which may start past its edge.
 struct RevealPendingAttachments: ViewModifier {
     let proxy: ScrollViewProxy
@@ -267,6 +266,7 @@ struct RevealPendingAttachments: ViewModifier {
     }
 }
 
+/// An attachment that's still being added: the strip's thumbnail shape with circular progress.
 struct PendingAttachmentThumbnail: View {
     /// Nil shows indeterminate progress.
     let progress: Double?

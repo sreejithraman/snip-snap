@@ -331,6 +331,31 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertEqual(model.latestFailure?.operation, "attachment.import_stage")
     }
 
+    func testStagingThatFinishesAfterStopAddsNothingAndRemovesItsFiles() async throws {
+        let snip = Snip(content: "Files", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        let draft = try beginEditing(snip, in: model)
+        defer { draft.discard() }
+        try await stage(makeSourceFile("kept.txt"), in: draft, using: model)
+        let kept = try XCTUnwrap(draft.attachments.first)
+        let stagingDirectory = try draftStagingDirectory(of: kept)
+        let keptBatches = try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path)
+
+        draft.mediaStager = { input, root, pending in
+            let staged = try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
+            // Stop lands during the last copy, which can't be interrupted.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return staged
+        }
+        try await stage(makeSourceFile("late.txt"), in: draft, using: model)
+
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertEqual(draft.attachments, [kept])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path), keptBatches)
+        XCTAssertNil(model.latestFailure)
+    }
+
     func testDiscardDuringStagingAppliesNothingAndRemovesStagedFilesWhenStagingStops() async throws {
         let snip = Snip(content: "Files", origin: .quickEntry)
         let model = makeModel(library: ModelTestLibrary(snips: [snip]))

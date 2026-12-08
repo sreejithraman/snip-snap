@@ -89,8 +89,6 @@ final class IOSComposerTests: IOSModelTestCase {
         let observation = pending.track(source, forItemAt: 1)
         defer { observation.invalidate() }
 
-        let started = await TestReadiness.wait { pending.progress == [nil, 0] }
-        XCTAssertTrue(started, "\(pending.progress)")
         DispatchQueue.global().async { source.completedUnitCount = 2 }
         let halfway = await TestReadiness.wait { pending.progress == [nil, 0.5] }
         XCTAssertTrue(halfway, "\(pending.progress)")
@@ -100,16 +98,39 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertTrue(indeterminate, "An indeterminate progress keeps the spinner: \(pending.progress)")
     }
 
+    func testStagingThatFinishesAfterStopAddsNothingAndRemovesItsFiles() async throws {
+        let (storage, model) = try await makeComposer { input, root, pending in
+            let staged = try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
+            // Stop lands during the last copy, which can't be interrupted.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return staged
+        }
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("late.txt")])), to: SnipList.inboxID, model: model)
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
+        XCTAssertNil(model.latestFailure)
+    }
+
     private func makeHeldComposer() async throws -> (CompactComposerStorage, IOSAppModel, HeldMediaStaging) {
+        let held = HeldMediaStaging()
+        let (storage, model) = try await makeComposer(mediaStager: held.stage(_:in:reportingTo:))
+        return (storage, model, held)
+    }
+
+    private func makeComposer(
+        mediaStager: @escaping AttachmentMediaStage
+    ) async throws -> (CompactComposerStorage, IOSAppModel) {
         let suite = "pending-attachments-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        let held = HeldMediaStaging()
-        let storage = CompactComposerStorage(defaults: defaults, mediaStager: held.stage(_:in:reportingTo:))
+        let storage = CompactComposerStorage(defaults: defaults, mediaStager: mediaStager)
         addTeardownBlock { [storage] in try? FileManager.default.removeItem(at: storage.stagingDirectory) }
         let model = makeModel(library: ModelTestLibrary())
         await model.load()
-        return (storage, model, held)
+        return (storage, model)
     }
 
     private func makeList(_ name: String, in model: IOSAppModel) async throws -> SnipList {
