@@ -677,22 +677,14 @@ struct InlineListEditor: View {
         VStack(spacing: 0) {
             if verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize {
                 ScrollView {
-                    // Keep editor controls outside the lazy icon section during keyboard layout changes.
                     VStack(spacing: 0) {
                         editorHeader
                         switch draft.appearanceTab {
                         case .icon:
-                            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                                Section {
-                                    ListIconGrid(selection: $draft.systemImage, query: draft.iconQuery)
-                                        .padding(.horizontal, SnipSnapSpacing.paneContentInset)
-                                } header: {
-                                    ListIconSearchField(query: $draft.iconQuery, focus: $focusedField, usesGlassBackground: true)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .padding(.horizontal, SnipSnapSpacing.paneContentInset)
-                                        .padding(.bottom, SnipSnapSpacing.relatedContent)
-                                }
-                            }
+                            CompactListIconSearch(query: $draft.iconQuery, focus: $focusedField)
+                                .zIndex(1)
+                            ListIconGrid(selection: $draft.systemImage, query: draft.iconQuery)
+                                .padding(.horizontal, SnipSnapSpacing.paneContentInset)
                         case .color:
                             SnipListColorPicker(selection: $draft.color, automatic: SnipList.automaticColor(for: list.id), showsTitle: false)
                                 .padding(SnipSnapSpacing.paneContentInset)
@@ -879,6 +871,28 @@ struct InlineListEditor: View {
         _ = await cancelNewList(list.id)
     }
 
+}
+
+private struct CompactListIconSearch: View {
+    @Binding var query: String
+    let focus: FocusState<ListAppearanceField?>.Binding
+    @State private var pinOffset: CGFloat = 0
+
+    var body: some View {
+        // Keep the text field mounted while the keyboard shrinks the scroll viewport.
+        VStack(spacing: 0) {
+            ListIconSearchField(query: $query, focus: focus, usesGlassBackground: true)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, SnipSnapSpacing.paneContentInset)
+                .padding(.bottom, SnipSnapSpacing.relatedContent)
+                .offset(y: pinOffset)
+        }
+        .onGeometryChange(for: CGFloat.self) { geometry in
+            max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY)
+        } action: { offset in
+            pinOffset = offset
+        }
+    }
 }
 
 struct IOSInlineFailureView: View {
