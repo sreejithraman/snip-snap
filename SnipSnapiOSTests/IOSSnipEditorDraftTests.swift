@@ -252,6 +252,41 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path), keptBatches)
     }
 
+    func testMultiItemPastePendsEachAttachmentAndStoppingItKeepsTheDraft() async throws {
+        let snip = Snip(content: "Body", origin: .quickEntry)
+        let model = makeModel(library: ModelTestLibrary(snips: [snip]))
+        await model.load()
+        let draft = try beginEditing(snip, in: model)
+        defer { draft.discard() }
+        try await stage(makeSourceFile("kept.txt"), in: draft, using: model)
+        let kept = try XCTUnwrap(draft.attachments.first)
+        let stagingDirectory = try draftStagingDirectory(of: kept)
+        let keptBatches = try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path)
+        let photo = try makeSourceFile("photo.png")
+        let held = HeldPastedPhoto(photo)
+        addTeardownBlock { held.release() }
+
+        draft.stagePastedAttachments(
+            [NSItemProvider(object: "hello " as NSString), try XCTUnwrap(NSItemProvider(contentsOf: photo)), held.provider],
+            at: NSRange(location: 4, length: 0), using: model
+        )
+        XCTAssertEqual(draft.pendingAttachments?.progress, [nil, nil], "Pasted text isn't pending")
+        XCTAssertNil(draft.pendingReplacementID)
+
+        await fulfillment(of: [held.didStart], timeout: TestReadiness.timeout)
+        draft.stopImport()
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertEqual(draft.content, "Body")
+        XCTAssertEqual(draft.attachments, [kept])
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: stagingDirectory.path), keptBatches,
+            "The photo staged before the stop is removed"
+        )
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+        XCTAssertTrue(draft.canDismiss)
+    }
+
     func testPendingThumbnailShowsProgressThenBecomesTheStagedAttachment() async throws {
         let (draft, model, held) = try await beginHeldEditing()
         defer { draft.discard() }

@@ -122,6 +122,34 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure)
     }
 
+    func testMultiItemPastePendsEachAttachmentAndStoppingItKeepsTheDraft() async throws {
+        let (storage, model) = try await makeComposer(mediaStager: AttachmentMediaStager.stage(_:in:reportingTo:))
+        let other = try await makeList("Other", in: model)
+        storage.draftStore.setText("Body", for: SnipList.inboxID)
+        let photo = try makePickedFile("photo.png")
+        let held = HeldPastedPhoto(photo)
+        addTeardownBlock { held.release() }
+
+        storage.stagePastedAttachments(
+            [NSItemProvider(object: "hello " as NSString), try XCTUnwrap(NSItemProvider(contentsOf: photo)), held.provider],
+            at: NSRange(location: 4, length: 0), to: SnipList.inboxID, model: model
+        )
+        XCTAssertEqual(storage.pendingAttachments(for: SnipList.inboxID)?.progress, [nil, nil], "Pasted text isn't pending")
+        XCTAssertEqual(storage.pendingImport?.listID, SnipList.inboxID)
+        XCTAssertNil(storage.pendingAttachments(for: other.id))
+        XCTAssertTrue(storage.isStagingPaste)
+
+        await fulfillment(of: [held.didStart], timeout: TestReadiness.timeout)
+        storage.stopStaging()
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingImport)
+        XCTAssertFalse(storage.isStagingPaste)
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Body")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [], "The photo staged before the stop is removed")
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+    }
+
     private func makeHeldComposer() async throws -> (CompactComposerStorage, IOSAppModel, HeldMediaStaging) {
         let held = HeldMediaStaging()
         let (storage, model) = try await makeComposer(mediaStager: held.stage(_:in:reportingTo:))

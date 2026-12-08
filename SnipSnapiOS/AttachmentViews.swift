@@ -179,6 +179,25 @@ private struct AttachmentEditorTile: View {
     }
 }
 
+/// An attachment the editor is still adding, at a finished tile's size so the strip grows once.
+struct PendingAttachmentEditorTile: View {
+    /// Nil shows indeterminate progress.
+    let progress: Double?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            AttachmentTileCard(file: nil) {
+                PendingAttachmentThumbnail(progress: progress)
+                    .accessibilityIdentifier("edit-snip-pending-attachment")
+            }
+            // Holds the finished tile's Replace and Remove row.
+            Color.clear
+                .frame(height: 44)
+        }
+        .frame(width: 112)
+    }
+}
+
 private struct AttachmentPreparationActivityKey: EnvironmentKey {
     static let defaultValue = true
 }
@@ -333,30 +352,48 @@ struct AttachmentPreviewTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
+            AttachmentTileCard(file: (item.fileName, item.byteCount)) {
                 AttachmentThumbnail(url: item.url)
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                Text(item.fileName)
-                    .appFont(.body)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-
-                Text(ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file))
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Preview \(item.fileName)")
         .accessibilityIdentifier("attachment-preview-\(item.fileName)")
+    }
+}
+
+/// A square thumbnail over the file's name and size.
+private struct AttachmentTileCard<Thumbnail: View>: View {
+    /// Nil while the file is still being added: redacted labels hold a finished card's size.
+    let file: (name: String, byteCount: Int64)?
+    @ViewBuilder let thumbnail: () -> Thumbnail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            thumbnail()
+                .frame(maxWidth: .infinity)
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            Group {
+                // Most names fill both lines.
+                Text(file?.name ?? "Adding\nAttachment")
+                    .appFont(.body)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+
+                Text(ByteCountFormatter.string(fromByteCount: file?.byteCount ?? 0, countStyle: .file))
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .redacted(reason: file == nil ? .placeholder : [])
+            .accessibilityHidden(file == nil)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
     }
 }
 

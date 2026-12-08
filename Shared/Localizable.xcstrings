@@ -124,6 +124,8 @@
     "Save or clear the draft in this list before deleting it." : {},
     "Adding Attachment" : {},
     "Stop Import" : {},
+    "Adding an attachment to %@…" : {},
+    "Adding attachments to %@…" : {},
     "Can’t read an attachment. Retry sync. If it still fails, contact support." : {},
     "Attachment unavailable" : {},
     "Can’t access iCloud" : {},
