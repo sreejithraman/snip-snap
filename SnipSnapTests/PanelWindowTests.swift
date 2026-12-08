@@ -276,12 +276,7 @@ extension PanelTests {
         let resizeAreas = view.trackingAreas.filter {
             $0.options.contains(.mouseEnteredAndExited)
         }
-        let leftArea = try XCTUnwrap(
-            resizeAreas.first { area in
-                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
-                    == PanelResizeEdges.left.rawValue
-            }
-        )
+        let leftArea = try leftEdgeArea(in: resizeAreas)
 
         XCTAssertEqual(resizeAreas.count, 8)
         XCTAssertTrue(resizeAreas.allSatisfy {
@@ -302,12 +297,7 @@ extension PanelTests {
     func testVisiblePaneResizeRefreshesHoverWhenTrackingAreasChange() throws {
         let (_, view) = makeResizeView()
         view.updateTrackingAreas()
-        let leftArea = try XCTUnwrap(
-            view.trackingAreas.first { area in
-                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
-                    == PanelResizeEdges.left.rawValue
-            }
-        )
+        let leftArea = try leftEdgeArea(in: view.trackingAreas)
         view.mouseEntered(with: PanelResizeTrackingEvent(trackingArea: leftArea))
 
         view.updateTrackingAreas()
@@ -383,12 +373,7 @@ extension PanelTests {
     func testVisiblePaneResizeClearsStaleHoverAfterDraggingAwayFromTheEdge() throws {
         let (window, view) = makeResizeView()
         view.updateTrackingAreas()
-        let leftArea = try XCTUnwrap(
-            view.trackingAreas.first { area in
-                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
-                    == PanelResizeEdges.left.rawValue
-            }
-        )
+        let leftArea = try leftEdgeArea(in: view.trackingAreas)
         let downEvent = try mouseEvent(
             .leftMouseDown,
             at: CGPoint(x: 2, y: 200),
@@ -420,12 +405,7 @@ extension PanelTests {
     func testVisiblePaneResizeRefreshesHoverWhenEscapeCancelsTheDrag() throws {
         let (window, view) = makeResizeView()
         view.updateTrackingAreas()
-        let leftArea = try XCTUnwrap(
-            view.trackingAreas.first { area in
-                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
-                    == PanelResizeEdges.left.rawValue
-            }
-        )
+        let leftArea = try leftEdgeArea(in: view.trackingAreas)
         let downEvent = try mouseEvent(
             .leftMouseDown,
             at: CGPoint(x: 2, y: 200),
@@ -470,6 +450,16 @@ extension PanelTests {
         view.removeFromSuperview()
 
         XCTAssertTrue(window.areCursorRectsEnabled)
+    }
+
+    /// The tracking area that resizes from the left edge.
+    private func leftEdgeArea(in areas: [NSTrackingArea]) throws -> NSTrackingArea {
+        try XCTUnwrap(
+            areas.first { area in
+                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
+                    == PanelResizeEdges.left.rawValue
+            }
+        )
     }
 }
 

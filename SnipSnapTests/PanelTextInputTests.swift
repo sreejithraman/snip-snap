@@ -156,32 +156,9 @@ extension PanelTests {
             onPasteImages: { pastedImages = $0 },
             onSubmit: {}
         )
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
-            styleMask: .titled,
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = NSHostingView(rootView: input)
-        window.makeKeyAndOrderFront(nil)
-        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
-        XCTAssertTrue(window.makeFirstResponder(textField))
-        let event = try XCTUnwrap(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: "v",
-                charactersIgnoringModifiers: "v",
-                isARepeat: false,
-                keyCode: 9
-            )
-        )
+        let window = textInputWindow(hosting: input)
 
-        NSApp.sendEvent(event)
+        try pasteWithCommandV(in: window)
 
         XCTAssertEqual(pastedImages, [image])
     }
@@ -206,32 +183,9 @@ extension PanelTests {
             onPasteLargeText: { attached.append($0) },
             onSubmit: {}
         )
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
-            styleMask: .titled,
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = NSHostingView(rootView: input)
-        window.makeKeyAndOrderFront(nil)
-        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
-        XCTAssertTrue(window.makeFirstResponder(textField))
-        let event = try XCTUnwrap(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: "v",
-                charactersIgnoringModifiers: "v",
-                isARepeat: false,
-                keyCode: 9
-            )
-        )
+        let window = textInputWindow(hosting: input)
 
-        NSApp.sendEvent(event)
+        try pasteWithCommandV(in: window)
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
 
         XCTAssertEqual(attached, [pasted])
@@ -257,32 +211,9 @@ extension PanelTests {
             onPasteLargeText: { attached.append($0) },
             onSubmit: {}
         )
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
-            styleMask: .titled,
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = NSHostingView(rootView: input)
-        window.makeKeyAndOrderFront(nil)
-        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
-        XCTAssertTrue(window.makeFirstResponder(textField))
-        let event = try XCTUnwrap(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: "v",
-                charactersIgnoringModifiers: "v",
-                isARepeat: false,
-                keyCode: 9
-            )
-        )
+        let window = textInputWindow(hosting: input)
 
-        NSApp.sendEvent(event)
+        try pasteWithCommandV(in: window)
 
         XCTAssertTrue(didReadText, "Cmd-V reached the paste handler")
         XCTAssertTrue(attached.isEmpty)
@@ -307,32 +238,9 @@ extension PanelTests {
             onPasteLargeText: { attachedText.append($0) },
             onSubmit: {}
         )
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
-            styleMask: .titled,
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = NSHostingView(rootView: input)
-        window.makeKeyAndOrderFront(nil)
-        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
-        XCTAssertTrue(window.makeFirstResponder(textField))
-        let event = try XCTUnwrap(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: "v",
-                charactersIgnoringModifiers: "v",
-                isARepeat: false,
-                keyCode: 9
-            )
-        )
+        let window = textInputWindow(hosting: input)
 
-        NSApp.sendEvent(event)
+        try pasteWithCommandV(in: window)
 
         XCTAssertEqual(pastedImages, [image])
         XCTAssertEqual(attachedText, [pasted])
@@ -353,14 +261,7 @@ extension PanelTests {
             onFocusChange: { _ in },
             onSubmit: { submitted = true }
         )
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
-            styleMask: .titled,
-            backing: .buffered,
-            defer: false
-        )
-        window.contentView = NSHostingView(rootView: input)
-        window.makeKeyAndOrderFront(nil)
+        let window = textInputWindow(hosting: input)
         let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
         textField.selectText(nil)
         let fieldEditor = try XCTUnwrap(window.firstResponder as? NSTextView)
@@ -401,6 +302,42 @@ extension PanelTests {
             .chooseDestination
         )
         XCTAssertEqual(PanelTextInputReturnAction.action(for: [.command]), .submit)
+    }
+
+    /// Shows `input` in a key window sized for one text input.
+    @MainActor
+    private func textInputWindow(hosting input: PanelMultilineTextInput) -> NSWindow {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 320, height: 80),
+            styleMask: .titled,
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSHostingView(rootView: input)
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    /// Focuses the window's text field and sends it a Command-V key-down.
+    @MainActor
+    private func pasteWithCommandV(in window: NSWindow) throws {
+        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
+        XCTAssertTrue(window.makeFirstResponder(textField))
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "v",
+                charactersIgnoringModifiers: "v",
+                isARepeat: false,
+                keyCode: 9
+            )
+        )
+        NSApp.sendEvent(event)
     }
 }
 

@@ -27,12 +27,7 @@ extension PanelTests {
 
     @MainActor
     func testRemovingMatchingDragRegionClearsPendingSession() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         controller.attach(to: host)
@@ -102,12 +97,7 @@ extension PanelTests {
 
     @MainActor
     func testStickyHeaderBlocksTheSnipHiddenBelowIt() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         let snipView = snipDragRegionView(
@@ -127,12 +117,7 @@ extension PanelTests {
 
     @MainActor
     func testReplacingStickyHeaderKeepsTheNewHeaderDragBlock() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         let snipView = snipDragRegionView(
@@ -161,12 +146,7 @@ extension PanelTests {
 
     @MainActor
     func testStickyHeaderBlocksTheClipboardEntryHiddenBelowIt() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         let entry = ClipboardEntry(
@@ -206,12 +186,7 @@ extension PanelTests {
 
     @MainActor
     func testDepartingDuplicateDragRegionCannotUnregisterTheActiveRegion() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         controller.attach(to: host)
@@ -234,12 +209,7 @@ extension PanelTests {
 
     @MainActor
     func testTabBarBlocksTheSnipHiddenBelowItAcrossItsFullWidth() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         let snipView = snipDragRegionView(
@@ -261,12 +231,7 @@ extension PanelTests {
 
     @MainActor
     func testResizeRimBlocksTheSnipHiddenBelowIt() throws {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
+        let window = borderlessWindow()
         let host = try XCTUnwrap(window.contentView)
         let controller = PanelDragSessionController()
         let snipView = snipDragRegionView(
@@ -336,6 +301,17 @@ extension PanelTests {
                 hasScrolledFromTop: true,
                 headerMinY: 12
             )
+        )
+    }
+
+    /// A borderless 300-by-300-point window to host drag regions.
+    @MainActor
+    private func borderlessWindow() -> NSWindow {
+        NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 300),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
         )
     }
 
