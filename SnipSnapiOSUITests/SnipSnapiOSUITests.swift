@@ -4041,7 +4041,11 @@ final class SnipSnapiOSUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         app.buttons["toast-action"].tap()
-        closeSearch(in: app)
+        if hasSidebar {
+            XCTAssertTrue(search.waitForNonExistence(timeout: 3), "Tapping Undo outside native Search dismisses it.")
+        } else {
+            closeSearch(in: app)
+        }
         XCTAssertTrue(row(named: "Search after deleting", in: app).waitForExistence(timeout: 3))
     }
 
