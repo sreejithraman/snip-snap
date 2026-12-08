@@ -811,7 +811,11 @@ struct LibrarySidebarPanObserver: UIViewRepresentable {
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool { isScrollPan(otherGestureRecognizer) }
+        ) -> Bool {
+            // The detail's downward keyboard gesture must yield to a horizontal pan from the seam.
+            otherGestureRecognizer.name == SnipCollectionView.composerKeyboardDismissGestureName
+                || isScrollPan(otherGestureRecognizer)
+        }
 
         private func isScrollPan(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let scrollView = recognizer.view as? UIScrollView else { return false }
