@@ -219,6 +219,37 @@ final class SnipCLILibraryWorkflowTests: XCTestCase {
     } catch SnipLibraryError.snipChanged {}
   }
 
+  func testListEditStoresNoPresetForEitherUnsetNameAndClearsIcon() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try JSONSnipLibrary(fileURL: root.appendingPathComponent("snips.json"))
+    let created = try await library.perform(.createList(name: "Work", systemImage: "briefcase", color: .blue), sortedBy: .manual)
+    guard case .listCreated(var list) = created.outcome else { return XCTFail("Expected list.") }
+    var snapshot = created.snapshot
+    func edit(icon: String?, color: String?) async throws -> SnipList {
+      let action = SnipCLILibraryAction.editList(id: list.id,
+        revision: SnipCLIListRevision.token(list: list, memberIDs: []), name: nil, icon: icon, color: color)
+      snapshot = try await library.perform(action.command(in: snapshot), sortedBy: .manual).snapshot
+      list = try XCTUnwrap(snapshot.lists.first { $0.id == list.id })
+      return list
+    }
+    var edited = try await edit(icon: nil, color: "automatic")
+    XCTAssertNil(edited.color)
+    XCTAssertEqual(edited.systemImage, "briefcase")
+    edited = try await edit(icon: "star", color: "teal")
+    XCTAssertEqual(edited.color, .teal)
+    XCTAssertEqual(edited.systemImage, "star")
+    edited = try await edit(icon: "", color: nil)
+    XCTAssertEqual(edited.systemImage, "")
+    XCTAssertEqual(edited.color, .teal)
+    edited = try await edit(icon: nil, color: "none")
+    XCTAssertNil(edited.color)
+    XCTAssertEqual(edited.name, "Work")
+    XCTAssertThrowsError(try SnipCLILibraryAction.editList(id: list.id,
+      revision: SnipCLIListRevision.token(list: list, memberIDs: []), name: nil, icon: nil, color: "auto")
+      .command(in: snapshot))
+  }
+
   private func add(_ content: String, to library: any SnipLibrary) async throws -> Snip {
     let update = try await library.perform(.add(content: content, origin: .agent, source: nil,
       listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)

@@ -47,13 +47,16 @@ snipsnap attachments add SNIP_UUID ./notes.txt --if-snip-revision REVISION
 snipsnap attachments export SNIP_UUID ATTACHMENT_UUID --output ./saved-notes.txt
 snipsnap attachments preview SNIP_UUID ATTACHMENT_UUID
 snipsnap lists edit LIST_UUID --icon book --color blue --if-list-revision REVISION
+snipsnap lists edit LIST_UUID --clear-icon --color automatic --if-list-revision REVISION
 ```
 
 Attachment IDs appear in snip JSON. `attachments replace` and `attachments
 remove` edit individual attachments; removal also requires `--yes`. Exports
 refuse to overwrite an existing destination. Synced attachment use prepares
 the file through the app, downloading it when needed. Preview opens Quick Look.
-List colors use the preset names shown by the app.
+List colors use the preset names shown by the app; `automatic` removes the
+preset, and `none` still works for it. `--clear-icon` removes the icon so the
+list shows its letters.
 
 `snips move --before UUID|end` places snips manually. `lists move` changes list
 order; supply revisions for the moved list and its anchor. Snip-list deletion
