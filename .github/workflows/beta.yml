@@ -116,6 +116,16 @@ jobs:
       - name: Select Xcode
         uses: ./.github/actions/xcode
 
+      - name: Check current build
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          source scripts/release-policy.sh
+          git fetch --no-tags --depth=1 origin main
+          git show FETCH_HEAD:appcast.xml > "$RUNNER_TEMP/published-appcast.xml"
+          release_policy_set_build_number "$SNIP_SNAP_BUILD_NUMBER"
+          release_policy_require_build_not_older "$RUNNER_TEMP/published-appcast.xml"
+
       - name: Set release paths
         run: |
           release_root="$RUNNER_TEMP/snip-snap-release-${{ github.run_id }}-mac"
@@ -185,6 +195,16 @@ jobs:
       - name: Select Xcode
         uses: ./.github/actions/xcode
 
+      - name: Check current build
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          source scripts/release-policy.sh
+          git fetch --no-tags --depth=1 origin main
+          git show FETCH_HEAD:appcast.xml > "$RUNNER_TEMP/published-appcast.xml"
+          release_policy_set_build_number "$SNIP_SNAP_BUILD_NUMBER"
+          release_policy_require_build_not_older "$RUNNER_TEMP/published-appcast.xml"
+
       - name: Install Metal compiler
         run: xcodebuild -downloadComponent MetalToolchain
 
@@ -196,6 +216,21 @@ jobs:
 
       - name: Load protected Apple inputs
         run: ./scripts/ci-apple-setup.sh setup ios
+
+      - name: Archive iOS beta
+        run: ./scripts/testflight.sh archive --build-number "${{ needs.prepare.outputs.build }}"
+
+      # Keep symbols before Apple receives the build, so a failed copy never strands an uploaded build.
+      # The attempt in the name shows which retry's archive shipped.
+      - name: Keep iOS beta symbols
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ios-beta-symbols-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/dSYMs/
+            artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/SnipSnapSource.plist
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload iOS beta
         id: upload
