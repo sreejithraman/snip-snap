@@ -29,6 +29,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         withGatheringFixtures: Bool = false,
         withListHistoryFixtures: Bool = false,
         withClipboardEntry: Bool = false,
+        withRailLists: Bool = false,
         withPageLayoutProbe: Bool = false,
         darkMode: Bool = false,
         contentSizeCategory: UIContentSizeCategory? = nil
@@ -45,6 +46,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         }
         if withListHistoryFixtures { app.launchEnvironment["SNIP_SNAP_UI_TEST_LIST_HISTORY"] = "1" }
         if withClipboardEntry { app.launchEnvironment["SNIP_SNAP_UI_TEST_CLIPBOARD_ENTRY"] = "1" }
+        if withRailLists { app.launchEnvironment["SNIP_SNAP_UI_TEST_RAIL_LISTS"] = "1" }
         app.launchEnvironment["SNIP_SNAP_UI_TEST_STORE"] = storeName
         if withAttachments { app.launchEnvironment["SNIP_SNAP_UI_TEST_ATTACHMENTS"] = "1" }
         if withRecovery { app.launchEnvironment["SNIP_SNAP_UI_TEST_RECOVERY"] = "1" }
@@ -2160,6 +2162,49 @@ final class SnipSnapiOSUITests: XCTestCase {
         compactListTab(named: "Inbox", in: app).tap()
         XCTAssertTrue(collectionRow(named: text, in: inboxContents).waitForExistence(timeout: 5))
         XCTAssertEqual(collectionRows(named: text, in: inboxContents).count, 1, "Lifting on Inbox sends exactly once.")
+    }
+
+    /// With more lists than the menu shows, resting the finger against its edge scrolls the hidden ones in.
+    func testQuickComposerPressAndDragScrollsToHiddenDestinations() throws {
+        continueAfterFailure = false
+        let app = launchApp(withRailLists: true)
+        try requireCompactSelector(in: app)
+        let text = "Dragged to a list below the fold"
+        let composer = app.descendants(matching: .any)["composer-text"]
+        composer.tap()
+        composer.typeText(text)
+        try ensureOnscreenKeyboard(for: composer, in: app)
+
+        let send = app.buttons["composer-send"]
+        let picker = app.descendants(matching: .any)["composer-send-picker"]
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "composer-send-to-"))
+        try visibleTouchCenter(of: send, in: app).press(forDuration: 1)
+        XCTAssertTrue(picker.waitForExistence(timeout: 3))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 3))
+        let last = rows.element(boundBy: rows.count - 1)
+        let name = last.label
+        let pickerFrame = picker.frame
+        XCTAssertGreaterThan(last.frame.minY, pickerFrame.maxY, "The last list starts below the menu's visible rows.")
+        app.buttons["composer-send-dismiss"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+
+        try visibleTouchCenter(of: send, in: app).press(
+            forDuration: 0.8,
+            thenDragTo: app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: pickerFrame.midX, dy: pickerFrame.maxY - 20)),
+            withVelocity: XCUIGestureVelocity(160),
+            thenHoldForDuration: 2
+        )
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed)
+        dismissComposerKeyboard(in: app)
+        revealCompactList(named: name, in: app)
+        let tab = compactListTab(named: name, in: app)
+        let contents = listContents(for: tab, in: app)
+        tab.tap()
+        XCTAssertTrue(collectionRow(named: text, in: contents).waitForExistence(timeout: 5))
+        XCTAssertEqual(collectionRows(named: text, in: contents).count, 1, "Lifting on \(name) sends exactly once.")
     }
 
     /// Large iPhones switch to the sidebar layout in landscape, which swaps the composer while it is focused.

@@ -43,8 +43,8 @@ extension EnvironmentValues {
 }
 
 /// Follows a press that opened a glass menu as it slides over the menu's rows, like a system menu:
-/// the row under the finger highlights, lifting on it chooses it, and lifting elsewhere after
-/// reaching the rows cancels. Lifting before reaching any row leaves the menu open.
+/// the row under the finger highlights, lifting on it chooses it, and lifting outside the menu after
+/// reaching the rows cancels. Lifting before reaching any row, or inside the menu between rows, leaves it open.
 @MainActor
 @Observable
 final class GlassMenuDragSelection<ID: Hashable> {
@@ -55,51 +55,111 @@ final class GlassMenuDragSelection<ID: Hashable> {
     }
 
     private(set) var highlighted: ID?
+    /// The edge the finger rests against while rows are hidden past it, so the menu can scroll them in.
+    private(set) var scrollEdge: VerticalEdge?
+    /// Runs each time the finger comes to rest on a different row.
+    @ObservationIgnored var selectionChanged: (() -> Void)?
+    @ObservationIgnored private var hasBegunPress = false
+    @ObservationIgnored private var isFollowing = false
+    @ObservationIgnored private var point: CGPoint?
     @ObservationIgnored private var hasReachedRows = false
+    @ObservationIgnored private var isInteractive = false
     @ObservationIgnored private var rowFrames: [ID: CGRect] = [:]
     @ObservationIgnored private var visibleFrame = CGRect.null
 
+    private let rowSpacing: CGFloat = 2
+    private let scrollBand: CGFloat = 24
+
+    /// Starts tracking once per press. Returns false when this press already began, even if its menu was since dismissed.
+    func beginPress() -> Bool {
+        guard !hasBegunPress else { return false }
+        hasBegunPress = true
+        isFollowing = true
+        point = nil
+        hasReachedRows = false
+        update()
+        return true
+    }
+
+    /// Stops following the press, for example when something else dismissed the menu. Later moves and the release do nothing.
+    func stopTracking() {
+        isFollowing = false
+        point = nil
+        update()
+    }
+
+    /// Ends the press, ready for the next one.
+    func endPress() {
+        hasBegunPress = false
+        stopTracking()
+    }
+
+    func track(to point: CGPoint) {
+        guard isFollowing else { return }
+        self.point = point
+        update()
+    }
+
+    func release() -> Release {
+        defer { stopTracking() }
+        guard isFollowing, let point else { return .stayOpen }
+        if let highlighted { return .choose(highlighted) }
+        if isInteractive && visibleFrame.contains(point) { return .stayOpen }
+        return hasReachedRows ? .cancel : .stayOpen
+    }
+
     func setRowFrame(_ frame: CGRect?, for id: ID) {
         rowFrames[id] = frame
+        update()
     }
 
     /// The menu's visible rows area. Rows scrolled outside it can't be chosen.
     func setVisibleFrame(_ frame: CGRect) {
         visibleFrame = frame
+        update()
     }
 
-    func begin() {
-        highlighted = nil
-        hasReachedRows = false
+    /// Rows can be chosen only once the menu has finished opening and accepts input.
+    func setInteractive(_ interactive: Bool) {
+        isInteractive = interactive
+        update()
     }
 
-    /// Returns true when the finger moves onto a different row.
-    @discardableResult
-    func track(to point: CGPoint) -> Bool {
-        let row = row(at: point)
-        guard row != highlighted else { return false }
-        highlighted = row
-        if row != nil { hasReachedRows = true }
-        return row != nil
+    /// The nearest row hidden past `edge`, to scroll into view next.
+    func nextHiddenRow(toward edge: VerticalEdge) -> ID? {
+        switch edge {
+        case .top: rowFrames.filter { $0.value.minY < visibleFrame.minY - 0.5 }.max { $0.value.minY < $1.value.minY }?.key
+        case .bottom: rowFrames.filter { $0.value.maxY > visibleFrame.maxY + 0.5 }.min { $0.value.minY < $1.value.minY }?.key
+        }
     }
 
-    func release() -> Release {
-        defer { begin() }
-        if let highlighted { return .choose(highlighted) }
-        return hasReachedRows ? .cancel : .stayOpen
-    }
-
-    func end() {
-        begin()
+    /// Re-matches the finger against the current rows, so the highlight follows rows that move or scroll under it.
+    private func update() {
+        let row = point.flatMap(row(at:))
+        if row != highlighted {
+            highlighted = row
+            if row != nil {
+                hasReachedRows = true
+                selectionChanged?()
+            }
+        }
+        let edge = point.flatMap(edge(at:))
+        if edge != scrollEdge { scrollEdge = edge }
     }
 
     /// Spans the full menu width and the spacing between rows, so the highlight never flickers off between them.
     private func row(at point: CGPoint) -> ID? {
-        guard visibleFrame.contains(point) else { return nil }
-        let rowSpacing: CGFloat = 2
+        guard isInteractive, visibleFrame.contains(point) else { return nil }
         return rowFrames.first { _, frame in
             frame.minY - rowSpacing / 2 <= point.y && point.y < frame.maxY + rowSpacing / 2
         }?.key
+    }
+
+    private func edge(at point: CGPoint) -> VerticalEdge? {
+        guard isInteractive, visibleFrame.contains(point) else { return nil }
+        if point.y < visibleFrame.minY + scrollBand, nextHiddenRow(toward: .top) != nil { return .top }
+        if point.y > visibleFrame.maxY - scrollBand, nextHiddenRow(toward: .bottom) != nil { return .bottom }
+        return nil
     }
 }
 
