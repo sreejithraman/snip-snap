@@ -10,6 +10,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
   case importFailed(String)
   case appUnavailable
   case commandInProgress(UUID)
+  case resultPending(UUID)
   case outcomeUnknown(UUID)
   case requestNotFound
 
@@ -23,6 +24,8 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
       "Snip Snap did not process the request in time. Check that it is open, then retry. No command was queued."
     case .commandInProgress(let id):
       "The app is still processing request \(id). Check 'snipsnap status \(id)'."
+    case .resultPending(let id):
+      "Snip Snap ran the command but hasn't finished switching libraries, so its result isn't available yet. Check 'snipsnap status \(id)' after the switch."
     case .outcomeUnknown(let id):
       "The outcome of request \(id) is unknown. Inspect the snip or list before retrying."
     case .requestNotFound: "No request with that UUID exists."
@@ -32,7 +35,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
   var isUsageError: Bool {
     switch self {
     case .usage, .missingContent, .invalidRequestID: true
-    case .importFailed, .appUnavailable, .commandInProgress, .outcomeUnknown,
+    case .importFailed, .appUnavailable, .commandInProgress, .resultPending, .outcomeUnknown,
          .requestNotFound: false
     }
   }

@@ -282,6 +282,64 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(receipt.visibleScopeToken, "after")
   }
 
+  func testTransitionPublishedAfterTheDeadlineReportsThatItRanThenStatusShowsTheResult() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    try await store.publishActiveScopeToken("before")
+    let request = SnipCLIRequest(action: .extended(.application(.retrySync)), scopeToken: "before")
+    let clock = ManualWaitClock()
+    let execution = Task { try await SnipCLIService.execute(request, store: store, clock: clock) }
+    try await waitUntilPending(request, store: store)
+    await store.processPending { received in
+      // The readiness refresh failed, so the destination stays unpublished past the CLI's deadline.
+      try await store.suspendActiveScope()
+      return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
+    }
+    try await clock.waitUntilSomeoneSleeps()
+    clock.advance(by: .seconds(5))
+    do {
+      _ = try await execution.value
+      XCTFail("A transition that ran must not report that nothing was queued")
+    } catch SnipSnapCLIError.resultPending(let id) { XCTAssertEqual(id, request.requestID) }
+
+    try await store.publishActiveScopeToken("after")
+    guard case .completed(let receipt) = try await SnipCLIService.status(request.requestID, store: store) else {
+      return XCTFail("Status must show the result once the destination is published")
+    }
+    XCTAssertTrue(receipt.matches(request))
+    XCTAssertEqual(receipt.status, .success)
+  }
+
+  func testRetryingALatePublishedRetrySyncNeverRunsItAgain() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    try await store.publishActiveScopeToken("before")
+    let request = SnipCLIRequest(action: .extended(.application(.retrySync)), scopeToken: "before")
+    _ = try await store.enqueue(request)
+    await store.processPending { received in
+      try await store.suspendActiveScope()
+      return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
+    }
+    // The CLI scopes a retry to the active library when it runs, as `--request-id` does.
+    let retry = SnipCLIRequest(action: request.action, requestID: request.requestID)
+
+    do {
+      _ = try await SnipCLIService.execute(retry, store: store)
+      XCTFail("A retry before the destination is published must not be queued")
+    } catch SnipSnapCLIError.appUnavailable {}
+    try await store.publishActiveScopeToken("after")
+    do {
+      _ = try await SnipCLIService.execute(retry, store: store)
+      XCTFail("A retry in the destination must not run the transition again")
+    } catch SnipCLIRequestError.conflictingRequestID {}
+    await store.processPending { received in
+      XCTFail("A retried retrySync must never run twice")
+      return SnipCLIReceipt(request: received, status: .success)
+    }
+  }
+
   func testDeliveredTransitionHidesItsLeftoverMarkerInEveryScope() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -324,14 +382,17 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(delivered.visibleScopeToken, "after")
 
     // Switching away and back reads as if the marker were gone, and the write never runs again.
+    // Only the waiting caller's final check gets its own receipt back.
     try await store.publishActiveScopeToken("away")
     let away = try await store.state(for: request.requestID, waitingFor: request)
     XCTAssertEqual(away, .missing)
     try await store.publishActiveScopeToken("before")
     let origin = try await store.state(for: request.requestID)
-    let originCancel = try await store.cancelPending(request.requestID, waitingFor: request)
+    let originCancel = try await store.cancelPending(request.requestID)
+    let awaitedCancel = try await store.cancelPending(request.requestID, waitingFor: request)
     XCTAssertEqual(origin, .missing)
     XCTAssertEqual(originCancel, .missing)
+    XCTAssertEqual(awaitedCancel, .completed(delivered))
     do {
       _ = try await store.enqueue(request)
       XCTFail("A delivered transition must not be queued again")
