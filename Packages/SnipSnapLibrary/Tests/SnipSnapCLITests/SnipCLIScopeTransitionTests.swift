@@ -292,11 +292,12 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     let store = SnipCLIRequestStore(rootURL: root)
     try await store.publishActiveScopeToken("before")
     let request = SnipCLIRequest(action: .extended(.application(.retrySync)), scopeToken: "before")
-    let execution = Task { try await SnipCLIService.execute(request, store: store) }
+    let clock = ManualWaitClock()
+    let execution = Task { try await SnipCLIService.execute(request, store: store, clock: clock) }
     try await waitUntilPending(request, store: store)
     await store.processPending { received in
-      // The receipt lands, but the processing marker cannot be removed. As in the app,
-      // the destination scope is published only after the handler returns.
+      // The receipt lands, but the processing marker cannot be removed. The destination
+      // scope is published only after the handler returns, the latest the app can publish it.
       try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: processingRoot.path)
       return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
     }
@@ -304,13 +305,19 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(
       atPath: processingRoot.appendingPathComponent("\(request.requestID.uuidString).json").path))
 
-    // Until the destination is published, the waiting CLI keeps waiting, then gets the result.
+    // Until the destination is published, the waiting CLI polls and waits again, then gets the result.
     let beforePublish = try await store.state(for: request.requestID, waitingFor: request)
     XCTAssertEqual(beforePublish, .missing)
+    try await clock.waitUntilSomeoneSleeps()
+    clock.advance(by: .milliseconds(50))
+    try await clock.waitUntilSomeoneSleeps()
     try await store.suspendActiveScope()
     let suspended = try await store.state(for: request.requestID, waitingFor: request)
     XCTAssertEqual(suspended, .missing)
+    clock.advance(by: .milliseconds(50))
+    try await clock.waitUntilSomeoneSleeps()
     try await store.publishActiveScopeToken("after")
+    clock.advance(by: .milliseconds(50))
     let delivered = try await execution.value
     XCTAssertTrue(delivered.matches(request))
     XCTAssertEqual(delivered.visibleScopeToken, "after")
