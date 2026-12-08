@@ -770,8 +770,8 @@ final class SnipSnapiOSUITests: XCTestCase {
         // Points come from the row itself: on the open Duo, the app's XCTest origin can be offset
         // from element frames. Rows keep a 12-pt inset, so the column is the row plus 24 pt wide.
         func dragFromColumnEdge(by offset: CGVector) {
-            // 4 pt outside the column, inside the trailing seam overhang. Re-read after each width change.
-            let start = clipboard.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            // Start beside Inbox, below the iPad window chrome, and 4 pt past the column edge.
+            let start = inbox.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
                 .withOffset(CGVector(dx: 12 + 4, dy: 0))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(offset),
                         withVelocity: .slow, thenHoldForDuration: 0.3)
