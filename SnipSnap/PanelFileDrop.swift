@@ -33,6 +33,7 @@ final class PanelFileDropController: ObservableObject {
     }
 
     fileprivate func updateTargeted(_ targeted: Bool) {
+        guard isTargeted != targeted else { return }
         isTargeted = targeted
     }
 
@@ -41,7 +42,22 @@ final class PanelFileDropController: ObservableObject {
     }
 }
 
-struct PanelFileDropRegion: NSViewRepresentable {
+struct PanelFileDropRegion: View {
+    let controller: PanelFileDropController
+    let isEnabled: Bool
+
+    var body: some View {
+        PanelFileDropRegionRepresentable(controller: controller, isEnabled: isEnabled)
+            .onChange(of: isEnabled) { _, isEnabled in
+                if !isEnabled { controller.updateTargeted(false) }
+            }
+            .onDisappear {
+                controller.updateTargeted(false)
+            }
+    }
+}
+
+private struct PanelFileDropRegionRepresentable: NSViewRepresentable {
     let controller: PanelFileDropController
     let isEnabled: Bool
 
@@ -94,9 +110,6 @@ private final class PanelFileDropRegionView: NSView {
         guard self.isEnabled != isEnabled else { return }
         self.isEnabled = isEnabled
         updateControllerFrame()
-        if !isEnabled {
-            controller.updateTargeted(false)
-        }
     }
 
     private func updateControllerFrame() {
