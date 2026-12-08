@@ -455,6 +455,102 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         XCTAssertEqual(draft.content, "Saved, edited")
     }
 
+    /// A swap remounts the edit composer, but its Files picker presents from the root: the same picker stays
+    /// up, and its cancel still reaches the draft.
+    func testRootKeepsTheEditorFilesPickerUpAcrossSizeClassSwaps() async throws {
+        let root = try RootHarness(test: self, storage: makeComposerStorage())
+        let model = root.session.model
+        await root.expect("compact library shown") { root.composer != nil }
+        let draft = try await beginEditingSavedSnip(in: model)
+        draft.presentAttachmentPicker(.files)
+        await root.expect("Files picker presented") { root.presented(UIDocumentPickerViewController.self) != nil }
+        let picker = try XCTUnwrap(root.presented(UIDocumentPickerViewController.self))
+
+        for sizeClass in [UIUserInterfaceSizeClass.regular, .compact] {
+            await root.swap(to: sizeClass)
+            await root.settle()
+            XCTAssertEqual(draft.presentedPicker, .files, "\(sizeClass)")
+            XCTAssertTrue(root.presented(UIDocumentPickerViewController.self) === picker, "\(sizeClass)")
+        }
+
+        let delegate = try XCTUnwrap(picker.delegate, "SwiftUI's file importer must set the picker's delegate")
+        // Mirrors UIKit, which dismisses the picker before it reports the cancel.
+        picker.dismiss(animated: false)
+        await root.expect("Files picker dismissed") { root.presented(UIDocumentPickerViewController.self) == nil }
+        delegate.documentPickerWasCancelled?(picker)
+        await root.expect("editor usable after the cancel") { draft.presentedPicker == nil && draft.canDismiss }
+
+        // A pick through the root's picker still reaches the draft, here replacing one attachment.
+        draft.stageMedia(.files([try makePickedFile(named: "first.txt")]), using: model)
+        await root.expect("first file staged") { draft.attachments.count == 1 && !draft.isStaging }
+        draft.presentAttachmentPicker(.files, replacing: draft.attachments[0].id)
+        await root.expect("replacing picker presented") { root.presented(UIDocumentPickerViewController.self) != nil }
+        let replacing = try XCTUnwrap(root.presented(UIDocumentPickerViewController.self))
+        XCTAssertFalse(replacing.allowsMultipleSelection)
+        let replacingDelegate = try XCTUnwrap(replacing.delegate)
+        replacing.dismiss(animated: false)
+        await root.expect("replacing picker dismissed") { root.presented(UIDocumentPickerViewController.self) == nil }
+        replacingDelegate.documentPicker?(replacing, didPickDocumentsAt: [try makePickedFile(named: "second.txt")])
+        await root.expect("file replaced") {
+            draft.attachments.map(\.fileName) == ["second.txt"] && !draft.isStaging && draft.canDismiss
+        }
+    }
+
+    /// UIKit closes the Files picker before it delivers, so another snip's edit can open in between. The file
+    /// belongs to the snip that opened the picker, whose edit has ended, so nothing stages.
+    func testEditorFilesResultStaysWithTheDraftThatOpenedIt() async throws {
+        let root = try RootHarness(test: self, storage: makeComposerStorage())
+        let model = root.session.model
+        await root.expect("compact library shown") { root.composer != nil }
+        let opener = try await beginEditingSavedSnip(in: model)
+        opener.presentAttachmentPicker(.files)
+        await root.expect("Files picker presented") { root.presented(UIDocumentPickerViewController.self) != nil }
+        let picker = try XCTUnwrap(root.presented(UIDocumentPickerViewController.self))
+        let delegate = try XCTUnwrap(picker.delegate)
+        picker.dismiss(animated: false)
+        await root.expect("Files picker dismissed") { root.presented(UIDocumentPickerViewController.self) == nil }
+        // As the picker's binding does when it closes, before the result arrives.
+        opener.dismissAttachmentPicker(.files)
+
+        let created = await model.createSnip(content: "Other", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let other = try XCTUnwrap(model.snips.first { $0.content == "Other" })
+        XCTAssertTrue(model.beginInlineSnipEdit(other))
+        let next = try XCTUnwrap(model.snipEditorDraft)
+        XCTAssertFalse(next === opener)
+
+        delegate.documentPicker?(picker, didPickDocumentsAt: [try makePickedFile()])
+        await root.settle()
+        XCTAssertEqual(next.attachments, [])
+        XCTAssertFalse(next.isStaging)
+        XCTAssertEqual(opener.attachments, [])
+    }
+
+    /// The saved snip's image preview presents from the root too, so a swap keeps the same cover up instead of
+    /// presenting it again for the panel the app is leaving.
+    func testRootKeepsTheEditorPreviewUpAcrossSizeClassSwaps() async throws {
+        let root = try RootHarness(test: self, storage: makeComposerStorage())
+        let model = root.session.model
+        await root.expect("compact library shown") { root.composer != nil }
+        let draft = try await beginEditingSavedSnip(in: model)
+        draft.stageMedia(.files([try makePickedImage()]), using: model)
+        await root.expect("image staged") { draft.attachments.count == 1 && !draft.isStaging }
+        draft.previewAttachment(draft.attachments[0], using: model)
+        await root.expect("image preview presented") { draft.previewURL != nil && root.presentedCover != nil }
+        let cover = try XCTUnwrap(root.presentedCover)
+
+        for sizeClass in [UIUserInterfaceSizeClass.regular, .compact] {
+            await root.swap(to: sizeClass)
+            await root.settle()
+            XCTAssertNotNil(draft.previewURL, "\(sizeClass)")
+            XCTAssertTrue(root.presentedCover === cover, "\(sizeClass): the preview must stay up through the swap")
+        }
+
+        draft.dismissAttachmentPreview()
+        await root.expect("image preview dismissed") { root.presentedCover == nil }
+        XCTAssertTrue(draft.canDismiss)
+    }
+
     func testCancelledPickerClearsItsRequestAndStagesNothing() {
         let storage = makeComposerStorage()
         let model = makeModel(library: ModelTestLibrary())
@@ -555,6 +651,25 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         XCTAssertTrue(staged, "\(fileName) must stage into its list and clear the request")
         let closed = await TestReadiness.wait { root.presented(UIDocumentPickerViewController.self) == nil }
         XCTAssertTrue(closed, "The Files picker must close")
+    }
+
+    private func beginEditingSavedSnip(in model: IOSAppModel) async throws -> SnipEditorDraft {
+        let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let snip = try XCTUnwrap(model.snips.first { $0.content == "Saved" })
+        XCTAssertTrue(model.beginInlineSnipEdit(snip))
+        return try XCTUnwrap(model.snipEditorDraft)
+    }
+
+    /// A still image, which previews in the full-screen viewer rather than Quick Look.
+    private func makePickedImage() throws -> URL {
+        let file = try makePickedFile(named: "picked.png")
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+        }
+        try png.write(to: file)
+        return file
     }
 
     /// A file outside the staging directory, as the Files picker returns.
