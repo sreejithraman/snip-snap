@@ -119,7 +119,7 @@ public actor SnipCLIRequestStore {
         }
         guard receipt.matches(request) else { throw SnipCLIRequestError.conflictingRequestID }
         return .completed(receipt)
-      case .processing(let existing, let processingURL, _):
+      case .processing(let existing, let processingURL):
         guard existing.scopeToken == request.scopeToken else {
           throw SnipCLIRequestError.scopeChanged
         }
@@ -159,10 +159,9 @@ public actor SnipCLIRequestStore {
       ) {
       case .completed(let receipt):
         return .completed(receipt)
-      case .processing(let processing, let processingURL, let delivered):
+      case .processing(let processing, let processingURL):
         guard processing.scopeToken == scopeToken
           || isAwaitedTransition(processing, request: request) else { return .missing }
-        if let delivered { return .completed(delivered) }
         return processingState(processing, at: processingURL)
       case .pending(let pending, let pendingURL):
         guard pending.scopeToken == scopeToken else { return .missing }
@@ -188,10 +187,9 @@ public actor SnipCLIRequestStore {
       ) {
       case .completed(let receipt):
         return .completed(receipt)
-      case .processing(let processing, let processingURL, let delivered):
+      case .processing(let processing, let processingURL):
         guard processing.scopeToken == scopeToken
           || isAwaitedTransition(processing, request: request) else { return .missing }
-        if let delivered { return .completed(delivered) }
         return processingState(processing, at: processingURL)
       case .pending(let queued, let pendingURL):
         guard queued.scopeToken == scopeToken
@@ -393,9 +391,9 @@ public actor SnipCLIRequestStore {
     let receipt = try readReceipt(id)
     if let receipt, shows(receipt) { return .completed(receipt) }
     let processingURL = paths.processingURL(id)
-    if let processing = try readProcessing(at: processingURL) {
-      let delivered = receipt?.requestFingerprint == processing.fingerprint ? receipt : nil
-      return .processing(processing, processingURL, delivered: delivered)
+    if let processing = try readProcessing(at: processingURL),
+      processing.fingerprint != receipt?.requestFingerprint {
+      return .processing(processing, processingURL)
     }
     let pendingURL = paths.pendingURL(id)
     if let pending = try readRequest(at: pendingURL) { return .pending(pending, pendingURL) }
@@ -520,13 +518,12 @@ public actor SnipCLIRequestStore {
   }
 
   /// A request's marker files in reader precedence: a shown receipt wins over a processing
-  /// marker left beside it, and a processing marker wins over a pending request.
+  /// marker left beside it, and a processing marker wins over a pending request. A receipt
+  /// hidden from this scope still hides its own leftover marker: a scope transition stores
+  /// its receipt for the destination, and readers here must not report it as uncertain.
   private enum StoredRequest {
     case completed(SnipCLIReceipt)
-    /// `delivered` is this request's receipt hidden in another scope, which a scope
-    /// transition leaves in its destination. A reader that would report the marker
-    /// reports that delivery instead.
-    case processing(ProcessingMarker, URL, delivered: SnipCLIReceipt?)
+    case processing(ProcessingMarker, URL)
     case pending(SnipCLIRequest, URL)
     case missing
   }

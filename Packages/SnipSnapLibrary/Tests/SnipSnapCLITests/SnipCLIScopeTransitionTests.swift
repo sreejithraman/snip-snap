@@ -282,7 +282,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(receipt.visibleScopeToken, "after")
   }
 
-  func testDeliveredTransitionWinsOverItsLeftoverMarkerInEveryScope() async throws {
+  func testDeliveredTransitionHidesItsLeftoverMarkerInEveryScope() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let processingRoot = root.appendingPathComponent("Agent/Commands/Processing")
@@ -292,39 +292,38 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     let store = SnipCLIRequestStore(rootURL: root)
     try await store.publishActiveScopeToken("before")
     let request = SnipCLIRequest(action: .extended(.application(.retrySync)), scopeToken: "before")
-    _ = try await store.enqueue(request)
+    let execution = Task { try await SnipCLIService.execute(request, store: store) }
+    try await waitUntilPending(request, store: store)
     await store.processPending { received in
-      try await store.publishActiveScopeToken("after")
-      // The receipt lands, but the processing marker cannot be removed.
+      // The receipt lands, but the processing marker cannot be removed. As in the app,
+      // the destination scope is published only after the handler returns.
       try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: processingRoot.path)
       return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
     }
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: processingRoot.path)
     XCTAssertTrue(FileManager.default.fileExists(
       atPath: processingRoot.appendingPathComponent("\(request.requestID.uuidString).json").path))
-    guard case .completed(let delivered) = try await store.state(for: request.requestID) else {
-      return XCTFail("The transition result must be visible in its destination scope")
-    }
 
-    // The CLI still waiting on its transition sees the result after the scope moves on.
+    // Until the destination is published, the waiting CLI keeps waiting, then gets the result.
+    let beforePublish = try await store.state(for: request.requestID, waitingFor: request)
+    XCTAssertEqual(beforePublish, .missing)
+    try await store.suspendActiveScope()
+    let suspended = try await store.state(for: request.requestID, waitingFor: request)
+    XCTAssertEqual(suspended, .missing)
+    try await store.publishActiveScopeToken("after")
+    let delivered = try await execution.value
+    XCTAssertTrue(delivered.matches(request))
+    XCTAssertEqual(delivered.visibleScopeToken, "after")
+
+    // Switching away and back reads as if the marker were gone, and the write never runs again.
     try await store.publishActiveScopeToken("away")
-    let awaited = try await store.state(for: request.requestID, waitingFor: request)
-    let awaitedCancel = try await store.cancelPending(request.requestID, waitingFor: request)
-    XCTAssertEqual(awaited, .completed(delivered))
-    XCTAssertEqual(awaitedCancel, .completed(delivered))
-    let unrelated = try await store.state(for: request.requestID)
-    XCTAssertEqual(unrelated, .missing)
-
-    // Back in the scope the transition started from, the request reads as delivered elsewhere.
+    let away = try await store.state(for: request.requestID, waitingFor: request)
+    XCTAssertEqual(away, .missing)
     try await store.publishActiveScopeToken("before")
     let origin = try await store.state(for: request.requestID)
-    let originCancel = try await store.cancelPending(request.requestID)
-    XCTAssertEqual(origin, .completed(delivered))
-    XCTAssertEqual(originCancel, .completed(delivered))
-    do {
-      _ = try await SnipCLIService.status(request.requestID, store: store)
-      XCTFail("Status must say the library changed, not that the outcome is unknown")
-    } catch SnipCLIRequestError.scopeChanged {}
+    let originCancel = try await store.cancelPending(request.requestID, waitingFor: request)
+    XCTAssertEqual(origin, .missing)
+    XCTAssertEqual(originCancel, .missing)
     do {
       _ = try await store.enqueue(request)
       XCTFail("A delivered transition must not be queued again")
@@ -333,6 +332,9 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
       XCTFail("A delivered transition must never run twice")
       return SnipCLIReceipt(request: received, status: .success)
     }
+    try await store.publishActiveScopeToken("after")
+    let destination = try await store.state(for: request.requestID)
+    XCTAssertEqual(destination, .completed(delivered))
   }
 
   func testUnclaimedTransitionTimeoutCancelsOriginalPendingRequest() async throws {
