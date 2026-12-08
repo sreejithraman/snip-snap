@@ -761,7 +761,7 @@ final class PanelTests: StoreBackedTestCase {
     @MainActor
     func testSearchKeepsFocusAfterSaveLeavesNoResults() async throws {
         let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
-        let fixture = try await makeHostedPanel(snip: snip, searchQuery: "quokkaword")
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
         defer { fixture.close() }
 
         let editor = try await openEditor(for: snip, in: fixture)
@@ -788,7 +788,7 @@ final class PanelTests: StoreBackedTestCase {
     @MainActor
     func testCancelInSearchWithResultsReturnsFocusToTheList() async throws {
         let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
-        let fixture = try await makeHostedPanel(snip: snip, searchQuery: "quokkaword")
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
         defer { fixture.close() }
 
         _ = try await openEditor(for: snip, in: fixture)
@@ -803,7 +803,7 @@ final class PanelTests: StoreBackedTestCase {
     @MainActor
     func testSaveWithSearchClosedReturnsFocusToTheList() async throws {
         let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
-        let fixture = try await makeHostedPanel(snip: snip, searchQuery: nil)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
         defer { fixture.close() }
 
         let editor = try await openEditor(for: snip, in: fixture)
@@ -819,7 +819,7 @@ final class PanelTests: StoreBackedTestCase {
     @MainActor
     func testSaveInSearchWithResultsLeftReturnsFocusToTheList() async throws {
         let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
-        let fixture = try await makeHostedPanel(snip: snip, searchQuery: "quokkaword")
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
         defer { fixture.close() }
 
         let editor = try await openEditor(for: snip, in: fixture)
@@ -834,7 +834,37 @@ final class PanelTests: StoreBackedTestCase {
     }
 
     @MainActor
-    private func makeHostedPanel(snip: Snip, searchQuery: String?) async throws -> HostedPanelFixture {
+    func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
+        let snips = [3.0, 2.0, 1.0].map { time in
+            Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)
+        }
+        let fixture = try await makeHostedPanel(snips: snips, searchQuery: nil)
+        defer { fixture.close() }
+
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [snips[0].id])
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function, .shift], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [snips[0].id, snips[1].id])
+
+        let commandDown = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.command, .numericPad, .function], in: fixture)
+        let optionDown = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.option, .numericPad, .function], in: fixture)
+        let commandOptionA = try panelKeyEvent("a", keyCode: 0, modifiers: [.command, .option], in: fixture)
+        XCTAssertFalse(fixture.panel.performKeyEquivalent(with: commandDown))
+        XCTAssertFalse(fixture.panel.performKeyEquivalent(with: commandOptionA))
+        fixture.panel.sendEvent(optionDown)
+        XCTAssertEqual(fixture.model.selection, [snips[0].id, snips[1].id])
+
+        let selectAll = try panelKeyEvent("a", keyCode: 0, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: selectAll))
+        XCTAssertEqual(fixture.model.selection, Set(snips.map(\.id)))
+
+        fixture.model.selection = []
+        fixture.panel.sendEvent(selectAll)
+        XCTAssertEqual(fixture.model.selection, Set(snips.map(\.id)))
+    }
+
+    @MainActor
+    private func makeHostedPanel(snips: [Snip], searchQuery: String?) async throws -> HostedPanelFixture {
         let defaultsName = "SnipSnapHostedPanelFocus-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
@@ -849,7 +879,7 @@ final class PanelTests: StoreBackedTestCase {
         )
         await history.waitForInitialLoad()
         let model = AppModel(
-            library: InMemorySnipLibrary(snips: [snip]),
+            library: InMemorySnipLibrary(snips: snips),
             defaults: defaults,
             clipboardHistory: history
         )
@@ -973,12 +1003,7 @@ final class PanelTests: StoreBackedTestCase {
         XCTAssertTrue(responder.isDescendant(of: fixture.hostingView), file: file, line: line)
 
         fixture.model.selection = []
-        let downArrow = String(KeyEquivalent.downArrow.character)
-        let event = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
-            windowNumber: fixture.panel.windowNumber, context: nil, characters: downArrow,
-            charactersIgnoringModifiers: downArrow, isARepeat: false, keyCode: 125
-        ))
+        let event = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture)
         fixture.panel.sendEvent(event)
         let deadline = Date().addingTimeInterval(1)
         while fixture.model.selection != [snip.id], Date() < deadline {
@@ -989,6 +1014,21 @@ final class PanelTests: StoreBackedTestCase {
             "Down Arrow must move the list selection when the list has focus.",
             file: file, line: line
         )
+    }
+
+    @MainActor
+    private func panelKeyEvent(
+        _ key: KeyEquivalent,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        in fixture: HostedPanelFixture
+    ) throws -> NSEvent {
+        let characters = String(key.character)
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: fixture.panel.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+        ))
     }
 
     func testListIconCatalogHasUsefulUniqueAvailableSymbols() {

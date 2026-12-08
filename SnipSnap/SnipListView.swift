@@ -539,16 +539,10 @@ struct SnipListView: View {
             .focusEffectDisabled()
             .focused($focusedTarget, equals: .list)
             .accessibilityHidden(true)
-            .onKeyPress(.upArrow, phases: [.down, .repeat]) { press in
-                moveSelection(by: -1, extending: press.modifiers.contains(.shift), proxy: proxy)
-            }
-            .onKeyPress(.downArrow, phases: [.down, .repeat]) { press in
-                moveSelection(by: 1, extending: press.modifiers.contains(.shift), proxy: proxy)
-            }
-            .onKeyPress("a", phases: .down) { press in
-                guard press.modifiers.contains(.command) else { return .ignored }
-                selectAllVisible()
-                return .handled
+            .background {
+                PanelListKeyTarget { event in
+                    handleSelectionKey(event, proxy: proxy)
+                }
             }
             .onKeyPress("c", phases: .down) { press in
                 guard press.modifiers.contains(.command) else { return .ignored }
@@ -557,6 +551,29 @@ struct SnipListView: View {
             .onKeyPress(phases: .down) { press in
                 commandNumberPicker.handleKeyPress(press)
             }
+    }
+
+    private func handleSelectionKey(_ event: NSEvent, proxy: ScrollViewProxy) -> Bool {
+        guard focusedTarget == .list,
+              model.editingID == nil,
+              model.activeListID == displayedListID,
+              !(model.isSearchExpanded || model.isShowingClipboard) || model.hasActiveQuery else {
+            return false
+        }
+        // Dispatch selection from AppKit before SwiftUI enters its key update.
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let isArrowSelection = modifiers.isEmpty || modifiers == .shift
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case String(KeyEquivalent.upArrow.character) where isArrowSelection:
+            moveSelection(by: -1, extending: modifiers == .shift, proxy: proxy)
+        case String(KeyEquivalent.downArrow.character) where isArrowSelection:
+            moveSelection(by: 1, extending: modifiers == .shift, proxy: proxy)
+        case "a" where modifiers == .command && !event.isARepeat:
+            selectAllVisible()
+        default:
+            return false
+        }
+        return true
     }
 
     private func snipCard(_ snip: Snip, snapshot: SnipListSnapshot) -> some View {
@@ -717,7 +734,7 @@ struct SnipListView: View {
         by offset: Int,
         extending: Bool,
         proxy: ScrollViewProxy
-    ) -> KeyPress.Result {
+    ) {
         let update = SnipSelection.move(
             by: offset,
             orderedIDs: orderedSnipIDs,
@@ -726,12 +743,11 @@ struct SnipListView: View {
             focus: model.selectionState.focus,
             extending: extending
         )
-        guard update != model.selectionState else { return .handled }
+        guard update != model.selectionState else { return }
         model.applySelection(update)
         if let focus = update.focus {
             proxy.scrollTo(focus, anchor: .center)
         }
-        return .handled
     }
 
     private func selectionModifiers(for id: UUID) -> SnipSelection.Modifiers {
@@ -817,6 +833,38 @@ struct SnipListView: View {
         snipCommands.perform(command, on: ids)
     }
 
+}
+
+private struct PanelListKeyTarget: NSViewRepresentable {
+    let handleKeyDown: (NSEvent) -> Bool
+
+    func makeNSView(context: Context) -> PanelListKeyTargetView {
+        let view = PanelListKeyTargetView()
+        view.handleKeyDown = handleKeyDown
+        return view
+    }
+
+    func updateNSView(_ view: PanelListKeyTargetView, context: Context) {
+        view.handleKeyDown = handleKeyDown
+    }
+}
+
+final class PanelListKeyTargetView: NSView {
+    var handleKeyDown: (NSEvent) -> Bool = { _ in false }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let panel = window as? SnipSnapPanel, panel.listKeyTarget === self {
+            panel.listKeyTarget = nil
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (window as? SnipSnapPanel)?.listKeyTarget = self
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 private extension View {

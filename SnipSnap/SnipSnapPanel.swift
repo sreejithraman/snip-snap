@@ -5,6 +5,7 @@ import SnipSnapCore
 final class SnipSnapPanel: NSPanel {
     private(set) var restoredSavedFrame = false
     private weak var presentedModalWindow: NSWindow?
+    weak var listKeyTarget: PanelListKeyTargetView?
 
     func setPresentedModalWindow(_ window: NSWindow?) {
         presentedModalWindow = window
@@ -53,6 +54,11 @@ final class SnipSnapPanel: NSPanel {
     override var canBecomeKey: Bool { presentedModalWindow == nil }
     override var canBecomeMain: Bool { false }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command), handleListKey(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if let presentedModalWindow {
             switch event.type {
@@ -67,6 +73,15 @@ final class SnipSnapPanel: NSPanel {
                 break
             }
         }
+        if handleListKey(event) { return }
         super.sendEvent(event)
+    }
+
+    private func handleListKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              presentedModalWindow == nil,
+              let responder = firstResponder as? NSView,
+              !(responder is NSTextView) else { return false }
+        return listKeyTarget?.handleKeyDown(event) ?? false
     }
 }
