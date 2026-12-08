@@ -97,7 +97,8 @@ struct AppMorphingSendControl: View {
         .frame(width: controlSize.width, height: controlSize.height)
 #if os(iOS)
         // The press stays on this slot, which keeps its identity while the button moves above the menu.
-        .highPriorityGesture(pressAndDrag, including: canChoose ? .all : .subviews)
+        // The button still handles taps; once the menu opens it leaves this slot, so lifting can't also send.
+        .simultaneousGesture(pressAndDrag, including: canChoose ? .all : .subviews)
         .onChange(of: isTrackingPress) { _, tracking in if !tracking { dragSelection.end() } }
 #endif
         .glassMenu(
@@ -162,8 +163,6 @@ struct AppMorphingSendControl: View {
     }
 
 #if os(iOS)
-    private var canChoose: Bool { isEnabled && isInteractionEnabled }
-
     /// Like a system menu: hold to open, slide across the destinations, and lift on one to send there.
     private var pressAndDrag: some Gesture {
         LongPressGesture(minimumDuration: 0.45)
@@ -180,15 +179,17 @@ struct AppMorphingSendControl: View {
                 if let drag, dragSelection.track(to: drag.location) { selectionFeedback?() }
             }
             .onEnded { value in
-                guard case .second(true, let drag) = value else { return }
-                if let drag { dragSelection.track(to: drag.location) }
-                switch dragSelection.release() {
-                case .choose(let id): choose(id)
-                case .cancel: isPresented = false
-                case .stayOpen: break
-                }
+                if case .second(true, let drag) = value { release(at: drag?.location) }
             }
-            .exclusively(before: TapGesture().onEnded { send() })
+    }
+
+    private func release(at location: CGPoint?) {
+        if let location { dragSelection.track(to: location) }
+        switch dragSelection.release() {
+        case .choose(let id): choose(id)
+        case .cancel: isPresented = false
+        case .stayOpen: break
+        }
     }
 #endif
 
@@ -196,8 +197,13 @@ struct AppMorphingSendControl: View {
         if isPresented { isPresented = false } else { send() }
     }
 
+    /// On iOS a hold either opens the menu or, when it can't open, acts as a plain button press.
+    private var canChoose: Bool {
+        isEnabled && isInteractionEnabled && usesRootSurface && !destinations.isEmpty
+    }
+
     private func open() {
-        guard isEnabled, isInteractionEnabled, usesRootSurface, !destinations.isEmpty else { return }
+        guard canChoose else { return }
         isPresented = true
     }
 }
