@@ -1,0 +1,497 @@
+import XCTest
+import SnipSnapCore
+import AppKit
+import SwiftUI
+@testable import SnipSnap
+@testable import SnipSnapPersistence
+
+extension PanelTests {
+    @MainActor
+    func testPanelHostingViewDoesNotDriveTheResizableWindowSize() {
+        let hostingView = PanelFileDropHostingView(
+            rootView: EmptyView(),
+            controller: PanelFileDropController(),
+            dragSessionController: PanelDragSessionController()
+        )
+
+        XCTAssertTrue(hostingView.sizingOptions.isEmpty)
+    }
+
+    @MainActor
+    func testSnipSnapPanelWindowPolicy() {
+        let panel = SnipSnapPanel.make(
+            contentViewController: NSViewController(),
+            frameAutosaveName: nil
+        )
+
+        XCTAssertFalse(panel.styleMask.contains(.resizable))
+        XCTAssertFalse(panel.styleMask.contains(.titled))
+        XCTAssertFalse(panel.styleMask.contains(.closable))
+        XCTAssertFalse(panel.styleMask.contains(.fullSizeContentView))
+        XCTAssertFalse(panel.styleMask.contains(.utilityWindow))
+        // Explicit SwiftUI surfaces own window movement.
+        XCTAssertFalse(panel.isMovableByWindowBackground)
+        XCTAssertEqual(panel.level, .floating)
+        XCTAssertFalse(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(panel.collectionBehavior.contains(.moveToActiveSpace))
+        XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(panel.collectionBehavior.contains(.transient))
+        XCTAssertFalse(panel.hidesOnDeactivate)
+        XCTAssertFalse(panel.becomesKeyOnlyIfNeeded)
+        XCTAssertTrue(panel.isExcludedFromWindowsMenu)
+        XCTAssertEqual(panel.minSize, AppWindowDefaults.minimumSize)
+        XCTAssertTrue(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertFalse(panel.hasShadow)
+    }
+
+    @MainActor
+    func testSnipSnapPanelKeepsModalWindowEligibleForKeyboardFocus() {
+        let panel = SnipSnapPanel.make(
+            contentViewController: NSViewController(),
+            frameAutosaveName: nil
+        )
+        let dialog = NSWindow()
+
+        panel.setPresentedModalWindow(dialog)
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertTrue(dialog.canBecomeKey)
+
+        panel.setPresentedModalWindow(nil)
+        XCTAssertTrue(panel.canBecomeKey)
+    }
+
+    @MainActor
+    func testSnipSnapPanelRestoresItsSavedSizeAndPosition() {
+        let autosaveName = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")
+        defer { NSWindow.removeFrame(usingName: autosaveName) }
+        let savedFrame = NSRect(x: 180, y: 220, width: 510, height: 740)
+        let firstPanel = SnipSnapPanel.make(
+            contentViewController: NSViewController(),
+            frameAutosaveName: autosaveName
+        )
+        firstPanel.setFrame(savedFrame, display: false)
+        firstPanel.saveFrame(usingName: autosaveName)
+        firstPanel.setFrameAutosaveName("")
+
+        let restoredPanel = SnipSnapPanel.make(
+            contentViewController: NSViewController(),
+            frameAutosaveName: autosaveName
+        )
+
+        XCTAssertTrue(restoredPanel.restoredSavedFrame)
+        XCTAssertEqual(restoredPanel.frame, savedFrame)
+        XCTAssertEqual(restoredPanel.frameAutosaveName, autosaveName)
+    }
+
+    @MainActor
+    func testSnipSnapPanelKeepsTheDefaultSizeWhenThereIsNoSavedFrame() {
+        let autosaveName = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")
+        defer { NSWindow.removeFrame(usingName: autosaveName) }
+        let contentViewController = NSHostingController(
+            rootView: EmptyView()
+                .frame(
+                    minWidth: AppWindowDefaults.minimumContentSize.width,
+                    minHeight: AppWindowDefaults.minimumContentSize.height
+                )
+        )
+
+        let panel = SnipSnapPanel.make(
+            contentViewController: contentViewController,
+            frameAutosaveName: autosaveName
+        )
+
+        XCTAssertFalse(panel.restoredSavedFrame)
+        XCTAssertEqual(panel.frame.size, AppWindowDefaults.defaultSize)
+    }
+
+    @MainActor
+    func testSnipSnapPanelKeepsTrafficLightsHiddenAfterContentLayout() {
+        let contentViewController = NSHostingController(
+            rootView: List { Text("Item") }
+        )
+        let panel = SnipSnapPanel.make(
+            contentViewController: contentViewController,
+            frameAutosaveName: nil
+        )
+        panel.makeKeyAndOrderFront(nil)
+        defer { panel.orderOut(nil) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        XCTAssertNil(panel.standardWindowButton(.closeButton))
+        XCTAssertNil(panel.standardWindowButton(.miniaturizeButton))
+        XCTAssertNil(panel.standardWindowButton(.zoomButton))
+    }
+
+    @MainActor
+    func testPanelContentTracksResize() {
+        let contentViewController = NSViewController()
+        let panel = SnipSnapPanel.make(
+            contentViewController: contentViewController,
+            frameAutosaveName: nil
+        )
+        let resized = NSSize(width: 480, height: 700)
+
+        panel.setContentSize(resized)
+        panel.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(panel.contentView?.bounds.size, resized)
+        XCTAssertEqual(contentViewController.view.frame.size, resized)
+        XCTAssertTrue(panel.contentViewController === contentViewController)
+    }
+
+    @MainActor
+    private func makeResizeView() -> (window: NSWindow, view: PanelResizeView) {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 400),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        let view = PanelResizeView(
+            frame: window.contentView?.bounds ?? .zero,
+            screenMouseLocation: { [unowned window] event in
+                window.convertPoint(
+                    toScreen: event?.locationInWindow ?? CGPoint(x: 150, y: 200)
+                )
+            }
+        )
+        window.contentView = view
+        return (window, view)
+    }
+
+    func testVisiblePaneResizeHitTestingCoversEveryEdgeAndCorner() {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 400)
+
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 2, y: 200), in: bounds), .left)
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 298, y: 200), in: bounds), .right)
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 150, y: 2), in: bounds), .bottom)
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 150, y: 398), in: bounds), .top)
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 8, y: 8), in: bounds), [.left, .bottom])
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 292, y: 8), in: bounds), [.right, .bottom])
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 8, y: 392), in: bounds), [.left, .top])
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 292, y: 392), in: bounds), [.right, .top])
+        XCTAssertTrue(PanelResizeHitTesting.edges(at: CGPoint(x: 150, y: 200), in: bounds).isEmpty)
+    }
+
+    func testVisiblePaneResizeRimStaysCloseToTheGlassEdge() {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 400)
+
+        XCTAssertEqual(
+            PanelResizeHitTesting.edges(at: CGPoint(x: 4, y: 200), in: bounds),
+            .left
+        )
+        XCTAssertTrue(
+            PanelResizeHitTesting.edges(at: CGPoint(x: 6, y: 200), in: bounds).isEmpty
+        )
+        XCTAssertTrue(
+            PanelResizeHitTesting.edges(at: CGPoint(x: -1, y: 200), in: bounds).isEmpty
+        )
+    }
+
+    func testVisiblePaneResizeTrackingRegionsCoverTheRimWithoutOverlap() {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let regions = PanelResizeHitTesting.regions(in: bounds)
+
+        XCTAssertEqual(regions.count, 8)
+        for (index, region) in regions.enumerated() {
+            XCTAssertFalse(region.rect.isEmpty)
+            XCTAssertFalse(region.edges.isEmpty)
+            for other in regions.dropFirst(index + 1) {
+                XCTAssertTrue(
+                    region.rect.intersection(other.rect).isEmpty,
+                    "Resize cursor regions must not compete for the same point"
+                )
+            }
+        }
+    }
+
+    func testVisiblePaneResizeKeepsOppositeEdgesAnchored() {
+        let frame = CGRect(x: 100, y: 200, width: 400, height: 500)
+        let limits = CGSize(width: 200, height: 250)
+        let maximum = CGSize(width: 900, height: 900)
+
+        let leftBottom = PanelResizeGeometry.frame(
+            from: frame,
+            dragDelta: CGPoint(x: -40, y: -30),
+            edges: [.left, .bottom],
+            minimumSize: limits,
+            maximumSize: maximum
+        )
+        XCTAssertEqual(leftBottom, CGRect(x: 60, y: 170, width: 440, height: 530))
+
+        let rightTop = PanelResizeGeometry.frame(
+            from: frame,
+            dragDelta: CGPoint(x: 50, y: 60),
+            edges: [.right, .top],
+            minimumSize: limits,
+            maximumSize: maximum
+        )
+        XCTAssertEqual(rightTop, CGRect(x: 100, y: 200, width: 450, height: 560))
+    }
+
+    func testVisiblePaneResizeClampsAtMinimumSize() {
+        let frame = CGRect(x: 100, y: 200, width: 400, height: 500)
+        let resized = PanelResizeGeometry.frame(
+            from: frame,
+            dragDelta: CGPoint(x: 350, y: 400),
+            edges: [.left, .bottom],
+            minimumSize: CGSize(width: 300, height: 350),
+            maximumSize: CGSize(width: 900, height: 900)
+        )
+
+        XCTAssertEqual(resized, CGRect(x: 200, y: 350, width: 300, height: 350))
+    }
+
+    func testVisiblePaneResizeClampsAtMaximumSize() {
+        let frame = CGRect(x: 100, y: 200, width: 400, height: 500)
+        let resized = PanelResizeGeometry.frame(
+            from: frame,
+            dragDelta: CGPoint(x: 900, y: 900),
+            edges: [.right, .top],
+            minimumSize: CGSize(width: 300, height: 350),
+            maximumSize: CGSize(width: 600, height: 650)
+        )
+
+        XCTAssertEqual(resized, CGRect(x: 100, y: 200, width: 600, height: 650))
+    }
+
+    @MainActor
+    func testVisiblePaneResizeViewTakesOnlyPerimeterInput() {
+        let view = PanelResizeView(
+            frame: CGRect(x: 0, y: 0, width: 300, height: 400)
+        )
+
+        XCTAssertNil(view.hitTest(CGPoint(x: 150, y: 200)))
+        XCTAssertTrue(view.hitTest(CGPoint(x: 2, y: 200)) === view)
+        XCTAssertTrue(view.hitTest(CGPoint(x: 292, y: 392)) === view)
+    }
+
+    @MainActor
+    func testVisiblePaneResizeTracksHoverWhileTheAppIsInactive() throws {
+        let (_, view) = makeResizeView()
+
+        view.updateTrackingAreas()
+        let resizeAreas = view.trackingAreas.filter {
+            $0.options.contains(.mouseEnteredAndExited)
+        }
+        let leftArea = try XCTUnwrap(
+            resizeAreas.first { area in
+                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
+                    == PanelResizeEdges.left.rawValue
+            }
+        )
+
+        XCTAssertEqual(resizeAreas.count, 8)
+        XCTAssertTrue(resizeAreas.allSatisfy {
+            $0.options.contains(.activeAlways)
+        })
+
+        NSCursor.arrow.set()
+        view.mouseEntered(with: PanelResizeTrackingEvent(trackingArea: leftArea))
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.frameResize(position: .left, directions: .all)
+                .image.tiffRepresentation
+        )
+    }
+
+    @MainActor
+    func testVisiblePaneResizeRefreshesHoverWhenTrackingAreasChange() throws {
+        let (_, view) = makeResizeView()
+        view.updateTrackingAreas()
+        let leftArea = try XCTUnwrap(
+            view.trackingAreas.first { area in
+                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
+                    == PanelResizeEdges.left.rawValue
+            }
+        )
+        view.mouseEntered(with: PanelResizeTrackingEvent(trackingArea: leftArea))
+
+        view.updateTrackingAreas()
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.arrow.image.tiffRepresentation
+        )
+    }
+
+    @MainActor
+    func testVisiblePaneResizeDoesNotClaimCursorOnAnUnrelatedTrackingUpdate() {
+        let (_, view) = makeResizeView()
+        NSCursor.iBeam.set()
+
+        view.updateTrackingAreas()
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.iBeam.image.tiffRepresentation
+        )
+    }
+
+    @MainActor
+    func testVisiblePaneResizeViewKeepsDirectionalCursorForActiveDrag() throws {
+        let (window, view) = makeResizeView()
+        let edgeEvent = try mouseEvent(.leftMouseDown, at: CGPoint(x: 2, y: 200), in: window)
+        let dragEvent = try mouseEvent(.leftMouseDragged, at: CGPoint(x: 20, y: 200), in: window)
+        let upEvent = try mouseEvent(.leftMouseUp, at: CGPoint(x: 20, y: 200), in: window)
+
+        view.mouseDown(with: edgeEvent)
+        XCTAssertFalse(window.areCursorRectsEnabled)
+        NSCursor.arrow.set()
+        view.mouseDragged(with: dragEvent)
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.frameResize(position: .left, directions: .all)
+                .image.tiffRepresentation
+        )
+
+        view.mouseUp(with: upEvent)
+        XCTAssertTrue(window.areCursorRectsEnabled)
+    }
+
+    @MainActor
+    func testVisiblePaneResizeViewChangesTheWindowFrameDuringDrag() throws {
+        let (window, view) = makeResizeView()
+        let downEvent = try mouseEvent(
+            .leftMouseDown,
+            at: CGPoint(x: 298, y: 200),
+            in: window
+        )
+        let dragEvent = try mouseEvent(
+            .leftMouseDragged,
+            at: CGPoint(x: 318, y: 200),
+            in: window
+        )
+        let upEvent = try mouseEvent(
+            .leftMouseUp,
+            at: CGPoint(x: 318, y: 200),
+            in: window
+        )
+
+        view.mouseDown(with: downEvent)
+        view.mouseDragged(with: dragEvent)
+        view.mouseUp(with: upEvent)
+
+        XCTAssertEqual(window.frame.width, 320)
+    }
+
+    @MainActor
+    func testVisiblePaneResizeClearsStaleHoverAfterDraggingAwayFromTheEdge() throws {
+        let (window, view) = makeResizeView()
+        view.updateTrackingAreas()
+        let leftArea = try XCTUnwrap(
+            view.trackingAreas.first { area in
+                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
+                    == PanelResizeEdges.left.rawValue
+            }
+        )
+        let downEvent = try mouseEvent(
+            .leftMouseDown,
+            at: CGPoint(x: 2, y: 200),
+            in: window
+        )
+        let dragEvent = try mouseEvent(
+            .leftMouseDragged,
+            at: CGPoint(x: 20, y: 200),
+            in: window
+        )
+        let upEvent = try mouseEvent(
+            .leftMouseUp,
+            at: CGPoint(x: 100, y: 200),
+            in: window
+        )
+
+        view.mouseEntered(with: PanelResizeTrackingEvent(trackingArea: leftArea))
+        view.mouseDown(with: downEvent)
+        view.mouseDragged(with: dragEvent)
+        view.mouseUp(with: upEvent)
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.arrow.image.tiffRepresentation
+        )
+    }
+
+    @MainActor
+    func testVisiblePaneResizeRefreshesHoverWhenEscapeCancelsTheDrag() throws {
+        let (window, view) = makeResizeView()
+        view.updateTrackingAreas()
+        let leftArea = try XCTUnwrap(
+            view.trackingAreas.first { area in
+                (area.userInfo?[PanelResizeView.trackingEdgesKey] as? Int)
+                    == PanelResizeEdges.left.rawValue
+            }
+        )
+        let downEvent = try mouseEvent(
+            .leftMouseDown,
+            at: CGPoint(x: 2, y: 200),
+            in: window
+        )
+        let dragEvent = try mouseEvent(
+            .leftMouseDragged,
+            at: CGPoint(x: 20, y: 200),
+            in: window
+        )
+
+        view.mouseEntered(with: PanelResizeTrackingEvent(trackingArea: leftArea))
+        view.mouseDown(with: downEvent)
+        view.mouseDragged(with: dragEvent)
+        view.cancelOperation(nil)
+
+        XCTAssertEqual(
+            NSCursor.current.image.tiffRepresentation,
+            NSCursor.arrow.image.tiffRepresentation
+        )
+    }
+
+    @MainActor
+    func testVisiblePaneResizeForwardsEscapeWhenNoDragIsActive() {
+        let view = PanelResizeView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let responder = PanelResizeCancelResponder()
+        view.nextResponder = responder
+
+        view.cancelOperation(nil)
+
+        XCTAssertTrue(responder.didCancel)
+    }
+
+    @MainActor
+    func testVisiblePaneResizeRestoresCursorManagementWhenRemovedDuringDrag() throws {
+        let (window, view) = makeResizeView()
+        let edgeEvent = try mouseEvent(.leftMouseDown, at: CGPoint(x: 2, y: 200), in: window)
+
+        view.mouseDown(with: edgeEvent)
+        XCTAssertFalse(window.areCursorRectsEnabled)
+
+        view.removeFromSuperview()
+
+        XCTAssertTrue(window.areCursorRectsEnabled)
+    }
+}
+
+private final class PanelResizeTrackingEvent: NSEvent {
+    private let generatingTrackingArea: NSTrackingArea
+
+    override var trackingArea: NSTrackingArea? { generatingTrackingArea }
+
+    init(trackingArea: NSTrackingArea) {
+        generatingTrackingArea = trackingArea
+        super.init()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class PanelResizeCancelResponder: NSResponder {
+    private(set) var didCancel = false
+
+    override func cancelOperation(_ sender: Any?) {
+        didCancel = true
+    }
+}
