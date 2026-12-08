@@ -57,6 +57,16 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
         XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
         XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("failing.txt")])), to: SnipList.inboxID, model: model)
+        let holdingAgain = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holdingAgain)
+        storage.stopStaging()
+        held.fail(CocoaError(.fileReadNoPermission))
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.pendingAttachments(for: SnipList.inboxID))
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [])
+        XCTAssertNil(model.latestFailure, "A pass that fails while stopping reports nothing")
     }
 
     func testFailedImportPresentsItsErrorAndLeavesNoPendingThumbnail() async throws {
@@ -84,6 +94,10 @@ final class IOSComposerTests: IOSModelTestCase {
         DispatchQueue.global().async { source.completedUnitCount = 2 }
         let halfway = await TestReadiness.wait { pending.progress == [nil, 0.5] }
         XCTAssertTrue(halfway, "\(pending.progress)")
+
+        DispatchQueue.global().async { source.totalUnitCount = -1 }
+        let indeterminate = await TestReadiness.wait { pending.progress == [nil, nil] }
+        XCTAssertTrue(indeterminate, "An indeterminate progress keeps the spinner: \(pending.progress)")
     }
 
     private func makeHeldComposer() async throws -> (CompactComposerStorage, IOSAppModel, HeldMediaStaging) {
@@ -91,7 +105,7 @@ final class IOSComposerTests: IOSModelTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         let held = HeldMediaStaging()
-        let storage = CompactComposerStorage(defaults: defaults, stageMedia: held.stage(_:in:reportingTo:))
+        let storage = CompactComposerStorage(defaults: defaults, mediaStager: held.stage(_:in:reportingTo:))
         addTeardownBlock { [storage] in try? FileManager.default.removeItem(at: storage.stagingDirectory) }
         let model = makeModel(library: ModelTestLibrary())
         await model.load()

@@ -277,16 +277,17 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
     func testPendingReplacementStandsInForTheAttachmentItReplaces() async throws {
         let (draft, model, held) = try await beginHeldEditing()
         defer { draft.discard() }
-        held.releasesAutomatically = true
         draft.stageMedia(.files([try makeSourceFile("original.txt")]), using: model)
+        var holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        held.release()
         await waitUntilStagingStops(draft)
         let original = try XCTUnwrap(draft.attachments.first)
-        held.releasesAutomatically = false
 
         draft.presentAttachmentPicker(.files, replacing: original.id)
         draft.dismissAttachmentPicker(.files)
         draft.stageMedia(.files([try makeSourceFile("replacement.txt")]), using: model)
-        let holding = await TestReadiness.wait { held.isHolding }
+        holding = await TestReadiness.wait { held.isHolding }
         XCTAssertTrue(holding)
         XCTAssertEqual(draft.pendingReplacementID, original.id)
         XCTAssertEqual(draft.pendingAttachments?.progress.count, 1)
@@ -309,6 +310,16 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         XCTAssertNil(draft.pendingAttachments)
         XCTAssertTrue(draft.attachments.isEmpty)
         XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+
+        draft.stageMedia(.files([try makeSourceFile("failing.txt")]), using: model)
+        holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        draft.stopImport()
+        held.fail(CocoaError(.fileReadNoPermission))
+        await waitUntilStagingStops(draft)
+        XCTAssertNil(draft.pendingAttachments)
+        XCTAssertTrue(draft.attachments.isEmpty)
+        XCTAssertNil(model.latestFailure, "A pass that fails while stopping reports nothing")
 
         draft.stageMedia(.files([try makeSourceFile("failed.txt")]), using: model)
         holding = await TestReadiness.wait { held.isHolding }
@@ -552,7 +563,7 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         await model.load()
         let draft = try beginEditing(snip, in: model)
         let held = HeldMediaStaging()
-        draft.stageMedia = held.stage(_:in:reportingTo:)
+        draft.mediaStager = held.stage(_:in:reportingTo:)
         return (draft, model, held)
     }
 

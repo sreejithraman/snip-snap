@@ -62,7 +62,6 @@ func thumbnailTestImage(width: Int = 4, height: Int = 3) -> CGImage {
 final class HeldMediaStaging {
     private(set) var pending: PendingAttachments?
     private var gate: CheckedContinuation<Void, any Error>?
-    var releasesAutomatically = false
 
     var isHolding: Bool { gate != nil }
 
@@ -70,9 +69,6 @@ final class HeldMediaStaging {
         _ input: AttachmentMediaInput, in root: URL, reportingTo pending: PendingAttachments
     ) async throws -> [StagedAttachment] {
         self.pending = pending
-        if releasesAutomatically {
-            return try await AttachmentMediaStager.stage(input, in: root, reportingTo: pending)
-        }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { gate = $0 }
         } onCancel: {

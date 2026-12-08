@@ -52,7 +52,7 @@ final class SnipEditorDraft {
     /// The camera can't redraw for a new size, so a layout swap rebuilds it under a new identity.
     private(set) var cameraIdentity = 0
     /// Tests replace this to hold staging open.
-    @ObservationIgnored var stageMedia: AttachmentMediaStage = AttachmentMediaStager.stage(_:in:reportingTo:)
+    @ObservationIgnored var mediaStager: AttachmentMediaStage = AttachmentMediaStager.stage(_:in:reportingTo:)
     private let stagingDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent("SnipSnapAttachmentDrafts", isDirectory: true)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -238,15 +238,13 @@ final class SnipEditorDraft {
             selectedInput = input
         }
         let replacing: UUID? = if case .replace(let id) = target { id } else { nil }
+        let pending = PendingAttachments(count: selectedInput.itemCount)
         startStaging(
             failureOperation: "attachment.import_stage",
-            pending: PendingStaging(
-                attachments: PendingAttachments(count: replacing == nil ? selectedInput.itemCount : 1),
-                replacing: replacing
-            ),
+            pending: PendingStaging(attachments: pending, replacing: replacing),
             using: model
-        ) { [stageMedia, stagingDirectory] pending in
-            let staged = try await stageMedia(selectedInput, stagingDirectory, pending)
+        ) { [mediaStager, stagingDirectory] in
+            let staged = try await mediaStager(selectedInput, stagingDirectory, pending)
             return (staged, { $0.applyStaged(staged, to: target) })
         }
     }
@@ -257,9 +255,12 @@ final class SnipEditorDraft {
         let body = content
         startStaging(
             failureOperation: "composer.paste_stage",
-            pending: PendingStaging(attachments: PendingAttachments(count: 1), replacing: nil),
+            pending: PendingStaging(
+                attachments: PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count),
+                replacing: nil
+            ),
             using: model
-        ) { [stagingDirectory] _ in
+        ) { [stagingDirectory] in
             let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
             return (pasted.files, { draft in
                 draft.content = pasted.inserting(into: body, at: selection)
@@ -273,7 +274,7 @@ final class SnipEditorDraft {
         failureOperation: StaticString,
         pending: PendingStaging,
         using model: IOSAppModel,
-        _ stage: @escaping @MainActor (PendingAttachments) async throws -> ([StagedAttachment], (SnipEditorDraft) -> Void)
+        _ stage: @escaping @MainActor () async throws -> ([StagedAttachment], (SnipEditorDraft) -> Void)
     ) {
         let session = UUID()
         // The task runs on the main actor, so it starts only after `phase` is set.
@@ -281,7 +282,7 @@ final class SnipEditorDraft {
             var staged: [StagedAttachment] = []
             defer { finishStaging(session) }
             do {
-                let (files, apply) = try await stage(pending.attachments)
+                let (files, apply) = try await stage()
                 staged = files
                 try Task.checkCancellation()
                 guard case .editing = phase else {
@@ -289,9 +290,10 @@ final class SnipEditorDraft {
                     return
                 }
                 apply(self)
-            } catch is CancellationError {
-                AttachmentDraftStager.clean(staged)
             } catch {
+                AttachmentDraftStager.clean(staged)
+                // A stopped pass reports nothing, even when it fails while stopping.
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
                 model.presentError(error, operation: failureOperation)
             }
         }
@@ -413,23 +415,28 @@ struct SnipEditComposer: View {
                         header
 
                         if !draft.attachments.isEmpty || draft.pendingAttachments != nil {
-                            AttachmentEditorControls(
-                                attachments: draft.attachments,
-                                model: model,
-                                isDisabled: !draft.canDismiss,
-                                pendingReplacementID: draft.pendingReplacementID,
-                                preview: { draft.previewAttachment($0, using: model) },
-                                replace: { attachment, source in
-                                    draft.presentAttachmentPicker(source, replacing: attachment.id)
-                                },
-                                remove: { draft.removeAttachment(id: $0.id) }
-                            ) {
-                                if let pending = draft.pendingAttachments {
-                                    ForEach(pending.progress.indices, id: \.self) { index in
-                                        PendingAttachmentThumbnail(progress: pending.progress[index])
-                                            .frame(width: 112, height: 112)
-                                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                                            .accessibilityIdentifier("edit-snip-pending-attachment")
+                            ScrollViewReader { proxy in
+                                AttachmentEditorControls(
+                                    attachments: draft.attachments,
+                                    model: model,
+                                    isDisabled: !draft.canDismiss,
+                                    pendingReplacementID: draft.pendingReplacementID,
+                                    preview: { draft.previewAttachment($0, using: model) },
+                                    replace: { attachment, source in
+                                        draft.presentAttachmentPicker(source, replacing: attachment.id)
+                                    },
+                                    remove: { draft.removeAttachment(id: $0.id) }
+                                ) {
+                                    if let pending = draft.pendingAttachments {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            ForEach(pending.progress.indices, id: \.self) { index in
+                                                PendingAttachmentThumbnail(progress: pending.progress[index])
+                                                    .frame(width: 112, height: 112)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                                    .accessibilityIdentifier("edit-snip-pending-attachment")
+                                            }
+                                        }
+                                        .modifier(RevealPendingAttachments(proxy: proxy))
                                     }
                                 }
                             }
