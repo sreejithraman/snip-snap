@@ -160,7 +160,19 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testQueuedDialogRetriesWhenAppKitMakesParentUsable() async throws {
-        let coordinator = try untrustedCoordinator().coordinator
+        // Built inline: with the coordinator from untrustedCoordinator(), Xcode 27.1 rejects
+        // capturing `parent` in the key-notification handler below.
+        let defaultsName = "Snip SnapUsabilityDialogTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let coordinator = AppCoordinator(
+            model: AppModel(
+                library: try JSONSnipLibrary(fileURL: storeURL()),
+                defaults: defaults
+            ),
+            shortcutSettings: ShortcutSettings(defaults: defaults),
+            isAccessibilityTrusted: { false }
+        )
         // Receive native key notifications even when the XCTest host is inactive.
         let parent = SnipSnapPanel(
             contentRect: NSRect(origin: .zero, size: AppWindowDefaults.defaultSize),
