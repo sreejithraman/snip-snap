@@ -212,7 +212,7 @@ public actor SnipCLIRequestStore {
             receipt.visibleScopeToken == (try readScopeToken()) else { return }
       switch receipt.action.receiptPolicy {
       case .transientRead:
-        try removeProcessingMarker(beside: receipt)
+        removeProcessingMarker(beside: receipt)
         try FileManager.default.removeItem(at: paths.receiptURL(requestID))
         try DurableFile.syncDirectory(paths.receiptsRootURL)
       case .listWrite:
@@ -437,7 +437,7 @@ public actor SnipCLIRequestStore {
     let age = now().timeIntervalSince(modified)
     let isRead = receipt.action.receiptPolicy == .transientRead
     if isRead && age > 60 * 60 {
-      try removeProcessingMarker(beside: receipt)
+      removeProcessingMarker(beside: receipt)
       try FileManager.default.removeItem(at: url)
       try DurableFile.syncDirectory(paths.receiptsRootURL)
       return nil
@@ -452,13 +452,14 @@ public actor SnipCLIRequestStore {
 
   /// Finishing a request can leave its processing marker beside the durable receipt,
   /// where the receipt hides it. A read receipt takes that marker along when it goes,
-  /// so the marker cannot report the delivered read as uncertain afterward.
-  private func removeProcessingMarker(beside receipt: SnipCLIReceipt) throws {
+  /// so the marker cannot report the delivered read as uncertain afterward. The read
+  /// receipt holds library data, so it goes even if the marker stays.
+  private func removeProcessingMarker(beside receipt: SnipCLIReceipt) {
     let url = paths.processingURL(receipt.requestID)
     guard let marker = try? readProcessing(at: url),
       marker.fingerprint == receipt.requestFingerprint else { return }
-    try FileManager.default.removeItem(at: url)
-    try DurableFile.syncDirectory(paths.processingRootURL)
+    try? FileManager.default.removeItem(at: url)
+    try? DurableFile.syncDirectory(paths.processingRootURL)
   }
 
   private func withLock<Value>(_ operation: () throws -> Value) throws -> Value {
@@ -507,8 +508,8 @@ public actor SnipCLIRequestStore {
     /// The receipt is written and the processing marker removed.
     case delivered
     /// The receipt is durable, but removing the processing marker or syncing its
-    /// directory failed, so the marker may remain. A write receipt keeps hiding it;
-    /// a read receipt removes it when the read is released or expires.
+    /// directory failed, so the marker may remain. A read receipt removes it when the
+    /// read is released or expires.
     case deliveredBesideProcessingMarker
     /// No durable receipt, so the outcome is unknown.
     case uncertain
@@ -560,7 +561,7 @@ public actor SnipCLIRequestStore {
         else { continue }
         switch receipt.action.receiptPolicy {
         case .transientRead:
-          guard (try? removeProcessingMarker(beside: receipt)) != nil else { continue }
+          removeProcessingMarker(beside: receipt)
           if (try? FileManager.default.removeItem(at: file)) != nil { removed = true }
         case .listWrite:
           if receipt.hasListWritePayload {

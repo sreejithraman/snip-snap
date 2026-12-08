@@ -171,6 +171,9 @@ final class SnipCLIReceiptFailureTests: XCTestCase {
     let root = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let processingRoot = root.appendingPathComponent("Agent/Commands/Processing")
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: processingRoot.path)
+    }
     let store = SnipCLIRequestStore(rootURL: root)
     let request = SnipCLIRequest(action: .listLists)
     _ = try await store.enqueue(request)
@@ -198,6 +201,8 @@ final class SnipCLIReceiptFailureTests: XCTestCase {
       try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 60 * 60)],
         ofItemAtPath: url.path)
       try await store.pruneAbandoned()
+      XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
     }
 
     let state = try await store.state(for: request.requestID)
