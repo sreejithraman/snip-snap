@@ -115,7 +115,7 @@ for selector in ${(u)${(f)"$(/usr/bin/grep -o -- '-only-testing:[^ ]*' "$args_fi
         fail_test "matrix selector $selector does not name one test method"
     test_sources="$repo_root/Packages/SnipSnapLibrary/Tests/$test_target"
     [[ "$test_target" != SnipSnapiOSUITests ]] || test_sources="$repo_root/SnipSnapiOSUITests"
-    class_files=(${(f)"$(/usr/bin/grep -rlE --include='*.swift' -- "class $test_class([^[:alnum:]_]|$)" "$test_sources" 2>/dev/null || true)"})
+    class_files=(${(f)"$(/usr/bin/grep -rlE --include='*.swift' -- "(class|extension) $test_class([^[:alnum:]_]|$)" "$test_sources" 2>/dev/null || true)"})
     (( ${#class_files} )) || fail_test "matrix test class $test_target/$test_class does not exist"
     /usr/bin/grep -F -- "func $test_method(" "${class_files[@]}" >/dev/null || \
         fail_test "matrix test $selector does not exist"
