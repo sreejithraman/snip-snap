@@ -88,7 +88,7 @@ module IOSTestSelection
         testDoneUndoRemainsActionableInSettings
         testDeleteToastUndoRestoresSnip
         testDeleteToastPresentationInDarkMode
-        testDeleteToastStaysAboveSearchToolbar
+        testDeleteToastKeepsUndoReachableDuringSearch
         testSearchDoesNotExtendDeleteUndoWindow
       ]
     },

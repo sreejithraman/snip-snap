@@ -4010,10 +4010,11 @@ final class SnipSnapiOSUITests: XCTestCase {
         return matches
     }
 
-    func testDeleteToastStaysAboveSearchToolbar() throws {
+    func testDeleteToastKeepsUndoReachableDuringSearch() throws {
         continueAfterFailure = false
         let app = launchApp()
         createSnip("Search after deleting", in: app)
+        let hasSidebar = app.buttons["clipboard-sidebar"].exists
 
         let snip = row(named: "Search after deleting", in: app)
         XCTAssertTrue(snip.waitForExistence(timeout: 3))
@@ -4026,8 +4027,14 @@ final class SnipSnapiOSUITests: XCTestCase {
         let search = app.searchFields["Search"]
         XCTAssertTrue(search.waitForExistence(timeout: 3))
         XCTAssertTrue(toast.exists)
-        XCTAssertLessThanOrEqual(toast.frame.maxY, search.frame.minY)
-        XCTAssertGreaterThanOrEqual(toast.frame.minY, 0)
+        let toastFrame = toast.frame
+        let searchFrame = search.frame
+        if hasSidebar {
+            XCTAssertLessThanOrEqual(searchFrame.maxY, toastFrame.minY, "Sidebar layout places Search at the top.")
+        } else {
+            XCTAssertLessThanOrEqual(toastFrame.maxY, searchFrame.minY, "Compact layout places Search at the bottom.")
+        }
+        XCTAssertGreaterThanOrEqual(toastFrame.minY, 0)
         XCTAssertTrue(app.buttons["toast-action"].isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Delete toast beside active search"
