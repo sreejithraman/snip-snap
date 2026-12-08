@@ -131,14 +131,11 @@ extension CloudAttachmentTransferTests {
       return XCTFail("Expected a saved snip")
     }
     let namespace = namespaceValue()
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-    let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
+    let dataZone = Self.dataZone
     let server = FakeCloudServer()
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: dataZone,
-      payloadZone: payloadZone,
+    let store = syncStore(
+      library,
+      namespace,
       attachmentPolicy: CloudAttachmentCompatibilityPolicy(
         maximumFileBytes: 10,
         maximumAttachmentBytesPerSnip: 10
@@ -148,15 +145,7 @@ extension CloudAttachmentTransferTests {
       CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
       CloudEntityReference(kind: .snip, domainID: snipID),
     ])
-    let sync = CloudFullSyncCoordinator(
-      store: store,
-      transport: FakeCloudRecordTransport(
-        server: server,
-        namespace: namespace,
-        automaticallyFetchedZones: [dataZone]
-      ),
-      fetchScope: .zones([dataZone])
-    )
+    let sync = syncCoordinator(store, namespace, server: server).sync
 
     try await sync.fetchThenSend()
 

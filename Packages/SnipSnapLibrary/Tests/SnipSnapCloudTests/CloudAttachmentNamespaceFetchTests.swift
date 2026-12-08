@@ -65,10 +65,7 @@ extension CloudAttachmentTransferTests {
 
       try await sync.fetchThenSend()
 
-      let sent = await transport.events().compactMap { event -> [CloudRecordID]? in
-        guard case .sent(let ids) = event else { return nil }
-        return ids
-      }.flatMap { $0 }
+      let sent = await sentRecordIDs(transport)
       XCTAssertTrue(sent.isEmpty)
       XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(seed.saved.attachmentURLs.values.first)), Data("keep local".utf8))
       let pending = try await store.pendingChanges()
