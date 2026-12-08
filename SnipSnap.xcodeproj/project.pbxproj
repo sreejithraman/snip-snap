@@ -51,6 +51,17 @@
 		C10000000000000000000006 /* SnipListReorderGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000006 /* SnipListReorderGeometry.swift */; };
 		10000000000000000000001F /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000027 /* TestSupport.swift */; };
 		100000000000000000000021 /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000029 /* AppModelTests.swift */; };
+		025CBF72CA26443089444C2D /* AppModelLibraryScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0A992B8648B013D392AAD69 /* AppModelLibraryScopeTests.swift */; };
+		F5F8B47E5C9BC78F57B37535 /* AppModelDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E404A3BAEEF00215593C22C /* AppModelDiagnosticsTests.swift */; };
+		878125CA207767512D4FD422 /* AppModelInlineEditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F594A093A60620CCE519644A /* AppModelInlineEditTests.swift */; };
+		B3602A076FAF94EDE48138A7 /* AppModelFilterSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52B059745DE2C62E23FF06B3 /* AppModelFilterSearchTests.swift */; };
+		FE390A8E2920171D1FF3A455 /* AppModelDoneUndoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77593C82AAE6585A93652115 /* AppModelDoneUndoTests.swift */; };
+		E1328CEAB0AAFDFD8B108061 /* AppModelOrderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38CD1B48AD9A0A3143CA24D6 /* AppModelOrderingTests.swift */; };
+		57DD1D6D7371441BE14F47AE /* AppModelAttachmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F96BB0D88C49C92EFE7ECBE /* AppModelAttachmentTests.swift */; };
+		A73E310F4753E18A44B700AB /* AppModelCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F1B4A69654009BCA5AF67EE /* AppModelCopyTests.swift */; };
+		7C316012A655092AFD5F770F /* AppModelCopySupersessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47036F98E937CAB2C063869B /* AppModelCopySupersessionTests.swift */; };
+		08672008024ED408D8CB658C /* AppModelComposerDraftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F1DABF6F1392A6C24AA50D /* AppModelComposerDraftTests.swift */; };
+		A977024CD4F62AE23D609D5C /* AppModelBackupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 246A95D9F63E13F491C05EA7 /* AppModelBackupTests.swift */; };
 		A6B000000000000000000001 /* AppModelCLITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6B000000000000000000002 /* AppModelCLITests.swift */; };
 		A6B000000000000000000003 /* AppModelTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6B000000000000000000004 /* AppModelTestSupport.swift */; };
 		100000000000000000000022 /* SnipListModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000002A /* SnipListModelsTests.swift */; };
@@ -326,6 +337,17 @@
 		C20000000000000000000006 /* SnipListReorderGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListReorderGeometry.swift; sourceTree = "<group>"; };
 		200000000000000000000027 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		200000000000000000000029 /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
+		A0A992B8648B013D392AAD69 /* AppModelLibraryScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelLibraryScopeTests.swift; sourceTree = "<group>"; };
+		1E404A3BAEEF00215593C22C /* AppModelDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelDiagnosticsTests.swift; sourceTree = "<group>"; };
+		F594A093A60620CCE519644A /* AppModelInlineEditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelInlineEditTests.swift; sourceTree = "<group>"; };
+		52B059745DE2C62E23FF06B3 /* AppModelFilterSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelFilterSearchTests.swift; sourceTree = "<group>"; };
+		77593C82AAE6585A93652115 /* AppModelDoneUndoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelDoneUndoTests.swift; sourceTree = "<group>"; };
+		38CD1B48AD9A0A3143CA24D6 /* AppModelOrderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelOrderingTests.swift; sourceTree = "<group>"; };
+		5F96BB0D88C49C92EFE7ECBE /* AppModelAttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelAttachmentTests.swift; sourceTree = "<group>"; };
+		7F1B4A69654009BCA5AF67EE /* AppModelCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelCopyTests.swift; sourceTree = "<group>"; };
+		47036F98E937CAB2C063869B /* AppModelCopySupersessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelCopySupersessionTests.swift; sourceTree = "<group>"; };
+		E1F1DABF6F1392A6C24AA50D /* AppModelComposerDraftTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelComposerDraftTests.swift; sourceTree = "<group>"; };
+		246A95D9F63E13F491C05EA7 /* AppModelBackupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelBackupTests.swift; sourceTree = "<group>"; };
 		A6B000000000000000000002 /* AppModelCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelCLITests.swift; sourceTree = "<group>"; };
 		A6B000000000000000000004 /* AppModelTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTestSupport.swift; sourceTree = "<group>"; };
 		20000000000000000000002A /* SnipListModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListModelsTests.swift; sourceTree = "<group>"; };
@@ -636,6 +658,17 @@
 			children = (
 				200000000000000000000027 /* TestSupport.swift */,
 				200000000000000000000029 /* AppModelTests.swift */,
+				A0A992B8648B013D392AAD69 /* AppModelLibraryScopeTests.swift */,
+				1E404A3BAEEF00215593C22C /* AppModelDiagnosticsTests.swift */,
+				F594A093A60620CCE519644A /* AppModelInlineEditTests.swift */,
+				52B059745DE2C62E23FF06B3 /* AppModelFilterSearchTests.swift */,
+				77593C82AAE6585A93652115 /* AppModelDoneUndoTests.swift */,
+				38CD1B48AD9A0A3143CA24D6 /* AppModelOrderingTests.swift */,
+				5F96BB0D88C49C92EFE7ECBE /* AppModelAttachmentTests.swift */,
+				7F1B4A69654009BCA5AF67EE /* AppModelCopyTests.swift */,
+				47036F98E937CAB2C063869B /* AppModelCopySupersessionTests.swift */,
+				E1F1DABF6F1392A6C24AA50D /* AppModelComposerDraftTests.swift */,
+				246A95D9F63E13F491C05EA7 /* AppModelBackupTests.swift */,
 				C2610A260000000000000100 /* AppModelCLISequentialTests.swift */,
 				AF7200000000000000000003 /* AppFeedbackTests.swift */,
 				A6B000000000000000000002 /* AppModelCLITests.swift */,
@@ -1171,6 +1204,17 @@
 				10000000000000000000001F /* TestSupport.swift in Sources */,
 				CFA100000000000000000007 /* AppTypographyTests.swift in Sources */,
 				100000000000000000000021 /* AppModelTests.swift in Sources */,
+				025CBF72CA26443089444C2D /* AppModelLibraryScopeTests.swift in Sources */,
+				F5F8B47E5C9BC78F57B37535 /* AppModelDiagnosticsTests.swift in Sources */,
+				878125CA207767512D4FD422 /* AppModelInlineEditTests.swift in Sources */,
+				B3602A076FAF94EDE48138A7 /* AppModelFilterSearchTests.swift in Sources */,
+				FE390A8E2920171D1FF3A455 /* AppModelDoneUndoTests.swift in Sources */,
+				E1328CEAB0AAFDFD8B108061 /* AppModelOrderingTests.swift in Sources */,
+				57DD1D6D7371441BE14F47AE /* AppModelAttachmentTests.swift in Sources */,
+				A73E310F4753E18A44B700AB /* AppModelCopyTests.swift in Sources */,
+				7C316012A655092AFD5F770F /* AppModelCopySupersessionTests.swift in Sources */,
+				08672008024ED408D8CB658C /* AppModelComposerDraftTests.swift in Sources */,
+				A977024CD4F62AE23D609D5C /* AppModelBackupTests.swift in Sources */,
 				C2610B260000000000000100 /* AppModelCLISequentialTests.swift in Sources */,
 				AF7100000000000000000006 /* AppFeedbackTests.swift in Sources */,
 				A6B000000000000000000001 /* AppModelCLITests.swift in Sources */,
