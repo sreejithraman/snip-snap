@@ -163,29 +163,12 @@ enum AttachmentMediaStager {
     static func stage(
         _ input: AttachmentMediaInput, in root: URL, reportingTo pending: PendingAttachments
     ) async throws -> [StagedAttachment] {
-#if DEBUG
-        if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_SLOW_STAGING"] == "1" {
-            try await holdForUITest(pending, itemCount: input.itemCount)
-        }
-#endif
-        return switch input {
+        switch input {
         case .files(let urls): try await AttachmentDraftStager.stage(urls, in: root)
         case .photos(let items): try await stagePhotos(items, in: root, reportingTo: pending)
         case .camera(let image): [try await stageCameraImage(image, in: root)]
         }
     }
-
-#if DEBUG
-    /// Lets UI checks see pending thumbnails fill before the real staging runs.
-    private static func holdForUITest(_ pending: PendingAttachments, itemCount: Int) async throws {
-        for step in 1...10 {
-            try await Task.sleep(for: .milliseconds(300))
-            for index in 0..<itemCount {
-                await pending.report(Double(step) / 10, forItemAt: index)
-            }
-        }
-    }
-#endif
 
     static func stagePhotos(
         _ items: [PhotosPickerItem], in root: URL, reportingTo pending: PendingAttachments
