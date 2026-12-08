@@ -1,5 +1,4 @@
 import XCTest
-import AppKit
 import SnipSnapCore
 @testable import SnipSnap
 @testable import SnipSnapPersistence
@@ -35,6 +34,19 @@ final class AppModelTests: StoreBackedTestCase {
 
         model = AppModel(library: repository, defaults: defaults)
         XCTAssertEqual(model?.appearance, .dark)
+    }
+
+    @MainActor
+    func waitUntil(
+        timeout: Duration = .seconds(1),
+        condition: @escaping @MainActor () -> Bool
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while !condition(), clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return condition()
     }
 
     /// Loads a model that reads and acts through `library` directly.

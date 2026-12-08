@@ -183,19 +183,6 @@ extension AppModelTests {
     }
 
     @MainActor
-    private func waitUntil(
-        timeout: Duration = .seconds(1),
-        condition: @escaping @MainActor () -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !condition(), clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        return condition()
-    }
-
-    @MainActor
     func testRecoveryReviewLoadsScopedAttentionRefreshesAndResolves() async throws {
         let namespace = ICloudSyncNamespaceBinding(
             scope: "private",
