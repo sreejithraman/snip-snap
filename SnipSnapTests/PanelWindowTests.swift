@@ -453,6 +453,7 @@ extension PanelTests {
     }
 
     /// The tracking area that resizes from the left edge.
+    @MainActor
     private func leftEdgeArea(in areas: [NSTrackingArea]) throws -> NSTrackingArea {
         try XCTUnwrap(
             areas.first { area in

@@ -1,7 +1,6 @@
 import XCTest
 import SnipSnapCore
 import AppKit
-import SwiftUI
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 

@@ -320,9 +320,13 @@ extension PanelTests {
 
     /// Focuses the window's text field and sends it a Command-V key-down.
     @MainActor
-    private func pasteWithCommandV(in window: NSWindow) throws {
-        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
-        XCTAssertTrue(window.makeFirstResponder(textField))
+    private func pasteWithCommandV(
+        in window: NSWindow,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let textField = try XCTUnwrap(waitForTextField(in: window.contentView), file: file, line: line)
+        XCTAssertTrue(window.makeFirstResponder(textField), file: file, line: line)
         let event = try XCTUnwrap(
             NSEvent.keyEvent(
                 with: .keyDown,
@@ -335,7 +339,9 @@ extension PanelTests {
                 charactersIgnoringModifiers: "v",
                 isARepeat: false,
                 keyCode: 9
-            )
+            ),
+            file: file,
+            line: line
         )
         NSApp.sendEvent(event)
     }
