@@ -284,7 +284,8 @@ class CIChangesTest < Minitest::Test
       refute_nil upload
       refute_nil publish
       env = { 'SNIP_SNAP_GH' => gh, 'SNIP_SNAP_RELEASE_SOURCE_RELATION' => 'on-main',
-              'SNIP_SNAP_RELEASE_CHECKS_PASSED' => 'YES', 'GITHUB_RUN_ATTEMPT' => '2', 'PUBLISH_MARKER' => marker }
+              'SNIP_SNAP_RELEASE_CHECKS_PASSED' => 'YES', 'GITHUB_RUN_ATTEMPT' => '2', 'PUBLISH_MARKER' => marker,
+              'SNIP_SNAP_CONFIRM_TESTFLIGHT_UPLOAD' => nil }
       archived = File.join(root, 'archived')
       prefix = 'source scripts/release-policy.sh; release_policy_load_release Config/release.json 7; ' \
                'repo_dir="$PWD"; release_checkout="$PWD"; gh_tool="$SNIP_SNAP_GH"; release_repo=test/repo; release_exists=0; ' \
@@ -329,52 +330,135 @@ class CIChangesTest < Minitest::Test
     [output, status]
   end
 
-  def test_stale_candidate_attempt_stops_before_it_can_cancel_the_current_candidate
-    workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
-    refute workflow.key?('concurrency'), 'A rerun must not join the shared group at workflow level'
-    test_job = workflow.fetch('jobs').fetch('test')
-    # First attempts share the cancelling group. Every rerun, including a failed-job rerun, gets its own.
-    assert_equal({ 'group' => "${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || " \
-                              "format('beta-candidate-rerun-{0}', github.run_id) }}",
-                   'cancel-in-progress' => true }, test_job.fetch('concurrency'))
-    steps = test_job.fetch('steps')
-    assert_equal 0, steps.first.fetch('with').fetch('fetch-depth')
-    check = steps.index { |entry| entry['name'] == 'Check current source' }
-    tests = steps.index { |entry| entry['run'].to_s.include?('scripts/test.sh') }
-    assert_operator check, :<, tests
-
+  def candidate_fixture
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
     FileUtils.cp(SCRIPT, File.join(@repo, 'scripts/ci-changes.rb'))
     git('add', '.')
     git('commit', '-qm', 'CI tools')
-    old = git('rev-parse', 'HEAD')
     remote = File.join(@repo, 'origin.git')
     git('init', '-q', '--bare', remote)
     git('remote', 'add', 'origin', remote)
-    { 'docs/guide.md' => true, 'appcast.xml' => true, 'SnipSnap/Panel.swift' => false }.each do |path, current|
-      git('checkout', '-q', 'main')
-      main = commit(path)
-      git('push', '-q', 'origin', 'main')
-      # A rerun of the old attempt, then the newest commit's own candidate.
-      [[old, current], [main, true]].each do |source, expected|
+    git('push', '-q', 'origin', 'main')
+    workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
+    workflow.fetch('jobs').fetch('test')
+  end
+
+  # Pushes one commit to origin main from a scratch clone, as a later merge would.
+  def push_to_main(path)
+    Dir.mktmpdir('snip-snap-pusher-') do |clone|
+      output, status = Open3.capture2e('git', 'clone', '-q', File.join(@repo, 'origin.git'), clone)
+      raise output unless status.success?
+      FileUtils.mkdir_p(File.dirname(File.join(clone, path)))
+      File.write(File.join(clone, path), Time.now.to_f.to_s)
+      [%w[add -A], ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+                    'commit', '-qm', path], %w[push -q origin main], %w[rev-parse HEAD]].map do |args|
+        output, status = Open3.capture2e('git', '-C', clone, *args)
+        raise output unless status.success?
+        output.strip
+      end.last
+    end
+  end
+
+  def candidate_env(source, summary)
+    File.write(summary, '')
+    { 'GITHUB_SHA' => source, 'GITHUB_REF' => 'refs/heads/main', 'GITHUB_REF_NAME' => 'main',
+      'GITHUB_STEP_SUMMARY' => summary, 'RUNNER_TEMP' => @repo, 'SNIP_SNAP_CANDIDATE_POLL_SECONDS' => '0.2' }
+  end
+
+  def assert_stopped_as_stale(output, summary, source, main)
+    assert_includes output, 'This candidate is no longer current'
+    text = File.read(summary)
+    assert_includes text, 'Beta candidate stopped'
+    assert_includes text, "Candidate: `#{source}`"
+    assert_includes text, "Observed `main`: `#{main}`"
+  end
+
+  def test_candidates_never_cancel_on_entry_and_reruns_stay_isolated
+    test_job = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
+                   .fetch('jobs').fetch('test')
+    refute YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).key?('concurrency')
+    # Admission order between near-simultaneous pushes is not guaranteed, so no entrant may cancel another.
+    assert_equal({ 'group' => "${{ github.run_attempt == '1' && format('beta-candidate-test-{0}', github.ref) || " \
+                              "format('beta-candidate-rerun-{0}', github.run_id) }}",
+                   'cancel-in-progress' => false, 'queue' => 'max' }, test_job.fetch('concurrency'))
+    steps = test_job.fetch('steps')
+    assert_equal 0, steps.first.fetch('with').fetch('fetch-depth')
+    check = steps.index { |entry| entry['name'] == 'Check current source' }
+    run = steps.index { |entry| entry['name'] == 'Run tests' }
+    assert_operator check, :<, steps.index { |entry| entry['run'].to_s.include?('MetalToolchain') }
+    assert_includes steps.fetch(run).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" --'
+  end
+
+  def test_back_to_back_pushes_keep_the_newest_candidate_in_either_admission_order
+    steps = candidate_fixture.fetch('steps')
+    check = steps.find { |entry| entry['name'] == 'Check current source' }
+    older = git('rev-parse', 'HEAD')
+    newer = push_to_main('SnipSnap/Panel.swift')
+    git('fetch', '-q', 'origin', 'main')
+    summary = File.join(@repo, 'step-summary')
+    # Newer admitted first, then older; and older admitted first, then newer. Neither may stop the newer one.
+    [[newer, older], [older, newer]].each do |order|
+      order.each do |source|
         git('checkout', '-q', '--detach', source)
-        summary_file = File.join(@repo, 'step-summary')
-        File.write(summary_file, '')
-        env = { 'GITHUB_SHA' => source, 'GITHUB_REF' => 'refs/heads/main', 'GITHUB_REF_NAME' => 'main',
-                'GITHUB_STEP_SUMMARY' => summary_file }
-        output, status = run_step(steps.fetch(check), env)
-        assert_equal expected, status.success?, "#{path} #{source}: #{output}"
-        summary = File.read(summary_file)
-        if expected
-          assert_empty summary
+        output, status = run_step(check, candidate_env(source, summary))
+        if source == newer
+          assert status.success?, output
+          assert_empty File.read(summary)
         else
-          assert_includes output, 'This candidate is no longer current'
-          assert_includes summary, 'Beta candidate stopped'
-          assert_includes summary, "Candidate: `#{source}`"
-          assert_includes summary, "Observed `main`: `#{main}`"
+          refute status.success?, 'The older candidate kept running after a newer push'
+          assert_stopped_as_stale(output, summary, older, newer)
         end
       end
     end
+  end
+
+  def test_running_older_candidate_stops_itself_when_a_newer_push_lands
+    steps = candidate_fixture.fetch('steps')
+    older = git('rev-parse', 'HEAD')
+    git('checkout', '-q', '--detach', older)
+    summary = File.join(@repo, 'step-summary')
+    child = File.join(@repo, 'test-pid')
+    # Stand-in for the test suite: records its own pid, then runs until stopped.
+    tests = "/bin/sh -c 'echo $$ > #{child}; while :; do sleep 0.1; done'"
+    command = "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- #{tests}"
+    log = File.join(@repo, 'candidate.log')
+    runner = Process.spawn(candidate_env(older, summary), '/bin/bash', '-c', command,
+                           chdir: @repo, %i[out err] => log)
+    finished = lambda do |seconds|
+      deadline = Time.now + seconds
+      until (status = Process.wait2(runner, Process::WNOHANG)&.last) || Time.now > deadline
+        sleep 0.1
+      end
+      status
+    end
+    deadline = Time.now + 30
+    sleep 0.1 until (File.exist?(child) && !File.read(child).empty?) || Time.now > deadline
+    refute File.read(child).empty?, "The candidate did not start its tests: #{File.read(log)}"
+    push_to_main('docs/notes.md')
+    assert_nil finished.call(1), 'A docs-only push stopped a current candidate'
+    newer = push_to_main('SnipSnap/Panel.swift')
+    status = finished.call(30)
+    refute_nil status, 'The older candidate kept testing after a newer push'
+    refute status.success?
+    assert_stopped_as_stale(File.read(log), summary, older, newer)
+    pid = Integer(File.read(child))
+    assert_raises(Errno::ESRCH) { Process.kill(0, pid) }
+
+    # The newer head's own candidate runs its tests to completion.
+    git('fetch', '-q', 'origin', 'main')
+    git('checkout', '-q', '--detach', newer)
+    run = steps.find { |entry| entry['name'] == 'Run tests' }
+    assert_includes run.fetch('run'), '/usr/bin/ruby scripts/ci-changes.rb candidate'
+    output, status = Open3.capture2e(candidate_env(newer, summary), '/bin/bash', '-c',
+      "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- /bin/sh -c 'sleep 0.5; exit 0'",
+      chdir: @repo)
+    assert status.success?, output
+    assert_empty File.read(summary)
+    output, status = Open3.capture2e(candidate_env(newer, summary), '/bin/bash', '-c',
+      "/usr/bin/ruby scripts/ci-changes.rb candidate \"$GITHUB_SHA\" \"$GITHUB_REF\" -- /bin/sh -c 'exit 7'",
+      chdir: @repo)
+    refute status.success?, 'A failing test run passed the candidate'
+    assert_empty File.read(summary)
   end
 
   def test_partial_retry_rejects_an_older_build_after_a_newer_beta_published
