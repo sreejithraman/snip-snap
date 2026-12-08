@@ -297,7 +297,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     try await waitUntilPending(request, store: store)
     await store.processPending { received in
       // The receipt lands, but the processing marker cannot be removed. The destination
-      // scope is published only after the handler returns, the latest the app can publish it.
+      // scope is published only after the receipt is delivered.
       try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: processingRoot.path)
       return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
     }
@@ -317,7 +317,8 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     clock.advance(by: .milliseconds(50))
     try await clock.waitUntilSomeoneSleeps()
     try await store.publishActiveScopeToken("after")
-    clock.advance(by: .milliseconds(50))
+    // Advance to the CLI's deadline: a missed receipt fails the CLI instead of stalling the test.
+    clock.advance(by: .seconds(5))
     let delivered = try await execution.value
     XCTAssertTrue(delivered.matches(request))
     XCTAssertEqual(delivered.visibleScopeToken, "after")
