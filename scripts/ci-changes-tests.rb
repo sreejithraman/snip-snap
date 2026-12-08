@@ -177,19 +177,29 @@ class CIChangesTest < Minitest::Test
     git('remote', 'add', 'origin', remote)
     workflow = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__))
     command = workflow.fetch('jobs').fetch('prepare').fetch('steps').find { |step| step['id'] == 'source' }.fetch('run')
-    ['docs/guide.md', 'SnipSnap/Panel.swift'].each do |path|
+    ['docs/guide.md', 'appcast.xml', 'SnipSnap/Panel.swift'].each do |path|
       git('checkout', '-q', 'main')
-      commit(path)
+      main = commit(path)
       git('push', '-q', 'origin', 'main')
       git('checkout', '-q', '--detach', source)
       output_file = File.join(@repo, 'source-output')
+      summary_file = File.join(@repo, 'step-summary')
       File.write(output_file, '')
-      output, status = Open3.capture2e({ 'SOURCE_SHA' => source, 'GITHUB_OUTPUT' => output_file },
-                                     '/bin/bash', '-e', '-c', command, chdir: @repo)
+      File.write(summary_file, '')
+      env = { 'SOURCE_SHA' => source, 'GITHUB_OUTPUT' => output_file, 'GITHUB_STEP_SUMMARY' => summary_file }
+      output, status = Open3.capture2e(env, '/bin/bash', '-e', '-c', command, chdir: @repo)
       assert status.success?, output
-      expected = path.start_with?('docs/') ? 'current=true' : 'current=false'
-      assert_equal expected, File.read(output_file).strip
+      superseded = path == 'SnipSnap/Panel.swift'
+      assert_equal "current=#{!superseded}", File.read(output_file).strip
       assert_equal source, git('rev-parse', 'HEAD')
+      summary = File.read(summary_file)
+      if superseded
+        assert_includes summary, 'Beta delivery skipped'
+        assert_includes summary, "Tested candidate: `#{source}`"
+        assert_includes summary, "Observed `main`: `#{main}`"
+      else
+        assert_empty summary
+      end
     end
   end
 
