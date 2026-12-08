@@ -96,6 +96,11 @@ finish_boot 10
 (( boot_status == 0 )) || fail "a ready boot exited $boot_status"
 [[ "$(<"$work/udid")" == NEWEST && "$(<"$work/booted")" == NEWEST ]] || fail "the newest iOS runtime was not booted"
 
+/bin/rm -f "$work/booted"
+found="$(FAKE_BOOT=fail "$boot" --find-only "iPhone 18 Pro")" || fail "--find-only failed"
+[[ "$found" == NEWEST ]] || fail "--find-only printed $found, not the newest iOS runtime's device"
+[[ ! -e "$work/booted" ]] || fail "--find-only booted the Simulator"
+
 FAKE_BOOT=fail start_boot "iPhone 18 Pro"
 finish_boot 10
 (( boot_status != 0 )) || fail "a failed boot exited 0"

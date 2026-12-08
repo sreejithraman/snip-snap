@@ -1,9 +1,15 @@
 #!/bin/zsh
 # Boots the newest-runtime Simulator with the given name, waits for it to settle, and prints its UDID.
 # Hosted runners start Simulators cold, which made iOS 27 tests run several times slower.
+# --find-only prints the same UDID without booting, so CI can build before a boot loads the runner.
 set -euo pipefail
 
-name="${1:?Usage: $0 DEVICE_NAME}"
+find_only=NO
+if [[ "${1:-}" == --find-only ]]; then
+    find_only=YES
+    shift
+fi
+name="${1:?Usage: $0 [--find-only] DEVICE_NAME}"
 xcrun="${SNIP_SNAP_XCRUN:-/usr/bin/xcrun}"
 boot_limit="${SNIP_SNAP_SIMULATOR_BOOT_SECONDS:-300}"
 
@@ -17,6 +23,10 @@ udid="$("$xcrun" simctl list devices available -j | /usr/bin/ruby -rjson -e '
   abort "No available iOS Simulator named #{name}" unless device
   puts device.fetch("udid")
 ' "$name")"
+if [[ "$find_only" == YES ]]; then
+    print -r -- "$udid"
+    exit 0
+fi
 
 marker="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-ci-boot.XXXXXX")"
 boot_pid=

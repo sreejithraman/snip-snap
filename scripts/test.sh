@@ -93,26 +93,38 @@ elif [[ "$run_common_tests" == YES ]]; then
 fi
 
 if [[ "$run_ios_app_tests" == YES ]]; then
+    boot_ci_simulator=NO
     if [[ "${CI:-}" == true && -z "${SNIP_SNAP_IOS_TEST_DESTINATION:-}" ]]; then
-        ios_test_destination="platform=iOS Simulator,id=$("$script_dir/ci-boot-ios-simulator.sh" "$ios_test_device")"
-        "$script_dir/ci-simulator-crash-reports.sh" after-boot
+        boot_ci_simulator=YES
+        ios_test_destination="platform=iOS Simulator,id=$("$script_dir/ci-boot-ios-simulator.sh" --find-only "$ios_test_device")"
     fi
-    if xcodebuild \
-        -project "$repo_dir/SnipSnap.xcodeproj" \
-        -scheme SnipSnapiOS \
-        -configuration Debug \
-        -destination "$ios_test_destination" \
-        -derivedDataPath "$derived_data/ios" \
-        CODE_SIGNING_ALLOWED=NO \
-        SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
-        -parallel-testing-enabled NO \
-        -test-timeouts-enabled YES \
-        -default-test-execution-time-allowance 180 \
-        -only-testing:SnipSnapiOSTests \
-        test; then
-        :
-    else
-        test_status=$?
+    ios_xcodebuild() {
+        xcodebuild \
+            -project "$repo_dir/SnipSnap.xcodeproj" \
+            -scheme SnipSnapiOS \
+            -configuration Debug \
+            -destination "$ios_test_destination" \
+            -derivedDataPath "$derived_data/ios" \
+            CODE_SIGNING_ALLOWED=NO \
+            SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
+            "$@"
+    }
+    # CI builds before booting: a freshly booted Simulator's services slowed the build several times over.
+    test_status=0
+    ios_xcodebuild build-for-testing || test_status=$?
+    if (( test_status == 0 )); then
+        if [[ "$boot_ci_simulator" == YES ]]; then
+            "$script_dir/ci-boot-ios-simulator.sh" "$ios_test_device" > /dev/null
+            "$script_dir/ci-simulator-crash-reports.sh" after-boot
+        fi
+        ios_xcodebuild \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -only-testing:SnipSnapiOSTests \
+            test-without-building || test_status=$?
+    fi
+    if (( test_status != 0 )); then
         snip_snap_preserve_test_failure "$derived_data/ios" ios || \
             print -u2 'Could not preserve iOS test failure evidence.'
         exit "$test_status"
