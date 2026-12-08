@@ -177,8 +177,8 @@ public actor SnipCLIRequestStore {
   }
 
   /// Prevents a command that was never claimed by the app from running later. The waiting
-  /// caller also gets its own transition's receipt before the destination is published, so
-  /// it can report that the command ran.
+  /// caller also gets its own transition's receipt when the transition moved its result to a
+  /// library the app hasn't published yet, so it can report that the command ran.
   public func cancelPending(
     _ requestID: UUID, waitingFor request: SnipCLIRequest? = nil
   ) throws -> SnipCLIRequestState {
@@ -188,8 +188,9 @@ public actor SnipCLIRequestStore {
         requestID, readingReceipt: { try readReceipt($0) },
         shows: { receipt in
           receipt.visibleScopeToken == scopeToken
-            || isAwaitedTransition(receipt.requestID, receipt.requestFingerprint,
-                                   receipt.scopeToken, request: request)
+            || (receipt.visibleScopeToken != receipt.scopeToken
+              && isAwaitedTransition(receipt.requestID, receipt.requestFingerprint,
+                                     receipt.scopeToken, request: request))
         }
       ) {
       case .completed(let receipt):

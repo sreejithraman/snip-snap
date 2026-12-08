@@ -258,6 +258,7 @@ enum SnipCLIService {
     if case .completed(let receipt) = final {
       // A transition's result stays hidden until the app shows the library it belongs to.
       if request.action.allowsScopeTransition, receipt.matches(request),
+        receipt.visibleScopeToken != receipt.scopeToken,
         try await store.activeScopeToken() != receipt.visibleScopeToken {
         throw SnipSnapCLIError.resultPending(request.requestID)
       }

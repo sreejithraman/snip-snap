@@ -318,6 +318,30 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(receipt.status, .success)
   }
 
+  func testRejectedTransitionWhileTheLibraryIsSuspendedKeepsTheTimeoutMessage() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    try await store.publishActiveScopeToken("before")
+    let request = SnipCLIRequest(
+      action: .extended(.application(.setSync(enabled: true, useCurrentCache: false, expectedRevision: "stale"))),
+      scopeToken: "before")
+    let clock = ManualWaitClock()
+    let execution = Task { try await SnipCLIService.execute(request, store: store, clock: clock) }
+    try await waitUntilPending(request, store: store)
+    await store.processPending { _ in
+      // A readiness refresh suspends the library while the stale revision is refused.
+      try await store.suspendActiveScope()
+      throw SnipCLIRequestError.scopeChanged
+    }
+    try await clock.waitUntilSomeoneSleeps()
+    clock.advance(by: .seconds(5))
+    do {
+      _ = try await execution.value
+      XCTFail("A refused transition stays in its own library and must not report that it ran")
+    } catch SnipSnapCLIError.appUnavailable {}
+  }
+
   func testRetryingALatePublishedRetrySyncNeverRunsItAgain() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
