@@ -486,10 +486,11 @@ class CIChangesTest < Minitest::Test
     sleep 0.05 until File.exist?(started) || Time.now > deadline
     # Every later recheck now hangs on a remote that never answers. The duration names this test's own fetch.
     stalled = "sleep 31.#{Process.pid}"
+    # git runs the ext:: command from the fixture repo; a relative path keeps `%` in TMPDIR out of its placeholders.
     remote = File.join(@repo, 'stalled-remote')
-    File.write(remote, "#!/bin/sh\ntouch #{rechecking}\nexec #{stalled}\n")
+    File.write(remote, "#!/bin/sh\ntouch rechecking\nexec #{stalled}\n")
     File.chmod(0o755, remote)
-    git('remote', 'set-url', 'origin', "ext::#{remote}")
+    git('remote', 'set-url', 'origin', 'ext::./stalled-remote')
     status = exit_status(runner, 30)
     output = File.read(File.join(@repo, 'candidate.log'))
     refute_nil status, "The candidate did not finish: #{output}"
