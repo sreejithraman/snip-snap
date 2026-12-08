@@ -212,6 +212,7 @@ public actor SnipCLIRequestStore {
             receipt.visibleScopeToken == (try readScopeToken()) else { return }
       switch receipt.action.receiptPolicy {
       case .transientRead:
+        try removeProcessingMarker(beside: receipt)
         try FileManager.default.removeItem(at: paths.receiptURL(requestID))
         try DurableFile.syncDirectory(paths.receiptsRootURL)
       case .listWrite:
@@ -436,6 +437,7 @@ public actor SnipCLIRequestStore {
     let age = now().timeIntervalSince(modified)
     let isRead = receipt.action.receiptPolicy == .transientRead
     if isRead && age > 60 * 60 {
+      try removeProcessingMarker(beside: receipt)
       try FileManager.default.removeItem(at: url)
       try DurableFile.syncDirectory(paths.receiptsRootURL)
       return nil
@@ -446,6 +448,17 @@ public actor SnipCLIRequestStore {
       return compact
     }
     return receipt
+  }
+
+  /// Finishing a request can leave its processing marker beside the durable receipt,
+  /// where the receipt hides it. A read receipt takes that marker along when it goes,
+  /// so the marker cannot report the delivered read as uncertain afterward.
+  private func removeProcessingMarker(beside receipt: SnipCLIReceipt) throws {
+    let url = paths.processingURL(receipt.requestID)
+    guard let marker = try? readProcessing(at: url),
+      marker.fingerprint == receipt.requestFingerprint else { return }
+    try FileManager.default.removeItem(at: url)
+    try DurableFile.syncDirectory(paths.processingRootURL)
   }
 
   private func withLock<Value>(_ operation: () throws -> Value) throws -> Value {
@@ -494,7 +507,8 @@ public actor SnipCLIRequestStore {
     /// The receipt is written and the processing marker removed.
     case delivered
     /// The receipt is durable, but removing the processing marker or syncing its
-    /// directory failed, so the marker may remain.
+    /// directory failed, so the marker may remain. A write receipt keeps hiding it;
+    /// a read receipt removes it when the read is released or expires.
     case deliveredBesideProcessingMarker
     /// No durable receipt, so the outcome is unknown.
     case uncertain
@@ -541,23 +555,19 @@ public actor SnipCLIRequestStore {
       for file in files where file.pathExtension == "json" {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
           values.isRegularFile == true, let modified = values.contentModificationDate else { continue }
-        let expiredRead: Bool
-        if modified < readCutoff,
-          let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: Data(contentsOf: file)) {
-          switch receipt.action.receiptPolicy {
-          case .transientRead: expiredRead = true
-          case .listWrite:
-            if receipt.hasListWritePayload {
-              try? DurableFile.write(try Self.encoder.encode(receipt.compacted()), to: file)
-            }
-            expiredRead = false
-          case .compactWrite: expiredRead = false
+        guard modified < readCutoff,
+          let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: Data(contentsOf: file))
+        else { continue }
+        switch receipt.action.receiptPolicy {
+        case .transientRead:
+          guard (try? removeProcessingMarker(beside: receipt)) != nil else { continue }
+          if (try? FileManager.default.removeItem(at: file)) != nil { removed = true }
+        case .listWrite:
+          if receipt.hasListWritePayload {
+            try? DurableFile.write(try Self.encoder.encode(receipt.compacted()), to: file)
           }
-        } else {
-          expiredRead = false
+        case .compactWrite: break
         }
-        guard expiredRead else { continue }
-        if (try? FileManager.default.removeItem(at: file)) != nil { removed = true }
       }
       if removed { try? DurableFile.syncDirectory(paths.receiptsRootURL) }
     }

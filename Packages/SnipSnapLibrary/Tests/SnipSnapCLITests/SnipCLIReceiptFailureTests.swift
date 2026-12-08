@@ -153,6 +153,65 @@ final class SnipCLIReceiptFailureTests: XCTestCase {
     }
   }
 
+  func testReleasedReadTakesTheProcessingMarkerLeftBesideIt() async throws {
+    try await assertReadTakesItsLeftoverMarker(on: .release)
+  }
+
+  func testReadExpiringOnStatusTakesTheProcessingMarkerLeftBesideIt() async throws {
+    try await assertReadTakesItsLeftoverMarker(on: .expiryOnStatus)
+  }
+
+  func testReadExpiringOnPruneTakesTheProcessingMarkerLeftBesideIt() async throws {
+    try await assertReadTakesItsLeftoverMarker(on: .expiryOnPrune)
+  }
+
+  private enum ReadReceiptExit { case release, expiryOnStatus, expiryOnPrune }
+
+  private func assertReadTakesItsLeftoverMarker(on exit: ReadReceiptExit) async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let processingRoot = root.appendingPathComponent("Agent/Commands/Processing")
+    let store = SnipCLIRequestStore(rootURL: root)
+    let request = SnipCLIRequest(action: .listLists)
+    _ = try await store.enqueue(request)
+    await store.processPending { received in
+      // The receipt lands, but the processing marker cannot be removed.
+      try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: processingRoot.path)
+      return SnipCLIReceipt(request: received, status: .success,
+        lists: [SnipList(id: UUID(), name: "Private list", systemImage: "folder", position: 1)])
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: processingRoot.path)
+    let markerURL = processingRoot.appendingPathComponent("\(request.requestID.uuidString).json")
+    let url = receiptURL(request, root: root)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: markerURL.path))
+    guard case .completed = try await store.state(for: request.requestID) else {
+      return XCTFail("The delivered read must be visible while its receipt is")
+    }
+
+    switch exit {
+    case .release:
+      try await store.releaseReceipt(request.requestID)
+    case .expiryOnStatus:
+      try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 60 * 60)],
+        ofItemAtPath: url.path)
+    case .expiryOnPrune:
+      try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 60 * 60)],
+        ofItemAtPath: url.path)
+      try await store.pruneAbandoned()
+    }
+
+    let state = try await store.state(for: request.requestID)
+    XCTAssertEqual(state, .missing, "A released or expired read must not resurface as uncertain")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(
+      "Agent/Commands/Pending/\(request.requestID.uuidString).json").path))
+    await store.processPending { received in
+      XCTFail("A delivered read must not run again")
+      return SnipCLIReceipt(request: received, status: .success)
+    }
+  }
+
   private func temporaryRoot() -> URL {
     FileManager.default.temporaryDirectory
       .appendingPathComponent("snipsnap-cli-error-fix-tests-\(UUID().uuidString)")
