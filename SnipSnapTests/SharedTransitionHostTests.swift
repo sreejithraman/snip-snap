@@ -1,10 +1,8 @@
 import XCTest
-import SnipSnapCore
 import AppKit
 import Combine
 import SwiftUI
 @testable import SnipSnap
-@testable import SnipSnapPersistence
 
 // MARK: - Shared menu and expandable-text transitions
 

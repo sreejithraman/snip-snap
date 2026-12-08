@@ -219,7 +219,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testRootConfirmationsUseOwnedGlassDialogs() throws {
-        let (model, coordinator) = try untrustedCoordinator()
+        let coordinator = try untrustedCoordinator().coordinator
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         panel.orderFront(nil)
