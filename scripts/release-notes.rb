@@ -1,9 +1,10 @@
 require 'open3'
 require 'fileutils'
+require 'json'
 require 'rexml/document'
 require 'time'
 
-# Keep release notes tied to the tested commit, even when main moves during delivery.
+# Select release changes from the tested commit, even when main moves during delivery.
 module ReleaseNotes
   def self.git(repo, *args)
     output, status = Open3.capture2e(ENV.fetch('SNIP_SNAP_GIT', 'git'), '-C', repo, *args, binmode: true)
@@ -37,7 +38,7 @@ module ReleaseNotes
       title = git(repo, 'show', '-s', '--format=%s', sha).sub(/\s*\(#\d+\)\z/, '')
       platforms = platforms_for(paths, title)
       next if platforms.empty?
-      note = note_for(repo, sha, title)
+      note = note_for(repo, sha, title, channel)
       next unless note
       platforms.each { |platform| changes.fetch(platform) << note }
     end
@@ -58,13 +59,43 @@ module ReleaseNotes
     result
   end
 
-  def self.note_for(repo, sha, title)
+  def self.note_for(repo, sha, title, channel)
     # A commit trailer supplies user-facing copy without changing its engineering title.
     authored = git(repo, 'show', '-s', '--format=%(trailers:key=Release-Note,valueonly,unfold=true)', sha).lines.map(&:strip)
     raise "Commit #{sha} has more than one Release-Note trailer" if authored.length > 1
-    return nil if authored.first&.casecmp('none') == 0
-    return authored.first unless authored.empty?
+    note = authored.first
+    if note.nil? && channel == 'beta'
+      note = body_note(git(repo, 'show', '-s', '--format=%b', sha), "Commit #{sha}")
+      github_repo = ENV['SNIP_SNAP_RELEASE_NOTES_GITHUB_REPO']
+      note ||= merged_pr_note(github_repo, sha) if github_repo && !github_repo.empty?
+    end
+    return nil if note&.casecmp('none') == 0
+    return note if note
     internal_title?(title) ? nil : title
+  end
+
+  def self.body_note(body, source)
+    # GitHub may wrap the PR note and put other sections after it in a squash body.
+    paragraphs = body.gsub("\r\n", "\n").sub(/\A(?:[ \t]*\n)+/, '').split(/\n(?:[ \t]*\n)+/)
+    notes = paragraphs.map do |paragraph|
+      value = paragraph[/\ARelease-Note:(.*)\z/im, 1]
+      next unless value
+      note = value.lines.map(&:strip).join(' ').strip
+      note unless note.empty?
+    end.compact
+    raise "#{source} has more than one Release-Note paragraph" if notes.length > 1
+    notes.first
+  end
+
+  def self.merged_pr_note(repo, sha)
+    output, error, status = Open3.capture3(ENV.fetch('SNIP_SNAP_GH', 'gh'), 'api', "repos/#{repo}/commits/#{sha}/pulls")
+    raise "Could not read merged PR for #{sha}: #{error.strip}" unless status.success?
+    pulls = JSON.parse(output).select { |pull| pull['merged_at'] && pull.dig('base', 'ref') == 'main' }
+    exact_merges = pulls.select { |pull| pull['merge_commit_sha'] == sha }
+    pulls = exact_merges unless exact_merges.empty?
+    raise "Commit #{sha} has more than one associated PR merged into main" if pulls.length > 1
+    pull = pulls.first
+    body_note(pull['body'].to_s, "PR ##{pull['number']}") if pull
   end
 
   def self.internal_title?(title)

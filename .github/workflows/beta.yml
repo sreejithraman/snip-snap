@@ -21,6 +21,9 @@ jobs:
   prepare:
     name: Prepare release source
     if: github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: xcode-27
     timeout-minutes: 10
     outputs:
@@ -60,6 +63,9 @@ jobs:
 
       - name: Write platform release notes
         if: steps.source.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNIP_SNAP_RELEASE_NOTES_GITHUB_REPO: ${{ github.repository }}
         run: |
           /usr/bin/ruby scripts/release-notes.rb generate "$PWD" "${{ github.event.workflow_run.head_sha }}" \
             "${{ steps.release.outputs.version }}" "${{ steps.release.outputs.build }}" beta artifacts/release-notes
