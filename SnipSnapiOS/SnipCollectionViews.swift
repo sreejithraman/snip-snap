@@ -9,6 +9,8 @@ enum SnipCollectionLayout: Equatable {
 }
 
 struct SnipCollectionView: View {
+    static let composerKeyboardDismissGestureName = "dismiss-composer-keyboard"
+
     let model: IOSAppModel
     let clipboard: IOSClipboardModel
     let copyShare: IOSCopyShareCoordinator
@@ -69,7 +71,8 @@ struct SnipCollectionView: View {
                       abs(value.translation.height) > abs(value.translation.width)
                 else { return }
                 dismissComposerKeyboard()
-            }
+            },
+            name: Self.composerKeyboardDismissGestureName
         )
         .attachmentPreview($selectedPreviewURL, in: previewURLs)
         .modifier(CollectionScreenPresentation(
