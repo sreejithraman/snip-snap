@@ -282,6 +282,59 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(receipt.visibleScopeToken, "after")
   }
 
+  func testDeliveredTransitionWinsOverItsLeftoverMarkerInEveryScope() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let processingRoot = root.appendingPathComponent("Agent/Commands/Processing")
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: processingRoot.path)
+    }
+    let store = SnipCLIRequestStore(rootURL: root)
+    try await store.publishActiveScopeToken("before")
+    let request = SnipCLIRequest(action: .extended(.application(.retrySync)), scopeToken: "before")
+    _ = try await store.enqueue(request)
+    await store.processPending { received in
+      try await store.publishActiveScopeToken("after")
+      // The receipt lands, but the processing marker cannot be removed.
+      try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: processingRoot.path)
+      return SnipCLIReceipt(request: received, status: .success, resultingScopeToken: "after")
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: processingRoot.path)
+    XCTAssertTrue(FileManager.default.fileExists(
+      atPath: processingRoot.appendingPathComponent("\(request.requestID.uuidString).json").path))
+    guard case .completed(let delivered) = try await store.state(for: request.requestID) else {
+      return XCTFail("The transition result must be visible in its destination scope")
+    }
+
+    // The CLI still waiting on its transition sees the result after the scope moves on.
+    try await store.publishActiveScopeToken("away")
+    let awaited = try await store.state(for: request.requestID, waitingFor: request)
+    let awaitedCancel = try await store.cancelPending(request.requestID, waitingFor: request)
+    XCTAssertEqual(awaited, .completed(delivered))
+    XCTAssertEqual(awaitedCancel, .completed(delivered))
+    let unrelated = try await store.state(for: request.requestID)
+    XCTAssertEqual(unrelated, .missing)
+
+    // Back in the scope the transition started from, the request reads as delivered elsewhere.
+    try await store.publishActiveScopeToken("before")
+    let origin = try await store.state(for: request.requestID)
+    let originCancel = try await store.cancelPending(request.requestID)
+    XCTAssertEqual(origin, .completed(delivered))
+    XCTAssertEqual(originCancel, .completed(delivered))
+    do {
+      _ = try await SnipCLIService.status(request.requestID, store: store)
+      XCTFail("Status must say the library changed, not that the outcome is unknown")
+    } catch SnipCLIRequestError.scopeChanged {}
+    do {
+      _ = try await store.enqueue(request)
+      XCTFail("A delivered transition must not be queued again")
+    } catch SnipCLIRequestError.scopeChanged {}
+    await store.processPending { received in
+      XCTFail("A delivered transition must never run twice")
+      return SnipCLIReceipt(request: received, status: .success)
+    }
+  }
+
   func testUnclaimedTransitionTimeoutCancelsOriginalPendingRequest() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
