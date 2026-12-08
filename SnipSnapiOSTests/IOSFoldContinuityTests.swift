@@ -393,7 +393,12 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         storage.presentAttachmentPicker(request)
         await root.expect("camera presented") { root.presented(UIImagePickerController.self) != nil }
 
-        await root.swap(to: .regular)
+        root.swapInOnePass(to: .regular)
+        XCTAssertTrue(root.isRegular)
+        XCTAssertEqual(
+            storage.attachmentPicker?.source, .camera,
+            "The camera must stay up until the window has turned; closing it mid-swap leaves the app sideways"
+        )
         await root.settle()
         XCTAssertNil(storage.attachmentPicker, "The root's layout swap must close the camera")
         await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
@@ -426,7 +431,10 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         for sizeClass in [UIUserInterfaceSizeClass.regular, .compact] {
             let cover = root.presentedCover
             let camera = root.presented(UIImagePickerController.self)
-            await root.swap(to: sizeClass)
+            let identity = draft.cameraIdentity
+            root.swapInOnePass(to: sizeClass)
+            XCTAssertEqual(root.isRegular, sizeClass == .regular)
+            XCTAssertEqual(draft.cameraIdentity, identity, "\(sizeClass): the camera must wait until the window has turned")
             await root.expect("\(sizeClass) camera rebuilt") {
                 root.presented(UIImagePickerController.self).map { $0 !== camera } ?? false
             }
@@ -436,8 +444,13 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
             XCTAssertEqual(draft.content, "Saved, edited", "\(sizeClass)")
         }
 
-        draft.dismissAttachmentPicker(.camera)
+        // The rebuilt camera still delivers its photo to the draft.
+        let camera = try XCTUnwrap(root.presented(UIImagePickerController.self))
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        camera.delegate?.imagePickerController?(camera, didFinishPickingMediaWithInfo: [.originalImage: photo])
         await root.expect("camera dismissed") { root.presented(UIImagePickerController.self) == nil }
+        await root.expect("photo staged") { draft.attachments.count == 1 && !draft.isStaging }
+        XCTAssertEqual(draft.content, "Saved, edited")
     }
 
     func testCancelledPickerClearsItsRequestAndStagesNothing() {
@@ -622,6 +635,7 @@ private final class RootHarness {
         // Clear SwiftUI's requests first, so a test that failed mid-presentation isn't presented again.
         storage.dismissAttachmentPicker()
         storage.dismissAttachmentPreview()
+        session.model.snipEditorDraft?.dismissAttachmentPicker(.camera)
         if host.presentedViewController != nil {
             host.dismiss(animated: false)
             await expect("presentations end before teardown") { host.presentedViewController == nil }
@@ -632,10 +646,16 @@ private final class RootHarness {
     }
 
     func swap(to sizeClass: UIUserInterfaceSizeClass, file: StaticString = #filePath, line: UInt = #line) async {
+        swapInOnePass(to: sizeClass)
+        await expect("\(sizeClass) tree mounted", file: file, line: line) { self.isRegular == (sizeClass == .regular) }
+    }
+
+    /// Swaps trees within one layout pass, without yielding to the main queue, as UIKit's scene update
+    /// does when a Duo folds.
+    func swapInOnePass(to sizeClass: UIUserInterfaceSizeClass) {
         host.traitOverrides.horizontalSizeClass = sizeClass
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
-        await expect("\(sizeClass) tree mounted", file: file, line: line) { self.isRegular == (sizeClass == .regular) }
     }
 
     // An async test runs as a job on the main queue. Spinning the run loop there (`XCTWaiter.wait`,

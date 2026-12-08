@@ -203,8 +203,8 @@ window has turned to the new panel; changing the camera mid-fold left the app
 sideways. No UI test drives them; these checks cover them:
 
 - `testLayoutSwapClosesOnlyTheCameraAndKeepsTheDraft` and
-  `testLayoutSwapRebuildsOnlyTheCamera` check the rules in storage and run
-  everywhere.
+  `testLayoutSwapRebuildsOnlyTheCamera` check the rules in composer storage
+  and the editor draft, and run everywhere.
 - `testRootClosesTheCameraWhenItSwapsLayouts` and
   `testRootKeepsTheEditorCameraUpAndRebuildsItWhenItSwapsLayouts` swap the real
   root with the camera up. They run only where `UIImagePickerController.isSourceTypeAvailable(.camera)`

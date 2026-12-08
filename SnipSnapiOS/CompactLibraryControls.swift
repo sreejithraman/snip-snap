@@ -948,8 +948,8 @@ struct ComposerAttachmentPreviewRequest: Equatable {
 
 /// Applied beside the root's compact and regular trees, so a fold doesn't dismiss Files, Photos, or a preview.
 /// It sits in a sibling background, so the inline editor's own pickers aren't nested under it. The editor's
-/// camera presents here too: a fold remounts the editor, and tearing the camera down mid-fold leaves the
-/// window sideways.
+/// camera presents here too: a fold remounts the editor, and a camera torn down and presented again mid-fold
+/// lays out for the panel the app is leaving.
 struct ComposerAttachmentPresentations: ViewModifier {
     let model: IOSAppModel
     let storage: CompactComposerStorage
