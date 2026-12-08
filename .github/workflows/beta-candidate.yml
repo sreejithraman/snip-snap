@@ -27,13 +27,39 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: beta-candidate-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  # A rerun keeps its original commit. Only a current commit may join the cancelling group.
+  source:
+    name: Check current candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.source.outputs.current }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check current source
+        id: source
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$GITHUB_REF"
+          freshness="$(/usr/bin/ruby scripts/ci-changes.rb current "$GITHUB_SHA" FETCH_HEAD)"
+          printf '%s\n' "$freshness" >> "$GITHUB_OUTPUT"
+          if [[ "$freshness" == current=false ]]; then
+            printf "### Beta candidate skipped\n\nA newer commit replaced this candidate's release inputs, so this attempt did not test or cancel the current candidate.\n\n- Candidate: \`%s\`\n- Observed \`%s\`: \`%s\`\n" \
+              "$GITHUB_SHA" "$GITHUB_REF_NAME" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   test:
     name: Test beta candidate
+    needs: source
+    if: needs.source.outputs.current == 'true'
+    concurrency:
+      group: beta-candidate-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
