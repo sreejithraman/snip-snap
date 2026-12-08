@@ -49,7 +49,7 @@ module CIChanges
     fetch = Process.spawn('git', 'fetch', '--quiet', '--no-tags', 'origin', ref, pgroup: true)
     waiter = Process.detach(fetch)
     unless waiter.join(limit)
-      stop_group(fetch)
+      kill_group(fetch)
       raise "git fetch origin #{ref} did not finish within #{limit} seconds"
     end
     raise "git fetch origin #{ref} failed" unless waiter.value.success?
@@ -90,29 +90,17 @@ module CIChanges
         warn "Could not recheck the candidate; tests continue: #{error.message}"
         next
       end
-      stop_group(tests, [30, 10 * interval].min)
+      kill_group(tests)
       return report_stale(source, ref)
     end
     waiter.value.success?
   end
 
-  # Stops every process in the group, including descendants that outlive the group leader.
-  # Waits at most `grace` seconds after KILL; the runner removes anything left at job end.
-  def self.stop_group(leader, grace = 30)
-    signal_group(leader, 'TERM')
-    deadline = Time.now + grace
-    sleep 0.1 while signal_group(leader, 0) && Time.now < deadline
-    signal_group(leader, 'KILL')
-    deadline = Time.now + grace
-    sleep 0.05 while signal_group(leader, 0) && Time.now < deadline
-  end
-
-  def self.signal_group(leader, signal)
-    Process.kill(signal, -leader)
-    true
-  # macOS answers EPERM, not ESRCH, while the group's last members await reaping.
+  # Kills the whole group at once, descendants included. The runner removes anything else at job end.
+  def self.kill_group(leader)
+    Process.kill('KILL', -leader)
   rescue Errno::ESRCH, Errno::EPERM
-    false
+    # The group has already exited. macOS answers EPERM while its last members await reaping.
   end
 end
 

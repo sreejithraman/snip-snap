@@ -362,7 +362,7 @@ class CIChangesTest < Minitest::Test
   def candidate_env(source, summary)
     File.write(summary, '')
     { 'GITHUB_SHA' => source, 'GITHUB_REF' => 'refs/heads/main', 'GITHUB_REF_NAME' => 'main',
-      'GITHUB_STEP_SUMMARY' => summary, 'RUNNER_TEMP' => @repo, 'SNIP_SNAP_CANDIDATE_POLL_SECONDS' => '0.5' }
+      'GITHUB_STEP_SUMMARY' => summary, 'RUNNER_TEMP' => @repo, 'SNIP_SNAP_CANDIDATE_POLL_SECONDS' => '2' }
   end
 
   def assert_stopped_as_stale(output, summary, source, main)
@@ -437,13 +437,16 @@ class CIChangesTest < Minitest::Test
     sleep 0.1 until (File.exist?(child) && !File.read(child).strip.empty?) || Time.now > deadline
     assert File.exist?(child), "The suite did not start: #{File.read(log)}"
     push_to_main('docs/notes.md')
-    assert_nil exit_status(runner, 2), 'A docs-only push stopped a current candidate'
+    assert_nil exit_status(runner, 5), 'A docs-only push stopped a current candidate'
     newer = push_to_main('SnipSnap/Panel.swift')
     status = exit_status(runner, 30)
     refute_nil status, 'The older candidate kept testing after a newer push'
     refute status.success?
     assert_stopped_as_stale(File.read(log), summary, older, newer)
-    assert_raises(Errno::ESRCH, 'A suite process outlived the stopped candidate') { Process.kill(0, Integer(File.read(child))) }
+    suite = Integer(File.read(child))
+    deadline = Time.now + 5
+    sleep 0.1 while (Process.kill(0, suite) rescue false) && Time.now < deadline
+    assert_raises(Errno::ESRCH, 'A suite process outlived the stopped candidate') { Process.kill(0, suite) }
     assert_includes File.read(File.join(@repo, 'snip-snap-ci/beta-candidate.log')), 'suite started'
 
     # The newer head's candidate runs the real step to completion, and a failing suite still fails it.
