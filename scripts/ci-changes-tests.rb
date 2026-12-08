@@ -186,7 +186,8 @@ class CIChangesTest < Minitest::Test
       summary_file = File.join(@repo, 'step-summary')
       File.write(output_file, '')
       File.write(summary_file, '')
-      env = { 'SOURCE_SHA' => source, 'GITHUB_OUTPUT' => output_file, 'GITHUB_STEP_SUMMARY' => summary_file }
+      env = { 'SOURCE_SHA' => source, 'SOURCE_CREATED' => '2026-12-08T12:00:00Z',
+              'GITHUB_OUTPUT' => output_file, 'GITHUB_STEP_SUMMARY' => summary_file }
       output, status = Open3.capture2e(env, '/bin/bash', '-e', '-c', command, chdir: @repo)
       assert status.success?, output
       superseded = path == 'SnipSnap/Panel.swift'
@@ -201,6 +202,74 @@ class CIChangesTest < Minitest::Test
         assert_empty summary
       end
     end
+  end
+
+  # A manual dispatch can test a commit while its push candidate is still testing it. Whichever
+  # delivers second must not ship the commit again; a dispatch after the beta shipped still may.
+  def test_delivery_skips_a_beta_another_candidate_shipped_while_this_one_tested
+    FileUtils.mkdir_p(File.join(@repo, 'scripts'))
+    FileUtils.cp(SCRIPT, File.join(@repo, 'scripts/ci-changes.rb'))
+    git('add', '.')
+    git('commit', '-qm', 'CI tools')
+    source = git('rev-parse', 'HEAD')
+    remote = File.join(@repo, 'origin.git')
+    git('init', '-q', '--bare', '--initial-branch=main', remote)
+    git('remote', 'add', 'origin', remote)
+    git('push', '-q', 'origin', 'main')
+    git('tag', 'v0.6.0-beta.139', @base)
+    git('tag', 'v0.6.1', source)
+    git('push', '-q', 'origin', '--tags')
+    # Stands in for gh: each release's publish time comes from a file named for its tag.
+    published = File.join(@repo, 'published')
+    FileUtils.mkdir_p(published)
+    fake_gh = File.join(@repo, 'fake-gh')
+    File.write(fake_gh, <<~SH)
+      #!/bin/sh
+      [ "$1 $2" = "api repos/example/snip-snap/releases/tags/${2##*/}" ] || exit 9
+      cat "#{published}/${2##*/}" 2>/dev/null || { echo "HTTP 404" >&2; exit 1; }
+    SH
+    File.chmod(0o755, fake_gh)
+    workflow = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__))
+    command = workflow.fetch('jobs').fetch('prepare').fetch('steps').find { |step| step['id'] == 'source' }.fetch('run')
+    run = lambda do
+      output_file = File.join(@repo, 'source-output')
+      summary_file = File.join(@repo, 'step-summary')
+      File.write(output_file, '')
+      File.write(summary_file, '')
+      env = { 'SOURCE_SHA' => source, 'SOURCE_CREATED' => '2026-12-08T12:00:00Z', 'GITHUB_REPOSITORY' => 'example/snip-snap',
+              'SNIP_SNAP_GH' => fake_gh, 'GITHUB_OUTPUT' => output_file, 'GITHUB_STEP_SUMMARY' => summary_file }
+      output, status = Open3.capture2e(env, '/bin/bash', '-e', '-c', command, chdir: @repo)
+      [status.success?, File.read(output_file).strip, File.read(summary_file), output]
+    end
+
+    # Neither an older commit's beta nor a stable tag on this commit counts as this commit's beta.
+    assert_equal [true, 'current=true', ''], run.call.first(3)
+
+    { 'lightweight' => [], 'annotated' => ['-a', '-m', 'Beta'] }.each do |kind, options|
+      git('tag', *options, 'v0.6.1-beta.140', source)
+      git('push', '-q', 'origin', 'v0.6.1-beta.140')
+
+      File.write(File.join(published, 'v0.6.1-beta.140'), "2026-12-08T12:30:00Z\n")
+      passed, output, summary, log = run.call
+      assert passed, log
+      assert_equal 'current=false', output, kind
+      assert_includes summary, 'Beta delivery skipped'
+      assert_includes summary, "`#{source}` already shipped as `v0.6.1-beta.140` while this candidate was testing it"
+
+      File.write(File.join(published, 'v0.6.1-beta.140'), "2026-12-08T11:30:00Z\n")
+      assert_equal [true, 'current=true', ''], run.call.first(3), "#{kind}: a later dispatch could not deliver again"
+
+      git('push', '-q', 'origin', ':refs/tags/v0.6.1-beta.140')
+      git('tag', '-d', 'v0.6.1-beta.140')
+    end
+
+    # A beta tag whose release can't be read stops delivery rather than risk a second copy.
+    git('tag', 'v0.6.1-beta.141', source)
+    git('push', '-q', 'origin', 'v0.6.1-beta.141')
+    passed, output, _, log = run.call
+    refute passed, 'Delivery continued without reading an existing beta release'
+    assert_empty output
+    assert_includes log, 'Could not read the v0.6.1-beta.141 release'
   end
 
   def test_signed_build_source_guards_accept_started_candidate_after_main_advances

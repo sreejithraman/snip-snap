@@ -35,7 +35,12 @@ release_policy_load_manifest() {
         release_policy_fail "missing $manifest_path"
         return 1
     }
-    manifest_version="$(/usr/bin/plutil -extract version raw -o - "$manifest_path" 2>/dev/null)" || {
+    # Ruby reads the manifest on both macOS and the Linux delivery runner, which has no plutil.
+    manifest_version="$(/usr/bin/ruby -rjson -e '
+        version = JSON.parse(File.read(ARGV.fetch(0))).fetch("version")
+        exit 1 if version.nil?
+        print version
+    ' "$manifest_path" 2>/dev/null)" || {
         release_policy_fail "release.json needs a string version"
         return 1
     }
@@ -43,7 +48,8 @@ release_policy_load_manifest() {
         release_policy_fail "version must use stable MAJOR.MINOR.PATCH without leading zeroes"
         return 1
     }
-    if /usr/bin/plutil -extract build raw -o - "$manifest_path" >/dev/null 2>&1; then
+    if /usr/bin/ruby -rjson -e 'exit JSON.parse(File.read(ARGV.fetch(0))).key?("build")' \
+        "$manifest_path" 2>/dev/null; then
         release_policy_fail "release.json must not contain a build counter"
         return 1
     fi
