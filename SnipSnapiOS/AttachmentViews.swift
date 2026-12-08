@@ -383,7 +383,7 @@ private struct AttachmentTileCard<Thumbnail: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
             Group {
-                // Every card keeps two name lines, so a pending card is a finished card's height.
+                // Fixed line counts keep a pending card at a finished card's height.
                 Text(file?.name ?? "Adding\nAttachment")
                     .appFont(.body)
                     .fontWeight(.medium)
@@ -393,6 +393,7 @@ private struct AttachmentTileCard<Thumbnail: View>: View {
                 Text(ByteCountFormatter.string(fromByteCount: file?.byteCount ?? 0, countStyle: .file))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .redacted(reason: file == nil ? .placeholder : [])
             .accessibilityHidden(file == nil)
