@@ -81,6 +81,9 @@ private struct GlassMenuTransitionView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .glassMenuHost()
+        // CI runners may have Reduce Motion on, which turns these transitions into
+        // unanimated writes whose completions race a reopen. Pin the animated path.
+        .environment(\._accessibilityReduceMotion, false)
     }
 }
 
