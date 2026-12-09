@@ -22,85 +22,10 @@ final class ClipboardDiagnosticProbe: @unchecked Sendable {
 
 struct ClipboardSyncTestFailure: Error {}
 
-/// The saved-snips namespace key the app passes as the clipboard generation, for a new sync
-/// generation in one account.
-func clipboardSyncGeneration(account: String = "account-A") -> String {
-    let generation = UUID()
-    let value = generation.uuidString.lowercased()
-    let namespace = ICloudSyncNamespaceBinding(
-        scope: "private",
-        accountLineage: account,
-        generation: generation,
-        zones: [
-            ICloudSyncZoneBinding(name: "snips-\(value)", ownerName: "_defaultOwner"),
-            ICloudSyncZoneBinding(name: "payloads-\(value)", ownerName: "_defaultOwner"),
-        ]
-    )
-    return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)!.rawValue
-}
-
-/// The sync generation the app reports; a test changes it to adopt a new one.
-@MainActor
-final class ClipboardSyncGenerationSource {
-    var current: String
-    /// Each sync run, and each retry after a set-aside, asks once.
-    private(set) var requestCount = 0
-
-    init(_ current: String) {
-        self.current = current
-    }
-
-    func generation() async -> String? {
-        requestCount += 1
-        return current
-    }
-}
-
 /// Whether the app reports main sync on; a test turns it off to stop debounced syncs.
 @MainActor
 final class ClipboardMainSyncSwitch {
     var isOn = true
-}
-
-/// Holds the first upload, if asked, until the test resumes it; a cancelled run then uploads nothing.
-actor ClipboardHeldUploadCloud: ClipboardCloudTransport {
-    private var snapshot = ClipboardCloudSnapshot()
-    private var holdsNextSave: Bool
-    private var heldSave: CheckedContinuation<Void, Never>?
-
-    init(holdsFirstUpload: Bool = true) {
-        holdsNextSave = holdsFirstUpload
-    }
-
-    var uploadedEntryIDs: Set<UUID> { Set(snapshot.entries.keys) }
-    var uploadedTombstoneIDs: Set<UUID> { Set(snapshot.tombstones.keys) }
-
-    /// Waits for the upload to be held. On timeout it stops holding, so no later upload hangs.
-    func uploadHeld(within timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while heldSave == nil, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        if heldSave == nil { holdsNextSave = false }
-        return heldSave != nil
-    }
-
-    func resumeUpload() {
-        heldSave?.resume()
-        heldSave = nil
-    }
-
-    func fetch() -> ClipboardCloudSnapshot { snapshot }
-
-    func save(_ incoming: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
-        if holdsNextSave {
-            holdsNextSave = false
-            await withCheckedContinuation { heldSave = $0 }
-        }
-        try cancellation.check()
-        snapshot = incoming
-    }
-
 }
 
 /// Holds a step of a clipboard binding reset, fails one once, or holds a step and then fails it.

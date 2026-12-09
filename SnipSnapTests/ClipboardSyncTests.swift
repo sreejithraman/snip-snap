@@ -466,34 +466,3 @@ extension ClipboardHistoryTests {
         await history.flushPersistence()
     }
 }
-
-@MainActor
-private final class ClipboardSyncGenerationGate {
-    private(set) var requestCount = 0
-    private let heldRequests: Set<Int>
-    private var held: [Int: CheckedContinuation<String?, any Error>] = [:]
-
-    init(holding requests: Set<Int>) {
-        heldRequests = requests
-    }
-
-    func generation() async throws -> String? {
-        requestCount += 1
-        let request = requestCount
-        guard heldRequests.contains(request) else { return nil }
-        return try await withCheckedThrowingContinuation { held[request] = $0 }
-    }
-
-    func isHolding(_ request: Int) -> Bool {
-        held[request] != nil
-    }
-
-    func release(_ request: Int, throwing error: (any Error)? = nil) {
-        guard let continuation = held.removeValue(forKey: request) else { return }
-        if let error {
-            continuation.resume(throwing: error)
-        } else {
-            continuation.resume(returning: nil)
-        }
-    }
-}
