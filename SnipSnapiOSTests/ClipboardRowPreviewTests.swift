@@ -670,3 +670,126 @@ final class SharedTransitionHostTests: XCTestCase {
         XCTAssertEqual(text.probe.activations, activations + interruption.attempt)
     }
 }
+
+@MainActor
+final class GlassMenuDragSelectionTests: XCTestCase {
+    private let first = UUID()
+    private let second = UUID()
+    private let hidden = UUID()
+    private var ticks = 0
+
+    /// Two 44-point rows two points apart in an open menu whose visible rows end at y = 100, and a third row scrolled out of view.
+    private func menu() -> GlassMenuDragSelection<UUID> {
+        let selection = GlassMenuDragSelection<UUID>()
+        selection.selectionChanged = { [unowned self] in ticks += 1 }
+        selection.setVisibleFrame(CGRect(x: 10, y: 0, width: 200, height: 100))
+        selection.setRowFrame(CGRect(x: 16, y: 0, width: 188, height: 44), for: first)
+        selection.setRowFrame(CGRect(x: 16, y: 46, width: 188, height: 44), for: second)
+        selection.setRowFrame(CGRect(x: 16, y: 120, width: 188, height: 44), for: hidden)
+        selection.setInteractive(true)
+        XCTAssertTrue(selection.beginPress())
+        return selection
+    }
+
+    func testDraggingAcrossRowsTicksOncePerRowAndReleaseChoosesTheLast() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 200))
+        XCTAssertNil(selection.highlighted, "Below the menu highlights nothing.")
+        selection.track(to: CGPoint(x: 100, y: 20))
+        XCTAssertEqual(selection.highlighted, first)
+        selection.track(to: CGPoint(x: 150, y: 30))
+        selection.track(to: CGPoint(x: 12, y: 44.5))
+        XCTAssertEqual(selection.highlighted, first, "Moving within a row, its edge or the gap keeps the highlight.")
+        selection.track(to: CGPoint(x: 100, y: 60))
+        XCTAssertEqual(selection.highlighted, second)
+        XCTAssertEqual(ticks, 2)
+        XCTAssertEqual(selection.release(), .choose(second))
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .stayOpen, "A release is consumed once.")
+        selection.track(to: CGPoint(x: 100, y: 20))
+        XCTAssertNil(selection.highlighted, "After release the press no longer tracks.")
+    }
+
+    func testDraggingOffTheMenuAndReleasingCancels() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.track(to: CGPoint(x: 100, y: -30))
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .cancel)
+    }
+
+    func testLiftingBeforeReachingTheRowsOrInsideTheMenuBetweenRowsLeavesItOpen() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 260, y: 300))
+        XCTAssertEqual(selection.release(), .stayOpen)
+
+        selection.endPress()
+        XCTAssertTrue(selection.beginPress())
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.track(to: CGPoint(x: 100, y: 95))
+        XCTAssertNil(selection.highlighted, "Below the last row, inside the menu.")
+        XCTAssertEqual(selection.release(), .stayOpen)
+    }
+
+    func testRowsCantBeChosenUntilTheMenuFinishesOpening() {
+        let selection = menu()
+        selection.setInteractive(false)
+        selection.track(to: CGPoint(x: 100, y: 20))
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .stayOpen, "Lifting while the menu opens chooses nothing.")
+        XCTAssertEqual(ticks, 0)
+
+        selection.endPress()
+        XCTAssertTrue(selection.beginPress())
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.setInteractive(true)
+        XCTAssertEqual(selection.highlighted, first, "A resting finger is matched once the menu opens.")
+        XCTAssertEqual(ticks, 1)
+        XCTAssertEqual(selection.release(), .choose(first))
+    }
+
+    func testTheHighlightFollowsRowsThatMoveUnderARestingFinger() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.setRowFrame(CGRect(x: 16, y: 0, width: 188, height: 44), for: second)
+        selection.setRowFrame(CGRect(x: 16, y: 46, width: 188, height: 44), for: first)
+        XCTAssertEqual(selection.highlighted, second)
+        XCTAssertEqual(ticks, 2)
+        selection.setVisibleFrame(CGRect(x: 10, y: 30, width: 200, height: 100))
+        XCTAssertNil(selection.highlighted, "A row scrolled out from under the finger isn't highlighted.")
+        selection.setVisibleFrame(CGRect(x: 10, y: 0, width: 200, height: 100))
+        XCTAssertEqual(selection.highlighted, second)
+        XCTAssertEqual(ticks, 3)
+        selection.setRowFrame(nil, for: second)
+        XCTAssertNil(selection.highlighted, "A removed row is no longer highlighted.")
+        XCTAssertEqual(selection.release(), .stayOpen)
+    }
+
+    func testAPressDismissedElsewhereStopsTrackingAndCantReopen() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.stopTracking()
+        XCTAssertNil(selection.highlighted)
+        XCTAssertFalse(selection.beginPress(), "The same press can't open the menu again.")
+        selection.track(to: CGPoint(x: 100, y: 60))
+        XCTAssertNil(selection.highlighted)
+        XCTAssertEqual(selection.release(), .stayOpen)
+        selection.endPress()
+        XCTAssertTrue(selection.beginPress(), "The next press can.")
+    }
+
+    func testRestingAgainstAnEdgeWithHiddenRowsAsksToScrollThem() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 60))
+        XCTAssertNil(selection.scrollEdge)
+        selection.track(to: CGPoint(x: 100, y: 90))
+        XCTAssertEqual(selection.scrollEdge, .bottom)
+        XCTAssertEqual(selection.nextHiddenRow(toward: .bottom), hidden)
+        XCTAssertNil(selection.nextHiddenRow(toward: .top))
+        selection.track(to: CGPoint(x: 100, y: 10))
+        XCTAssertNil(selection.scrollEdge, "Nothing is hidden above.")
+        selection.setRowFrame(CGRect(x: 16, y: 56, width: 188, height: 44), for: hidden)
+        selection.track(to: CGPoint(x: 100, y: 90))
+        XCTAssertNil(selection.scrollEdge, "Once every row shows, there is nothing to scroll.")
+    }
+}
