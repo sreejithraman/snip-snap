@@ -79,6 +79,14 @@
 		BC1000000000000000000003 /* SnipMarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC2000000000000000000002 /* SnipMarkdownTests.swift */; };
 		100000000000000000000024 /* ShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000002C /* ShortcutTests.swift */; };
 		100000000000000000000025 /* AppCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000002D /* AppCoordinatorTests.swift */; };
+		E2B689EA87449989746A59A2 /* AppCoordinatorShortcutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8B1605B8CDEF94CD189A61 /* AppCoordinatorShortcutTests.swift */; };
+		94C7659B2ADBB185467D36D0 /* AppCoordinatorPanelDialogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F46F6CC470295E66C9E0D2 /* AppCoordinatorPanelDialogTests.swift */; };
+		CD3DA91E69834AE48BE22D14 /* AppCoordinatorErrorDialogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5C5012F631BE4CECD1028D /* AppCoordinatorErrorDialogTests.swift */; };
+		FB317CBF29514313BFCEDF85 /* AppCoordinatorFilePanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FEFBE080E05CB394023FF23 /* AppCoordinatorFilePanelTests.swift */; };
+		B5E53199E95632B53E92A05F /* AppCoordinatorAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81066A6AAF289C5AE02818CC /* AppCoordinatorAccessibilityTests.swift */; };
+		1986F1DDE7AA1215DFED281E /* AppCoordinatorPanelToggleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CE69AE0DFE9AEA8DF92FD91 /* AppCoordinatorPanelToggleTests.swift */; };
+		45E6E1119A3EACD43245FB04 /* AppCoordinatorComposerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 705F470E0F87CBD57F8ECB20 /* AppCoordinatorComposerTests.swift */; };
+		3B5CB20791D6A848415E25CE /* SharedTransitionHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A45440B506F203FD44E3A8C /* SharedTransitionHostTests.swift */; };
 		100000000000000000000026 /* SelectionCaptureTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000002E /* SelectionCaptureTestSupport.swift */; };
 		100000000000000000000027 /* PanelUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000030 /* PanelUI.swift */; };
 		100000000000000000000028 /* ClipboardHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000031 /* ClipboardHistory.swift */; };
@@ -376,6 +384,14 @@
 		BC2000000000000000000002 /* SnipMarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipMarkdownTests.swift; sourceTree = "<group>"; };
 		20000000000000000000002C /* ShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutTests.swift; sourceTree = "<group>"; };
 		20000000000000000000002D /* AppCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorTests.swift; sourceTree = "<group>"; };
+		BD8B1605B8CDEF94CD189A61 /* AppCoordinatorShortcutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorShortcutTests.swift; sourceTree = "<group>"; };
+		17F46F6CC470295E66C9E0D2 /* AppCoordinatorPanelDialogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorPanelDialogTests.swift; sourceTree = "<group>"; };
+		AA5C5012F631BE4CECD1028D /* AppCoordinatorErrorDialogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorErrorDialogTests.swift; sourceTree = "<group>"; };
+		9FEFBE080E05CB394023FF23 /* AppCoordinatorFilePanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorFilePanelTests.swift; sourceTree = "<group>"; };
+		81066A6AAF289C5AE02818CC /* AppCoordinatorAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorAccessibilityTests.swift; sourceTree = "<group>"; };
+		4CE69AE0DFE9AEA8DF92FD91 /* AppCoordinatorPanelToggleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorPanelToggleTests.swift; sourceTree = "<group>"; };
+		705F470E0F87CBD57F8ECB20 /* AppCoordinatorComposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinatorComposerTests.swift; sourceTree = "<group>"; };
+		7A45440B506F203FD44E3A8C /* SharedTransitionHostTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedTransitionHostTests.swift; sourceTree = "<group>"; };
 		20000000000000000000002E /* SelectionCaptureTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionCaptureTestSupport.swift; sourceTree = "<group>"; };
 		20000000000000000000002F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		200000000000000000000030 /* PanelUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelUI.swift; sourceTree = "<group>"; };
@@ -706,6 +722,14 @@
 				20000000000000000000002C /* ShortcutTests.swift */,
 				AB2000000000000000000002 /* UpdateChannelSettingsTests.swift */,
 				20000000000000000000002D /* AppCoordinatorTests.swift */,
+				BD8B1605B8CDEF94CD189A61 /* AppCoordinatorShortcutTests.swift */,
+				17F46F6CC470295E66C9E0D2 /* AppCoordinatorPanelDialogTests.swift */,
+				AA5C5012F631BE4CECD1028D /* AppCoordinatorErrorDialogTests.swift */,
+				9FEFBE080E05CB394023FF23 /* AppCoordinatorFilePanelTests.swift */,
+				81066A6AAF289C5AE02818CC /* AppCoordinatorAccessibilityTests.swift */,
+				4CE69AE0DFE9AEA8DF92FD91 /* AppCoordinatorPanelToggleTests.swift */,
+				705F470E0F87CBD57F8ECB20 /* AppCoordinatorComposerTests.swift */,
+				7A45440B506F203FD44E3A8C /* SharedTransitionHostTests.swift */,
 				20000000000000000000002E /* SelectionCaptureTestSupport.swift */,
 				20000000000000000000001F /* SelectionCaptureTests.swift */,
 				200000000000000000000020 /* PanelTests.swift */,
@@ -1263,6 +1287,14 @@
 				100000000000000000000024 /* ShortcutTests.swift in Sources */,
 				AB1000000000000000000002 /* UpdateChannelSettingsTests.swift in Sources */,
 				100000000000000000000025 /* AppCoordinatorTests.swift in Sources */,
+				E2B689EA87449989746A59A2 /* AppCoordinatorShortcutTests.swift in Sources */,
+				94C7659B2ADBB185467D36D0 /* AppCoordinatorPanelDialogTests.swift in Sources */,
+				CD3DA91E69834AE48BE22D14 /* AppCoordinatorErrorDialogTests.swift in Sources */,
+				FB317CBF29514313BFCEDF85 /* AppCoordinatorFilePanelTests.swift in Sources */,
+				B5E53199E95632B53E92A05F /* AppCoordinatorAccessibilityTests.swift in Sources */,
+				1986F1DDE7AA1215DFED281E /* AppCoordinatorPanelToggleTests.swift in Sources */,
+				45E6E1119A3EACD43245FB04 /* AppCoordinatorComposerTests.swift in Sources */,
+				3B5CB20791D6A848415E25CE /* SharedTransitionHostTests.swift in Sources */,
 				100000000000000000000026 /* SelectionCaptureTestSupport.swift in Sources */,
 				100000000000000000000017 /* SelectionCaptureTests.swift in Sources */,
 				100000000000000000000018 /* PanelTests.swift in Sources */,
