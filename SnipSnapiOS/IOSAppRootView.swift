@@ -22,6 +22,9 @@ struct IOSAppRootView: View {
     @State private var edgeCreation = ListEdgeCreationRequest()
     @State private var clipboardViewState: ClipboardViewState
     @State private var isCompactComposerFocused = false
+    /// Where each layout's page content starts below its navigation bar; it bounds the composer.
+    @State private var pageContentTops: [LibraryPage: CGFloat] = [:]
+    @State private var regularContentTop: CGFloat?
 #if DEBUG
     @State private var isUITestStartupComplete = false
 #endif
@@ -396,7 +399,8 @@ struct IOSAppRootView: View {
                     isComposerFocused: isCompactComposerFocused,
                     dismissComposerKeyboard: { isCompactComposerFocused = false },
                     cancelNewList: requestCancelNewList,
-                    libraryActions: libraryActionsMenu(anchorsDevelopmentBadge: true)
+                    libraryActions: libraryActionsMenu(anchorsDevelopmentBadge: true),
+                    contentTopChanged: { page, top in pageContentTops[page] = top }
                 )
                 .libraryToast(
                     model: model,
@@ -408,7 +412,8 @@ struct IOSAppRootView: View {
                     ) { frame in
                         libraryControls(
                             pageFrame: frame,
-                            pageWidth: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+                            pageWidth: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+                            contentTop: pageContentTops[model.selectedPage]
                         )
                     }
                 }
@@ -522,10 +527,13 @@ struct IOSAppRootView: View {
                 }
             }
             .libraryToast(model: model, isHidden: sheet != nil || model.newListMoveRequest != nil || model.errorDetails != nil)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                regularContentTop = $0
+            }
             // Bar hosting drops field focus updates on iOS 26.5. Like the rail's New List button,
             // the glass controls float over rows, which stay visible under and below them.
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                libraryControls(showsListTabs: false)
+                libraryControls(showsListTabs: false, contentTop: regularContentTop)
             }
         }
     }
@@ -603,7 +611,8 @@ struct IOSAppRootView: View {
     private func libraryControls(
         showsListTabs: Bool = true,
         pageFrame: ListPageFrame? = nil,
-        pageWidth: CGFloat = 0
+        pageWidth: CGFloat = 0,
+        contentTop: CGFloat? = nil
     ) -> some View {
         CompactLibraryControls(
             model: model,
@@ -616,6 +625,7 @@ struct IOSAppRootView: View {
             motion: pageMotionBinding,
             pageFrame: pageFrame,
             pageWidth: pageWidth,
+            contentTop: contentTop,
             deleteList: deleteList,
             createList: { sourcePage, pages in
                 await createListFromEdge(sourcePage, pages: pages)

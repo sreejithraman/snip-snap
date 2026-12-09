@@ -45,6 +45,8 @@ struct CompactLibraryPageStack: View {
     let dismissComposerKeyboard: () -> Void
     let cancelNewList: (UUID) async -> Bool
     let libraryActions: LibraryActionsMenu
+    /// Reports where each page's content starts below its navigation bar, in global coordinates.
+    let contentTopChanged: (LibraryPage, CGFloat) -> Void
 
     // Native scroll and navigation state survives only while the page stays mounted.
     // Motion decides visibility; the current library bounds the retained lifetime.
@@ -175,6 +177,10 @@ struct CompactLibraryPageStack: View {
                     }
                 }
                 #endif
+            }
+            // The page lays out inside its navigation bar's safe area, so its top is the content's top.
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
+                contentTopChanged(page, $0)
             }
         }
     }
