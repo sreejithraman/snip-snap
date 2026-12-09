@@ -101,6 +101,45 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
     }
 
+    func testEditingWithLargeTextInLandscapeStaysBelowTheNavigationBar() throws {
+        continueAfterFailure = false
+        let app = launchApp(contentSizeCategory: .accessibilityLarge)
+        try requireCompactSelector(in: app)
+        let text = (1...16).map { "Line \($0)" }.joined(separator: "\n")
+        let composer = app.descendants(matching: .any)["composer-text"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        composer.tap()
+        composer.typeText(text)
+        app.buttons["composer-send"].tap()
+        let savedRow = row(named: "Line 1", in: app)
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
+
+        try visibleTouchCenter(of: savedRow, in: app).tap()
+        let editor = app.descendants(matching: .any)["edit-snip-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        // Drag the visible part of the saved row, between the navigation bar and the editor, to
+        // dismiss the keyboard, which brings back the list selector.
+        let cancel = app.buttons["edit-snip-cancel"]
+        let barBottom = app.navigationBars.firstMatch.frame.maxY
+        XCTAssertLessThan(barBottom + 8, cancel.frame.minY - 8, "The list shows between the bar and the editor")
+        let dragY = min(max(savedRow.frame.midY, barBottom + 8), cancel.frame.minY - 8)
+        let dragStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: savedRow.frame.midX, dy: dragY))
+        dragStart.press(forDuration: 0.1, thenDragTo: dragStart.withOffset(CGVector(dx: 0, dy: 300)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let landscape = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 3), .completed)
+        try requireCompactSelector(in: app)
+        XCTAssertTrue(editor.exists)
+        XCTAssertGreaterThanOrEqual(cancel.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertTrue(cancel.isHittable)
+    }
+
     func testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying() throws {
         continueAfterFailure = false
         let storeName = "markdown-\(UUID().uuidString)"

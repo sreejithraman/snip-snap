@@ -390,6 +390,8 @@ struct SnipEditComposer: View {
     let controlLength: CGFloat
     let saveSize: CGSize
     let iconLength: CGFloat
+    /// The most height the library layout leaves for this composer, or nil before it is known.
+    let availableHeight: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = false
@@ -400,8 +402,8 @@ struct SnipEditComposer: View {
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
-    /// The field leaves room for the rest of the composer and the controls around it.
-    private var reservedHeight: CGFloat { height - fieldHeight + SnipSnapSpacing.cardContentInset * 2 }
+    /// The field gets what the composer's other parts leave of its available height.
+    private var fieldAvailableHeight: CGFloat? { availableHeight.map { $0 - (height - fieldHeight) } }
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
@@ -450,7 +452,7 @@ struct SnipEditComposer: View {
                                 isPasteEnabled: !draft.isStaging,
                                 isTextInputEnabled: !draft.isStaging,
                                 maximumLines: 6,
-                                reservedHeight: reservedHeight,
+                                availableHeight: fieldAvailableHeight,
                                 fillsAvailableHeight: isExpanded,
                                 onOverflowChange: { overflows = $0 },
                                 onPasteAttachments: { providers, selection in
@@ -547,7 +549,7 @@ struct SnipEditComposer: View {
     private var expandButton: some View {
         Button {
             isExpanded.toggle()
-            // The expanded height assumes the keyboard and hides the list controls.
+            // Editing with the keyboard hides the list controls, so the expanded field has the most room.
             if isExpanded { isFocused = true }
         } label: {
             EditorSecondaryActionIcon(

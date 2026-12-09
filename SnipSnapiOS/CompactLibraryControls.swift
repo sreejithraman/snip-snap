@@ -50,6 +50,8 @@ struct CompactLibraryControls: View {
     @Binding var motion: ListPageMotion
     let pageFrame: ListPageFrame?
     let pageWidth: CGFloat
+    /// Where the page's content starts below its navigation bar, in global coordinates.
+    let contentTop: () -> CGFloat?
     let deleteList: (UUID) async -> Void
     let createList: (LibraryPage, [LibraryPage]) async -> Void
     @Namespace private var composerGlass
@@ -58,6 +60,7 @@ struct CompactLibraryControls: View {
     @State private var sendDestination: SendDestinationRequest?
     @State private var shownDraft = ShownDraft()
     @State private var toolbarWidth: CGFloat = 320
+    @State private var composerBottom: CGFloat?
     @State private var composerHeights: [LibraryPage: CGFloat] = [:]
     @State private var composerFieldID = UUID()
     @Binding private var isComposerFocused: Bool
@@ -85,6 +88,7 @@ struct CompactLibraryControls: View {
         motion: Binding<ListPageMotion> = .constant(ListPageMotion()),
         pageFrame: ListPageFrame? = nil,
         pageWidth: CGFloat = 0,
+        contentTop: @escaping () -> CGFloat?,
         deleteList: @escaping (UUID) async -> Void,
         createList: @escaping (LibraryPage, [LibraryPage]) async -> Void
     ) {
@@ -96,6 +100,7 @@ struct CompactLibraryControls: View {
         _motion = motion
         self.pageFrame = pageFrame
         self.pageWidth = pageWidth
+        self.contentTop = contentTop
         self.deleteList = deleteList
         self.createList = createList
         _isComposerFocused = isComposerFocused
@@ -404,6 +409,15 @@ struct CompactLibraryControls: View {
         }
     }
 
+    /// The composer's bottom stays put as it grows, so the space above it reaches up to the page's content.
+    private var composerAvailableHeight: CGFloat? {
+        guard let contentTop = contentTop(), let composerBottom else { return nil }
+        return composerBottom - contentTop - Self.contentClearance
+    }
+
+    /// A tall composer stops this far below the navigation bar.
+    private static let contentClearance: CGFloat = 18
+
     private var composerPages: some View {
         ZStack(alignment: .bottom) {
             ForEach(visibleComposerPages, id: \.self) { page in
@@ -418,7 +432,8 @@ struct CompactLibraryControls: View {
                                 isFocused: editKeyboardFocus(for: editDraft),
                                 controlLength: controlLength,
                                 saveSize: sendSize,
-                                iconLength: sendIconLength
+                                iconLength: sendIconLength,
+                                availableHeight: composerAvailableHeight
                             )
                             .id(ObjectIdentifier(editDraft))
                         } else {
@@ -443,6 +458,7 @@ struct CompactLibraryControls: View {
             }
         }
         .frame(height: composerHeight, alignment: .bottom)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { composerBottom = $0 }
     }
 
     private func composer(for list: SnipList, draft: ComposerDraft, isPreview: Bool) -> some View {
