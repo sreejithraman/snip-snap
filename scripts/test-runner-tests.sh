@@ -4,7 +4,8 @@ set -euo pipefail
 script_dir="${0:A:h}"
 test_root="$(/usr/bin/mktemp -d)"
 trap '/bin/rm -rf "$test_root"' EXIT
-fixture="$test_root/repo"
+# A space in the checkout path catches unquoted paths, such as in printed commands.
+fixture="$test_root/Snip Snap/repo"
 /bin/mkdir -p "$fixture/scripts" "$test_root/bin"
 /bin/cp "$script_dir/test.sh" "$script_dir/derived-data.sh" "$script_dir/policy-checks.sh" \
     "$script_dir/owned-command.rb" "$script_dir/ios-bundle-check.sh" "$script_dir/test-failure-evidence.sh" \
@@ -112,6 +113,7 @@ while (( $# )); do
     case "$1" in
         -derivedDataPath) derived_data="$2"; shift 2 ;;
         -scheme) scheme="$2"; shift 2 ;;
+        -DVTSimulatorSetLocation=*) print -r -- "setlocation:$1" >> "$SNIP_SNAP_TEST_CALLS"; shift ;;
         *) shift ;;
     esac
 done
@@ -168,10 +170,17 @@ print -r -- '#!/bin/zsh
 print -r -- "crash-reports:$*" >> "$SNIP_SNAP_TEST_CALLS"' > "$fixture/scripts/ci-simulator-crash-reports.sh"
 /bin/chmod +x "$fixture/scripts/ci-simulator-crash-reports.sh"
 
+# A stub SimLock CLI marks a Mac that shares simulators; test.sh must never call it.
+/bin/mkdir -p "$test_root/simlock-bin"
+print -r -- '#!/bin/zsh
+print -r -- "simlock:$*" >> "$SNIP_SNAP_TEST_CALLS"' > "$test_root/simlock-bin/simlock"
+/bin/chmod +x "$test_root/simlock-bin/simlock"
+
 export SNIP_SNAP_TEST_CALLS="$test_root/calls"
 export SNIP_SNAP_TEST_OUTPUT="$test_root/output"
-export PATH="$test_root/bin:$PATH"
-unset SNIP_SNAP_DERIVED_DATA SNIP_SNAP_IOS_TEST_DESTINATION
+# System tools only, so a SimLock CLI installed on this Mac stays out of the runs below.
+export PATH="$test_root/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+unset SNIP_SNAP_DERIVED_DATA SNIP_SNAP_IOS_TEST_DESTINATION SIMLOCK_IOS_DEVICE_SET
 unset SNIP_SNAP_TEST_FAILURE SNIP_SNAP_TEST_MISSING_FILE
 
 run_tests() {
@@ -377,6 +386,53 @@ CI=false run_tests --ios-only
 assert_destination_without_boot 'platform=iOS Simulator,name=iPhone 18 Pro'
 CI=true SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,name=Chosen' run_tests --ios-only
 assert_destination_without_boot 'platform=iOS Simulator,name=Chosen'
+if /usr/bin/grep -q '^setlocation:' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 "Only a destination in a SimLock device set may name that set."
+    exit 1
+fi
+
+# With SimLock installed, a local run never boots from Xcode's default set: it stops before any
+# test and says how to run on a leased simulator.
+simlock_path="$test_root/simlock-bin:$PATH"
+for arguments in '--ios-only' '' '--without-mac-app-tests'; do
+    if PATH="$simlock_path" CI=false run_tests ${=arguments}; then
+        print -u2 "Test runner ran iOS tests outside SimLock: ${arguments:-full run}"
+        exit 1
+    else
+        [[ $? == 2 ]]
+    fi
+    [[ ! -s "$SNIP_SNAP_TEST_CALLS" ]]
+    /usr/bin/grep -F 'SimLock is installed, so run the iOS tests on a simulator you lease from it:' \
+        "$test_root/output" >/dev/null
+    /usr/bin/grep -F "SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=<UDID>' SIMLOCK_IOS_DEVICE_SET='<device set>' ${(q)fixture}/scripts/test.sh" \
+        "$test_root/output" >/dev/null
+done
+# A leased simulator runs in SimLock's device set, passed to xcodebuild as one argument.
+simlock_set="$test_root/SimLock Devices/ios"
+PATH="$simlock_path" CI=false SIMLOCK_IOS_DEVICE_SET="$simlock_set" \
+    SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=LEASED-SIMULATOR' run_tests --ios-only
+assert_groups 0 0 1
+assert_destination_without_boot "platform=iOS Simulator,id=LEASED-SIMULATOR -DVTSimulatorSetLocation=$simlock_set -derivedDataPath"
+/usr/bin/grep -Fx "setlocation:-DVTSimulatorSetLocation=$simlock_set" "$SNIP_SNAP_TEST_CALLS" >/dev/null
+assert_simlock_not_called() {
+    if /usr/bin/grep -q '^simlock:' "$SNIP_SNAP_TEST_CALLS"; then
+        print -u2 "Test runner called SimLock itself."
+        exit 1
+    fi
+}
+assert_simlock_not_called
+# A leased simulator in Xcode's default set needs only its destination.
+PATH="$simlock_path" CI=false SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=DEFAULT-SET-SIMULATOR' \
+    run_tests --ios-only
+assert_destination_without_boot 'platform=iOS Simulator,id=DEFAULT-SET-SIMULATOR -derivedDataPath'
+assert_simlock_not_called
+# CI boots its own simulator in Xcode's default set, even with a SimLock set in the environment,
+# and Mac-only runs need none.
+PATH="$simlock_path" CI=true SIMLOCK_IOS_DEVICE_SET="$simlock_set" run_tests --ios-only
+/usr/bin/grep -F -- '-destination platform=iOS Simulator,id=STUB-SIMULATOR -derivedDataPath ' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+PATH="$simlock_path" CI=false run_tests --mac-only
+assert_groups 1 1 0
+assert_simlock_not_called
 run_tests --without-mac-app-tests
 assert_groups 1 0 1
 
