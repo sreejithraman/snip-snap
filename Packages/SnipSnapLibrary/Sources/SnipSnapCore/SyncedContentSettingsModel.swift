@@ -499,6 +499,8 @@ public final class SyncedContentSettingsModel {
       return try await completeSwitch(reload: reload) { acceptsEnableCompletion(started: started) }
     } catch {
       guard acceptsEnableCompletion(started: started) else { return false }
+      // The caller reports this error as the sync's failure, so it must show as one.
+      forgetUnshownSwitch()
       throw error
     }
   }

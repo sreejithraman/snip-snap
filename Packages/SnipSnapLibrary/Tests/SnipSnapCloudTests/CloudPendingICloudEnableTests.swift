@@ -366,6 +366,26 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     XCTAssertEqual(settings.state, .failed(.appDataIssue), "Settings must name the failed sync")
   }
 
+  @MainActor
+  func testTryAgainWhoseReloadFailsShowsThatFailure() async {
+    struct ReloadFailure: Error {}
+    let settings = SyncedContentSettingsModel(mode: .localOnly, initialState: .failed(.appDataIssue))
+
+    await settings.performExplicitSync {
+      let started = settings.recordSyncStarted()
+      do {
+        try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+          throw ReloadFailure()
+        }
+        XCTFail("Expected the reload to fail")
+      } catch {
+        settings.recordSyncFailure(.waitingForConnection)
+      }
+    }
+
+    XCTAssertEqual(settings.state, .failed(.waitingForConnection), "Settings must name the new failure")
+  }
+
   // MARK: Stored marker format
 
   func testEveryStoredMarkerFormRestartsWithTodaysSettingsState() throws {
