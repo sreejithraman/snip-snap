@@ -119,6 +119,26 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     )
   }
 
+  func testTurningOffWithThisDevicesCopyWorksWhileTheCollectionStateIsUnreadable() async throws {
+    let source = try await seededSource()
+    let server = FakeCloudServer()
+    let outcome = try await makeLifecycle(source: source, server: server).enableICloudSync()
+    XCTAssertEqual(outcome, .enabled)
+    try Data("broken".utf8).write(
+      to: syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
+    )
+    let relaunched = try relaunchedLifecycle(source: source, server: server)
+
+    try await relaunched.disableICloudSync(.useCurrentCache)
+
+    XCTAssertEqual(
+      SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: syncRoot),
+      .localOnly
+    )
+    let kept = try await relaunched.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(kept.snips.map(\.content), ["stay local"], "Turning off must keep this device's snips")
+  }
+
   func testTurningOffICloudSyncFailsWhileThePendingEnableMarkerCannotBeRemoved() async throws {
     let (lifecycle, _, _) = try await enabledICloudSyncWithPendingMarker()
 

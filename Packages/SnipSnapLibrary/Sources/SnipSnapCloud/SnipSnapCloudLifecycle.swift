@@ -389,16 +389,23 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       automaticResultHandler(.iCloudDataReset)
       return
     }
-    let coordinator: CloudCollectionCoordinator
+    var coordinator: CloudCollectionCoordinator?
     do {
-      guard let active = try await activeCollectionCoordinator() else { return }
-      coordinator = active
+      // Only a refresh syncs the collection. Turning off with this device's copy doesn't open
+      // it, so a collection that can't open doesn't keep sync on.
+      if choice == .refreshThenCopy {
+        coordinator = try await activeCollectionCoordinator()
+        if coordinator == nil { return }
+      } else if try await checkedActiveBinding() == nil {
+        await clearCollectionCoordinator()
+        return
+      }
     } catch let error as ICloudAccountGateError {
       guard let result = try await stopSync(for: error) else { throw error }
       automaticResultHandler(result)
       return
     }
-    if choice == .refreshThenCopy {
+    if let coordinator {
       do {
         let result = syncResult(for: try await coordinator.synchronize())
         if result == .iCloudDataReset {
