@@ -515,6 +515,18 @@ done
 
 /usr/bin/ruby -ryaml -rtmpdir - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'
 jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
+# Each selection reaches the jobs under its own name, and a run that isn't a PR selects everything.
+selection = %w[mac mac_tests ios]
+abort 'Selection outputs must map one to one' unless
+  jobs.fetch('changes').fetch('outputs') == selection.map { |name| [name, "${{ steps.select.outputs.#{name} }}"] }.to_h
+select_step = jobs.fetch('changes').fetch('steps').find { |step| step['id'] == 'select' }
+Dir.mktmpdir('snipsnap-ci-select') do |root|
+  output = File.join(root, 'output')
+  system({ 'GITHUB_EVENT_NAME' => 'workflow_dispatch', 'GITHUB_OUTPUT' => output }, '/bin/bash', '--noprofile',
+         '--norc', '-e', '-c', select_step.fetch('run'), out: File::NULL, err: File::NULL) or abort 'Manual selection failed'
+  abort 'A manual run must select everything' unless
+    File.read(output).lines.map(&:chomp).sort == selection.map { |name| "#{name}=true" }.sort
+end
 %w[mac ios].each do |group|
   job = jobs.fetch(group)
   abort "#{group} tests must depend only on selection" unless job['needs'] == 'changes'

@@ -45,23 +45,35 @@ module CIChanges
     scripts/ci-simulator-crash-reports.sh
   ].freeze
 
-  # Release, delivery, local development and policy tooling the test jobs never run: a change to
-  # it alone needs only the policy checks. Tooling missing from both lists runs every test.
+  # Release, delivery, local development and policy tooling the test jobs never run, by exact path:
+  # a change to it alone needs only the policy checks. Any other tooling, a new file included,
+  # runs every test until it is reviewed and listed here.
   SKIPPABLE_TOOLING = %w[
     .github/workflows/beta-candidate.yml .github/workflows/beta.yml .github/workflows/promote-stable.yml
-    scripts/*-tests.sh scripts/*-tests.rb scripts/*-tests.py scripts/*.rb.template
-    scripts/build.sh scripts/build-matrix.sh scripts/ci-apple-setup.sh
-    scripts/cloud-dev.sh scripts/cloud-dev-transport-contract.sh scripts/run-cloud-dev.sh
-    scripts/cloudkit-release-preflight.sh scripts/cloudkit-schema.rb
-    scripts/dev-app.sh scripts/dev-ios-simulator.sh scripts/dev-slot.sh
-    scripts/ios-test-selection.rb scripts/local-share-fixture.py scripts/share-fixture.sh
-    scripts/promote-release.sh scripts/publish-beta.sh scripts/set-release.sh
-    scripts/release.sh scripts/release-automation.sh scripts/release-build-number.sh
-    scripts/release-matrix-tests.sh scripts/release-notes.rb scripts/release-policy.sh
-    scripts/run.sh scripts/run-ios-device.sh scripts/run-ios-simulator.sh
-    scripts/setup-local-signing.sh scripts/signed-lane-preflight.sh scripts/signing-policy.sh
-    scripts/showroom-delivery.sh scripts/showroom-ios-delivery.sh scripts/test-diagnostic.sh
-    scripts/testflight.sh scripts/testflight-notes.rb scripts/testflight-policy.sh
+    scripts/build-matrix-tests.sh scripts/build-matrix.sh scripts/build-tests.sh scripts/build.sh
+    scripts/changelog-tests.rb scripts/ci-apple-setup.sh scripts/ci-boot-ios-simulator-tests.sh
+    scripts/ci-changes-tests.rb scripts/ci-simulator-crash-reports-tests.sh
+    scripts/cloud-dev-run-tests.py scripts/cloud-dev-run-tests.sh scripts/cloud-dev-tests.sh
+    scripts/cloud-dev-transport-contract-tests.sh scripts/cloud-dev-transport-contract.sh
+    scripts/cloud-dev.sh scripts/cloudkit-release-preflight.sh scripts/cloudkit-schema-tests.rb
+    scripts/cloudkit-schema.rb scripts/derived-data-tests.sh scripts/dev-app.sh
+    scripts/dev-ios-simulator.sh scripts/dev-slot-tests.sh scripts/dev-slot.sh
+    scripts/ios-simulator-policy-tests.sh scripts/ios-target-policy-tests.sh
+    scripts/ios-test-selection-tests.sh scripts/ios-test-selection.rb scripts/local-share-fixture.py
+    scripts/localization-policy-tests.sh scripts/mac-test-signing-tests.sh
+    scripts/owned-command-tests.sh scripts/promote-release.sh scripts/publish-beta.sh
+    scripts/release-automation-tests.sh scripts/release-automation.sh scripts/release-build-number.sh
+    scripts/release-matrix-tests-tests.sh scripts/release-matrix-tests.sh scripts/release-notes-tests.rb
+    scripts/release-notes.rb scripts/release-policy-tests.sh scripts/release-policy.sh
+    scripts/release.sh scripts/run-cloud-dev.sh scripts/run-ios-device.sh scripts/run-ios-simulator.sh
+    scripts/run.sh scripts/set-release.sh scripts/setup-local-signing-tests.sh
+    scripts/setup-local-signing.sh scripts/share-fixture-tests.py scripts/share-fixture.sh
+    scripts/showroom-delivery-tests.sh scripts/showroom-delivery.sh scripts/showroom-ios-delivery.sh
+    scripts/signed-lane-preflight.sh scripts/signing-policy-tests.sh scripts/signing-policy.sh
+    scripts/snip-snap-beta.rb.template scripts/snip-snap.rb.template scripts/test-diagnostic-tests.sh
+    scripts/test-diagnostic.sh scripts/test-runner-tests.sh scripts/testflight-notes-tests.rb
+    scripts/testflight-notes.rb scripts/testflight-policy-tests.sh scripts/testflight-policy.sh
+    scripts/testflight-tests.sh scripts/testflight.sh scripts/tracked-input-policy-tests.sh
     scripts/tracked-input-policy.sh scripts/update-symbol-availability.py
   ].freeze
 
@@ -77,7 +89,7 @@ module CIChanges
   # A script or workflow the test jobs never run: the policy checks cover it.
   def self.tooling_only?(path)
     !ci_test_input?(path) &&
-      SKIPPABLE_TOOLING.any? { |pattern| File.fnmatch?(pattern, path, File::FNM_PATHNAME) }
+      SKIPPABLE_TOOLING.include?(path)
   end
 
   # mac: the Mac job runs, with the policy checks. mac_tests: it also runs the package and Mac

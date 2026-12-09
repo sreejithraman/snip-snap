@@ -818,7 +818,8 @@ class CIChangesTest < Minitest::Test
 
   # Tooling on neither list, such as a file a CI step might read by a computed name, runs everything.
   def test_unknown_tooling_runs_every_test
-    ['.github/xcode-ios', 'scripts/new-tool.sh', '.github/workflows/new.yml', 'scripts/release-notes'].each do |path|
+    ['.github/xcode-ios', 'scripts/new-tool.sh', '.github/workflows/new.yml', 'scripts/release-notes',
+     'scripts/ios-toolchain.rb.template', 'scripts/new-tests.sh', 'scripts/release-new.sh'].each do |path|
       commit(path)
       assert_equal ALL, selection('pr'), path
       @base = git('rev-parse', 'HEAD')
@@ -827,13 +828,9 @@ class CIChangesTest < Minitest::Test
 
   def test_skippable_tooling_names_real_files_and_no_ci_input
     tracked = Dir.chdir(PROJECT) { CIChanges.git('ls-files', '-z', '--', 'scripts', '.github').split("\0") }
-    CIChanges::SKIPPABLE_TOOLING.each do |pattern|
-      assert tracked.any? { |path| File.fnmatch?(pattern, path, File::FNM_PATHNAME) }, "#{pattern} matches nothing"
-    end
-    tracked.select { |path| CIChanges.ci_test_input?(path) }.each do |path|
-      refute CIChanges::SKIPPABLE_TOOLING.any? { |pattern| File.fnmatch?(pattern, path, File::FNM_PATHNAME) },
-             "#{path} is a CI input"
-    end
+    assert_empty CIChanges::SKIPPABLE_TOOLING - tracked, 'Skippable tooling must name tracked files'
+    assert_empty CIChanges::SKIPPABLE_TOOLING.select { |path| CIChanges.ci_test_input?(path) }, 'CI inputs never skip'
+    assert_equal CIChanges::SKIPPABLE_TOOLING.uniq, CIChanges::SKIPPABLE_TOOLING
   end
 
   # Follows every script, action and tooling file the Mac and iOS jobs reach, by path, by file
@@ -887,10 +884,20 @@ class CIChangesTest < Minitest::Test
     assert_equal tests.map { |target| folder.call(target['path'] || "Tests/#{target['name']}") }.sort,
                  CIChanges::PACKAGE_TEST_TARGETS.sort
     refute_empty others
-    # Every folder or file another target builds from, explicit sources and resources included.
+    strings = lambda do |value|
+      case value
+      when Hash then value.values.flat_map { |item| strings.call(item) }
+      when Array then value.flat_map { |item| strings.call(item) }
+      when String then [value]
+      else []
+      end
+    end
+    # Another target's folder, and every path its manifest entry may name (sources, resources,
+    # public headers, header search paths), resolved from that folder. Names that aren't paths
+    # resolve inside it too, which errs toward running the iOS tests.
     others.each do |target|
       root = target['path'] || "Sources/#{target['name']}"
-      inputs = (target['sources'] || ['']) + target.fetch('resources', []).map { |resource| resource.fetch('path') }
+      inputs = [''] + strings.call(target.reject { |key, _| %w[name type path].include?(key) })
       inputs.map { |input| folder.call(File.join(root, input)) }.each do |input|
         CIChanges::PACKAGE_TEST_TARGETS.each do |test_folder|
           refute input.start_with?(test_folder) || test_folder.start_with?(input),
@@ -932,47 +939,79 @@ class CIChangesTest < Minitest::Test
     seen
   end
 
-  # Paths named in build setting values, which Xcode resolves from the project folder.
-  def setting_paths(values)
-    values.flatten.compact.flat_map { |value| value.to_s.split(/[\s"']+/) }
-          .map { |token| token.sub(%r{\A\$[({](?:SRCROOT|PROJECT_DIR)[)}]/}, '') }
-          .select { |token| token.include?('/') && !token.start_with?('$', '/', '@') }
-          .map { |token| clean(token) }
-  end
-
-  def xcconfig_values(path)
+  # KEY = VALUE lines of an xcconfig, conditions dropped.
+  def xcconfig_settings(path)
     File.read(File.join(PROJECT, path)).lines.map { |line| line.sub(%r{//.*}, '') }
-        .grep(/\A\s*[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])*\s*=/).map { |line| line.split('=', 2).last }
+        .map { |line| line.match(/\A\s*([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])*\s*=(.*)\z/m) }
+        .compact.map { |match| [match[1], match[2].strip] }
   end
 
-  # Each target's ID, and every file it builds from: build phase files, entitlements, Info.plist,
-  # and the target's and project's xcconfigs with their includes.
+  # Paths named in a configuration's build settings, its own variables expanded. Xcode resolves
+  # them from the project folder. A path whose location depends on a variable this can't expand
+  # fails, so the guard never passes a path it couldn't place.
+  def setting_paths(settings, target_name)
+    variables = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
+                  'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
+    # Build output and toolchain locations lie outside the repository.
+    %w[BUILT_PRODUCTS_DIR TARGET_BUILD_DIR CONFIGURATION_BUILD_DIR BUILD_DIR DERIVED_FILE_DIR SDKROOT
+       DEVELOPER_DIR].each { |name| variables[name] = "/#{name}" }
+    # Settings come latest first, so the first definition of each variable wins.
+    settings.each { |key, value| variables[key] = [value].flatten.join(' ') unless variables.key?(key) }
+    expand = lambda do |value|
+      10.times do
+        expanded = value.gsub(/\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]/) { variables.fetch(Regexp.last_match(1), Regexp.last_match(0)) }
+        break if expanded == value
+        value = expanded
+      end
+      value
+    end
+    settings.flat_map { |_, value| [value].flatten }.flat_map { |value| expand.call(value.to_s).split(/[\s"']+/) }
+            .select { |token| token.include?('/') && !token.start_with?('@', '/') }
+            .map do |token|
+              refute_match(/\$[({]/, token, "#{target_name} names a path through a setting this can't expand")
+              clean(token)
+            end
+  end
+
+  # Each target's ID, and every file it builds from: build phase files, and every path its
+  # configurations name, with the project's xcconfigs and settings and every tracked include.
   def project_targets
     objects = project.fetch('objects')
     root = objects.fetch(project.fetch('rootObject'))
     paths = {}
     visit = lambda do |id, parent|
       node = objects.fetch(id)
-      joined = [parent, node['path']].compact.reject(&:empty?).join('/')
-      paths[id] = joined.empty? ? joined : clean(joined)
-      node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id)) }
+      location = case node['sourceTree']
+                 when '<group>' then [parent, node['path']].compact.reject(&:empty?).join('/')
+                 when 'SOURCE_ROOT' then node['path'].to_s
+                 when 'BUILT_PRODUCTS_DIR', 'SDKROOT', 'DEVELOPER_DIR' then nil
+                 else flunk("#{node['path'] || node['name']} has an unplaced source tree #{node['sourceTree'].inspect}")
+                 end
+      paths[id] = location.nil? || location.empty? ? location : clean(location)
+      node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id) || '') }
     end
     visit.call(root.fetch('mainGroup'), '')
-    # Each configuration's xcconfigs, with their includes, and every path any of its settings names.
-    settings_files = lambda do |list|
+    configuration_paths = lambda do |list, target_name|
       objects.fetch(list).fetch('buildConfigurations').flat_map do |id|
         config = objects.fetch(id)
-        chain = xcconfig_chain(paths[config['baseConfigurationReference']])
-        chain + setting_paths(config.fetch('buildSettings').values + chain.flat_map { |file| xcconfig_values(file) })
+        name = config.fetch('name')
+        project_config = objects.fetch(root.fetch('buildConfigurationList')).fetch('buildConfigurations')
+                                .map { |item| objects.fetch(item) }.find { |item| item['name'] == name } || {}
+        chains = [project_config, config].map { |item| xcconfig_chain(paths[item['baseConfigurationReference']]) }
+        # Later definitions win, in Xcode's order: project xcconfig, project, target xcconfig, target.
+        settings = chains[0].reverse.flat_map { |file| xcconfig_settings(file) } +
+                   project_config.fetch('buildSettings', {}).to_a +
+                   chains[1].reverse.flat_map { |file| xcconfig_settings(file) } +
+                   config.fetch('buildSettings').to_a
+        chains.flatten + setting_paths(settings.reverse, target_name)
       end
     end
-    project_files = settings_files.call(root.fetch('buildConfigurationList'))
     root.fetch('targets').map do |id|
       target = objects.fetch(id)
       sources = target.fetch('buildPhases').flat_map do |phase|
         objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
       end
-      files = (sources + settings_files.call(target.fetch('buildConfigurationList')) + project_files).compact.uniq
+      files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'))).compact.uniq
       [target.fetch('name'), { id: id, paths: files }]
     end.to_h
   end
