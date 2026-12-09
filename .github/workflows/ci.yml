@@ -130,11 +130,17 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           MAC_REQUIRED: ${{ needs.changes.outputs.mac }}
+          MAC_TESTS_REQUIRED: ${{ needs.changes.outputs.mac_tests }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
           MAC_RESULT: ${{ needs.mac.result }}
           IOS_RESULT: ${{ needs.ios.result }}
         run: |
           test "$CHANGES_RESULT" = success
+          # The Mac tests run only in the Mac job, so selecting them without it is a selection bug.
+          case "$MAC_REQUIRED:$MAC_TESTS_REQUIRED" in
+            true:true|true:false|false:false) ;;
+            *) exit 1 ;;
+          esac
           for platform in MAC IOS; do
             required="${platform}_REQUIRED"
             result="${platform}_RESULT"

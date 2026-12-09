@@ -555,26 +555,29 @@ step = gate.fetch('steps').find { |entry| entry['run'] }
 abort 'The required check must read both job results' unless step.fetch('env') == {
   'CHANGES_RESULT' => '${{ needs.changes.result }}',
   'MAC_REQUIRED' => '${{ needs.changes.outputs.mac }}',
+  'MAC_TESTS_REQUIRED' => '${{ needs.changes.outputs.mac_tests }}',
   'IOS_REQUIRED' => '${{ needs.changes.outputs.ios }}',
   'MAC_RESULT' => '${{ needs.mac.result }}',
   'IOS_RESULT' => '${{ needs.ios.result }}'
 }
-%w[true false].repeated_permutation(2) do |mac_required, ios_required|
+['true', 'false', ''].repeated_permutation(3) do |mac_required, mac_tests_required, ios_required|
+  next if mac_required.empty? || ios_required.empty?
   %w[success failure cancelled skipped].repeated_permutation(3) do |changes, mac, ios|
     passed = system(
-      { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'IOS_REQUIRED' => ios_required,
-        'MAC_RESULT' => mac, 'IOS_RESULT' => ios },
+      { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'MAC_TESTS_REQUIRED' => mac_tests_required,
+        'IOS_REQUIRED' => ios_required, 'MAC_RESULT' => mac, 'IOS_RESULT' => ios },
       '/bin/bash', '--noprofile', '--norc', '-e', '-c', step.fetch('run'),
       out: File::NULL, err: File::NULL
     )
-    expected = changes == 'success' &&
+    # Mac tests can't be selected without the Mac job, and a missing selection fails.
+    expected = changes == 'success' && (mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false') &&
       mac == (mac_required == 'true' ? 'success' : 'skipped') &&
       ios == (ios_required == 'true' ? 'success' : 'skipped')
-    abort "Wrong required check: #{[changes, mac_required, mac, ios_required, ios]}" unless passed == expected
+    abort "Wrong required check: #{[changes, mac_required, mac_tests_required, mac, ios_required, ios]}" unless passed == expected
   end
 end
-%w[MAC_REQUIRED IOS_REQUIRED].each do |missing|
-  environment = { 'CHANGES_RESULT' => 'success', 'MAC_REQUIRED' => 'true', 'IOS_REQUIRED' => 'true',
+%w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].each do |missing|
+  environment = { 'CHANGES_RESULT' => 'success', 'MAC_REQUIRED' => 'true', 'MAC_TESTS_REQUIRED' => 'true', 'IOS_REQUIRED' => 'true',
                   'MAC_RESULT' => 'success', 'IOS_RESULT' => 'success' }
   environment[missing] = ''
   abort 'Missing selection passed the gate' if system(environment, '/bin/bash', '-e', '-c',

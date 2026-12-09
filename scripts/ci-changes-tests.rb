@@ -4,6 +4,7 @@ require 'fileutils'
 require 'open3'
 require 'yaml'
 require 'json'
+require 'rexml/document'
 
 require_relative 'ci-changes'
 
@@ -786,9 +787,20 @@ class CIChangesTest < Minitest::Test
 
   def test_package_test_only_pr_skips_the_ios_job
     commit('Packages/SnipSnapLibrary/Tests/SnipSnapCoreTests/SnipTests.swift')
+    commit('Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/SyncTests.swift')
     assert_equal MAC_ONLY, selection('pr')
     commit('Packages/SnipSnapLibrary/Sources/SnipSnapCore/Snip.swift')
     assert_equal ALL, selection('pr')
+  end
+
+  # The iOS tests link SnipSnapTestSupport, which lives under Tests/ but is no test target.
+  def test_package_test_support_runs_both_groups
+    ['Packages/SnipSnapLibrary/Tests/SnipSnapTestSupport/JSONSnipLibrary.swift',
+     'Packages/SnipSnapLibrary/Tests/Fixture.json', 'Packages/SnipSnapLibrary/Package.swift'].each do |path|
+      commit(path)
+      assert_equal ALL, selection('pr'), path
+      @base = git('rev-parse', 'HEAD')
+    end
   end
 
   def test_tooling_the_test_jobs_never_run_needs_only_the_policy_checks
@@ -803,25 +815,24 @@ class CIChangesTest < Minitest::Test
     assert_equal IOS_ONLY, selection('pr')
   end
 
-  # Follows every script and action the Mac and iOS jobs run, without following the policy
-  # list: those checks run for every non-doc change. A script the jobs start to run must join
-  # CI_TEST_INPUTS, and one they stop running must leave it.
+  # Follows every script, action and tooling file the Mac and iOS jobs reach, by path, by file
+  # name, or by require_relative, without following the policy list: those checks run for every
+  # non-doc change. A file the jobs start to reach must join CI_TEST_INPUTS, and one they stop
+  # reaching must leave it. Matching any tooling file's name errs toward running the tests.
   def test_ci_test_inputs_are_exactly_what_the_test_jobs_run
-    references = lambda do |text|
+    tooling = Dir.chdir(PROJECT) { CIChanges.git('ls-files', '-z', '--', 'scripts', '.github').split("\0") }
+    names = tooling.map { |path| [path, /(?<![A-Za-z0-9_-])#{Regexp.escape(File.basename(path))}(?![A-Za-z0-9_-])/] }
+    references = lambda do |text, directory|
       text = text.lines.reject { |line| line.strip.start_with?('#') }.join
-      direct = text.scan(%r{(?:\./)?(scripts/[A-Za-z0-9_.-]+|\.github/actions/[A-Za-z0-9_-]+)}).flatten
-                   .map { |path| path.sub(%r{\A\./}, '') }
-      named = text.scan(/[A-Za-z0-9_-]+\.(?:sh|rb|py)\b/).map { |name| "scripts/#{name}" }
-                  .select { |path| File.file?(File.join(PROJECT, path)) }
-      direct + named
+      paths = text.scan(%r{(?:\./)?((?:scripts|\.github)/[A-Za-z0-9_./-]*[A-Za-z0-9_-])}).flatten
+                  .select { |path| File.exist?(File.join(PROJECT, path)) }
+      required = text.scan(/require_relative\s*\(?\s*['"]([^'"]+)['"]/).flatten.map do |name|
+        File.join(directory, name.end_with?('.rb') ? name : "#{name}.rb")
+      end
+      paths + required + names.select { |_, pattern| text.match?(pattern) }.map(&:first)
     end
     jobs = YAML.load_file(File.join(PROJECT, '.github/workflows/ci.yml')).fetch('jobs')
-    pending = %w[mac ios].flat_map do |job|
-      jobs.fetch(job).fetch('steps').flat_map do |step|
-        uses = step['uses'].to_s
-        references.call(step['run'].to_s) + (uses.start_with?('./') ? [uses.delete_prefix('./')] : [])
-      end
-    end
+    pending = %w[mac ios].flat_map { |job| references.call(jobs.fetch(job).to_yaml, '.') }
     seen = []
     until pending.empty?
       path = pending.shift
@@ -830,20 +841,59 @@ class CIChangesTest < Minitest::Test
       next if path == 'scripts/policy-checks.sh'
       full = File.join(PROJECT, path)
       files = File.directory?(full) ? Dir[File.join(full, '**/*')].select { |file| File.file?(file) } : [full]
-      files.select { |file| File.file?(file) }.each { |file| pending.concat(references.call(File.read(file, encoding: 'UTF-8'))) }
+      assert files.all? { |file| File.file?(file) }, "#{path} is missing"
+      files.each do |file|
+        pending.concat(references.call(File.read(file, encoding: 'UTF-8'), File.dirname(file).delete_prefix("#{PROJECT}/")))
+      end
     end
     seen.map! { |path| File.directory?(File.join(PROJECT, path)) ? "#{path}/" : path }
-    expected = (seen + %w[.github/workflows/ci.yml scripts/ci-changes.rb]).sort
+    # A file inside a listed folder is covered by the folder.
+    seen.reject! { |path| seen.any? { |folder| folder.end_with?('/') && folder != path && path.start_with?(folder) } }
+    expected = (seen + %w[.github/workflows/ci.yml scripts/ci-changes.rb]).uniq.sort
     assert_equal expected, CIChanges::CI_TEST_INPUTS.sort
   end
 
-  def project_targets
-    output, status = Open3.capture2e('/usr/bin/plutil', '-convert', 'json', '-o', '-',
-                                     File.join(PROJECT, 'SnipSnap.xcodeproj/project.pbxproj'))
+  def test_package_test_targets_are_the_manifests
+    output, status = Open3.capture2e('swift', 'package', '--package-path',
+                                     File.join(PROJECT, 'Packages/SnipSnapLibrary'), 'dump-package')
     assert status.success?, output
-    data = JSON.parse(output)
-    objects = data.fetch('objects')
-    root = objects.fetch(data.fetch('rootObject'))
+    targets = JSON.parse(output).fetch('targets').map do |target|
+      default = target['type'] == 'test' ? 'Tests' : 'Sources'
+      [target['type'], "Packages/SnipSnapLibrary/#{target['path'] || "#{default}/#{target['name']}"}/"]
+    end
+    tests, others = targets.partition { |type, _| type == 'test' }
+    assert_equal tests.map(&:last).sort, CIChanges::PACKAGE_TEST_TARGETS.sort
+    refute_empty others
+    others.each do |_, directory|
+      refute directory.start_with?(*CIChanges::PACKAGE_TEST_TARGETS), "#{directory} is no test target"
+    end
+  end
+
+  def project
+    @project ||= begin
+      output, status = Open3.capture2e('/usr/bin/plutil', '-convert', 'json', '-o', '-',
+                                       File.join(PROJECT, 'SnipSnap.xcodeproj/project.pbxproj'))
+      assert status.success?, output
+      JSON.parse(output)
+    end
+  end
+
+  # The xcconfig and every file it includes, relative to the repository.
+  def xcconfig_chain(path, seen = [])
+    return seen if path.nil? || seen.include?(path)
+    seen << path
+    File.read(File.join(PROJECT, path)).scan(/^\s*#include\??\s+"([^"]+)"/).flatten.each do |name|
+      included = File.join(File.dirname(path), name)
+      xcconfig_chain(included, seen) if File.exist?(File.join(PROJECT, included))
+    end
+    seen
+  end
+
+  # Each target's ID, and every file it builds from: build phase files, entitlements, Info.plist,
+  # and the target's and project's xcconfigs with their includes.
+  def project_targets
+    objects = project.fetch('objects')
+    root = objects.fetch(project.fetch('rootObject'))
     paths = {}
     visit = lambda do |id, parent|
       node = objects.fetch(id)
@@ -851,17 +901,21 @@ class CIChangesTest < Minitest::Test
       node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id)) }
     end
     visit.call(root.fetch('mainGroup'), '')
+    settings_files = lambda do |list|
+      objects.fetch(list).fetch('buildConfigurations').flat_map do |id|
+        config = objects.fetch(id)
+        xcconfig_chain(paths[config['baseConfigurationReference']]) +
+          config.fetch('buildSettings').values_at('CODE_SIGN_ENTITLEMENTS', 'INFOPLIST_FILE')
+      end
+    end
+    project_files = settings_files.call(root.fetch('buildConfigurationList'))
     root.fetch('targets').map do |id|
       target = objects.fetch(id)
       sources = target.fetch('buildPhases').flat_map do |phase|
         objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
       end
-      configurations = objects.fetch(target.fetch('buildConfigurationList')).fetch('buildConfigurations').flat_map do |config|
-        settings = objects.fetch(config).fetch('buildSettings')
-        [paths[objects.fetch(config)['baseConfigurationReference']],
-         *settings.values_at('CODE_SIGN_ENTITLEMENTS', 'INFOPLIST_FILE')]
-      end
-      [target.fetch('name'), (sources + configurations).compact.uniq]
+      files = (sources + settings_files.call(target.fetch('buildConfigurationList')) + project_files).compact.uniq
+      [target.fetch('name'), { id: id, paths: files }]
     end.to_h
   end
 
@@ -869,20 +923,30 @@ class CIChangesTest < Minitest::Test
     mac_targets = project_targets.reject { |name, _| name.match?(/iOS|ShareExtension/) }
     assert_includes mac_targets.keys, 'SnipSnap'
     assert_includes mac_targets.keys, 'SnipSnapTests'
-    mac_targets.each do |name, paths|
-      refute_empty paths, name
-      inputs = paths.select { |path| path.start_with?(*CIChanges::IOS_ONLY_PREFIXES) }
+    mac_targets.each do |name, target|
+      assert target[:paths].any? { |path| path.end_with?('.xcconfig') }, name
+      assert target[:paths].any? { |path| path.end_with?('.swift') }, name
+      inputs = target[:paths].select { |path| path.start_with?(*CIChanges::IOS_ONLY_PREFIXES) }
       assert_empty inputs, "#{name} builds from iOS-only paths"
     end
   end
 
   def test_no_app_scheme_or_target_builds_the_package_tests
-    project_targets.each do |name, paths|
-      assert_empty paths.select { |path| path.start_with?(CIChanges::PACKAGE_TESTS_PREFIX) }, name
+    targets = project_targets
+    targets.each do |name, target|
+      assert_empty target[:paths].select { |path| path.start_with?(*CIChanges::PACKAGE_TEST_TARGETS) }, name
     end
-    Dir[File.join(PROJECT, 'SnipSnap.xcodeproj/xcshareddata/xcschemes/*.xcscheme')].each do |scheme|
-      targets = File.read(scheme).scan(/BlueprintName = "([^"]+)"/).flatten.uniq
-      assert_empty targets - project_targets.keys, "#{File.basename(scheme)} builds a target outside the app project"
+    schemes = Dir[File.join(PROJECT, 'SnipSnap.xcodeproj/xcshareddata/xcschemes/*.xcscheme')]
+    assert_includes schemes.map { |scheme| File.basename(scheme) }, 'SnipSnapiOS.xcscheme'
+    ids = targets.values.map { |target| target[:id] }
+    schemes.each do |scheme|
+      references = REXML::XPath.match(REXML::Document.new(File.read(scheme)), '//BuildableReference')
+      refute_empty references, File.basename(scheme)
+      references.each do |reference|
+        label = "#{File.basename(scheme)} #{reference.attributes['BlueprintName']}"
+        assert_equal 'container:SnipSnap.xcodeproj', reference.attributes['ReferencedContainer'], label
+        assert_includes ids, reference.attributes['BlueprintIdentifier'], label
+      end
     end
   end
 

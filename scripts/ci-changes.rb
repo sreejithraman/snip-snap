@@ -30,7 +30,12 @@ module CIChanges
     SnipSnapiOS/ SnipSnapiOSTests/ SnipSnapiOSUITests/ SnipSnapShareExtension/
     Config/iOS Config/LocalIOS. Config/LocalDev.iOS. Config/CloudDev.iOS.
   ].freeze
-  PACKAGE_TESTS_PREFIX = 'Packages/SnipSnapLibrary/Tests/'.freeze
+  # The package's SwiftPM test targets. No app target links them; SnipSnapTestSupport, which the
+  # iOS tests link, lives beside them and runs both groups.
+  PACKAGE_TEST_TARGETS = %w[
+    Packages/SnipSnapLibrary/Tests/SnipSnapCoreTests/ Packages/SnipSnapLibrary/Tests/SnipSnapPersistenceTests/
+    Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/ Packages/SnipSnapLibrary/Tests/SnipSnapCLITests/
+  ].freeze
   # Every script and action the Mac and iOS test jobs run, besides the policy checks, which run
   # for every non-doc change. A change to any other script or workflow can't change their results.
   CI_TEST_INPUTS = %w[
@@ -59,7 +64,7 @@ module CIChanges
       'mac' => !changed.empty?,
       'mac_tests' => changed.any? { |path| !path.start_with?(*IOS_ONLY_PREFIXES) && !tooling_only?(path) },
       'ios' => changed.any? do |path|
-        !mac_only?(path) && !path.start_with?(PACKAGE_TESTS_PREFIX) && !tooling_only?(path)
+        !mac_only?(path) && !path.start_with?(*PACKAGE_TEST_TARGETS) && !tooling_only?(path)
       end
     }
   end
