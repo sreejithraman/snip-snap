@@ -71,7 +71,7 @@ final class IOSAppModel {
     var backupImport = BackupImportPresentation()
     var pendingImportPreview: SnipImportPreview? { backupImport.preview?.value }
     private(set) var selectedPage: LibraryPage = .list(SnipList.inboxID)
-    var selectionRevision: UInt64 = 0
+    private(set) var selectionRevision: UInt64 = 0
     private(set) var lastSelectedListID: UUID
     var pages: [LibraryPage] { [.clipboard] + lists.map { .list($0.id) } }
     private(set) var editingListID: UUID?
