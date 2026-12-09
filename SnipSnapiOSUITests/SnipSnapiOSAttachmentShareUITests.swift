@@ -518,7 +518,7 @@ extension SnipSnapiOSUITests {
         try visibleTouchCenter(of: textPreview, in: app).tap()
         let preview = app.otherElements["QLPreviewControllerView"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        dismissQuickLook(preview, in: app)
+        dismissQuickLook(preview, showing: "notes.txt", in: app)
         XCTAssertFalse(preview.waitForExistence(timeout: 3))
 
         let imageRow = app.buttons["attachment-row-sample.png"]
@@ -562,7 +562,7 @@ extension SnipSnapiOSUITests {
         added.tap()
         let preview = app.otherElements["QLPreviewControllerView"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        dismissQuickLook(preview, in: app)
+        dismissQuickLook(preview, showing: "attachment-one.txt", in: app)
         XCTAssertFalse(preview.waitForExistence(timeout: 3))
 
         app.buttons["composer-remove-attachment-attachment-one.txt"].tap()
@@ -578,23 +578,27 @@ extension SnipSnapiOSUITests {
         )
     }
 
-    /// The composer's Files picker allows several files, so a tapped file only selects it until Open.
+    /// The composer's Files picker allows several files, so a tapped file only selects it until Open. The
+    /// picker takes a moment to present, so wait for the file or a way to reach it before choosing one.
     private func pickFile(named fileName: String, in app: XCUIApplication) {
         let url = URL(fileURLWithPath: fileName)
         let fileLabel = "\(url.deletingPathExtension().lastPathComponent), \(url.pathExtension)"
-        var file = app.cells.matching(
+        let file = app.cells.matching(
             NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", fileName, fileLabel)
         ).firstMatch
-        if !file.waitForExistence(timeout: 1) {
-            let tabletLocalStorage = app.cells["DOC.sidebar.item.On My iPad"]
+        let tabletLocalStorage = app.cells["DOC.sidebar.item.On My iPad"]
+        let phoneLocalStorage = app.staticTexts["On My iPhone"]
+        let browse = app.tabBars.buttons["Browse"].firstMatch
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            file.exists || tabletLocalStorage.exists || phoneLocalStorage.exists || browse.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 5), .completed, "The Files picker did not open.")
+        if !file.exists {
             if tabletLocalStorage.exists {
                 tabletLocalStorage.tap()
-            } else if !app.staticTexts["On My iPhone"].exists {
-                app.tabBars.buttons["Browse"].firstMatch.tap()
+            } else if !phoneLocalStorage.exists {
+                browse.tap()
             }
-            file = app.cells.matching(
-                NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", fileName, fileLabel)
-            ).firstMatch
         }
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         file.tap()
@@ -603,23 +607,12 @@ extension SnipSnapiOSUITests {
         open.tap()
     }
 
-    /// QuickLook's Done can appear before its presentation settles, and a tap then is lost. Tapping the
-    /// preview instead hides Done, and a swipe can't close a full-screen preview, so tap Done once it has
-    /// held its frame between polls. Done is remote and is replaced while QuickLook lays out; a snapshot
-    /// reports that as not ready, where a direct query would fail the test.
-    private func dismissQuickLook(_ preview: XCUIElement, in app: XCUIApplication) {
-        let done = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
-        var lastFrame: CGRect?
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let frame = try? done.snapshot().frame, !frame.isEmpty else {
-                lastFrame = nil
-                return false
-            }
-            defer { lastFrame = frame }
-            return frame == lastFrame
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed, "QuickLook's Done did not settle.")
-        done.tap()
+    /// QuickLook shows Done before it loads the file and ignores a tap on it until then, so wait for the
+    /// file's title. Tapping the preview instead hides Done, and a swipe can't close a full-screen preview.
+    private func dismissQuickLook(_ preview: XCUIElement, showing fileName: String, in app: XCUIApplication) {
+        let title = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+        XCTAssertTrue(preview.navigationBars[title].waitForExistence(timeout: 5), "QuickLook did not load \(fileName).")
+        app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].tap()
         if !preview.waitForNonExistence(timeout: 5) {
             attachUIState("QuickLook after Done", in: app)
             XCTFail("QuickLook did not close after Done.")
