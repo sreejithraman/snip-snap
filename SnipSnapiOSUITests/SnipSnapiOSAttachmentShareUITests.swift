@@ -518,7 +518,7 @@ extension SnipSnapiOSUITests {
         try visibleTouchCenter(of: textPreview, in: app).tap()
         let preview = app.otherElements["QLPreviewControllerView"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        dismissQuickLook(preview, in: app)
+        dismissQuickLook(preview, showing: "notes.txt", in: app)
         XCTAssertFalse(preview.waitForExistence(timeout: 3))
 
         let imageRow = app.buttons["attachment-row-sample.png"]
@@ -556,77 +556,68 @@ extension SnipSnapiOSUITests {
 
         app.buttons["composer-add-attachments"].tap()
         app.buttons["Choose Files"].firstMatch.tap()
-        pickFile(named: "attachment-one.txt", in: app, confirmsSelection: true)
+        pickFile(named: "attachment-one.txt", in: app)
         let added = app.buttons["composer-attachment-attachment-one.txt"]
         XCTAssertTrue(added.waitForExistence(timeout: 5))
         added.tap()
         let preview = app.otherElements["QLPreviewControllerView"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        dismissQuickLook(preview, in: app)
+        dismissQuickLook(preview, showing: "attachment-one.txt", in: app)
         XCTAssertFalse(preview.waitForExistence(timeout: 3))
 
         app.buttons["composer-remove-attachment-attachment-one.txt"].tap()
         app.buttons["composer-add-attachments"].tap()
         app.buttons["Choose Files"].firstMatch.tap()
-        pickFile(named: "attachment-two.txt", in: app, confirmsSelection: false)
+        pickFile(named: "attachment-two.txt", in: app)
         XCTAssertTrue(
             app.buttons["composer-attachment-attachment-two.txt"].waitForExistence(timeout: 5)
         )
         app.buttons["composer-send"].tap()
         XCTAssertTrue(
-            app.buttons["attachment-preview-attachment-two.txt"].waitForExistence(timeout: 5)
+            app.buttons["compact-attachment-preview-attachment-two.txt"].waitForExistence(timeout: 5)
         )
     }
 
-    private func pickFile(named fileName: String, in app: XCUIApplication, confirmsSelection: Bool) {
+    /// The composer's Files picker allows several files, so a tapped file only selects it until Open. The
+    /// picker takes a moment to present, so wait for the file or a way to reach it before choosing one.
+    private func pickFile(named fileName: String, in app: XCUIApplication) {
         let url = URL(fileURLWithPath: fileName)
         let fileLabel = "\(url.deletingPathExtension().lastPathComponent), \(url.pathExtension)"
-        var file = app.cells.matching(
+        let file = app.cells.matching(
             NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", fileName, fileLabel)
         ).firstMatch
-        if !file.waitForExistence(timeout: 1) {
-            let tabletLocalStorage = app.cells["DOC.sidebar.item.On My iPad"]
+        let tabletLocalStorage = app.cells["DOC.sidebar.item.On My iPad"]
+        let phoneLocalStorage = app.staticTexts["On My iPhone"]
+        let browse = app.tabBars.buttons["Browse"].firstMatch
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            file.exists || tabletLocalStorage.exists || phoneLocalStorage.exists || browse.exists
+        }, object: nil)
+        // A cold Files picker takes about 6 s to present; 10 s matches the suite's other Files picker opens.
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 10), .completed, "The Files picker did not open.")
+        if !file.exists {
             if tabletLocalStorage.exists {
                 tabletLocalStorage.tap()
-            } else if !app.staticTexts["On My iPhone"].exists {
-                app.tabBars.buttons["Browse"].firstMatch.tap()
+            } else if !phoneLocalStorage.exists {
+                browse.tap()
             }
-            file = app.cells.matching(
-                NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", fileName, fileLabel)
-            ).firstMatch
         }
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         file.tap()
-        if confirmsSelection {
-            let open = app.buttons["Open"]
-            XCTAssertTrue(open.waitForExistence(timeout: 3))
-            open.tap()
-        }
+        let open = app.buttons["Open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        open.tap()
     }
 
-    private func dismissQuickLook(_ preview: XCUIElement, in app: XCUIApplication) {
-        let candidates = [
-            app.buttons["Done"],
-            app.buttons["Close"],
-            app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"],
-        ]
-        if let visibleButton = candidates.first(where: { $0.waitForExistence(timeout: 1) }) {
-            visibleButton.tap()
-            if preview.waitForNonExistence(timeout: 3) {
-                return
-            }
+    /// QuickLook shows Done before it loads the file and ignores a tap on it until then, so wait for the
+    /// file's title. Tapping the preview instead hides Done, and a swipe can't close a full-screen preview.
+    private func dismissQuickLook(_ preview: XCUIElement, showing fileName: String, in app: XCUIApplication) {
+        let title = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+        XCTAssertTrue(preview.navigationBars[title].waitForExistence(timeout: 5), "QuickLook did not load \(fileName).")
+        app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].tap()
+        if !preview.waitForNonExistence(timeout: 5) {
+            attachUIState("QuickLook after Done", in: app)
+            XCTFail("QuickLook did not close after Done.")
         }
-
-        preview.tap()
-        if let visibleButton = candidates.first(where: { $0.waitForExistence(timeout: 2) }) {
-            visibleButton.tap()
-            if preview.waitForNonExistence(timeout: 3) {
-                return
-            }
-        }
-
-        preview.swipeDown()
-        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
     }
 
     private func activityView(in app: XCUIApplication) -> XCUIElement {
