@@ -122,8 +122,18 @@ final class CloudPendingICloudEnableTests: XCTestCase {
   func testTurningOffWithThisDevicesCopyWorksWhileTheCollectionStateIsUnreadable() async throws {
     let source = try await seededSource()
     let server = FakeCloudServer()
-    let outcome = try await makeLifecycle(source: source, server: server).enableICloudSync()
+    let lifecycle = makeLifecycle(source: source, server: server)
+    let outcome = try await lifecycle.enableICloudSync()
     XCTAssertEqual(outcome, .enabled)
+    let synced = try await lifecycle.activeLibrary().library
+    let afterAdd = try await synced.perform(
+      .add(
+        content: "added while synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+        attachmentURLs: [], requestID: UUID(), now: Date()
+      ),
+      sortedBy: .manual
+    )
+    let added = try XCTUnwrap(afterAdd.snapshot.snips.first { $0.content == "added while synced" })
     try Data("broken".utf8).write(
       to: syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
     )
@@ -136,7 +146,11 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       .localOnly
     )
     let kept = try await relaunched.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(kept.snips.map(\.content), ["stay local"], "Turning off must keep this device's snips")
+    XCTAssertEqual(
+      Set(kept.snips.map(\.content)), ["stay local", "added while synced"],
+      "Turning off must keep this device's snips"
+    )
+    XCTAssertEqual(kept.snips.first { $0.id == added.id }?.content, "added while synced")
   }
 
   func testTurningOffICloudSyncFailsWhileThePendingEnableMarkerCannotBeRemoved() async throws {
