@@ -73,34 +73,39 @@ extension AppCoordinatorTests {
     }
 
     @MainActor
+    func testTestHostRunsInTheBackground() {
+        // Tests that show panels rely on this to leave the user's app in front.
+        XCTAssertEqual(NSApp.activationPolicy(), .prohibited)
+    }
+
+    @MainActor
     func testShowingAndHidingThePanelRequestsFocusWithoutTakingIt() throws {
-        let recorder = ApplicationActivationRecorder()
+        let thisProcess = ProcessInfo.processInfo.processIdentifier
+        let previousApplication = try XCTUnwrap(
+            NSWorkspace.shared.runningApplications.first { $0.processIdentifier != thisProcess }
+        )
+        let recorder = ApplicationFocusRecorder(frontmostApplication: previousApplication)
         let coordinator = AppCoordinator(
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { true },
-            applicationActivation: recorder.activation
+            applicationFocus: recorder.focus
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
         defer { panel.orderOut(nil) }
-        let thisProcess = ProcessInfo.processInfo.processIdentifier
-        let previousApplication = NSWorkspace.shared.frontmostApplication
-            .map(\.processIdentifier)
-            .flatMap { $0 == thisProcess ? nil : $0 }
 
         coordinator.togglePanel()
 
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(recorder.requests, [.snipSnap])
-        XCTAssertNotEqual(NSWorkspace.shared.frontmostApplication?.processIdentifier, thisProcess)
 
         coordinator.hidePanel()
 
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(
             recorder.requests,
-            [.snipSnap] + (previousApplication.map { [.application($0)] } ?? [])
+            [.snipSnap, .application(previousApplication.processIdentifier)]
         )
     }
 

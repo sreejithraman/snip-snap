@@ -24,6 +24,14 @@ class StoreBackedTestCase: XCTestCase {
     }
 }
 
+/// A real key window in the background test host takes the user's keyboard,
+/// so tests that need one run only on CI.
+func skipUnlessCIForRealKeyWindow() throws {
+    guard ProcessInfo.processInfo.environment["CI"] == "true" else {
+        throw XCTSkip("Needs a real key window, which takes keyboard focus; runs on CI only.")
+    }
+}
+
 enum StubHotKeyError: Error {
     case registration
 }
@@ -48,18 +56,25 @@ final class StubGlobalHotKeyManager: GlobalHotKeyManaging {
     }
 }
 
-/// Records the coordinator's focus requests instead of moving focus between apps.
+/// Reports a fixed app in front and records the coordinator's focus requests
+/// instead of moving focus between apps.
 @MainActor
-final class ApplicationActivationRecorder {
+final class ApplicationFocusRecorder {
     enum Request: Equatable {
         case snipSnap
         case application(pid_t)
     }
 
+    private let frontmostApplication: NSRunningApplication?
     private(set) var requests: [Request] = []
 
-    var activation: ApplicationActivation {
-        ApplicationActivation(
+    init(frontmostApplication: NSRunningApplication?) {
+        self.frontmostApplication = frontmostApplication
+    }
+
+    var focus: ApplicationFocus {
+        ApplicationFocus(
+            frontmostApplication: { [frontmostApplication] in frontmostApplication },
             activateSnipSnap: { [weak self] in self?.requests.append(.snipSnap) },
             activate: { [weak self] in self?.requests.append(.application($0.processIdentifier)) }
         )

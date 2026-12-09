@@ -53,11 +53,10 @@ extension PanelTests {
         let host = NSHostingView(rootView: RefreshedEditorTestView(model: model, probe: probe))
         let window = SnipSnapPanel(
             contentRect: NSRect(x: 0, y: 0, width: 620, height: 640),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+            styleMask: [.borderless], backing: .buffered, defer: false
         )
-        window.becomesKeyOnlyIfNeeded = false
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
+        window.orderFront(nil)
         defer {
             window.makeFirstResponder(nil)
             window.orderOut(nil)
