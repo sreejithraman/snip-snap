@@ -292,6 +292,20 @@ final class IOSHapticFeedbackTests: XCTestCase {
         XCTAssertEqual(player.played, [.actionCompleted, .actionCompleted, .actionCompleted])
     }
 
+    func testPreparingHonorsPreferenceAndLifecycle() {
+        let player = RecordingHapticPlayer()
+        let feedback = makeFeedback(player: player)
+        feedback.prepare(.selection)
+        XCTAssertEqual(player.prepared, [.selectionChanged])
+        feedback.isEnabled = false
+        feedback.prepare(.selection)
+        feedback.isEnabled = true
+        feedback.isActive = false
+        feedback.prepare(.selection)
+        XCTAssertEqual(player.prepared, [.selectionChanged])
+        XCTAssertTrue(player.played.isEmpty, "Preparing plays nothing.")
+    }
+
     func testSingleAndBatchDoneUseTheSameOutcomeAndNoOpStaysQuiet() async throws {
         let first = Snip(content: "First", origin: .quickEntry)
         let second = Snip(content: "Second", origin: .quickEntry)

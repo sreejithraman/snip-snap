@@ -141,7 +141,9 @@ private final class KeyboardFlag: @unchecked Sendable {
 
 @MainActor
 final class RecordingHapticPlayer: IOSHapticPlaying {
+    var prepared: [IOSHapticFeedback.Meaning] = []
     var played: [IOSHapticFeedback.Meaning] = []
+    func prepare(_ meaning: IOSHapticFeedback.Meaning) { prepared.append(meaning) }
     func play(_ meaning: IOSHapticFeedback.Meaning) { played.append(meaning) }
 }
 

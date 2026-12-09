@@ -87,6 +87,12 @@ final class IOSHapticFeedback {
         event = result
     }
 
+    /// Readies the player for feedback expected soon, such as the first tick of a press entering a menu.
+    func prepare(_ kind: Kind) {
+        guard isEnabled, isActive else { return }
+        player.prepare(kind.meaning)
+    }
+
     func invalidatePendingFeedback() {
         interactionID = UUID()
     }
@@ -108,6 +114,7 @@ struct IOSHapticFeedbackModifier: ViewModifier {
 
 @MainActor
 protocol IOSHapticPlaying {
+    func prepare(_ meaning: IOSHapticFeedback.Meaning)
     func play(_ meaning: IOSHapticFeedback.Meaning)
 }
 
@@ -117,6 +124,15 @@ final class IOSSystemHapticPlayer: IOSHapticPlaying {
     private let light = UIImpactFeedbackGenerator(style: .light)
     private let medium = UIImpactFeedbackGenerator(style: .medium)
     private let notification = UINotificationFeedbackGenerator()
+
+    func prepare(_ meaning: IOSHapticFeedback.Meaning) {
+        switch meaning {
+        case .selectionChanged: selection.prepare()
+        case .gestureCommitted: medium.prepare()
+        case .actionCompleted: light.prepare()
+        case .significantSuccess, .warning, .error: notification.prepare()
+        }
+    }
 
     func play(_ meaning: IOSHapticFeedback.Meaning) {
         switch meaning {

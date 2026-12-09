@@ -679,10 +679,12 @@ final class GlassMenuDragSelectionTests: XCTestCase {
     private var ticks = 0
 
     /// Two 44-point rows two points apart in an open menu whose visible rows end at y = 100, and a third row scrolled out of view.
+    /// The menu's heading sits above the rows from y = -40, and its bottom inset runs to y = 108.
     private func menu() -> GlassMenuDragSelection<UUID> {
         let selection = GlassMenuDragSelection<UUID>()
         selection.selectionChanged = { [unowned self] in ticks += 1 }
         selection.setVisibleFrame(CGRect(x: 10, y: 0, width: 200, height: 100))
+        selection.setPanelFrame(CGRect(x: 10, y: -40, width: 200, height: 148))
         selection.setRowFrame(CGRect(x: 16, y: 0, width: 188, height: 44), for: first)
         selection.setRowFrame(CGRect(x: 16, y: 46, width: 188, height: 44), for: second)
         selection.setRowFrame(CGRect(x: 16, y: 120, width: 188, height: 44), for: hidden)
@@ -713,9 +715,24 @@ final class GlassMenuDragSelectionTests: XCTestCase {
     func testDraggingOffTheMenuAndReleasingCancels() {
         let selection = menu()
         selection.track(to: CGPoint(x: 100, y: 20))
-        selection.track(to: CGPoint(x: 100, y: -30))
+        selection.track(to: CGPoint(x: 100, y: -60))
         XCTAssertNil(selection.highlighted)
         XCTAssertEqual(selection.release(), .cancel)
+    }
+
+    func testLiftingOnTheHeadingOrBottomInsetAfterReachingTheRowsLeavesItOpen() {
+        let selection = menu()
+        selection.track(to: CGPoint(x: 100, y: 20))
+        selection.track(to: CGPoint(x: 100, y: -20))
+        XCTAssertNil(selection.highlighted, "The heading isn't a row.")
+        XCTAssertEqual(selection.release(), .stayOpen)
+
+        selection.endPress()
+        XCTAssertTrue(selection.beginPress())
+        selection.track(to: CGPoint(x: 100, y: 60))
+        selection.track(to: CGPoint(x: 100, y: 104))
+        XCTAssertNil(selection.highlighted, "The bottom inset isn't a row.")
+        XCTAssertEqual(selection.release(), .stayOpen)
     }
 
     func testLiftingBeforeReachingTheRowsOrInsideTheMenuBetweenRowsLeavesItOpen() {
@@ -784,8 +801,10 @@ final class GlassMenuDragSelectionTests: XCTestCase {
         XCTAssertNil(selection.scrollEdge)
         selection.track(to: CGPoint(x: 100, y: 90))
         XCTAssertEqual(selection.scrollEdge, .bottom)
-        XCTAssertEqual(selection.nextHiddenRow(toward: .bottom), hidden)
+        XCTAssertEqual(selection.scrollStep(toward: .bottom), hidden)
         XCTAssertNil(selection.nextHiddenRow(toward: .top))
+        selection.track(to: CGPoint(x: 100, y: 50))
+        XCTAssertNil(selection.scrollStep(toward: .bottom), "A wait that ends after the finger left the edge scrolls nothing.")
         selection.track(to: CGPoint(x: 100, y: 10))
         XCTAssertNil(selection.scrollEdge, "Nothing is hidden above.")
         selection.setRowFrame(CGRect(x: 16, y: 56, width: 188, height: 44), for: hidden)
