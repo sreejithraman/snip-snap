@@ -819,7 +819,10 @@ class CIChangesTest < Minitest::Test
   # reaching must leave it. Matching any tooling file's name errs toward running the tests.
   def test_ci_test_inputs_are_exactly_what_the_test_jobs_run
     tooling = Dir.chdir(PROJECT) { CIChanges.git('ls-files', '-z', '--', 'scripts', '.github').split("\0") }
-    names = tooling.map { |path| [path, /(?<![A-Za-z0-9_-])#{Regexp.escape(File.basename(path))}(?![A-Za-z0-9_-])/] }
+    # A whole file name: an extension or more name may not follow it, though a full stop may.
+    names = tooling.map do |path|
+      [path, /(?<![A-Za-z0-9_.-])#{Regexp.escape(File.basename(path))}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/]
+    end
     references = lambda do |text, directory|
       text = text.lines.reject { |line| line.strip.start_with?('#') }.join
       paths = text.scan(%r{(?:\./)?((?:scripts|\.github)/[A-Za-z0-9_./-]*[A-Za-z0-9_-])}).flatten
@@ -931,18 +934,18 @@ class CIChangesTest < Minitest::Test
   end
 
   # An xcconfig's assignments in Xcode's order, each tracked include inline where it appears:
-  # [name, conditional?, value].
+  # [name, condition, value]. A backslash at a line's end continues it.
   def xcconfig_assignments(path, seen = [])
     path = clean(path)
     return [] if seen.include?(path)
     seen << path
-    File.read(File.join(PROJECT, path)).lines.flat_map do |line|
+    File.read(File.join(PROJECT, path)).gsub(/\\\r?\n/, ' ').lines.flat_map do |line|
       line = line.sub(%r{//.*}, '')
       if (include = line.match(/\A\s*#include\??\s+"([^"]+)"/))
         included = clean(File.join(File.dirname(path), include[1]))
         tracked?(included) ? xcconfig_assignments(included, seen) : []
       elsif (setting = line.match(/\A\s*([A-Za-z_][A-Za-z0-9_]*)((?:\[[^\]]*\])*)\s*=(.*)\z/m))
-        [[setting[1], !setting[2].empty?, setting[3].strip]]
+        [[setting[1], setting[2], setting[3].strip]]
       else
         []
       end
@@ -952,22 +955,30 @@ class CIChangesTest < Minitest::Test
   def build_setting_assignments(settings)
     settings.map do |key, value|
       name, condition = key.match(/\A([^\[]*)(.*)\z/).captures
-      [name, !condition.empty?, [value].flatten.join(' ')]
+      [name, condition, [value].flatten.join(' ')]
     end
   end
 
-  # Paths named in a configuration's build settings, from its assignments in Xcode's order. A
-  # later plain assignment replaces earlier plain ones; a conditional one, or one using
-  # $(inherited), adds a value. Each variable expands to every value it may hold, so every path
-  # a build might use is checked. Xcode resolves them from the project folder. A path whose
-  # location depends on a variable this can't expand fails, so the guard never passes a path it
-  # couldn't place.
+  # Paths named in a configuration's build settings, from its assignments in Xcode's order. An
+  # assignment for an SDK the target never builds with doesn't apply. A later plain assignment
+  # replaces earlier plain ones; a conditional one adds a value. $(inherited) takes each value the
+  # setting held before. Each variable expands to every value it may hold, so every path a build
+  # might use is checked. Xcode resolves them from the project folder. A path whose location
+  # depends on a variable this can't expand fails, so the guard never passes a path it couldn't
+  # place.
   def setting_paths(assignments, target_name)
+    sdks = ios_target?(target_name) ? %w[iphoneos27.0 iphonesimulator27.0] : %w[macosx27.0]
+    inherited = /\$[({]inherited[)}]/
     candidates = {}
-    assignments.each do |name, conditional, value|
-      values = (candidates[name] ||= [])
-      values.reject! { |_, earlier_conditional| !earlier_conditional } unless conditional || value.match?(/\$[({]inherited[)}]/)
-      values << [value, conditional]
+    assignments.each do |name, condition, value|
+      sdk = condition[/sdk=([^\],]+)/, 1]
+      next if sdk && sdks.none? { |name_for_sdk| File.fnmatch(sdk.strip, name_for_sdk) }
+      earlier = candidates[name] || []
+      bases = earlier.empty? ? [''] : earlier.map(&:first)
+      composed = (value.match?(inherited) ? bases.map { |base| value.gsub(inherited) { base } } : [value])
+                 .map { |item| [item, !condition.empty?] }
+      kept = condition.empty? ? earlier.select { |_, conditional| conditional } : earlier
+      candidates[name] = (kept + composed).uniq
     end
     candidates = candidates.transform_values { |values| values.map(&:first) }
     fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
