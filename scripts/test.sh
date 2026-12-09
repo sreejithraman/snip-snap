@@ -29,40 +29,49 @@ snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
 if [[ "$run_common_tests" == YES ]]; then
-    "$script_dir/release-policy-tests.sh"
-    "$script_dir/release-automation-tests.sh"
-    "$script_dir/signing-policy-tests.sh"
-    "$script_dir/mac-test-signing-tests.sh"
-    "$script_dir/setup-local-signing-tests.sh"
-    "$script_dir/testflight-policy-tests.sh"
-    "$script_dir/testflight-tests.sh"
-    "$script_dir/tracked-input-policy-tests.sh"
-    if [[ "${CI:-}" == true ]]; then
-        "$script_dir/tracked-input-policy.sh"
-    else
-        "$script_dir/tracked-input-policy.sh" --include-untracked
+    # The policy checks run beside the package tests: they share no files, so neither has to wait
+    # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
+    # owned-command.rb gives each lane its own process group, and test.sh only waits on them, which a
+    # signal interrupts. A cancelled run then stops both lanes instead of leaving them on CI's `| tee` pipe.
+    lane_pids=()
+    lane_markers=()
+    stop_lanes() {
+        local pid
+        # A second Ctrl-C or a CI cancel's TERM must not cut this cleanup short or change the status.
+        trap '' INT TERM
+        for pid in "${lane_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+        lane_pids=()
+        (( ${#lane_markers} == 0 )) || /bin/rm -f "${lane_markers[@]}"
+    }
+    trap 'stop_lanes; snip_snap_cleanup_derived_data' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    # zsh would otherwise lower a background job's priority, giving the checks less CPU than before.
+    unsetopt bg_nice
+    lane_markers=("$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")"
+        "$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-package-lane.XXXXXX")")
+    # The policy checks run owned commands of their own (the Simulator boot tests), which stop their
+    # groups within 2 s; the longer grace lets them finish that before this lane's KILL.
+    /usr/bin/ruby "$script_dir/owned-command.rb" --grace 5 0 "${lane_markers[1]}" /bin/zsh -o pipefail -c \
+        '"$1" 2>&1 | /usr/bin/sed -l "s/^/policy: /"' policy-lane "$script_dir/policy-checks.sh" &
+    lane_pids+=($!)
+    # SwiftPM runs its test processes in groups of their own and stops them only on INT; GitHub
+    # escalates a cancel to KILL after about 10 s.
+    /usr/bin/ruby "$script_dir/owned-command.rb" --signal INT --grace 10 0 "${lane_markers[2]}" \
+        swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" &
+    lane_pids+=($!)
+    package_status=0
+    wait "${lane_pids[2]}" || package_status=$?
+    policy_status=0
+    wait "${lane_pids[1]}" || policy_status=$?
+    lane_pids=()
+    trap - INT TERM
+    if (( policy_status != 0 )); then
+        print -u2 "Policy checks failed (status $policy_status)."
+        exit "$policy_status"
     fi
-    "$script_dir/showroom-delivery-tests.sh"
-    "$script_dir/dev-slot-tests.sh"
-    "$script_dir/build-tests.sh"
-    "$script_dir/derived-data-tests.sh"
-    "$script_dir/build-matrix-tests.sh"
-    "$script_dir/test-runner-tests.sh"
-    "$script_dir/test-diagnostic-tests.sh"
-    python3 "$script_dir/share-fixture-tests.py"
-    "$script_dir/release-matrix-tests-tests.sh"
-    "$script_dir/cloud-dev-transport-contract-tests.sh"
-    /usr/bin/ruby "$script_dir/cloudkit-schema-tests.rb"
-    "$script_dir/cloud-dev-tests.sh"
-    "$script_dir/cloud-dev-run-tests.sh"
-    "$script_dir/ios-target-policy-tests.sh"
-    "$script_dir/localization-policy-tests.sh"
-    "$script_dir/ios-test-selection-tests.sh"
-    "$script_dir/ios-simulator-policy-tests.sh"
-    "$script_dir/ci-boot-ios-simulator-tests.sh"
-    "$script_dir/ci-simulator-crash-reports-tests.sh"
-
-    swift test --package-path "$repo_dir/Packages/SnipSnapLibrary"
+    (( package_status == 0 )) || exit "$package_status"
 fi
 
 if [[ "$run_mac_app_tests" == YES ]]; then
