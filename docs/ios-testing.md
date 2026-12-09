@@ -133,15 +133,20 @@ need. Without `photos`, the Photos picker never finishes loading. Without
 because T3's `device_open` can't change the mode:
 
 ```sh
-simlock lease --platform ios --device "iPhone 17" --except photos,search
+simlock lease --platform ios --device "iPhone 17" --mode slim \
+  --except photos,search > lease.json &
+lease_pid=$!
+until [ -s lease.json ]; do sleep 2; done
+lease() { ruby -rjson -e 'puts JSON.parse(File.foreach(ARGV[0]).first).dig(*ARGV[1..])' lease.json "$@"; }
+SIMULATOR_ID="$(lease device driverDeviceId)"
+SIMLOCK_IOS_DEVICE_SET="$(lease environment SIMLOCK_IOS_DEVICE_SET)"
 ```
 
-It prints one JSON line, then renews the lease until you stop it, which
-releases the lease. Pass its `device.driverDeviceId` as `--simulator-id` and its
-`environment.SIMLOCK_IOS_DEVICE_SET` as `--simulator-set`. The Photos-picker
-tests, `testInlineEditorFilesPickerOpensAndCancels`, and
-`testNativePickerAddReplacePreviewAndSaveWhenFixturesAreSeeded` fail on a slim
-lease.
+The lease prints one JSON line and renews itself until `kill "$lease_pid"`
+releases it. Pass `--simulator-set "$SIMLOCK_IOS_DEVICE_SET"` to the runner. The
+Photos-picker tests, `testInlineEditorFilesPickerOpensAndCancels`, and
+`testNativePickerAddReplacePreviewAndSaveWhenFixturesAreSeeded` fail on a lease
+without these services.
 
 ### Launch the Dev app on a leased Duo
 
@@ -463,9 +468,10 @@ Existing conditional tests have these preconditions:
   group="$(xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container \
     "$SIMULATOR_ID" com.apple.DocumentsApp groups |
     awk -F'\t' '/group.com.apple.FileProvider.LocalStorage/ { print $2 }')"
-  mkdir -p "$group/File Provider Storage"
-  printf 'one\n' > "$group/File Provider Storage/attachment-one.txt"
-  printf 'two\n' > "$group/File Provider Storage/attachment-two.txt"
+  storage="${group:?No Files storage on $SIMULATOR_ID}/File Provider Storage"
+  mkdir -p "$storage"
+  printf 'one\n' > "$storage/attachment-one.txt"
+  printf 'two\n' > "$storage/attachment-two.txt"
   ```
 
   Then forward the opt-in to the test runner:
@@ -473,6 +479,7 @@ Existing conditional tests have these preconditions:
   ```sh
   TEST_RUNNER_SNIP_SNAP_UI_TEST_PICKER_FIXTURES=1 ./scripts/run.sh \
     --ios-simulator --simulator-id "$SIMULATOR_ID" \
+    --simulator-set "$SIMLOCK_IOS_DEVICE_SET" \
     --ui-test testNativePickerAddReplacePreviewAndSaveWhenFixturesAreSeeded
   ```
 
