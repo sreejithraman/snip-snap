@@ -180,6 +180,11 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 resetUpdateCycle: { updater.updater.resetUpdateCycleAfterShortDelay() }
             ),
             cloudSyncHandler: cloudSyncHandler,
+            activeScopeToken: { [model, cloudSyncSession] in
+                // Without a cloud session, readiness reloads the same library.
+                guard let cloudSyncSession else { return model.cliScopeToken }
+                return AppModel.cliScopeToken(for: try await cloudSyncSession.activeRecoveryScope())
+            },
             panel: { [weak self] in self?.mainPanel }
         )
     }()

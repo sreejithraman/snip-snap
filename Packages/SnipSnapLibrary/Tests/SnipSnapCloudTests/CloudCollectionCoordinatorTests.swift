@@ -164,7 +164,8 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
     let session = SnipSnapCloudSyncSession(
       synchronize: { try await lifecycle.synchronize() },
       enable: { try await lifecycle.enableICloudSync() },
-      activeLibrary: { try await lifecycle.activeLibrary() }
+      activeLibrary: { try await lifecycle.activeLibrary() },
+      activeRecoveryScope: { try await lifecycle.activeRecoveryScope() }
     )
     let model = SyncedContentSettingsModel(
       mode: .localOnly,
@@ -885,6 +886,7 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
       scheduleAutomaticSync: { throw ICloudAccountGateError.accountChanged },
       enable: { .enabled },
       activeLibrary: { throw SyncModePersistenceError.missingStore },
+      activeRecoveryScope: { throw SyncModePersistenceError.missingStore },
       automaticSyncResults: results.stream,
       automaticErrorHandler: { error in
         results.continuation.yield(automaticSyncResult(for: error))
@@ -1418,7 +1420,8 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
         return .contentUpdated
       },
       enable: { .enabled },
-      activeLibrary: { throw SyncModePersistenceError.missingStore }
+      activeLibrary: { throw SyncModePersistenceError.missingStore },
+      activeRecoveryScope: { throw SyncModePersistenceError.missingStore }
     )
 
     let result = try await session.synchronize()

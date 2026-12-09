@@ -20,6 +20,7 @@ final class SnipCLIApplicationHandler {
     private let syncedContentSettings: SyncedContentSettingsModel
     private let updates: SnipCLIApplicationUpdates
     private let cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private let activeScopeToken: @MainActor () async throws -> String
     private let panel: @MainActor () -> NSWindow?
 
     init(
@@ -28,6 +29,7 @@ final class SnipCLIApplicationHandler {
         syncedContentSettings: SyncedContentSettingsModel,
         updates: SnipCLIApplicationUpdates,
         cloudSyncHandler: (any OptionalCloudSyncHandling)?,
+        activeScopeToken: @escaping @MainActor () async throws -> String,
         panel: @escaping @MainActor () -> NSWindow?
     ) {
         self.model = model
@@ -35,6 +37,7 @@ final class SnipCLIApplicationHandler {
         self.syncedContentSettings = syncedContentSettings
         self.updates = updates
         self.cloudSyncHandler = cloudSyncHandler
+        self.activeScopeToken = activeScopeToken
         self.panel = panel
     }
 
@@ -97,10 +100,7 @@ final class SnipCLIApplicationHandler {
             } else if syncedContentSettings.canCancelEnable {
                 throw cliApplicationError("iCloud setup is still pending. Use sync cancel-setup with the current revision.")
             }
-            // Mode transitions reload the model through the existing completion hooks.
-            return SnipCLIReceipt(request: request, status: cliSyncHasFailure ? .failed : .success,
-                message: syncedContentSettings.detail, extendedResult: .application(cliSyncResult()),
-                resultingScopeToken: model.cliScopeToken)
+            return try await syncTransitionReceipt(request)
         case .cancelSyncSetup(let revision):
             try requireCLIRevision(revision, current: cliSyncResult())
             try model.beginCLIScopeChange()
@@ -109,9 +109,7 @@ final class SnipCLIApplicationHandler {
                 throw cliApplicationError("There is no cancellable iCloud setup.")
             }
             await syncedContentSettings.cancelICloudSyncSetup()
-            return SnipCLIReceipt(request: request, status: cliSyncHasFailure ? .failed : .success,
-                message: syncedContentSettings.detail, extendedResult: .application(cliSyncResult()),
-                resultingScopeToken: model.cliScopeToken)
+            return try await syncTransitionReceipt(request)
         case .retrySync:
             try model.beginCLIScopeChange()
             defer { model.endCLIScopeChange() }
@@ -124,9 +122,7 @@ final class SnipCLIApplicationHandler {
                 }
                 await cloudSyncHandler.retrySyncWhenPossible()
             }
-            return SnipCLIReceipt(request: request, status: cliSyncHasFailure ? .failed : .success,
-                message: syncedContentSettings.detail, extendedResult: .application(cliSyncResult()),
-                resultingScopeToken: model.cliScopeToken)
+            return try await syncTransitionReceipt(request)
         case .clipboardSyncStatus: return receipt(cliClipboardSyncResult())
         case .setClipboardSync(let enabled, let revision):
             return try await cliApplicationLocked(request) {
@@ -337,6 +333,21 @@ final class SnipCLIApplicationHandler {
             }
         }
         return SnipCLIApplicationResult(values: values)
+    }
+
+    /// A switch that commits keeps its result in the active store's library even when the
+    /// readiness check that would show that library fails, so stamp that library, not the
+    /// one the model still shows. If it can't be read, the outcome is unknown.
+    private func syncTransitionReceipt(_ request: SnipCLIRequest) async throws -> SnipCLIReceipt {
+        let resultingScopeToken: String
+        do {
+            resultingScopeToken = try await activeScopeToken()
+        } catch {
+            throw SnipCLIOutcomeUncertain()
+        }
+        return SnipCLIReceipt(request: request, status: cliSyncHasFailure ? .failed : .success,
+            message: syncedContentSettings.detail, extendedResult: .application(cliSyncResult()),
+            resultingScopeToken: resultingScopeToken)
     }
 
     private func cliSyncResult() -> SnipCLIApplicationResult {

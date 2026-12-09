@@ -98,6 +98,7 @@ public enum SnipSnapCloudAppAssembly {
       cancelEnable: { try await lifecycle.cancelPendingEnable() },
       disable: { choice in try await lifecycle.disableICloudSync(choice) },
       activeLibrary: { try await lifecycle.activeLibrary() },
+      activeRecoveryScope: { try await lifecycle.activeRecoveryScope() },
       operationGate: appOperationGate,
       automaticSyncResults: automaticResults.stream,
       automaticErrorHandler: { error in
@@ -191,6 +192,7 @@ public enum SnipSnapCloudAppAssembly {
       },
       disable: { choice in try await reset.disableICloudSync(choice) },
       activeLibrary: { try await reset.activeLibrary() },
+      activeRecoveryScope: { try await reset.activeRecoveryScope() },
       automaticSyncResults: automaticResults.stream,
       automaticErrorHandler: { error in
         automaticResults.continuation.yield(automaticSyncResult(for: error))
@@ -239,6 +241,7 @@ public enum SnipSnapCloudAppAssembly {
       enable: { try await lifecycle.enableICloudSync() },
       disable: { choice in try await lifecycle.disableICloudSync(choice) },
       activeLibrary: { try await lifecycle.activeLibrary() },
+      activeRecoveryScope: { try await lifecycle.activeRecoveryScope() },
       operationGate: appOperationGate
     )
     return SnipSnapCloudAppServices(

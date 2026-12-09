@@ -7,6 +7,7 @@ public actor SnipSnapCloudSyncSession {
   package typealias SynchronizeAction = @Sendable () async throws -> SnipSnapCloudSyncResult
   package typealias ScheduleAction = @Sendable () async throws -> Void
   package typealias LibraryAction = @Sendable () async throws -> SnipSnapCloudActiveLibrary
+  package typealias RecoveryScopeAction = @Sendable () async throws -> SnipRecoveryScope?
 
   private let checkAccountAction: SynchronizeAction
   private let synchronizeAction: SynchronizeAction
@@ -16,6 +17,7 @@ public actor SnipSnapCloudSyncSession {
   private let cancelEnableAction: SyncedContentSettingsModel.CancelEnableAction
   private let disableAction: SyncedContentSettingsModel.DisableAction
   private let libraryAction: LibraryAction
+  private let recoveryScopeAction: RecoveryScopeAction
   private let automaticErrorHandler: @Sendable (any Error) async -> Void
   private enum RequestKind: Int {
     case schedule, synchronize, retry
@@ -129,6 +131,7 @@ public actor SnipSnapCloudSyncSession {
       throw CloudCollectionError.noActiveCollection
     },
     activeLibrary: @escaping LibraryAction,
+    activeRecoveryScope: @escaping RecoveryScopeAction,
     operationGate: AsyncOperationGate = AsyncOperationGate(),
     automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> = AsyncStream { $0.finish() },
     automaticErrorHandler: @escaping @Sendable (any Error) async -> Void = { _ in }
@@ -143,6 +146,7 @@ public actor SnipSnapCloudSyncSession {
     cancelEnableAction = cancelEnable
     disableAction = disable
     libraryAction = activeLibrary
+    recoveryScopeAction = activeRecoveryScope
     self.automaticErrorHandler = automaticErrorHandler
   }
 
@@ -179,6 +183,11 @@ public actor SnipSnapCloudSyncSession {
 
   public func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
     try await operationGate.withLease(libraryAction)
+  }
+
+  /// The recovery scope `activeLibrary()` would report, without opening the library.
+  public func activeRecoveryScope() async throws -> SnipRecoveryScope? {
+    try await operationGate.withLease(recoveryScopeAction)
   }
 
   /// Requests waiting for the next batch, not counting the batch that is running.

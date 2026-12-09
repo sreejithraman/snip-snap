@@ -300,7 +300,8 @@ private struct Fixture: Sendable {
     let session = SnipSnapCloudSyncSession(synchronize: { try await lifecycle.synchronize() },
       enable: { try await lifecycle.enableICloudSync() },
       disable: { try await lifecycle.disableICloudSync($0) },
-      activeLibrary: { try await lifecycle.activeLibrary() }, operationGate: gate)
+      activeLibrary: { try await lifecycle.activeLibrary() },
+      activeRecoveryScope: { try await lifecycle.activeRecoveryScope() }, operationGate: gate)
     let handler = lifecycle.makeCloudSyncHandler(operationGate: gate,
       syncWhenPossible: { _ = try? await session.synchronize() },
       makeAttachmentCoordinator: { library, namespace, descriptor in
