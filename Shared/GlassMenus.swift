@@ -448,7 +448,10 @@ private struct GlassMenuSurface: View {
 
     // Mounting and interactivity do not change visibly inside these animated writes:
     // `isPresented` already mounts an opening menu, and interactivity only gates input.
+    // Without an animation, a completion can be dropped when a reopen lands as a close
+    // settles, so the transition settles directly instead.
     private func beginOpening() {
+        guard let transitionAnimation else { return settleWithoutAnimation() }
         let token = UUID()
         withAnimation(transitionAnimation, completionCriteria: .removed) {
             transition = .opening(token)
@@ -461,6 +464,7 @@ private struct GlassMenuSurface: View {
 
     private func beginClosing() {
         guard transition.isExpanded else { return }
+        guard let transitionAnimation else { return settleWithoutAnimation() }
         menuIsFocused = false
         let token = UUID()
         withAnimation(transitionAnimation, completionCriteria: .removed) {
