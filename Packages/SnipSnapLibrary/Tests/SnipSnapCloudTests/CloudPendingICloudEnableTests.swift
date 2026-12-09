@@ -231,7 +231,7 @@ final class CloudPendingICloudEnableTests: XCTestCase {
 
     let result = try await relaunched.synchronize()
 
-    if case .syncIssue = result { XCTFail("Sync must open the collection again: \(result)") }
+    XCTAssertEqual(result, .syncScheduled, "Sync must open the collection again")
     XCTAssertNotNil(
       SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot),
       "Sync stays on"
@@ -960,11 +960,9 @@ private let newerBuildsCollectionState = Data(
   #"{"cleanupZones":[],"hasSyncedBefore":false,"version":2}"#.utf8
 )
 
-/// Breaks the collection's saved local state at every control fetch. Setup rewrites it from
-/// memory until the last fetch, right before the switch, so only the collection opened after
-/// the switch reads the broken file.
-/// Corrupts the collection state while setup runs, so the store switch commits and opening the
-/// collection fails. It can fail the first setup before the switch instead.
+/// Writes a newer build's collection state at every control fetch. Setup rewrites it from memory
+/// until the last fetch, right before the switch, so only the collection opened after the switch
+/// is refused. It can fail the first setup before the switch instead.
 private actor CollectionStateBreakingControlTransport: CloudCollectionControlTransport {
   struct Failure: Error {}
 

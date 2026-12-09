@@ -329,6 +329,16 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
       try FileManager.default.destinationOfSymbolicLink(atPath: collectionStateURL(at: linkRoot).path),
       target.path
     )
+
+    try FileManager.default.removeItem(at: target)
+    XCTAssertThrowsError(try SwiftDataCloudCollectionLocalStore(rootURL: linkRoot)) {
+      XCTAssertEqual($0 as? CloudCollectionLocalStoreError, .invalidState, "A dangling symlink")
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    XCTAssertEqual(
+      try FileManager.default.destinationOfSymbolicLink(atPath: collectionStateURL(at: linkRoot).path),
+      target.path
+    )
   }
 
   /// A fresh temporary folder named after `prefix`, removed when the test ends.

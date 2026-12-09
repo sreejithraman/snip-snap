@@ -26,7 +26,8 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
   ) throws {
     self.persistence = try persistence ?? SwiftDataSyncModePersistence(rootURL: rootURL)
     stateURL = rootURL.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
-    if FileManager.default.fileExists(atPath: stateURL.path) {
+    // Checks the entry itself, so a dangling symlink is refused rather than replaced.
+    if (try? FileManager.default.attributesOfItem(atPath: stateURL.path)) != nil {
       let data: Data
       do {
         let values = try stateURL.resourceValues(forKeys: [
@@ -50,7 +51,7 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
         // still derives `hasSyncedBefore` from the active store. Zones staged for deletion are
         // forgotten and stay in iCloud unused.
         AppDiagnosticRecorder.live.record(.failure(
-          operation: "sync.run", error: CloudCollectionLocalStoreError.invalidState, visibility: .background
+          operation: "sync.run", error: CocoaError(.fileReadCorruptFile), visibility: .background
         ))
         stored = StoredState()
         try Self.write(stored, to: stateURL)
