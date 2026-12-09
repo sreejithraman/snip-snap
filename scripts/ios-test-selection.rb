@@ -173,8 +173,9 @@ module IOSTestSelection
       puts name
       return
     end
-    inventory = File.read(File.expand_path('../SnipSnapiOSUITests/SnipSnapiOSUITests.swift', __dir__))
-                    .scan(/^\s*func (test\w+)\s*\(/).flatten
+    inventory = Dir[File.expand_path('../SnipSnapiOSUITests/*.swift', __dir__)].sort.flat_map do |path|
+      File.read(path).scan(/^\s*func (test\w+)\s*\(/).flatten
+    end
     GROUPS.each do |name, group|
       missing = group.fetch(:tests) - inventory
       abort "UI group #{name} references missing methods: #{missing.join(', ')}" unless missing.empty?

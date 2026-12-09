@@ -172,6 +172,14 @@
 		B1A000000000000000000001 /* ListPageGestureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A000000000000000000101 /* ListPageGestureTests.swift */; };
 		B1A000000000000000000002 /* ListPageTransitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A000000000000000000102 /* ListPageTransitionTests.swift */; };
 		E1000000000000000000000C /* SnipSnapiOSUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000000000000000000000A /* SnipSnapiOSUITests.swift */; };
+		3D65D664A1C7094F61F26865 /* SnipSnapiOSListPagingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67773D95554BBB34EAAC9AC6 /* SnipSnapiOSListPagingUITests.swift */; };
+		BDCA6E2EADB31267D42F03A3 /* SnipSnapiOSEditingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78D2850130EFB46216E95B8D /* SnipSnapiOSEditingUITests.swift */; };
+		DEE762D3CFD3190C0511B3B0 /* SnipSnapiOSSettingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC9A3E27715DDDA6D25B1697 /* SnipSnapiOSSettingsUITests.swift */; };
+		B8BFCE23133C873BA2083EF1 /* SnipSnapiOSAttachmentShareUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4E97902A0C0248988F7DE19 /* SnipSnapiOSAttachmentShareUITests.swift */; };
+		FCA151E426FD9FB9D7E9397E /* SnipSnapiOSComposerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27D3CBD3F0BB2AB8316157E7 /* SnipSnapiOSComposerUITests.swift */; };
+		5CEDD778AD202CCADC4FA5FA /* SnipSnapiOSClipboardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F66577C4FAC26920D16D05 /* SnipSnapiOSClipboardUITests.swift */; };
+		1860F8C7432E94153698B246 /* SnipSnapiOSListManagementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A70C76EDCD0E3FCE2321FA /* SnipSnapiOSListManagementUITests.swift */; };
+		04A56EA9911DFC567D6D0984 /* SnipSnapiOSSearchSelectionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C312205C4D761E07D3E950B8 /* SnipSnapiOSSearchSelectionUITests.swift */; };
 		E1000000000000000000000D /* SnipSnapCore in Frameworks */ = {isa = PBXBuildFile; productRef = EF0000000000000000000003 /* SnipSnapCore */; };
 		E10000000000000000000020 /* AttachmentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000020 /* AttachmentViews.swift */; };
 		E10000000000000000000022 /* AttachmentMediaImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000022 /* AttachmentMediaImport.swift */; };
@@ -495,6 +503,14 @@
 		B1A000000000000000000101 /* ListPageGestureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListPageGestureTests.swift; sourceTree = "<group>"; };
 		B1A000000000000000000102 /* ListPageTransitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListPageTransitionTests.swift; sourceTree = "<group>"; };
 		E2000000000000000000000A /* SnipSnapiOSUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSUITests.swift; sourceTree = "<group>"; };
+		67773D95554BBB34EAAC9AC6 /* SnipSnapiOSListPagingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSListPagingUITests.swift; sourceTree = "<group>"; };
+		78D2850130EFB46216E95B8D /* SnipSnapiOSEditingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSEditingUITests.swift; sourceTree = "<group>"; };
+		AC9A3E27715DDDA6D25B1697 /* SnipSnapiOSSettingsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSSettingsUITests.swift; sourceTree = "<group>"; };
+		A4E97902A0C0248988F7DE19 /* SnipSnapiOSAttachmentShareUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSAttachmentShareUITests.swift; sourceTree = "<group>"; };
+		27D3CBD3F0BB2AB8316157E7 /* SnipSnapiOSComposerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSComposerUITests.swift; sourceTree = "<group>"; };
+		81F66577C4FAC26920D16D05 /* SnipSnapiOSClipboardUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSClipboardUITests.swift; sourceTree = "<group>"; };
+		D2A70C76EDCD0E3FCE2321FA /* SnipSnapiOSListManagementUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSListManagementUITests.swift; sourceTree = "<group>"; };
+		C312205C4D761E07D3E950B8 /* SnipSnapiOSSearchSelectionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSSearchSelectionUITests.swift; sourceTree = "<group>"; };
 		E2000000000000000000000B /* Snip Snap iOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Snip Snap iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E2000000000000000000000C /* SnipSnapiOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SnipSnapiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E2000000000000000000000D /* SnipSnapiOSUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SnipSnapiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -929,6 +945,14 @@
 			isa = PBXGroup;
 			children = (
 				E2000000000000000000000A /* SnipSnapiOSUITests.swift */,
+				67773D95554BBB34EAAC9AC6 /* SnipSnapiOSListPagingUITests.swift */,
+				78D2850130EFB46216E95B8D /* SnipSnapiOSEditingUITests.swift */,
+				AC9A3E27715DDDA6D25B1697 /* SnipSnapiOSSettingsUITests.swift */,
+				A4E97902A0C0248988F7DE19 /* SnipSnapiOSAttachmentShareUITests.swift */,
+				27D3CBD3F0BB2AB8316157E7 /* SnipSnapiOSComposerUITests.swift */,
+				81F66577C4FAC26920D16D05 /* SnipSnapiOSClipboardUITests.swift */,
+				D2A70C76EDCD0E3FCE2321FA /* SnipSnapiOSListManagementUITests.swift */,
+				C312205C4D761E07D3E950B8 /* SnipSnapiOSSearchSelectionUITests.swift */,
 			);
 			path = SnipSnapiOSUITests;
 			sourceTree = "<group>";
@@ -1469,6 +1493,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				E1000000000000000000000C /* SnipSnapiOSUITests.swift in Sources */,
+				3D65D664A1C7094F61F26865 /* SnipSnapiOSListPagingUITests.swift in Sources */,
+				BDCA6E2EADB31267D42F03A3 /* SnipSnapiOSEditingUITests.swift in Sources */,
+				DEE762D3CFD3190C0511B3B0 /* SnipSnapiOSSettingsUITests.swift in Sources */,
+				B8BFCE23133C873BA2083EF1 /* SnipSnapiOSAttachmentShareUITests.swift in Sources */,
+				FCA151E426FD9FB9D7E9397E /* SnipSnapiOSComposerUITests.swift in Sources */,
+				5CEDD778AD202CCADC4FA5FA /* SnipSnapiOSClipboardUITests.swift in Sources */,
+				1860F8C7432E94153698B246 /* SnipSnapiOSListManagementUITests.swift in Sources */,
+				04A56EA9911DFC567D6D0984 /* SnipSnapiOSSearchSelectionUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
