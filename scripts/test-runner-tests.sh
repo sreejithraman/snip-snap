@@ -40,6 +40,7 @@ set -euo pipefail
 print -r -- "xcodebuild:$*" >> "$SNIP_SNAP_TEST_CALLS"
 derived_data=""
 scheme=""
+action="${@[-1]}"
 while (( $# )); do
     case "$1" in
         -derivedDataPath) derived_data="$2"; shift 2 ;;
@@ -47,7 +48,11 @@ while (( $# )); do
         *) shift ;;
     esac
 done
-if [[ "${SNIP_SNAP_TEST_FAILURE:-}" == "$scheme" ]]; then
+# SCHEME fails its test run; SCHEME:build fails building for testing instead.
+failure_phase=test
+[[ "$action" == build-for-testing ]] && failure_phase=build
+if [[ "${SNIP_SNAP_TEST_FAILURE:-}" == "$scheme" && "$failure_phase" == test
+    || "${SNIP_SNAP_TEST_FAILURE:-}" == "$scheme:$failure_phase" ]]; then
     /bin/mkdir -p "$derived_data/Logs/Test/Failure.xcresult"
     print -r -- 'failure attachment evidence' > "$derived_data/Logs/Test/Failure.xcresult/evidence.txt"
     if [[ "${SNIP_SNAP_TEST_LARGE_RESULT:-}" == YES ]]; then
@@ -68,7 +73,7 @@ if [[ "$scheme" == SnipSnap && -n "${SNIP_SNAP_TEST_STORE_RECEIPTS:-}" ]]; then
     print -r -- 'test diagnostics sentinel' > "$diagnostics_path/sentinel"
     print -r -- "$derived_data"$'\t'"$store_path"$'\t'"$diagnostics_path" >> "$SNIP_SNAP_TEST_STORE_RECEIPTS"
 fi
-if [[ "$scheme" == SnipSnapiOS ]]; then
+if [[ "$scheme" == SnipSnapiOS && "$action" == build-for-testing ]]; then
     app="$derived_data/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app"
     extension="$app/PlugIns/SnipSnapShareExtension.appex"
     /bin/mkdir -p "$extension"
@@ -89,6 +94,7 @@ XCRUN
 
 print -r -- '#!/bin/zsh
 print -r -- "boot:$*" >> "$SNIP_SNAP_TEST_CALLS"
+[[ "$1" == --udid && "${SNIP_SNAP_TEST_BOOT_FAILURE:-}" == YES ]] && exit 1
 print -r -- STUB-SIMULATOR' > "$fixture/scripts/ci-boot-ios-simulator.sh"
 /bin/chmod +x "$fixture/scripts/ci-boot-ios-simulator.sh"
 print -r -- '#!/bin/zsh
@@ -112,8 +118,10 @@ assert_groups() {
     [[ "$(/usr/bin/grep -c '^policy:release-policy-tests.sh$' "$SNIP_SNAP_TEST_CALLS" || true)" == "$common" ]]
     [[ "$(/usr/bin/grep -c '^policy:share-fixture-tests.py$' "$SNIP_SNAP_TEST_CALLS" || true)" == "$common" ]]
     [[ "$(/usr/bin/grep -c -- '-scheme SnipSnap ' "$SNIP_SNAP_TEST_CALLS" || true)" == "$mac" ]]
-    [[ "$(/usr/bin/grep -c -- '-scheme SnipSnapiOS ' "$SNIP_SNAP_TEST_CALLS" || true)" == "$ios" ]]
-    [[ "$(/usr/bin/grep -c '^xcodebuild:' "$SNIP_SNAP_TEST_CALLS" || true)" == "$(( mac + ios ))" ]]
+    # The iOS group builds for testing, then tests that build without rebuilding.
+    [[ "$(/usr/bin/grep -c -- '-scheme SnipSnapiOS .* build-for-testing$' "$SNIP_SNAP_TEST_CALLS" || true)" == "$ios" ]]
+    [[ "$(/usr/bin/grep -c -- '-scheme SnipSnapiOS .* test-without-building$' "$SNIP_SNAP_TEST_CALLS" || true)" == "$ios" ]]
+    [[ "$(/usr/bin/grep -c '^xcodebuild:' "$SNIP_SNAP_TEST_CALLS" || true)" == "$(( mac + 2 * ios ))" ]]
 }
 
 run_tests
@@ -123,11 +131,12 @@ assert_groups 1 1 1
 derived_paths=("${(@f)$(/usr/bin/awk '/^xcodebuild:/ {
     for (i = 1; i < NF; i += 1) if ($i == "-derivedDataPath") print $(i + 1)
 }' "$SNIP_SNAP_TEST_CALLS")}")
-(( ${#derived_paths} == 2 ))
+(( ${#derived_paths} == 3 ))
 [[ "${derived_paths[1]}" == /private/tmp/snip-snap-derived-data.*/mac ]]
 [[ "${derived_paths[2]}" == "${derived_paths[1]:h}/ios" ]]
+[[ "${derived_paths[3]}" == "${derived_paths[2]}" ]]
 [[ ! -e "${derived_paths[1]:h}" ]]
-[[ "$(/usr/bin/grep -c '^xcodebuild:.* SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= ' "$SNIP_SNAP_TEST_CALLS")" == 2 ]]
+[[ "$(/usr/bin/grep -c '^xcodebuild:.* SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= ' "$SNIP_SNAP_TEST_CALLS")" == 3 ]]
 run_tests --mac-only
 assert_groups 1 1 0
 if /usr/bin/grep -q -- '-test-timeouts-enabled' "$SNIP_SNAP_TEST_CALLS"; then
@@ -140,14 +149,53 @@ CI=true run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 run_tests --ios-only
 assert_groups 0 0 1
-/usr/bin/grep -F -- '-only-testing:SnipSnapiOSTests test' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+/usr/bin/grep -F -- '-only-testing:SnipSnapiOSTests test-without-building' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+# Building for testing keeps every scheme test target compiling, including the UI tests that aren't run.
+if /usr/bin/grep -q -- '-only-testing.* build-for-testing$' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 "The iOS build must compile every test target, not only the tests it runs."
+    exit 1
+fi
 /usr/bin/grep -F -- '-parallel-testing-enabled NO' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 /usr/bin/grep -F -- '-test-timeouts-enabled YES -default-test-execution-time-allowance 180 ' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 /usr/bin/grep -F -- 'CODE_SIGNING_ALLOWED=NO' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 CI=true run_tests --ios-only
-/usr/bin/grep -Fx 'boot:iPhone 18 Pro' "$SNIP_SNAP_TEST_CALLS" >/dev/null
-/usr/bin/grep -Fx 'crash-reports:after-boot' "$SNIP_SNAP_TEST_CALLS" >/dev/null
-/usr/bin/grep -F -- '-destination platform=iOS Simulator,id=STUB-SIMULATOR ' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+# CI finds the Simulator, builds while it is still shut down, then boots it and tests on it.
+/usr/bin/ruby -e '
+  calls = File.readlines(ARGV.fetch(0), chomp: true).map do |line|
+    case line
+    when "boot:--find-only iPhone 18 Pro" then :find
+    when "boot:--udid STUB-SIMULATOR" then :boot
+    when "crash-reports:after-boot" then :crash_reports
+    when /\Axcodebuild:.* -destination platform=iOS Simulator,id=STUB-SIMULATOR .* build-for-testing\z/ then :build
+    when /\Axcodebuild:.* -destination platform=iOS Simulator,id=STUB-SIMULATOR .* test-without-building\z/ then :test
+    else line
+    end
+  end.reject { |call| call.is_a?(String) && call.start_with?("xcrun:") }
+  expected = %i[find build boot crash_reports test]
+  abort "CI iOS order was #{calls.inspect}, expected #{expected.inspect}" unless calls == expected
+' "$SNIP_SNAP_TEST_CALLS"
+# A failed build keeps its status and evidence, and never boots or tests.
+if SNIP_SNAP_TEST_FAILURE=SnipSnapiOS:build CI=true run_tests --ios-only; then
+    print -u2 "Test runner hid an iOS build failure."
+    exit 1
+else
+    [[ $? == 65 ]]
+fi
+if /usr/bin/grep -q '^boot:--udid\|test-without-building$' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 "CI booted or tested after the iOS build failed."
+    exit 1
+fi
+/usr/bin/grep -Fx 'failure attachment evidence' "$fixture"/artifacts/test-failures/ios.*/*/evidence.txt >/dev/null
+/bin/rm -rf "$fixture/artifacts"
+# A failed CI boot fails the run before any test starts.
+if SNIP_SNAP_TEST_BOOT_FAILURE=YES CI=true run_tests --ios-only; then
+    print -u2 "Test runner hid a failed Simulator boot."
+    exit 1
+fi
+if /usr/bin/grep -q 'test-without-building$' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 "CI tested after the Simulator failed to boot."
+    exit 1
+fi
 assert_destination_without_boot() {
     if /usr/bin/grep -q '^boot:\|^crash-reports:' "$SNIP_SNAP_TEST_CALLS"; then
         print -u2 "Only CI runs on the default destination may boot a Simulator or list its crash reports."

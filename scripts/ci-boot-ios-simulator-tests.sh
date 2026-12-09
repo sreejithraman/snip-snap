@@ -63,7 +63,7 @@ start_boot() {
     (
         set -o pipefail
         {
-            "$boot" "$1" > "$work/udid" &
+            "$boot" "$@" > "$work/udid" &
             print -r -- $! > "$work/script-pid"
             wait $!
         } 2>&1 | /usr/bin/tee "$work/log" >/dev/null
@@ -95,6 +95,25 @@ FAKE_BOOT=ready start_boot "iPhone 18 Pro"
 finish_boot 10
 (( boot_status == 0 )) || fail "a ready boot exited $boot_status"
 [[ "$(<"$work/udid")" == NEWEST && "$(<"$work/booted")" == NEWEST ]] || fail "the newest iOS runtime was not booted"
+
+/bin/rm -f "$work/booted"
+found="$(FAKE_BOOT=fail "$boot" --find-only "iPhone 18 Pro")" || fail "--find-only failed"
+[[ "$found" == NEWEST ]] || fail "--find-only printed $found, not the newest iOS runtime's device"
+[[ ! -e "$work/booted" ]] || fail "--find-only booted the Simulator"
+
+for arguments in '--udid' '--find-only' '--find-only --version' '--udid -x' '' 'iPhone extra'; do
+    /bin/rm -f "$work/booted"
+    usage_status=0
+    FAKE_BOOT=ready "$boot" ${=arguments} > "$work/usage-out" 2> "$work/usage-err" || usage_status=$?
+    (( usage_status == 2 )) || fail "arguments '$arguments' exited $usage_status, not 2"
+    [[ "$(<"$work/usage-err")" == "Usage: $boot "* ]] || fail "arguments '$arguments' did not print usage naming the script"
+    [[ ! -s "$work/usage-out" && ! -e "$work/booted" ]] || fail "arguments '$arguments' printed a device or booted"
+done
+
+FAKE_BOOT=ready start_boot --udid OLDER
+finish_boot 10
+(( boot_status == 0 )) || fail "a --udid boot exited $boot_status"
+[[ "$(<"$work/udid")" == OLDER && "$(<"$work/booted")" == OLDER ]] || fail "--udid did not boot the given device"
 
 FAKE_BOOT=fail start_boot "iPhone 18 Pro"
 finish_boot 10
