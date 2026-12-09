@@ -1,3 +1,4 @@
+import AppKit
 import SnipSnapCore
 import XCTest
 @testable import SnipSnap
