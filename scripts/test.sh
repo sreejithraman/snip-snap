@@ -4,13 +4,14 @@ set -euo pipefail
 script_dir="${0:A:h}"
 repo_dir="${script_dir:h}"
 run_common_tests=YES
+run_package_tests=YES
 run_mac_app_tests=YES
 run_ios_app_tests=YES
 ios_test_device="iPhone 18 Pro"
 ios_test_destination="${SNIP_SNAP_IOS_TEST_DESTINATION:-platform=iOS Simulator,name=$ios_test_device}"
 
 usage() {
-    print -u2 "Usage: $0 [--mac-only | --ios-only | --without-mac-app-tests]"
+    print -u2 "Usage: $0 [--mac-only | --ios-only | --policy-only | --without-mac-app-tests]"
     exit 2
 }
 (( $# <= 1 )) || usage
@@ -18,6 +19,8 @@ case "${1:-}" in
     '') ;;
     --mac-only) run_ios_app_tests=NO ;;
     --ios-only) run_common_tests=NO; run_mac_app_tests=NO ;;
+    # CI runs only the policy checks on the Mac when a change can't affect the package or Mac app.
+    --policy-only) run_package_tests=NO; run_mac_app_tests=NO; run_ios_app_tests=NO ;;
     --without-mac-app-tests) run_mac_app_tests=NO ;;
     *) usage ;;
 esac
@@ -28,7 +31,9 @@ source "$script_dir/test-failure-evidence.sh"
 snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
-if [[ "$run_common_tests" == YES ]]; then
+if [[ "$run_common_tests" == YES && "$run_package_tests" == NO ]]; then
+    "$script_dir/policy-checks.sh"
+elif [[ "$run_common_tests" == YES ]]; then
     # The policy checks run beside the package tests: they share no files, so neither has to wait
     # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
     # owned-command.rb gives each lane its own process group, and test.sh only waits on them, which a
@@ -97,7 +102,7 @@ if [[ "$run_mac_app_tests" == YES ]]; then
             print -u2 'Could not preserve Mac test failure evidence.'
         exit "$test_status"
     fi
-elif [[ "$run_common_tests" == YES ]]; then
+elif [[ "$run_common_tests" == YES && "$run_package_tests" == YES ]]; then
     print "Public policy and package tests passed; the iOS release gate omits Mac app-host tests."
 fi
 

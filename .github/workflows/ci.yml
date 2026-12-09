@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mac: ${{ steps.select.outputs.mac }}
+      mac_tests: ${{ steps.select.outputs.mac_tests }}
       ios: ${{ steps.select.outputs.ios }}
     steps:
       - name: Check out source
@@ -40,6 +41,7 @@ jobs:
             /usr/bin/ruby scripts/ci-changes.rb pr "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
           else
             echo "mac=true" >> "$GITHUB_OUTPUT"
+            echo "mac_tests=true" >> "$GITHUB_OUTPUT"
             echo "ios=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -58,10 +60,14 @@ jobs:
         uses: ./.github/actions/xcode
 
       - name: Run tests
+        env:
+          # A change that can't affect the package or Mac app runs only the policy checks here.
+          # Anything but an explicit false runs every Mac test.
+          TEST_GROUP: ${{ needs.changes.outputs.mac_tests == 'false' && '--policy-only' || '--mac-only' }}
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-          ./scripts/test.sh --mac-only 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/mac-tests.log"
+          ./scripts/test.sh "$TEST_GROUP" 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/mac-tests.log"
 
       - name: Preserve failed test output
         if: failure() || cancelled()

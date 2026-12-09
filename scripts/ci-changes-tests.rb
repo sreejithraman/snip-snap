@@ -5,8 +5,16 @@ require 'open3'
 require 'yaml'
 require 'json'
 
+require_relative 'ci-changes'
+
 class CIChangesTest < Minitest::Test
   SCRIPT = File.expand_path('ci-changes.rb', __dir__)
+  PROJECT = File.expand_path('..', __dir__)
+  ALL = %w[mac=true mac_tests=true ios=true].freeze
+  NONE = %w[mac=false mac_tests=false ios=false].freeze
+  MAC_ONLY = %w[mac=true mac_tests=true ios=false].freeze
+  IOS_ONLY = %w[mac=true mac_tests=false ios=true].freeze
+  POLICY_ONLY = %w[mac=true mac_tests=false ios=false].freeze
 
   def setup
     @repo = Dir.mktmpdir('snip-snap-ci-changes-')
@@ -48,20 +56,21 @@ class CIChangesTest < Minitest::Test
   end
 
   def test_shared_ios_and_unknown_inputs_keep_both_groups
-    ['Shared/Sync.swift', 'SnipSnapiOS/Composer.swift', 'SnipSnap.xcodeproj/project.pbxproj',
+    ['Shared/Sync.swift', 'SnipSnap.xcodeproj/project.pbxproj', 'Packages/SnipSnapLibrary/Package.swift',
      'Packages/SnipSnapLibrary/Sources/SnipSnapPersistence/MacStore.swift',
      'SnipSnap/SnipListIconCatalog.swift',
      '.agents/skills/example/scripts/verify.sh',
-     'scripts/test.sh', '.github/workflows/ci.yml', 'new-build-input'].each do |path|
+     *CIChanges::CI_TEST_INPUTS.map { |input| input.end_with?('/') ? "#{input}action.yml" : input },
+     'new-build-input'].each do |path|
       commit(path)
-      assert_equal %w[mac=true ios=true], selection('pr')
+      assert_equal ALL, selection('pr')
       @base = git('rev-parse', 'HEAD')
     end
   end
 
   def test_overlapping_prs_select_only_changes_since_the_merge_base
-    { 'docs' => ['docs/guide.md', %w[mac=false ios=false]],
-      'mac' => ['SnipSnap/Panel.swift', %w[mac=true ios=false]] }.each do |name, (path, expected)|
+    { 'docs' => ['docs/guide.md', NONE],
+      'mac' => ['SnipSnap/Panel.swift', MAC_ONLY] }.each do |name, (path, expected)|
       git('checkout', '-qb', name, @base)
       head = commit(path)
       git('checkout', '-q', 'main')
@@ -97,7 +106,7 @@ class CIChangesTest < Minitest::Test
     refute_empty shared_paths
     shared_paths.each do |path|
       commit(path)
-      assert_equal %w[mac=true ios=true], selection('pr'), path
+      assert_equal ALL, selection('pr'), path
       @base = git('rev-parse', 'HEAD')
     end
   end
@@ -108,11 +117,11 @@ class CIChangesTest < Minitest::Test
     FileUtils.mkdir_p(File.join(@repo, 'SnipSnapiOS'))
     git('mv', 'SnipSnap/Panel.swift', 'SnipSnapiOS/Panel.swift')
     git('commit', '-qm', 'Move to iOS')
-    assert_equal %w[mac=true ios=true], selection('pr')
+    assert_equal ALL, selection('pr')
     @base = git('rev-parse', 'HEAD')
     git('rm', 'SnipSnapiOS/Panel.swift')
     git('commit', '-qm', 'Remove')
-    assert_equal %w[mac=true ios=true], selection('pr')
+    assert_equal IOS_ONLY, selection('pr')
   end
 
   def test_docs_and_publishing_metadata_do_not_discard_tested_app
@@ -691,7 +700,7 @@ class CIChangesTest < Minitest::Test
     git('commit', '-qm', 'Policy baseline')
     @base = git('rev-parse', 'HEAD')
     commit('docs/building.md')
-    assert_equal %w[mac=false ios=false], selection('pr')
+    assert_equal NONE, selection('pr')
     workflow = YAML.load_file(File.expand_path('../.github/workflows/ci.yml', __dir__))
     step = workflow.fetch('jobs').fetch('changes').fetch('steps').find { |entry| entry['name'] == 'Check tracked inputs' }
     refute_nil step, 'Docs-only PRs must still run the existing repository-wide policy'
@@ -727,14 +736,14 @@ class CIChangesTest < Minitest::Test
     File.open(File.join(@repo, 'appcast.xml'), 'a') { |file| file.write('<') }
     git('add', 'appcast.xml')
     git('commit', '-qm', 'Malformed feed')
-    assert_equal %w[mac=false ios=false], selection('pr')
+    assert_equal NONE, selection('pr')
     output, status = Open3.capture2e('/bin/bash', '-e', '-c', step.fetch('run'), chdir: @repo)
     refute status.success?, "The lightweight job accepted a malformed feed: #{output}"
     FileUtils.cp(File.join(project, 'appcast.xml'), File.join(@repo, 'appcast.xml'))
     File.open(File.join(@repo, 'docs/CHANGELOG.md'), 'a') { |file| file.write('Unpublished history') }
     git('add', '.')
     git('commit', '-qm', 'Inconsistent changelog')
-    assert_equal %w[mac=false ios=false], selection('pr')
+    assert_equal NONE, selection('pr')
     output, status = Open3.capture2e('/bin/bash', '-e', '-c', step.fetch('run'), chdir: @repo)
     refute status.success?, "The lightweight job accepted inconsistent history: #{output}"
   end
@@ -750,7 +759,7 @@ class CIChangesTest < Minitest::Test
   def test_docs_only_pr_needs_no_mac_runners
     %w[docs/building.md GLOSSARY.md THIRD_PARTY_NOTICES.md].each do |path|
       commit(path)
-      assert_equal %w[mac=false ios=false], selection('pr'), path
+      assert_equal NONE, selection('pr'), path
       @base = git('rev-parse', 'HEAD')
     end
   end
@@ -759,6 +768,122 @@ class CIChangesTest < Minitest::Test
     commit('SnipSnap/Panel.swift')
     commit('SnipSnapTests/PanelTests.swift')
     commit('docs/notes.md')
-    assert_equal %w[mac=true ios=false], selection('pr')
+    assert_equal MAC_ONLY, selection('pr')
   end
+
+  def test_ios_only_pr_runs_policy_checks_without_package_or_mac_app_tests
+    ['SnipSnapiOS/Composer.swift', 'SnipSnapiOSTests/ComposerTests.swift', 'SnipSnapiOSUITests/LaunchTests.swift',
+     'SnipSnapShareExtension/ShareViewController.swift', 'Config/iOSShared.xcconfig',
+     'Config/LocalIOS.entitlements', 'Config/LocalDev.iOS.entitlements'].each do |path|
+      commit(path)
+      assert_equal IOS_ONLY, selection('pr'), path
+      @base = git('rev-parse', 'HEAD')
+    end
+    commit('SnipSnapiOS/Composer.swift')
+    commit('SnipSnap/Panel.swift')
+    assert_equal ALL, selection('pr')
+  end
+
+  def test_package_test_only_pr_skips_the_ios_job
+    commit('Packages/SnipSnapLibrary/Tests/SnipSnapCoreTests/SnipTests.swift')
+    assert_equal MAC_ONLY, selection('pr')
+    commit('Packages/SnipSnapLibrary/Sources/SnipSnapCore/Snip.swift')
+    assert_equal ALL, selection('pr')
+  end
+
+  def test_tooling_the_test_jobs_never_run_needs_only_the_policy_checks
+    ['scripts/release-notes.rb', 'scripts/dev-ios-simulator.sh', 'scripts/release-automation-tests.sh',
+     '.github/workflows/beta.yml', '.github/workflows/beta-candidate.yml'].each do |path|
+      commit(path)
+      assert_equal POLICY_ONLY, selection('pr'), path
+      @base = git('rev-parse', 'HEAD')
+    end
+    commit('scripts/release-notes.rb')
+    commit('SnipSnapiOS/Composer.swift')
+    assert_equal IOS_ONLY, selection('pr')
+  end
+
+  # Follows every script and action the Mac and iOS jobs run, without following the policy
+  # list: those checks run for every non-doc change. A script the jobs start to run must join
+  # CI_TEST_INPUTS, and one they stop running must leave it.
+  def test_ci_test_inputs_are_exactly_what_the_test_jobs_run
+    references = lambda do |text|
+      text = text.lines.reject { |line| line.strip.start_with?('#') }.join
+      direct = text.scan(%r{(?:\./)?(scripts/[A-Za-z0-9_.-]+|\.github/actions/[A-Za-z0-9_-]+)}).flatten
+                   .map { |path| path.sub(%r{\A\./}, '') }
+      named = text.scan(/[A-Za-z0-9_-]+\.(?:sh|rb|py)\b/).map { |name| "scripts/#{name}" }
+                  .select { |path| File.file?(File.join(PROJECT, path)) }
+      direct + named
+    end
+    jobs = YAML.load_file(File.join(PROJECT, '.github/workflows/ci.yml')).fetch('jobs')
+    pending = %w[mac ios].flat_map do |job|
+      jobs.fetch(job).fetch('steps').flat_map do |step|
+        uses = step['uses'].to_s
+        references.call(step['run'].to_s) + (uses.start_with?('./') ? [uses.delete_prefix('./')] : [])
+      end
+    end
+    seen = []
+    until pending.empty?
+      path = pending.shift
+      next if seen.include?(path)
+      seen << path
+      next if path == 'scripts/policy-checks.sh'
+      full = File.join(PROJECT, path)
+      files = File.directory?(full) ? Dir[File.join(full, '**/*')].select { |file| File.file?(file) } : [full]
+      files.select { |file| File.file?(file) }.each { |file| pending.concat(references.call(File.read(file, encoding: 'UTF-8'))) }
+    end
+    seen.map! { |path| File.directory?(File.join(PROJECT, path)) ? "#{path}/" : path }
+    expected = (seen + %w[.github/workflows/ci.yml scripts/ci-changes.rb]).sort
+    assert_equal expected, CIChanges::CI_TEST_INPUTS.sort
+  end
+
+  def project_targets
+    output, status = Open3.capture2e('/usr/bin/plutil', '-convert', 'json', '-o', '-',
+                                     File.join(PROJECT, 'SnipSnap.xcodeproj/project.pbxproj'))
+    assert status.success?, output
+    data = JSON.parse(output)
+    objects = data.fetch('objects')
+    root = objects.fetch(data.fetch('rootObject'))
+    paths = {}
+    visit = lambda do |id, parent|
+      node = objects.fetch(id)
+      paths[id] = [parent, node['path']].compact.reject(&:empty?).join('/')
+      node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id)) }
+    end
+    visit.call(root.fetch('mainGroup'), '')
+    root.fetch('targets').map do |id|
+      target = objects.fetch(id)
+      sources = target.fetch('buildPhases').flat_map do |phase|
+        objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
+      end
+      configurations = objects.fetch(target.fetch('buildConfigurationList')).fetch('buildConfigurations').flat_map do |config|
+        settings = objects.fetch(config).fetch('buildSettings')
+        [paths[objects.fetch(config)['baseConfigurationReference']],
+         *settings.values_at('CODE_SIGN_ENTITLEMENTS', 'INFOPLIST_FILE')]
+      end
+      [target.fetch('name'), (sources + configurations).compact.uniq]
+    end.to_h
+  end
+
+  def test_no_mac_target_builds_from_an_ios_only_path
+    mac_targets = project_targets.reject { |name, _| name.match?(/iOS|ShareExtension/) }
+    assert_includes mac_targets.keys, 'SnipSnap'
+    assert_includes mac_targets.keys, 'SnipSnapTests'
+    mac_targets.each do |name, paths|
+      refute_empty paths, name
+      inputs = paths.select { |path| path.start_with?(*CIChanges::IOS_ONLY_PREFIXES) }
+      assert_empty inputs, "#{name} builds from iOS-only paths"
+    end
+  end
+
+  def test_no_app_scheme_or_target_builds_the_package_tests
+    project_targets.each do |name, paths|
+      assert_empty paths.select { |path| path.start_with?(CIChanges::PACKAGE_TESTS_PREFIX) }, name
+    end
+    Dir[File.join(PROJECT, 'SnipSnap.xcodeproj/xcshareddata/xcschemes/*.xcscheme')].each do |scheme|
+      targets = File.read(scheme).scan(/BlueprintName = "([^"]+)"/).flatten.uniq
+      assert_empty targets - project_targets.keys, "#{File.basename(scheme)} builds a target outside the app project"
+    end
+  end
+
 end

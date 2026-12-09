@@ -25,14 +25,43 @@ module CIChanges
       %w[LICENSE appcast.xml].include?(path)
   end
 
+  # Paths only the iOS app, its extension and their tests build from. No Mac target compiles them.
+  IOS_ONLY_PREFIXES = %w[
+    SnipSnapiOS/ SnipSnapiOSTests/ SnipSnapiOSUITests/ SnipSnapShareExtension/
+    Config/iOS Config/LocalIOS. Config/LocalDev.iOS. Config/CloudDev.iOS.
+  ].freeze
+  PACKAGE_TESTS_PREFIX = 'Packages/SnipSnapLibrary/Tests/'.freeze
+  # Every script and action the Mac and iOS test jobs run, besides the policy checks, which run
+  # for every non-doc change. A change to any other script or workflow can't change their results.
+  CI_TEST_INPUTS = %w[
+    .github/workflows/ci.yml .github/actions/xcode/ scripts/ci-changes.rb scripts/test.sh
+    scripts/policy-checks.sh scripts/derived-data.sh scripts/test-failure-evidence.sh
+    scripts/owned-command.rb scripts/ios-bundle-check.sh scripts/ci-boot-ios-simulator.sh
+    scripts/ci-simulator-crash-reports.sh
+  ].freeze
+
+  def self.mac_only?(path)
+    return false if SHARED_MAC_PATHS.include?(path)
+    path.start_with?('SnipSnap/', 'SnipSnapTests/') || path.match?(%r{\AConfig/(?:Mac|Debug\.|Release\.)})
+  end
+
+  # A script or workflow the test jobs never run: its own policy check covers it.
+  def self.tooling_only?(path)
+    path.start_with?('scripts/', '.github/') &&
+      CI_TEST_INPUTS.none? { |input| input.end_with?('/') ? path.start_with?(input) : path == input }
+  end
+
+  # mac: the Mac job runs, with the policy checks. mac_tests: it also runs the package and Mac
+  # app tests. ios: the iOS job runs.
   def self.pr_checks(base, head)
     changed = paths(base, head).reject { |path| documentation?(path) }
-    mac_only = changed.all? do |path|
-      next false if SHARED_MAC_PATHS.include?(path)
-      path.start_with?('SnipSnap/', 'SnipSnapTests/') ||
-        path.match?(%r{\AConfig/(?:Mac|Debug\.|Release\.)})
-    end
-    { 'mac' => !changed.empty?, 'ios' => !changed.empty? && !mac_only }
+    {
+      'mac' => !changed.empty?,
+      'mac_tests' => changed.any? { |path| !path.start_with?(*IOS_ONLY_PREFIXES) && !tooling_only?(path) },
+      'ios' => changed.any? do |path|
+        !mac_only?(path) && !path.start_with?(PACKAGE_TESTS_PREFIX) && !tooling_only?(path)
+      end
+    }
   end
 
   def self.current?(source, main)

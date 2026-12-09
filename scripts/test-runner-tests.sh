@@ -216,6 +216,20 @@ CI=false run_tests --mac-only
 CI=true run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 
+# A change that can't affect the package or Mac app runs only the policy checks, and still fails with them.
+run_tests --policy-only
+for policy_call in cloudkit-schema-tests.rb release-policy-tests.sh share-fixture-tests.py tracked-input-policy.sh; do
+    /usr/bin/grep -Fx "policy:$policy_call" "$SNIP_SNAP_TEST_CALLS" >/dev/null
+done
+if /usr/bin/grep -Eq '^(swift|xcodebuild):' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 'Policy-only tests ran package or app tests.'
+    exit 1
+fi
+if SNIP_SNAP_TEST_FAILURE=cloudkit-schema run_tests --policy-only; then
+    print -u2 'Policy-only tests hid a policy failure.'
+    exit 1
+fi
+
 # The policy checks run beside the package tests, and the Mac app tests start only after both pass.
 run_lanes() {
     /bin/rm -rf "$test_root/lanes"
@@ -404,7 +418,7 @@ end
 RUBY
 unset SNIP_SNAP_TEST_STORE_RECEIPTS
 
-for arguments in '--unknown' '--mac-only --ios-only'; do
+for arguments in '--unknown' '--mac-only --ios-only' '--policy-only --mac-only'; do
     if run_tests ${=arguments}; then
         print -u2 "Test runner accepted invalid arguments: $arguments"
         exit 1
@@ -496,11 +510,16 @@ jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
   commands = job.fetch('steps').map { |step| step['run'] }.compact
   expected_commands = []
   expected_commands << 'xcodebuild -downloadComponent MetalToolchain' if group == 'ios'
+  # The Mac job runs every Mac test unless selection explicitly says the change can't affect them.
+  test_group = group == 'mac' ? '"$TEST_GROUP"' : "--#{group}-only"
   test_command = <<~SH
     set -o pipefail
     mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-    ./scripts/test.sh --#{group}-only 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/#{group}-tests.log"
+    ./scripts/test.sh #{test_group} 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/#{group}-tests.log"
   SH
+  test_env = group == 'mac' ? { 'TEST_GROUP' => "${{ needs.changes.outputs.mac_tests == 'false' && '--policy-only' || '--mac-only' }}" } : nil
+  test_step = job.fetch('steps').find { |step| step['run'] == test_command }
+  abort "#{group} must choose its test group from selection" unless test_step && test_step['env'] == test_env
   expected_commands << test_command
   expected_commands << './scripts/ci-simulator-crash-reports.sh after-tests' if group == 'ios'
   abort "#{group} must install its tools and run its test group without a second build" unless
@@ -518,13 +537,13 @@ jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
   abort "#{group} must bound artifact retention" unless upload.fetch('with')['retention-days'] == 7
   Dir.mktmpdir('snipsnap-ci-output') do |root|
     Dir.mkdir(File.join(root, 'scripts'))
-    File.write(File.join(root, 'scripts/test.sh'), "#!/bin/bash\necho test-output\necho test-error >&2\nexit 37\n")
+    File.write(File.join(root, 'scripts/test.sh'), "#!/bin/bash\necho \"test-output $*\"\necho test-error >&2\nexit 37\n")
     File.chmod(0755, File.join(root, 'scripts/test.sh'))
-    system({ 'RUNNER_TEMP' => root }, '/bin/bash', '--noprofile', '--norc', '-e', '-c',
+    system({ 'RUNNER_TEMP' => root, 'TEST_GROUP' => '--mac-only' }, '/bin/bash', '--noprofile', '--norc', '-e', '-c',
            test_command, chdir: root, out: File::NULL, err: File::NULL)
     abort "#{group} logging hid the test status" unless $?.exitstatus == 37
     output = File.read(File.join(root, 'snip-snap-ci', "#{group}-tests.log"))
-    abort "#{group} logging lost output" unless output == "test-output\ntest-error\n"
+    abort "#{group} logging lost output" unless output == "test-output --#{group}-only\ntest-error\n"
   end
 end
 
