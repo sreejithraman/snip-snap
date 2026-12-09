@@ -960,19 +960,21 @@ class CIChangesTest < Minitest::Test
   end
 
   # Paths named in a configuration's build settings, from its assignments in Xcode's order. An
-  # assignment for an SDK the target never builds with doesn't apply. A later plain assignment
+  # assignment for another platform's SDKs doesn't apply; any version of the target's own does. A later plain assignment
   # replaces earlier plain ones; a conditional one adds a value. $(inherited) takes each value the
   # setting held before. Each variable expands to every value it may hold, so every path a build
   # might use is checked. Xcode resolves them from the project folder. A path whose location
   # depends on a variable this can't expand fails, so the guard never passes a path it couldn't
   # place.
   def setting_paths(assignments, target_name)
-    sdks = ios_target?(target_name) ? %w[iphoneos27.0 iphonesimulator27.0] : %w[macosx27.0]
+    families = ios_target?(target_name) ? %w[iphoneos iphonesimulator] : %w[macosx]
     inherited = /\$[({]inherited[)}]/
     candidates = {}
     assignments.each do |name, condition, value|
       sdk = condition[/sdk=([^\],]+)/, 1]
-      next if sdk && sdks.none? { |name_for_sdk| File.fnmatch(sdk.strip, name_for_sdk) }
+      # The pattern's platform name, before any version or wildcard, must fit one of the target's.
+      platform = sdk.to_s.strip[/\A[a-z]*/]
+      next if sdk && families.none? { |family| family.start_with?(platform) || platform.start_with?(family) }
       earlier = candidates[name] || []
       bases = earlier.empty? ? [''] : earlier.map(&:first)
       composed = (value.match?(inherited) ? bases.map { |base| value.gsub(inherited) { base } } : [value])
@@ -984,8 +986,9 @@ class CIChangesTest < Minitest::Test
     fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
               'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
     # Build output and toolchain locations lie outside the repository.
-    %w[BUILT_PRODUCTS_DIR TARGET_BUILD_DIR CONFIGURATION_BUILD_DIR BUILD_DIR DERIVED_FILE_DIR SDKROOT
-       DEVELOPER_DIR].each { |name| fixed[name] = "/#{name}" }
+    %w[BUILT_PRODUCTS_DIR TARGET_BUILD_DIR CONFIGURATION_BUILD_DIR BUILD_DIR BUILD_ROOT OBJROOT SYMROOT
+       DERIVED_FILE_DIR PROJECT_TEMP_DIR TARGET_TEMP_DIR SDKROOT SDK_DIR DEVELOPER_DIR PLATFORM_DIR
+       PLATFORM_DEVELOPER_DIR TOOLCHAIN_DIR DT_TOOLCHAIN_DIR].each { |name| fixed[name] = "/#{name}" }
     fixed.each { |name, value| candidates[name] = [value] }
     reference = /\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]/
     values = candidates.reject { |name, _| fixed.key?(name) }.values.flatten.uniq
@@ -1105,7 +1108,9 @@ class CIChangesTest < Minitest::Test
     assert_equal 4, targets.keys.count { |name| ios_target?(name) }
     targets.each do |name, target|
       group = ios_target?(name) ? 'ios' : 'mac_tests'
-      skipped = target[:paths].reject { |path| CIChanges.selection([path]).fetch(group) }
+      # A folder input, such as a search path, stands for every file inside it.
+      inputs = target[:paths].map { |path| File.directory?(File.join(PROJECT, path)) ? "#{path}/file" : path }
+      skipped = inputs.reject { |path| CIChanges.selection([path]).fetch(group) }
       assert_empty skipped, "#{name} builds from paths that skip its tests"
     end
   end
