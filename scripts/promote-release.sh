@@ -219,12 +219,14 @@ if [[ -n "$(git -C "$release_checkout" status --short)" ]]; then
     git -C "$release_checkout" add appcast.xml docs/CHANGELOG.md "$notes_relative_dir/$notes_name" \
         "$notes_relative_dir/$mac_notes_name" "$notes_relative_dir/$ios_notes_name"
     git -C "$release_checkout" commit -m "Promote Snip Snap $version"
-    git -C "$release_checkout" push origin main
+    release_automation_push_publish_commit "$release_checkout" appcast.xml docs/CHANGELOG.md \
+        "$notes_relative_dir/$notes_name" "$notes_relative_dir/$mac_notes_name" \
+        "$notes_relative_dir/$ios_notes_name"
 fi
 if [[ -n "$(git -C "$tap_checkout" status --short)" ]]; then
     git -C "$tap_checkout" add Casks/snip-snap.rb
     git -C "$tap_checkout" commit -m "Publish Snip Snap $version cask"
-    git -C "$tap_checkout" push origin main
+    release_automation_push_publish_commit "$tap_checkout" Casks/snip-snap.rb
 fi
 
 print "Promoted $beta_tag to $stable_tag with the same Mac files."
