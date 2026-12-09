@@ -133,6 +133,9 @@
 		E10000000000000000000040 /* IOSAppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000040 /* IOSAppSession.swift */; };
 		E10000000000000000000041 /* IOSUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000041 /* IOSUITestSupport.swift */; };
 		E10000000000000000000002 /* IOSAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000002 /* IOSAppModel.swift */; };
+		2C90411003160A0DE9032B45 /* IOSAppModel+Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */; };
+		F0FC32980F2863095B7FCDCE /* IOSAppModel+Backup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06107A8DE419C12F22A1F53A /* IOSAppModel+Backup.swift */; };
+		A7D2472977902A3D486FF7D8 /* IOSAppModel+Errors.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A9245605ABEFF17EA12244 /* IOSAppModel+Errors.swift */; };
 		E10000000000000000000032 /* WorkflowControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000012 /* WorkflowControls.swift */; };
 		B2B000000000000000000001 /* GatheredSnipsDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2B000000000000000000101 /* GatheredSnipsDock.swift */; };
 		B2B000000000000000000002 /* SnipRowViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2B000000000000000000102 /* SnipRowViews.swift */; };
@@ -447,6 +450,9 @@
 		E20000000000000000000040 /* IOSAppSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppSession.swift; sourceTree = "<group>"; };
 		E20000000000000000000041 /* IOSUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSUITestSupport.swift; sourceTree = "<group>"; };
 		E20000000000000000000002 /* IOSAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppModel.swift; sourceTree = "<group>"; };
+		90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IOSAppModel+Attachments.swift"; sourceTree = "<group>"; };
+		06107A8DE419C12F22A1F53A /* IOSAppModel+Backup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IOSAppModel+Backup.swift"; sourceTree = "<group>"; };
+		A8A9245605ABEFF17EA12244 /* IOSAppModel+Errors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IOSAppModel+Errors.swift"; sourceTree = "<group>"; };
 		E20000000000000000000012 /* WorkflowControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowControls.swift; sourceTree = "<group>"; };
 		B2B000000000000000000101 /* GatheredSnipsDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatheredSnipsDock.swift; sourceTree = "<group>"; };
 		B2B000000000000000000102 /* SnipRowViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipRowViews.swift; sourceTree = "<group>"; };
@@ -815,6 +821,9 @@
 				E20000000000000000000040 /* IOSAppSession.swift */,
 				E20000000000000000000041 /* IOSUITestSupport.swift */,
 				E20000000000000000000002 /* IOSAppModel.swift */,
+				90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */,
+				06107A8DE419C12F22A1F53A /* IOSAppModel+Backup.swift */,
+				A8A9245605ABEFF17EA12244 /* IOSAppModel+Errors.swift */,
 				E20000000000000000000012 /* WorkflowControls.swift */,
 				B2B000000000000000000101 /* GatheredSnipsDock.swift */,
 				B2B000000000000000000102 /* SnipRowViews.swift */,
@@ -1324,6 +1333,9 @@
 				E10000000000000000000040 /* IOSAppSession.swift in Sources */,
 				E10000000000000000000041 /* IOSUITestSupport.swift in Sources */,
 				E10000000000000000000002 /* IOSAppModel.swift in Sources */,
+				2C90411003160A0DE9032B45 /* IOSAppModel+Attachments.swift in Sources */,
+				F0FC32980F2863095B7FCDCE /* IOSAppModel+Backup.swift in Sources */,
+				A7D2472977902A3D486FF7D8 /* IOSAppModel+Errors.swift in Sources */,
 				E10000000000000000000032 /* WorkflowControls.swift in Sources */,
 				B2B000000000000000000001 /* GatheredSnipsDock.swift in Sources */,
 				B2B000000000000000000002 /* SnipRowViews.swift in Sources */,
