@@ -37,6 +37,8 @@ if [[ "$run_common_tests" == YES ]]; then
     lane_markers=()
     stop_lanes() {
         local pid
+        # A second Ctrl-C or a CI cancel's TERM must not cut this cleanup short or change the status.
+        trap '' INT TERM
         for pid in "${lane_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
         for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
         lane_pids=()

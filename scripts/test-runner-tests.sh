@@ -91,8 +91,8 @@ if [[ -n "$lanes" ]]; then
         # Like SwiftPM, run the tests in a group of their own and stop them only on INT.
         test_pid="$(/usr/bin/ruby -e 'pid = Process.spawn("/bin/sleep", "60", pgroup: true, [:in, :out, :err] => File::NULL); Process.detach(pid); print pid')"
         [[ "$test_pid" == <-> ]] && /bin/kill -0 "$test_pid" || exit 87
-        print -r -- "$test_pid" > "$lanes/hung-package-pid"
         trap '/bin/kill -TERM -- "-$test_pid"; exit 130' INT
+        print -r -- "$test_pid" > "$lanes/hung-package-pid"
         while /bin/kill -0 "$test_pid" 2>/dev/null; do /bin/sleep 0.05; done
     fi
     print -r -- package-finished >> "$SNIP_SNAP_TEST_CALLS"
@@ -263,12 +263,13 @@ do
 done
 # A cancelled run stops both lanes, including a nested owned command that ignores TERM, while
 # both are still running: Ctrl-C reaches the run's process group, and a CI cancel can signal the runner alone.
-for cancel in group:INT:130 runner:TERM:143; do
+# A second signal during cleanup, a repeated Ctrl-C or a CI cancel's TERM, keeps the first one's status.
+for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+runner:TERM:130; do
     /bin/rm -rf "$test_root/lanes"
     /bin/mkdir -p "$test_root/lanes"
     : > "$SNIP_SNAP_TEST_CALLS"
     cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
-      target, signal = ARGV.shift(2)
+      signals = ARGV.shift.split("+").map { |entry| entry.split(":") }
       # The fixture runs in a group of its own, so pass on a cancel of this check and never KILL it:
       # its runner has to stop its lanes itself.
       pid = nil
@@ -287,13 +288,16 @@ for cancel in group:INT:130 runner:TERM:143; do
       200.times { break if cancelled || hung.all? { |path| File.size?(path) }; sleep 0.05 }
       stop_fixture.call("this check was cancelled (#{cancelled})") if cancelled
       stop_fixture.call("the lanes never hung") unless hung.all? { |path| File.size?(path) }
-      Process.kill(signal, target == "group" ? -pid : pid)
+      signals.each_with_index do |(target, signal), index|
+        sleep 0.5 if index > 0
+        Process.kill(signal, target == "group" ? -pid : pid)
+      end
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       _, status = Process.wait2(pid)
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       abort "the runner took #{elapsed.round(1)}s to stop" if elapsed > 15
       print status.exitstatus || 128 + status.termsig
-    ' "${cancel%%:*}" "${${cancel#*:}%:*}" "$fixture/scripts/test.sh" --mac-only)"
+    ' "${cancel%:*}" "$fixture/scripts/test.sh" --mac-only)"
     [[ "$cancel_status" == "${cancel##*:}" ]] || {
         print -u2 "A ${cancel%:*} cancel exited $cancel_status, not ${cancel##*:}."
         exit 1
