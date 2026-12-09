@@ -9,9 +9,7 @@ extension CloudAttachmentLifecycleTests {
   // MARK: Cache install
 
   func testCacheInstallSaveFailureDiscardsTheStagedFileAndLeavesNoCacheEntry() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let snipID = try await addSnip(to: library)
@@ -57,9 +55,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testCacheInstallKeepsOnlyTheNewestDownloadAndEvictsOlderEntries() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
     let snipID = try await addSnip(to: library)
     let olderBytes = Data("older and larger cached attachment".utf8)
@@ -130,9 +126,7 @@ extension CloudAttachmentLifecycleTests {
   // MARK: Durable copy
 
   func testDurableCopySaveFailureRollsBackAndALaterCopyIsKeptOnce() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let snipID = try await addSnip(to: library)
@@ -190,9 +184,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testICloudDataResetSaveFailureRollsBackDurableCopiesAndKeepsPublications() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let snipID = try await addSnip(to: library)
@@ -283,9 +275,7 @@ extension CloudAttachmentLifecycleTests {
   // its reader goes back to requiring accepted metadata.
 
   func testTouchKeepsAVerifiedDownloadWhileTheMetadataWaitsToSync() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
     let bytes = Data("download touched while its metadata waits".utf8)
     let download = try await makeDownloadAwaitingMetadata(in: library, bytes: bytes)
@@ -321,9 +311,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testSweepKeepsAVerifiedDownloadWhileTheMetadataWaitsToSync() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
     let bytes = Data("download swept while its metadata waits".utf8)
     let download = try await makeDownloadAwaitingMetadata(in: library, bytes: bytes)
@@ -344,9 +332,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testDurableCopyRecoversAnInvalidDurableFileWhileTheMetadataWaitsToSync() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let bytes = Data("durable copy damaged while its metadata waits".utf8)
@@ -374,9 +360,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testDurableCopyRecoversAnUnresolvableCachePathWhileTheMetadataWaitsToSync() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let bytes = Data("cache path broken while its metadata waits".utf8)
@@ -404,9 +388,7 @@ extension CloudAttachmentLifecycleTests {
   }
 
   func testDurableCopyRecoversCorruptCachedBytesWhileTheMetadataWaitsToSync() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let bytes = Data("cached bytes corrupted while its metadata waits".utf8)
@@ -438,9 +420,7 @@ extension CloudAttachmentLifecycleTests {
   // attachment references it, so after a restart it must not block keeping a local copy
   // (opt-out and account isolation's Keep Local Copy both prepare this way).
   func testInterruptedDurableCopyDoesNotBlockKeepingALocalCopyAfterRestart() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let bytes = Data("bytes an interrupted durable copy only half wrote".utf8)
     let metadata: CloudAttachmentMetadataValue
@@ -474,9 +454,7 @@ extension CloudAttachmentLifecycleTests {
   // DC1 through iCloud data reset recovery, which makes the same durable copy before it
   // clears the namespace.
   func testInterruptedDurableCopyDoesNotBlockICloudDataResetRecoveryAfterRestart() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let bytes = Data("bytes an interrupted durable copy only half wrote".utf8)
     let metadata: CloudAttachmentMetadataValue
@@ -511,9 +489,7 @@ extension CloudAttachmentLifecycleTests {
   // Guard for the DC1 fix: an invalid file that a stored attachment references holds that
   // attachment's bytes, so the durable copy must still refuse and leave it alone.
   func testDurableCopyRefusesAnInvalidDestinationThatAnotherAttachmentReferences() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let bytes = Data("downloaded bytes that must not replace another attachment".utf8)
@@ -577,9 +553,7 @@ extension CloudAttachmentLifecycleTests {
   // Guard for the DC1 fix: on a case-insensitive volume, a stored path that differs only in
   // letter case names the same file. The check compares strings, so it refuses on any volume.
   func testDurableCopyRefusesADestinationReferencedInAnotherLetterCase() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let storeURL = root.appendingPathComponent("store")
     let library = try SwiftDataSnipLibrary(storeURL: storeURL)
     let bytes = Data("downloaded bytes that must not replace a differently cased reference".utf8)
@@ -647,7 +621,6 @@ extension CloudAttachmentLifecycleTests {
   // metadata whose hash matches the local bytes is the path that skips this today.
   func testAcceptedPayloadReleasesItsQueuedUploadCopy() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let queuedUpload = try XCTUnwrap(pending.sourceURL)
     let remotePayload = CloudTextStorageIdentity(

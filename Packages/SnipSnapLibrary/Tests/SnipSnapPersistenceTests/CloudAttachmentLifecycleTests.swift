@@ -10,7 +10,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testReplayedPayloadAndMetadataAcceptanceChangesNothing() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let queuedUpload = try XCTUnwrap(pending.sourceURL)
     let acceptPayload = CloudAttachmentTransition.payloadAccepted(
@@ -52,7 +51,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testStaleAttachmentTransitionsThrowAndLeaveStorageUnchanged() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let attachmentID = pending.metadata.attachmentID
     let queuedUpload = try XCTUnwrap(pending.sourceURL)
@@ -103,7 +101,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testRemovingAnAttachmentWithAPendingPayloadDropsItsPublicationAndOwesItsUploadACleanup() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let queuedUpload = try XCTUnwrap(fixture.publication.sourceURL, "The pending payload must have an upload copy.")
     _ = try await fixture.library.perform(.delete(ids: [fixture.snipID]), sortedBy: .manual)
 
@@ -125,7 +122,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testRemovingAnAttachmentWithAnAcceptedPayloadCleansItUpAfterItsMetadataDelete() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let queuedUpload = try XCTUnwrap(pending.sourceURL, "The pending payload must have an upload copy.")
     let payloadShadow = Data("payload-shadow".utf8)
@@ -164,7 +160,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testRemovingAnAttachmentAfterItsFileWasReplacedKeepsItUntilItsMetadataDeleteIsAccepted() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let published = try await publishLocalAttachment(fixture)
     try await replaceFixtureFile(fixture)
     let replacedStorage = try await attachmentStorage(fixture.library)
@@ -197,7 +192,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testFetchingMetadataDeletionAfterAReplacementWasRemovedOwesBothPayloadsCleanup() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let published = try await publishLocalAttachment(fixture)
     try await replaceFixtureFile(fixture)
     let replacedStorage = try await attachmentStorage(fixture.library)
@@ -220,7 +214,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testRemovalSaveFailureKeepsThePublicationAndQueuedUploadAfterReopen() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let upload = try XCTUnwrap(fixture.publication.sourceURL, "The pending payload must have an upload copy.")
     _ = try await fixture.library.perform(.delete(ids: [fixture.snipID]), sortedBy: .manual)
     let before = try await attachmentStorage(fixture.library)
@@ -239,7 +232,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testTransitionSaveFailureLeavesPublicationsCleanupsAndQueuedUploadUnchanged() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let queuedUpload = try XCTUnwrap(pending.sourceURL)
     let removedRemotely = try await acceptRemoteAttachment(
@@ -286,9 +278,7 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
   }
 
   func testReconcileSaveFailureCreatesNoPublicationOrQueuedUpload() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let bytes = Data("queued only after a saved reconcile".utf8)
     let source = root.appendingPathComponent("local.txt")
     try bytes.write(to: source)
@@ -322,9 +312,7 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
   }
 
   func testClearingManuallyRetryableFailuresKeepsAutomaticAndBlockedFailures() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
     let failures: [CloudAttachmentFailure] = [
       .retryable, .quotaExceeded, .updateRequired, .accessDenied, .rejected,
@@ -421,9 +409,7 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
   }
 
   func testChangedBytesOfAPublishedAttachmentQueueOneCleanupForTheOldPayloadAfterReopen() async throws {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = try temporaryDirectory()
     let source = root.appendingPathComponent("local.txt")
     try Data("published bytes".utf8).write(to: source)
     let storeURL = root.appendingPathComponent("store")
@@ -503,7 +489,6 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
 
   func testChangedBytesBeforeFirstMetadataPublishesDeferAcceptedPayloadCleanups() async throws {
     let fixture = try await makeLocalAttachmentFixture()
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
     let pending = fixture.publication
     let attachmentID = pending.metadata.attachmentID
     let oldPayload = pending.metadata.payloadIdentity
@@ -616,8 +601,7 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
   }
 
   func makeLocalAttachmentFixture() async throws -> LocalAttachmentFixture {
-    let root = temporaryDirectory()
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let root = try temporaryDirectory()
     let source = root.appendingPathComponent("local.txt")
     try Data("local attachment bytes".utf8).write(to: source)
     let storeURL = root.appendingPathComponent("store")
@@ -764,9 +748,13 @@ final class CloudAttachmentLifecycleTests: XCTestCase {
     return ((try? FileManager.default.contentsOfDirectory(atPath: uploadRoot.path)) ?? []).sorted()
   }
 
-  func temporaryDirectory() -> URL {
-    FileManager.default.temporaryDirectory
+  /// A fresh temporary folder, removed when the test ends.
+  func temporaryDirectory() throws -> URL {
+    let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("CloudAttachmentLifecycleTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    return root
   }
 }
 
