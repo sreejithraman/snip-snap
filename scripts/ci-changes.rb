@@ -25,14 +25,88 @@ module CIChanges
       %w[LICENSE appcast.xml].include?(path)
   end
 
+  # Paths only the iOS app, its extension and their tests build from. No Mac target compiles them.
+  IOS_ONLY_PREFIXES = %w[
+    SnipSnapiOS/ SnipSnapiOSTests/ SnipSnapiOSUITests/ SnipSnapShareExtension/
+    Config/iOS Config/LocalIOS. Config/LocalDev.iOS. Config/CloudDev.iOS.
+  ].freeze
+  # The package's SwiftPM test targets. No app target links them; SnipSnapTestSupport, which the
+  # iOS tests link, lives beside them and runs both groups.
+  PACKAGE_TEST_TARGETS = %w[
+    Packages/SnipSnapLibrary/Tests/SnipSnapCoreTests/ Packages/SnipSnapLibrary/Tests/SnipSnapPersistenceTests/
+    Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/ Packages/SnipSnapLibrary/Tests/SnipSnapCLITests/
+  ].freeze
+  # Every script and action the Mac and iOS test jobs run, besides the policy checks, which run
+  # for every non-doc change. A change to any other script or workflow can't change their results.
+  CI_TEST_INPUTS = %w[
+    .github/workflows/ci.yml .github/actions/xcode/ scripts/ci-changes.rb scripts/test.sh
+    scripts/policy-checks.sh scripts/derived-data.sh scripts/test-failure-evidence.sh
+    scripts/owned-command.rb scripts/ios-bundle-check.sh scripts/ci-boot-ios-simulator.sh
+    scripts/ci-simulator-crash-reports.sh
+  ].freeze
+
+  # Release, delivery, local development and policy tooling the test jobs never run, by exact path:
+  # a change to it alone needs only the policy checks. Any other tooling, a new file included,
+  # runs every test until it is reviewed and listed here.
+  SKIPPABLE_TOOLING = %w[
+    .github/workflows/beta-candidate.yml .github/workflows/beta.yml .github/workflows/promote-stable.yml
+    scripts/build-matrix-tests.sh scripts/build-matrix.sh scripts/build-tests.sh scripts/build.sh
+    scripts/changelog-tests.rb scripts/ci-apple-setup.sh scripts/ci-boot-ios-simulator-tests.sh
+    scripts/ci-changes-tests.rb scripts/ci-simulator-crash-reports-tests.sh
+    scripts/cloud-dev-run-tests.py scripts/cloud-dev-run-tests.sh scripts/cloud-dev-tests.sh
+    scripts/cloud-dev-transport-contract-tests.sh scripts/cloud-dev-transport-contract.sh
+    scripts/cloud-dev.sh scripts/cloudkit-release-preflight.sh scripts/cloudkit-schema-tests.rb
+    scripts/cloudkit-schema.rb scripts/derived-data-tests.sh scripts/dev-app.sh
+    scripts/dev-ios-simulator.sh scripts/dev-slot-tests.sh scripts/dev-slot.sh
+    scripts/ios-simulator-policy-tests.sh scripts/ios-target-policy-tests.sh
+    scripts/ios-test-selection-tests.sh scripts/ios-test-selection.rb scripts/local-share-fixture.py
+    scripts/localization-policy-tests.sh scripts/mac-test-signing-tests.sh
+    scripts/owned-command-tests.sh scripts/promote-release.sh scripts/publish-beta.sh
+    scripts/release-automation-tests.sh scripts/release-automation.sh scripts/release-build-number.sh
+    scripts/release-matrix-tests-tests.sh scripts/release-matrix-tests.sh scripts/release-notes-tests.rb
+    scripts/release-notes.rb scripts/release-policy-tests.sh scripts/release-policy.sh
+    scripts/release.sh scripts/run-cloud-dev.sh scripts/run-ios-device.sh scripts/run-ios-simulator.sh
+    scripts/run.sh scripts/set-release.sh scripts/setup-local-signing-tests.sh
+    scripts/setup-local-signing.sh scripts/share-fixture-tests.py scripts/share-fixture.sh
+    scripts/showroom-delivery-tests.sh scripts/showroom-delivery.sh scripts/showroom-ios-delivery.sh
+    scripts/signed-lane-preflight.sh scripts/signing-policy-tests.sh scripts/signing-policy.sh
+    scripts/snip-snap-beta.rb.template scripts/snip-snap.rb.template scripts/test-diagnostic-tests.sh
+    scripts/test-diagnostic.sh scripts/test-runner-tests.sh scripts/testflight-notes-tests.rb
+    scripts/testflight-notes.rb scripts/testflight-policy-tests.sh scripts/testflight-policy.sh
+    scripts/testflight-tests.sh scripts/testflight.sh scripts/tracked-input-policy-tests.sh
+    scripts/tracked-input-policy.sh scripts/update-symbol-availability.py
+  ].freeze
+
+  def self.mac_only?(path)
+    return false if SHARED_MAC_PATHS.include?(path)
+    path.start_with?('SnipSnap/', 'SnipSnapTests/') || path.match?(%r{\AConfig/(?:Mac|Debug\.|Release\.)})
+  end
+
+  def self.ci_test_input?(path)
+    CI_TEST_INPUTS.any? { |input| input.end_with?('/') ? path.start_with?(input) : path == input }
+  end
+
+  # A script or workflow the test jobs never run: the policy checks cover it.
+  def self.tooling_only?(path)
+    !ci_test_input?(path) &&
+      SKIPPABLE_TOOLING.include?(path)
+  end
+
+  # mac: the Mac job runs, with the policy checks. mac_tests: it also runs the package and Mac
+  # app tests. ios: the iOS job runs.
   def self.pr_checks(base, head)
-    changed = paths(base, head).reject { |path| documentation?(path) }
-    mac_only = changed.all? do |path|
-      next false if SHARED_MAC_PATHS.include?(path)
-      path.start_with?('SnipSnap/', 'SnipSnapTests/') ||
-        path.match?(%r{\AConfig/(?:Mac|Debug\.|Release\.)})
-    end
-    { 'mac' => !changed.empty?, 'ios' => !changed.empty? && !mac_only }
+    selection(paths(base, head))
+  end
+
+  def self.selection(changed)
+    changed = changed.reject { |path| documentation?(path) }
+    {
+      'mac' => !changed.empty?,
+      'mac_tests' => changed.any? { |path| !path.start_with?(*IOS_ONLY_PREFIXES) && !tooling_only?(path) },
+      'ios' => changed.any? do |path|
+        !mac_only?(path) && !path.start_with?(*PACKAGE_TEST_TARGETS) && !tooling_only?(path)
+      end
+    }
   end
 
   def self.current?(source, main)

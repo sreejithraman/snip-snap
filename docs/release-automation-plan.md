@@ -19,8 +19,11 @@ the PR changes since its merge base. Unrelated merges on `main` do not expand
 its checks. Mac-only changes run Mac, shared package, and policy tests
 without starting an iOS runner. Shared files in the Mac folders still run both
 groups; a test checks these exceptions against Xcode target membership.
-Shared, iOS, project, script, and unknown inputs
-run both test groups. Docs and release-feed changes need no Mac runners. The
+Shared, project, and unknown inputs, and the scripts the test jobs run, run both
+test groups. iOS-only changes and the release, delivery and local tooling listed as skippable
+in `scripts/ci-changes.rb` run only the policy checks on the Mac runner, and that
+tooling skips iOS. Unlisted tooling runs both test groups. Package-test-only
+changes skip iOS. Docs and release-feed changes need no Mac runners. The
 selection job always runs the repository-wide tracked-input policy and
 release-history checks, including for docs-only and feed-only PRs. The required gate rejects missing selections and
 failed or canceled work. Manual CI runs both groups.

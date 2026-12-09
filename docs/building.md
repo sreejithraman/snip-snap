@@ -79,7 +79,9 @@ Simulator names, pass overrides:
 ```
 
 PR CI runs the selected groups in parallel on separate clean checkouts. Mac-only
-changes skip iOS; docs-only changes skip both. The existing required check,
+and package-test-only changes skip iOS; docs-only changes skip both. iOS-only
+changes, and release, delivery and local tooling the test jobs never run, run
+only the policy checks on the Mac runner; that tooling skips iOS too. The existing required check,
 `Tests and iOS compile check`, requires selection and all selected groups to pass.
 It needs no second iPhone build. Both groups set `CODE_SIGNING_ALLOWED=NO` for
 app builds. After merge, Beta candidate runs all tests and the full build matrix

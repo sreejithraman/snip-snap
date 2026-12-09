@@ -28,7 +28,7 @@ print -r -- "policy-output:${0:t}"
 print -u2 -r -- "policy-error:${0:t}"
 if [[ -n "$lanes" && "${0:t}" == release-policy-tests.sh ]]; then
     /usr/bin/touch "$lanes/policy-started"
-    await package-started
+    [[ "${SNIP_SNAP_TEST_POLICY_ONLY:-}" == YES ]] || await package-started
 fi
 if [[ -n "$lanes" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]]; then
     if [[ "${SNIP_SNAP_TEST_LATE_LANE:-}" == policy ]]; then
@@ -225,6 +225,20 @@ CI=false run_tests --mac-only
 CI=true run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 
+# A change that can't affect the package or Mac app runs only the policy checks, and still fails with them.
+run_tests --policy-only
+for policy_call in cloudkit-schema-tests.rb release-policy-tests.sh share-fixture-tests.py tracked-input-policy.sh; do
+    /usr/bin/grep -Fx "policy:$policy_call" "$SNIP_SNAP_TEST_CALLS" >/dev/null
+done
+if /usr/bin/grep -Eq '^(swift|xcodebuild):' "$SNIP_SNAP_TEST_CALLS"; then
+    print -u2 'Policy-only tests ran package or app tests.'
+    exit 1
+fi
+if SNIP_SNAP_TEST_FAILURE=cloudkit-schema run_tests --policy-only; then
+    print -u2 'Policy-only tests hid a policy failure.'
+    exit 1
+fi
+
 # The policy checks run beside the package tests, and the Mac app tests start only after both pass.
 run_lanes() {
     /bin/rm -rf "$test_root/lanes"
@@ -273,11 +287,23 @@ done
 # A cancelled run stops both lanes, including a nested owned command that ignores TERM, while
 # both are still running: Ctrl-C reaches the run's process group, and a CI cancel can signal the runner alone.
 # A second signal during cleanup, a repeated Ctrl-C or a CI cancel's TERM, keeps the first one's status.
-for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+runner:TERM:130; do
+# --policy-only runs the policy lane alone, and a cancel stops it the same way.
+for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+runner:TERM:130 \
+    policy-only:group:INT:130 policy-only:runner:TERM:143; do
+    cancel_group=--mac-only
+    hung_lanes=(hung-policy-pid hung-package-pid nested-pid)
+    policy_only=NO
+    if [[ "$cancel" == policy-only:* ]]; then
+        cancel="${cancel#policy-only:}"
+        cancel_group=--policy-only
+        hung_lanes=(hung-policy-pid nested-pid)
+        policy_only=YES
+    fi
     /bin/rm -rf "$test_root/lanes"
     /bin/mkdir -p "$test_root/lanes"
     : > "$SNIP_SNAP_TEST_CALLS"
-    cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
+    cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES \
+        SNIP_SNAP_TEST_POLICY_ONLY="$policy_only" SNIP_SNAP_TEST_HUNG="${hung_lanes[1,-2]}" /usr/bin/ruby -e '
       signals = ARGV.shift.split("+").map { |entry| entry.split(":") }
       # The fixture runs in a group of its own, so pass on a cancel of this check and never KILL it:
       # its runner has to stop its lanes itself.
@@ -293,7 +319,7 @@ for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+ru
         Process.wait(pid)
         abort reason
       end
-      hung = %w[hung-policy-pid hung-package-pid].map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
+      hung = ENV.fetch("SNIP_SNAP_TEST_HUNG").split.map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
       200.times { break if cancelled || hung.all? { |path| File.size?(path) }; sleep 0.05 }
       stop_fixture.call("this check was cancelled (#{cancelled})") if cancelled
       stop_fixture.call("the lanes never hung") unless hung.all? { |path| File.size?(path) }
@@ -306,12 +332,12 @@ for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+ru
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       abort "the runner took #{elapsed.round(1)}s to stop" if elapsed > 15
       print status.exitstatus || 128 + status.termsig
-    ' "${cancel%:*}" "$fixture/scripts/test.sh" --mac-only)"
+    ' "${cancel%:*}" "$fixture/scripts/test.sh" "$cancel_group")"
     [[ "$cancel_status" == "${cancel##*:}" ]] || {
         print -u2 "A ${cancel%:*} cancel exited $cancel_status, not ${cancel##*:}."
         exit 1
     }
-    for hung in hung-policy-pid hung-package-pid nested-pid; do
+    for hung in "${hung_lanes[@]}"; do
         hung_pid="$(<"$test_root/lanes/$hung")"
         if /bin/kill -0 "$hung_pid" 2>/dev/null; then
             /bin/kill -KILL "$hung_pid"
@@ -467,7 +493,7 @@ end
 RUBY
 unset SNIP_SNAP_TEST_STORE_RECEIPTS
 
-for arguments in '--unknown' '--mac-only --ios-only'; do
+for arguments in '--unknown' '--mac-only --ios-only' '--policy-only --mac-only'; do
     if run_tests ${=arguments}; then
         print -u2 "Test runner accepted invalid arguments: $arguments"
         exit 1
@@ -550,8 +576,67 @@ do
     /usr/bin/grep -F 'iOS bundle check:' "$test_root/output" >/dev/null
 done
 
-/usr/bin/ruby -ryaml -rtmpdir - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'
+/usr/bin/ruby -ryaml -rtmpdir -rfileutils - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'
 jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
+# Each selection reaches the jobs under its own name, and a run that isn't a PR selects everything.
+selection = %w[mac mac_tests ios]
+abort 'Selection outputs must map one to one' unless
+  jobs.fetch('changes').fetch('outputs') == selection.map { |name| [name, "${{ steps.select.outputs.#{name} }}"] }.to_h
+select_step = jobs.fetch('changes').fetch('steps').find { |step| step['id'] == 'select' }
+abort 'Selection must compare the PR base with its head' unless select_step['env'] == {
+  'BASE_SHA' => '${{ github.event.pull_request.base.sha }}', 'HEAD_SHA' => '${{ github.event.pull_request.head.sha }}'
+}
+# No selection, test or gate step may ignore a failure or skip itself.
+%w[changes mac ios test].each do |name|
+  job = jobs.fetch(name)
+  abort "#{name} must not ignore failures" if job.key?('continue-on-error') ||
+    job.fetch('steps').any? { |step| step.key?('continue-on-error') }
+  allowed_ifs = [nil, 'always()', 'failure() || cancelled()']
+  abort "#{name} steps must not skip themselves" unless job.fetch('steps').all? { |step| allowed_ifs.include?(step['if']) }
+  job.fetch('steps').each do |step|
+    next unless step['if']
+    abort "#{name} may run only reporting steps conditionally" unless step['uses'].to_s.start_with?('actions/upload-artifact@') ||
+      step['run'] == './scripts/ci-simulator-crash-reports.sh after-tests'
+  end
+end
+# A PR's selection runs ci-changes.rb on its base and head: a Mac-only change runs the Mac tests and skips iOS.
+Dir.mktmpdir('snipsnap-ci-pr-select') do |root|
+  git = ->(*args) { system('git', '-C', root, *args, out: File::NULL, err: File::NULL) or abort "git #{args.first} failed" }
+  git.call('init', '-q')
+  FileUtils.mkdir_p(File.join(root, 'scripts'))
+  FileUtils.mkdir_p(File.join(root, 'SnipSnap'))
+  FileUtils.cp(File.join(File.dirname(ARGV.fetch(0)), '../../scripts/ci-changes.rb'), File.join(root, 'scripts'))
+  File.write(File.join(root, 'README.md'), "base\n")
+  git.call('add', '.')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base')
+  base = `git -C #{root} rev-parse HEAD`.strip
+  File.write(File.join(root, 'SnipSnap/Panel.swift'), "// change\n")
+  git.call('add', '.')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'head')
+  head = `git -C #{root} rev-parse HEAD`.strip
+  # With the base and then the head checked out, the selection must use the SHAs it is given.
+  [base, head].each do |checkout|
+    git.call('checkout', '-q', checkout)
+    output = File.join(root, 'output')
+    File.write(output, '')
+    environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }
+    select_step.fetch('env').each do |name, expression|
+      environment[name] = { '${{ github.event.pull_request.base.sha }}' => base,
+                            '${{ github.event.pull_request.head.sha }}' => head }.fetch(expression)
+    end
+    system(environment, '/bin/bash', '--noprofile', '--norc', '-e', '-c', select_step.fetch('run'),
+           chdir: root, out: File::NULL, err: File::NULL) or abort 'PR selection failed'
+    abort 'A Mac-only PR must run the Mac tests and skip iOS' unless
+      File.read(output).lines.map(&:chomp) == %w[mac=true mac_tests=true ios=false]
+  end
+end
+Dir.mktmpdir('snipsnap-ci-select') do |root|
+  output = File.join(root, 'output')
+  system({ 'GITHUB_EVENT_NAME' => 'workflow_dispatch', 'GITHUB_OUTPUT' => output }, '/bin/bash', '--noprofile',
+         '--norc', '-e', '-c', select_step.fetch('run'), out: File::NULL, err: File::NULL) or abort 'Manual selection failed'
+  abort 'A manual run must select everything' unless
+    File.read(output).lines.map(&:chomp).sort == selection.map { |name| "#{name}=true" }.sort
+end
 %w[mac ios].each do |group|
   job = jobs.fetch(group)
   abort "#{group} tests must depend only on selection" unless job['needs'] == 'changes'
@@ -559,11 +644,16 @@ jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
   commands = job.fetch('steps').map { |step| step['run'] }.compact
   expected_commands = []
   expected_commands << 'xcodebuild -downloadComponent MetalToolchain' if group == 'ios'
+  # The Mac job runs every Mac test unless selection explicitly says the change can't affect them.
+  test_group = group == 'mac' ? '"$TEST_GROUP"' : "--#{group}-only"
   test_command = <<~SH
     set -o pipefail
     mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-    ./scripts/test.sh --#{group}-only 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/#{group}-tests.log"
+    ./scripts/test.sh #{test_group} 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/#{group}-tests.log"
   SH
+  test_env = group == 'mac' ? { 'TEST_GROUP' => "${{ needs.changes.outputs.mac_tests == 'false' && '--policy-only' || '--mac-only' }}" } : nil
+  test_step = job.fetch('steps').find { |step| step['run'] == test_command }
+  abort "#{group} must choose its test group from selection" unless test_step && test_step['env'] == test_env
   expected_commands << test_command
   expected_commands << './scripts/ci-simulator-crash-reports.sh after-tests' if group == 'ios'
   abort "#{group} must install its tools and run its test group without a second build" unless
@@ -581,13 +671,13 @@ jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
   abort "#{group} must bound artifact retention" unless upload.fetch('with')['retention-days'] == 7
   Dir.mktmpdir('snipsnap-ci-output') do |root|
     Dir.mkdir(File.join(root, 'scripts'))
-    File.write(File.join(root, 'scripts/test.sh'), "#!/bin/bash\necho test-output\necho test-error >&2\nexit 37\n")
+    File.write(File.join(root, 'scripts/test.sh'), "#!/bin/bash\necho \"test-output $*\"\necho test-error >&2\nexit 37\n")
     File.chmod(0755, File.join(root, 'scripts/test.sh'))
-    system({ 'RUNNER_TEMP' => root }, '/bin/bash', '--noprofile', '--norc', '-e', '-c',
+    system({ 'RUNNER_TEMP' => root, 'TEST_GROUP' => '--mac-only' }, '/bin/bash', '--noprofile', '--norc', '-e', '-c',
            test_command, chdir: root, out: File::NULL, err: File::NULL)
     abort "#{group} logging hid the test status" unless $?.exitstatus == 37
     output = File.read(File.join(root, 'snip-snap-ci', "#{group}-tests.log"))
-    abort "#{group} logging lost output" unless output == "test-output\ntest-error\n"
+    abort "#{group} logging lost output" unless output == "test-output --#{group}-only\ntest-error\n"
   end
 end
 
@@ -599,26 +689,30 @@ step = gate.fetch('steps').find { |entry| entry['run'] }
 abort 'The required check must read both job results' unless step.fetch('env') == {
   'CHANGES_RESULT' => '${{ needs.changes.result }}',
   'MAC_REQUIRED' => '${{ needs.changes.outputs.mac }}',
+  'MAC_TESTS_REQUIRED' => '${{ needs.changes.outputs.mac_tests }}',
   'IOS_REQUIRED' => '${{ needs.changes.outputs.ios }}',
   'MAC_RESULT' => '${{ needs.mac.result }}',
   'IOS_RESULT' => '${{ needs.ios.result }}'
 }
-%w[true false].repeated_permutation(2) do |mac_required, ios_required|
+['true', 'false', ''].repeated_permutation(3) do |mac_required, mac_tests_required, ios_required|
   %w[success failure cancelled skipped].repeated_permutation(3) do |changes, mac, ios|
     passed = system(
-      { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'IOS_REQUIRED' => ios_required,
-        'MAC_RESULT' => mac, 'IOS_RESULT' => ios },
+      { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'MAC_TESTS_REQUIRED' => mac_tests_required,
+        'IOS_REQUIRED' => ios_required, 'MAC_RESULT' => mac, 'IOS_RESULT' => ios },
       '/bin/bash', '--noprofile', '--norc', '-e', '-c', step.fetch('run'),
       out: File::NULL, err: File::NULL
     )
-    expected = changes == 'success' &&
+    # Only a docs-only change skips the Mac job, and a missing selection fails.
+    consistent = mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false' && ios_required == 'false'
+    expected = changes == 'success' && consistent &&
+      [mac_required, mac_tests_required, ios_required].none?(&:empty?) &&
       mac == (mac_required == 'true' ? 'success' : 'skipped') &&
       ios == (ios_required == 'true' ? 'success' : 'skipped')
-    abort "Wrong required check: #{[changes, mac_required, mac, ios_required, ios]}" unless passed == expected
+    abort "Wrong required check: #{[changes, mac_required, mac_tests_required, mac, ios_required, ios]}" unless passed == expected
   end
 end
-%w[MAC_REQUIRED IOS_REQUIRED].each do |missing|
-  environment = { 'CHANGES_RESULT' => 'success', 'MAC_REQUIRED' => 'true', 'IOS_REQUIRED' => 'true',
+%w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].each do |missing|
+  environment = { 'CHANGES_RESULT' => 'success', 'MAC_REQUIRED' => 'true', 'MAC_TESTS_REQUIRED' => 'true', 'IOS_REQUIRED' => 'true',
                   'MAC_RESULT' => 'success', 'IOS_RESULT' => 'success' }
   environment[missing] = ''
   abort 'Missing selection passed the gate' if system(environment, '/bin/bash', '-e', '-c',
