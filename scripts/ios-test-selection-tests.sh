@@ -57,8 +57,9 @@ for arguments in \
 done
 
 # A renamed/removed method must break its group instead of silently reducing coverage.
-mkdir -p "$test_dir/repo/scripts" "$test_dir/repo/SnipSnapiOSUITests"
+mkdir -p "$test_dir/repo/scripts" "$test_dir/repo/SnipSnapiOSUITests" "$test_dir/repo/SnipSnap.xcodeproj"
 cp "$script_dir/ios-test-selection.rb" "$test_dir/repo/scripts/"
+cp "$script_dir/../SnipSnap.xcodeproj/project.pbxproj" "$test_dir/repo/SnipSnap.xcodeproj/"
 for source in "$script_dir"/../SnipSnapiOSUITests/*.swift; do
  sed 's/func testCreatesAndEditsTextSnip(/func testRenamedEditingWorkflow(/' "$source" \
   > "$test_dir/repo/SnipSnapiOSUITests/${source:t}"

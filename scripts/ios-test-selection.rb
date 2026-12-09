@@ -131,13 +131,13 @@ module IOSTestSelection
     }
   }.freeze
 
-  def self.unit_test_sources
+  def self.target_sources(name)
     root = File.expand_path('..', __dir__)
     project = File.join(root, 'SnipSnap.xcodeproj/project.pbxproj')
     contents, error, status = Open3.capture3('/usr/bin/plutil', '-convert', 'json', '-o', '-', project)
-    abort "Cannot read iOS unit target sources: #{error}" unless status.success?
+    abort "Cannot read #{name} sources: #{error}" unless status.success?
     objects = JSON.parse(contents).fetch('objects')
-    target = objects.values.find { |object| object['isa'] == 'PBXNativeTarget' && object['name'] == 'SnipSnapiOSTests' }
+    target = objects.values.find { |object| object['isa'] == 'PBXNativeTarget' && object['name'] == name }
     parents = objects.flat_map do |id, object|
       object.fetch('children', []).map { |child| [child, id] }
     end.to_h
@@ -159,7 +159,7 @@ module IOSTestSelection
 
   def self.run(arguments)
     if arguments.length == 2 && arguments.first == '--unit-test'
-      parents = unit_test_sources.flat_map do |path|
+      parents = target_sources('SnipSnapiOSTests').flat_map do |path|
         File.read(path).scan(/^\s*(?:final\s+)?class (\w+)\s*:\s*(\w+)/)
       end.to_h
       classes = ['XCTestCase']
@@ -173,7 +173,7 @@ module IOSTestSelection
       puts name
       return
     end
-    inventory = Dir[File.expand_path('../SnipSnapiOSUITests/*.swift', __dir__)].sort.flat_map do |path|
+    inventory = target_sources('SnipSnapiOSUITests').flat_map do |path|
       File.read(path).scan(/^\s*func (test\w+)\s*\(/).flatten
     end
     GROUPS.each do |name, group|
