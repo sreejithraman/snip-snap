@@ -137,6 +137,7 @@ final class CloudSyncSessionTests: XCTestCase {
       },
       enable: { try await probe.run("enable"); return .enabled },
       activeLibrary: { throw SyncModePersistenceError.missingStore },
+      activeRecoveryScope: { throw SyncModePersistenceError.missingStore },
       automaticErrorHandler: { error in
         await reports.record(error as? SessionTestError ?? SessionTestError("unexpected \(error)"))
         await handlerRelease.wait()
@@ -200,7 +201,8 @@ final class CloudSyncSessionTests: XCTestCase {
       enable: { try await probe.run("enable"); return .enabled },
       cancelEnable: { try await probe.run("cancel setup"); return .cancelled },
       disable: { _ in try await probe.run("disable") },
-      activeLibrary: { throw SyncModePersistenceError.missingStore }
+      activeLibrary: { throw SyncModePersistenceError.missingStore },
+      activeRecoveryScope: { throw SyncModePersistenceError.missingStore }
     )
     let enable = Task { try await session.enableICloudSync() }
     await probe.waitUntilPaused()
@@ -320,7 +322,8 @@ final class CloudSyncSessionTests: XCTestCase {
       scheduleAutomaticSync: { try await probe.run("schedule") },
       enable: { try await probe.run("enable"); return .enabled },
       disable: { _ in try await probe.run("disable") },
-      activeLibrary: { throw SyncModePersistenceError.missingStore }
+      activeLibrary: { throw SyncModePersistenceError.missingStore },
+      activeRecoveryScope: { throw SyncModePersistenceError.missingStore }
     )
   }
 }

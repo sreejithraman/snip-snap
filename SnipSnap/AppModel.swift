@@ -509,7 +509,7 @@ final class AppModel: ObservableObject {
         composerDrafts = ComposerDraftStore(
             defaults: defaults,
             textDefaultsKey: Self.listDraftsDefaultsKey,
-            scope: recoveryScope?.rawValue ?? "local"
+            scope: Self.draftScope(for: recoveryScope)
         )
         self.clipboardHistory = clipboardHistory ?? ClipboardHistory()
         activeListID = defaults.string(forKey: Self.activeListDefaultsKey)
@@ -684,7 +684,7 @@ final class AppModel: ObservableObject {
         await withCommandLock {
             clearPendingUndoToast()
             selection = []
-            let newDraftScope = recoveryScope?.rawValue ?? "local"
+            let newDraftScope = Self.draftScope(for: recoveryScope)
             let scopeChanged = composerDrafts.scope != newDraftScope
             if recoveryScope == nil || scopeChanged {
                 closeInlineEditor()
@@ -1020,6 +1020,15 @@ final class AppModel: ObservableObject {
 
     var cliScopeToken: String {
         SnipCLIScopeToken.token(for: composerDrafts.scope)
+    }
+
+    /// The token `cliScopeToken` takes once the model shows the library of `recoveryScope`.
+    static func cliScopeToken(for recoveryScope: SnipRecoveryScope?) -> String {
+        SnipCLIScopeToken.token(for: draftScope(for: recoveryScope))
+    }
+
+    private static func draftScope(for recoveryScope: SnipRecoveryScope?) -> String {
+        recoveryScope?.rawValue ?? "local"
     }
 
     func saveComposerText(_ text: String, for listID: UUID) {

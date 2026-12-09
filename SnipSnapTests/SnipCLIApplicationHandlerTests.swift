@@ -4,6 +4,7 @@ import SnipSnapCore
 import SwiftUI
 import XCTest
 @testable import SnipSnap
+import SnipSnapPersistence
 
 final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     @MainActor
@@ -239,6 +240,88 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     }
 
     @MainActor
+    func testStatusFindsASwitchWhoseReadinessCheckFailedOnceItsLibraryIsShown() async throws {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let origin = model.cliScopeToken
+        let store = SnipCLIRequestStore(rootURL: try storeURL().deletingLastPathComponent())
+        let cloud = ApplicationCLIActiveStore(model: model)
+        let lifecycle = SnipCLIAppLifecycle(store: store, instance: SnipCLIAppInstance(
+            pid: getpid(), launchDate: Date(), applicationURL: URL(fileURLWithPath: "/Applications/Snip Snap.app")))
+        try await lifecycle.start(reconcile: { try await cloud.reconcile() }, scheduleSync: {}).value
+        // The switch commits to the destination library, which the app then fails to open.
+        let settings = SyncedContentSettingsModel(mode: .localOnly, enableAction: {
+            await cloud.commit(SnipRecoveryScope("destination"))
+            return .enabled
+        })
+        settings.setEnableCompletionAction { try await lifecycle.refresh() }
+        let handler = makeHandler(model: model, syncSettings: settings, activeScopeToken: {
+            AppModel.cliScopeToken(for: cloud.activeScope)
+        })
+        let status = try await handle(.syncStatus, using: handler, model: model)
+        guard case .application(let result) = status.extendedResult else {
+            return XCTFail("Expected application status.")
+        }
+        let action = SnipCLIApplicationAction.setSync(
+            enabled: true, useCurrentCache: false, expectedRevision: result.revision
+        )
+        let request = SnipCLIRequest(action: .extended(.application(action)), scopeToken: origin)
+        _ = try await store.enqueue(request)
+        cloud.opensLibrary = false
+
+        await store.processPending { request in try await handler.handle(request, action: action) }
+
+        XCTAssertEqual(model.cliScopeToken, origin)
+        let suspended = try await store.activeScopeToken()
+        XCTAssertNil(suspended)
+        cloud.opensLibrary = true
+        try await lifecycle.refresh()
+        XCTAssertNotEqual(model.cliScopeToken, origin)
+        guard case .completed(let receipt) = try await store.state(for: request.requestID) else {
+            return XCTFail("Status must find the switch in the library its result lives in.")
+        }
+        XCTAssertTrue(receipt.matches(request))
+        XCTAssertEqual(receipt.resultingScopeToken, model.cliScopeToken)
+    }
+
+    @MainActor
+    func testEnablingSyncThatIsAlreadyOnAnswersWithoutReadingTheActiveLibrary() async throws {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let handler = makeHandler(model: model, activeScopeToken: {
+            XCTFail("Nothing switched, so the active library must not be read.")
+            throw SnipLibraryError.storeUnavailable
+        })
+        let status = try await handle(.syncStatus, using: handler, model: model)
+        guard case .application(let result) = status.extendedResult else {
+            return XCTFail("Expected application status.")
+        }
+
+        let receipt = try await handle(.setSync(enabled: true, useCurrentCache: false,
+                                                expectedRevision: result.revision),
+                                       using: handler, model: model)
+
+        XCTAssertEqual(receipt.status, .success)
+        XCTAssertEqual(receipt.resultingScopeToken, receipt.scopeToken)
+    }
+
+    @MainActor
+    func testSwitchWhoseLibraryCannotBeReadLeavesItsOutcomeUnknown() async throws {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let settings = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+        let handler = makeHandler(model: model, syncSettings: settings,
+                                  activeScopeToken: { throw SnipLibraryError.storeUnavailable })
+
+        do {
+            _ = try await handle(.retrySync, using: handler, model: model)
+            XCTFail("A switch must not report a library it could not read.")
+        } catch is SnipCLIOutcomeUncertain {}
+
+        XCTAssertEqual(settings.mode, .iCloudSync)
+    }
+
+    @MainActor
     func testSettingsChangeRejectsAPendingForm() async throws {
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
         let coordinator = AppCoordinator(
@@ -272,6 +355,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
         cloud: (any OptionalCloudSyncHandling)? = nil,
         syncSettings: SyncedContentSettingsModel? = nil,
         coordinator: AppCoordinator? = nil,
+        activeScopeToken: (@MainActor () async throws -> String)? = nil,
         panel: NSWindow? = nil
     ) -> SnipCLIApplicationHandler {
         let coordinator = coordinator ?? AppCoordinator(
@@ -282,7 +366,9 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
             model: model, coordinator: coordinator,
             syncedContentSettings: syncSettings ?? SyncedContentSettingsModel(mode: .iCloudSync),
             updates: SnipCLIApplicationUpdates(settings: UpdateChannelSettings(defaults: defaults())),
-            cloudSyncHandler: cloud, panel: { panel }
+            cloudSyncHandler: cloud,
+            activeScopeToken: activeScopeToken ?? { model.cliScopeToken },
+            panel: { panel }
         )
     }
 
@@ -317,6 +403,25 @@ private final class ApplicationCLITransitionGate {
     func resume() {
         resumeWaiter?.resume()
         resumeWaiter = nil
+    }
+}
+
+/// The persisted active store and the app's readiness reconcile, which adopts its library
+/// and returns the model's token as the app does.
+@MainActor
+private final class ApplicationCLIActiveStore {
+    private let model: AppModel
+    private(set) var activeScope: SnipRecoveryScope?
+    var opensLibrary = true
+
+    init(model: AppModel) { self.model = model }
+
+    func commit(_ scope: SnipRecoveryScope) { activeScope = scope }
+
+    func reconcile() async throws -> String {
+        guard opensLibrary else { throw SnipLibraryError.storeUnavailable }
+        await model.replaceLibrary(InMemorySnipLibrary(snips: []), recoveryScope: activeScope)
+        return model.cliScopeToken
     }
 }
 

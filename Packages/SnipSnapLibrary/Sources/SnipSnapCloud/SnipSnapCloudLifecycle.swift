@@ -453,12 +453,18 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     guard let persistence else {
       return SnipSnapCloudActiveLibrary(library: sourceLibrary, recoveryScope: nil)
     }
-    let snapshot = try await persistence.snapshot()
+    let recoveryScope = try await activeRecoveryScope()
     return SnipSnapCloudActiveLibrary(
-      library: try await persistence.activeLibrary(),
-      recoveryScope: SnipRecoveryScopeFactory.scope(
-        forActiveCloudNamespace: snapshot.activeStore.namespace ?? snapshot.activeStore.quarantinedNamespace
-      )
+      library: try await persistence.activeLibrary(), recoveryScope: recoveryScope
+    )
+  }
+
+  /// The recovery scope of the active store's library, read without opening that library.
+  package func activeRecoveryScope() async throws -> SnipRecoveryScope? {
+    guard let persistence else { return nil }
+    let snapshot = try await persistence.snapshot()
+    return SnipRecoveryScopeFactory.scope(
+      forActiveCloudNamespace: snapshot.activeStore.namespace ?? snapshot.activeStore.quarantinedNamespace
     )
   }
 

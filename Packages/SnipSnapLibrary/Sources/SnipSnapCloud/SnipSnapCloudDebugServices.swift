@@ -81,13 +81,15 @@ actor SimulatedCloudCollectionReset {
   }
 
   func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
-    let snapshot = try await persistence.snapshot()
+    let recoveryScope = try await activeRecoveryScope()
     return SnipSnapCloudActiveLibrary(
-      library: try await persistence.activeLibrary(),
-      recoveryScope: SnipRecoveryScopeFactory.scope(
-        forActiveCloudNamespace: snapshot.activeStore.namespace
-      )
+      library: try await persistence.activeLibrary(), recoveryScope: recoveryScope
     )
+  }
+
+  func activeRecoveryScope() async throws -> SnipRecoveryScope? {
+    let snapshot = try await persistence.snapshot()
+    return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: snapshot.activeStore.namespace)
   }
 
   private func prepare() async throws -> CloudCollectionCoordinator {

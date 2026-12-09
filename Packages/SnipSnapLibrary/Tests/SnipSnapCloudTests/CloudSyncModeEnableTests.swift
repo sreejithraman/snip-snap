@@ -89,7 +89,8 @@ extension ICloudSyncModeCoordinatorTests {
                 scheduled.fulfill()
             },
             enable: { try await lifecycle.enableICloudSync() },
-            activeLibrary: { try await lifecycle.activeLibrary() }
+            activeLibrary: { try await lifecycle.activeLibrary() },
+            activeRecoveryScope: { try await lifecycle.activeRecoveryScope() }
         )
 
         let enabling = Task { try await session.enableICloudSync() }

@@ -180,9 +180,20 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 resetUpdateCycle: { updater.updater.resetUpdateCycleAfterShortDelay() }
             ),
             cloudSyncHandler: cloudSyncHandler,
+            activeScopeToken: activeCLIScopeToken(),
             panel: { [weak self] in self?.mainPanel }
         )
     }()
+
+    /// The token readiness publishes once it adopts the active store's library.
+    private func activeCLIScopeToken() -> @MainActor () async throws -> String {
+        let model = model
+        guard let cloudSyncSession else {
+            // Without a cloud session, readiness reloads the same library.
+            return { model.cliScopeToken }
+        }
+        return { AppModel.cliScopeToken(for: try await cloudSyncSession.activeRecoveryScope()) }
+    }
 
     override init() {
         let isReleaseApp = Bundle.main.bundleIdentifier == "world.sree.snipsnap"
