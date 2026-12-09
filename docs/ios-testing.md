@@ -97,11 +97,11 @@ Without a set, the runner uses the default set as before.
 
 ### Run the iOS test gate on a lease
 
-When `simlock` is on `PATH`, `scripts/test.sh` doesn't boot a Simulator from
-Xcode's default set, where it would collide with other agents' leases. A local
-run that includes iOS tests (`--ios-only`, `--without-mac-app-tests`, or no
-option) needs an explicit `SNIP_SNAP_IOS_TEST_DESTINATION`. Without one, it
-stops with exit status 2 before building. For `./scripts/test.sh --ios-only`, it
+When `simlock` is on `PATH`, a local `scripts/test.sh` run that includes iOS
+tests (`--ios-only`, `--without-mac-app-tests`, or no option) needs an explicit
+`SNIP_SNAP_IOS_TEST_DESTINATION`. It doesn't fall back to booting the default
+iPhone 18 Pro by name, which would collide with other agents' leases. Without a
+destination, it stops with exit status 2 before building. For `./scripts/test.sh --ios-only`, it
 prints:
 
 ```text
