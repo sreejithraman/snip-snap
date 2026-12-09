@@ -5,14 +5,17 @@
 # build before a boot loads the runner and still boot the exact Simulator it built for.
 set -euo pipefail
 
-usage="Usage: $0 [--find-only] DEVICE_NAME | --udid UDID"
+usage() {
+    print -u2 -- "Usage: $0 [--find-only] DEVICE_NAME | --udid UDID"
+    exit 2
+}
 mode=boot
 case "${1:-}" in
     --find-only) mode=find; shift ;;
     --udid) mode=udid; shift ;;
 esac
-name="${1:?$usage}"
-(( $# == 1 )) || { print -u2 -- "$usage"; exit 2; }
+(( $# == 1 )) && [[ -n "$1" && "$1" != -* ]] || usage
+name="$1"
 xcrun="${SNIP_SNAP_XCRUN:-/usr/bin/xcrun}"
 boot_limit="${SNIP_SNAP_SIMULATOR_BOOT_SECONDS:-300}"
 
@@ -28,7 +31,7 @@ else
   _, device = candidates.max_by(&:first)
   abort "No available iOS Simulator named #{name}" unless device
   puts device.fetch("udid")
-' "$name")"
+' -- "$name")"
 fi
 if [[ "$mode" == find ]]; then
     print -r -- "$udid"

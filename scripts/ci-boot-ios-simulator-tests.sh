@@ -101,6 +101,15 @@ found="$(FAKE_BOOT=fail "$boot" --find-only "iPhone 18 Pro")" || fail "--find-on
 [[ "$found" == NEWEST ]] || fail "--find-only printed $found, not the newest iOS runtime's device"
 [[ ! -e "$work/booted" ]] || fail "--find-only booted the Simulator"
 
+for arguments in '--udid' '--find-only' '--find-only --version' '--udid -x' '' 'iPhone extra'; do
+    /bin/rm -f "$work/booted"
+    usage_status=0
+    FAKE_BOOT=ready "$boot" ${=arguments} > "$work/usage-out" 2> "$work/usage-err" || usage_status=$?
+    (( usage_status == 2 )) || fail "arguments '$arguments' exited $usage_status, not 2"
+    /usr/bin/grep -q '^Usage: ' "$work/usage-err" || fail "arguments '$arguments' did not print usage"
+    [[ ! -s "$work/usage-out" && ! -e "$work/booted" ]] || fail "arguments '$arguments' printed a device or booted"
+done
+
 FAKE_BOOT=ready start_boot --udid OLDER
 finish_boot 10
 (( boot_status == 0 )) || fail "a --udid boot exited $boot_status"
