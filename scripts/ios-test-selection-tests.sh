@@ -57,11 +57,13 @@ for arguments in \
 done
 
 # A renamed/removed method must break its group instead of silently reducing coverage.
-mkdir -p "$test_dir/repo/scripts" "$test_dir/repo/SnipSnapiOSUITests"
+mkdir -p "$test_dir/repo/scripts" "$test_dir/repo/SnipSnapiOSUITests" "$test_dir/repo/SnipSnap.xcodeproj"
 cp "$script_dir/ios-test-selection.rb" "$test_dir/repo/scripts/"
-sed 's/func testCreatesAndEditsTextSnip(/func testRenamedEditingWorkflow(/' \
- "$script_dir/../SnipSnapiOSUITests/SnipSnapiOSUITests.swift" \
- > "$test_dir/repo/SnipSnapiOSUITests/SnipSnapiOSUITests.swift"
+cp "$script_dir/../SnipSnap.xcodeproj/project.pbxproj" "$test_dir/repo/SnipSnap.xcodeproj/"
+for source in "$script_dir"/../SnipSnapiOSUITests/*.swift; do
+ sed 's/func testCreatesAndEditsTextSnip(/func testRenamedEditingWorkflow(/' "$source" \
+  > "$test_dir/repo/SnipSnapiOSUITests/${source:t}"
+done
 if /usr/bin/ruby "$test_dir/repo/scripts/ios-test-selection.rb" --ui-group smoke > "$test_dir/output" 2>&1; then
  print -u2 'A group silently accepted a missing workflow'; exit 1
 fi
