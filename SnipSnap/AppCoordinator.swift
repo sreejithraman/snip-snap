@@ -72,8 +72,24 @@ enum SelectionAttachmentStagingError: Error, Equatable, Sendable {
     case writeFailed
 }
 
+/// Finds the app in front and moves focus to Snip Snap or back to another app.
+/// Coordinators built in the test host default to one that never moves focus.
+struct ApplicationFocus: Sendable {
+    var frontmostApplication: @MainActor @Sendable () -> NSRunningApplication?
+    var activateSnipSnap: @MainActor @Sendable () -> Void
+    var activate: @MainActor @Sendable (NSRunningApplication) -> Void
+
+    static let system = ApplicationFocus(
+        frontmostApplication: { NSWorkspace.shared.frontmostApplication },
+        activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
+        activate: { _ = $0.activate(options: []) }
+    )
+}
+
 @MainActor
 final class AppCoordinator {
+    static var defaultApplicationFocus = ApplicationFocus.system
+
     typealias BeginFilePanel = (
         NSSavePanel,
         NSWindow,
@@ -102,6 +118,7 @@ final class AppCoordinator {
     private var applicationActivationObserver: NSObjectProtocol?
     private let beginFilePanel: BeginFilePanel
     private let cancelFilePanel: (NSSavePanel) -> Void
+    private let applicationFocus: ApplicationFocus
     private var pendingPanelDialogs: [PendingPanelDialog] = []
     private var panelUsabilitySubscriptions: Set<AnyCancellable> = []
 
@@ -137,13 +154,15 @@ final class AppCoordinator {
         },
         cancelFilePanel: @escaping (NSSavePanel) -> Void = { panel in
             panel.cancel(nil)
-        }
+        },
+        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus
     ) {
         self.model = model
         self.shortcutSettings = shortcutSettings
         self.makeHotKeyManager = makeHotKeyManager
         self.beginFilePanel = beginFilePanel
         self.cancelFilePanel = cancelFilePanel
+        self.applicationFocus = applicationFocus
         accessibilityPermissions = AccessibilityPermissionController(
             defaults: accessibilitySetupDefaults,
             notificationCenter: accessibilityNotificationCenter,
@@ -298,7 +317,7 @@ final class AppCoordinator {
         if let externalApplication = frontmostExternalApplication() {
             previousExternalApplication = externalApplication
         }
-        NSApp.activate(ignoringOtherApps: true)
+        applicationFocus.activateSnipSnap()
         if panelWindow.isMiniaturized {
             panelWindow.deminiaturize(nil)
         } else if panelWindow.isVisible && !panelWindow.isOnActiveSpace {
@@ -387,7 +406,9 @@ final class AppCoordinator {
         pendingPanelDialogs.removeAll()
         panelWindow?.orderOut(nil)
         if restoringPreviousApplication {
-            previousExternalApplication?.activate(options: [])
+            if let previousExternalApplication {
+                applicationFocus.activate(previousExternalApplication)
+            }
         }
         previousExternalApplication = nil
         panelDialogs.active = .idle
@@ -906,7 +927,7 @@ final class AppCoordinator {
     }
 
     private func frontmostExternalApplication() -> NSRunningApplication? {
-        guard let application = NSWorkspace.shared.frontmostApplication,
+        guard let application = applicationFocus.frontmostApplication(),
               application.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             return nil
         }

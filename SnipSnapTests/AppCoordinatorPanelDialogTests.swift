@@ -160,6 +160,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testQueuedDialogRetriesWhenAppKitMakesParentUsable() async throws {
+        try skipUnlessCIForRealKeyWindow()
         let coordinator = try untrustedCoordinator().coordinator
         // Receive native key notifications even when the XCTest host is inactive.
         let parent = SnipSnapPanel(

@@ -73,6 +73,43 @@ extension AppCoordinatorTests {
     }
 
     @MainActor
+    func testTestHostRunsInTheBackground() {
+        // Tests that show panels rely on this to leave the user's app in front.
+        XCTAssertEqual(NSApp.activationPolicy(), .prohibited)
+    }
+
+    @MainActor
+    func testShowingAndHidingThePanelRequestsFocusWithoutTakingIt() throws {
+        let thisProcess = ProcessInfo.processInfo.processIdentifier
+        let previousApplication = try XCTUnwrap(
+            NSWorkspace.shared.runningApplications.first { $0.processIdentifier != thisProcess }
+        )
+        let recorder = ApplicationFocusRecorder(frontmostApplication: previousApplication)
+        let coordinator = AppCoordinator(
+            model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
+            shortcutSettings: ShortcutSettings(defaults: defaults()),
+            isAccessibilityTrusted: { true },
+            applicationFocus: recorder.focus
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        defer { panel.orderOut(nil) }
+
+        coordinator.togglePanel()
+
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(recorder.requests, [.snipSnap])
+
+        coordinator.hidePanel()
+
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(
+            recorder.requests,
+            [.snipSnap, .application(previousApplication.processIdentifier)]
+        )
+    }
+
+    @MainActor
     func testToggleFromHiddenClipboardSearchOpensTheActiveListComposer() async throws {
         let model = AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults())
         let coordinator = AppCoordinator(

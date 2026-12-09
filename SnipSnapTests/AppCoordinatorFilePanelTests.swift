@@ -54,6 +54,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testOpenPanelBlocksParentActionsAndClearsAfterCompletion() async throws {
+        try skipUnlessCIForRealKeyWindow()
         let defaultsName = "Snip SnapOpenPanelTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
@@ -100,8 +101,8 @@ extension AppCoordinatorTests {
         )
         coordinator.attachPanelWindow(parent)
 
-        // Keep opening a hidden parent (and activating the app) out of this
-        // picker-focus test, so activation cannot race the simulated picker.
+        // Keep opening a hidden parent out of this picker-focus test, so the
+        // parent's own key transition cannot race the simulated picker.
         parent.makeKeyAndOrderFront(nil)
         let pickerBecameKey = expectation(
             forNotification: NSWindow.didBecomeKeyNotification,
@@ -230,7 +231,7 @@ extension AppCoordinatorTests {
     func testHidingRetiresPickerBeforeCallbacksAndCleansUpReentrantRequests() async throws {
         let parent = SnipSnapPanel(
             contentRect: NSRect(origin: .zero, size: AppWindowDefaults.defaultSize),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )

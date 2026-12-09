@@ -94,7 +94,9 @@ if [[ "$run_mac_app_tests" == YES ]]; then
     mac_test_root="$derived_data/mac-test-stores"
     /bin/mkdir -p "$mac_test_root"
     mac_store_path="$(/usr/bin/mktemp -d "$mac_test_root/run.XXXXXX")/snips.json"
+    # Tests that need a real key window take the keyboard, so they run only on CI.
     if SNIP_SNAP_STORE_PATH="$mac_store_path" \
+        TEST_RUNNER_CI="${CI:-}" \
         TEST_RUNNER_SNIP_SNAP_DIAGNOSTICS_DIRECTORY="${mac_store_path:h}/SnipSnapDiagnostics" \
         TEST_RUNNER_SNIP_SNAP_STORE_PATH="$mac_store_path" xcodebuild \
         -project "$repo_dir/SnipSnap.xcodeproj" \
