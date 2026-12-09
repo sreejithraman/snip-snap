@@ -4,6 +4,21 @@
         <title>Snip Snap</title>
         <item>
             <title>0.6.1</title>
+            <pubDate>Wed, 09 Dec 2026 10:29:41 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.346</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.346-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>346</sparkle:version>
+            <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1-beta.346/Snip-Snap-0.6.1.zip" length="17288371" type="application/octet-stream" sparkle:edSignature="joam8M2B0GkN20C+KUsZW4ncMCDjyCL3VWIAoovsSbLTRA0aScvlztc+YmAVzVqTIoRXpiBeJqx264W2dAcPDA=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.6.1 Beta 346 — Mac
+
+- Find a sync switch by status when its library failed to open
+</description>
+        </item>
+        <item>
+            <title>0.6.1</title>
             <pubDate>Wed, 09 Dec 2026 08:18:54 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.344</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.344-mac.txt</sparkle:fullReleaseNotesLink>
