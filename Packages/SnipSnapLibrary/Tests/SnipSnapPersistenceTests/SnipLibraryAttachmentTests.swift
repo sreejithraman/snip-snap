@@ -132,7 +132,6 @@ extension SnipLibraryBehaviorTests {
   func testAttachmentPruningKeepsRetainedFilesAndRemovesTheRest() async throws {
     try await withLibrary { _, library in
       let sourceDirectory = temporaryDirectory()
-      defer { try? FileManager.default.removeItem(at: sourceDirectory) }
       let sourceURL = sourceDirectory.appendingPathComponent("remove-me.txt")
       try Data("Temporary".utf8).write(to: sourceURL)
       let added = try await library.perform(
@@ -169,7 +168,6 @@ extension SnipLibraryBehaviorTests {
   func testEditingAttachmentsKeepsUnchangedFiles() async throws {
     try await withLibrary { directory, library in
       let sourceDirectory = temporaryDirectory()
-      defer { try? FileManager.default.removeItem(at: sourceDirectory) }
       let firstSource = sourceDirectory.appendingPathComponent("first.txt")
       let secondSource = sourceDirectory.appendingPathComponent("second.txt")
       let replacementSource = sourceDirectory.appendingPathComponent("replacement.txt")
@@ -233,7 +231,6 @@ extension SnipLibraryBehaviorTests {
   func testSharedFileIsKeptUntilItsLastReferenceIsRemoved() async throws {
     try await withLibrary { _, library in
       let sourceDirectory = temporaryDirectory()
-      defer { try? FileManager.default.removeItem(at: sourceDirectory) }
       let sourceURL = sourceDirectory.appendingPathComponent("shared.txt")
       try Data("Shared".utf8).write(to: sourceURL)
 

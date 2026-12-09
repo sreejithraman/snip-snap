@@ -390,7 +390,6 @@ final class SnipLibraryBehaviorTests: XCTestCase {
 
   func testUnavailableLibraryRejectsWrites() async throws {
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     let library = SwiftDataSnipLibrary.unavailable(
       storeURL: directory.appendingPathComponent("unavailable.store")
     )
@@ -763,7 +762,6 @@ final class SnipLibraryBehaviorTests: XCTestCase {
     _ body: (URL, SwiftDataSnipLibrary) async throws -> Void
   ) async throws {
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     try await body(directory, open(in: directory))
   }
 
@@ -771,10 +769,12 @@ final class SnipLibraryBehaviorTests: XCTestCase {
     try SwiftDataSnipLibrary(storeURL: directory.appendingPathComponent("snips.store"))
   }
 
+  /// A fresh temporary folder, removed when the test ends.
   func temporaryDirectory() -> URL {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("SnipLibraryBehaviorTests-\(UUID().uuidString)", isDirectory: true)
     try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
     return directory
   }
 

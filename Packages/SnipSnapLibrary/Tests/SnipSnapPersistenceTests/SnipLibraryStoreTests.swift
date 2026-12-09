@@ -7,16 +7,11 @@ import XCTest
 
 extension SnipLibraryBehaviorTests {
   func testVersion4StoreMigratesListsToNeutralAndCanSaveColor() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    let directory = temporaryDirectory()
     let url = directory.appendingPathComponent("snips.store")
     let list = SnipList(id: UUID(), name: "Existing", systemImage: "star", position: 1)
     do {
-      let schema = Schema(versionedSchema: SnipSnapSchemaV4.self)
-      let container = try ModelContainer(for: schema, configurations: [
-        ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-      ])
+      let container = try modelContainer(SnipSnapSchemaV4.self, at: url)
       let context = ModelContext(container)
       context.insert(SnipSnapSchemaV4.StoredListRecord(.inbox))
       context.insert(SnipSnapSchemaV4.StoredListRecord(list))
@@ -34,16 +29,11 @@ extension SnipLibraryBehaviorTests {
   }
 
   func testVersion5StoreDropsColorIDToNeutral() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    let directory = temporaryDirectory()
     let url = directory.appendingPathComponent("snips.store")
     let list = SnipList(id: UUID(), name: "Existing", systemImage: "star", position: 1)
     do {
-      let schema = Schema(versionedSchema: SnipSnapSchemaV5.self)
-      let container = try ModelContainer(for: schema, configurations: [
-        ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-      ])
+      let container = try modelContainer(SnipSnapSchemaV5.self, at: url)
       let context = ModelContext(container)
       context.insert(SnipSnapSchemaV5.StoredListRecord(.inbox, colorID: "neutral"))
       context.insert(SnipSnapSchemaV5.StoredListRecord(list, colorID: "purple"))
@@ -52,26 +42,18 @@ extension SnipLibraryBehaviorTests {
     let library = try SwiftDataSnipLibrary(storeURL: url)
     let snapshot = await library.snapshot(sortedBy: .manual)
     XCTAssertNil(snapshot.lists.first { $0.id == list.id }?.color)
-    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
-    let container = try ModelContainer(for: schema, configurations: [
-      ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-    ])
+    let container = try modelContainer(SnipSnapSchemaV10.self, at: url)
     let records = try ModelContext(container).fetch(FetchDescriptor<StoredListRecord>())
     XCTAssertNil(records.first { $0.id == list.id }?.colorPresetID)
   }
 
   func testVersion7StoreDropsHexAndLegacyIDsToNeutralThenSavesPresetID() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    let directory = temporaryDirectory()
     let url = directory.appendingPathComponent("snips.store")
     let colored = SnipList(id: UUID(), name: "Colored", systemImage: "star", position: 1)
     let idOnly = SnipList(id: UUID(), name: "ID only", systemImage: "tag", position: 2)
     do {
-      let schema = Schema(versionedSchema: SnipSnapSchemaV7.self)
-      let container = try ModelContainer(for: schema, configurations: [
-        ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-      ])
+      let container = try modelContainer(SnipSnapSchemaV7.self, at: url)
       let context = ModelContext(container)
       context.insert(SnipSnapSchemaV6.StoredListRecord(.inbox))
       context.insert(SnipSnapSchemaV6.StoredListRecord(
@@ -94,26 +76,18 @@ extension SnipLibraryBehaviorTests {
         color: .set(.pink)),
       sortedBy: .manual)
 
-    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
-    let container = try ModelContainer(for: schema, configurations: [
-      ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-    ])
+    let container = try modelContainer(SnipSnapSchemaV10.self, at: url)
     let records = try ModelContext(container).fetch(FetchDescriptor<StoredListRecord>())
     XCTAssertEqual(records.first { $0.id == colored.id }?.colorPresetID, "pink")
     XCTAssertNil(records.first { $0.id == idOnly.id }?.colorPresetID)
   }
 
   func testVersion8StoreDropsHexToNeutralAndPreservesList() async throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    let directory = temporaryDirectory()
     let url = directory.appendingPathComponent("snips.store")
     let list = SnipList(id: UUID(), name: "Existing", systemImage: "star", position: 1)
     do {
-      let schema = Schema(versionedSchema: SnipSnapSchemaV8.self)
-      let container = try ModelContainer(for: schema, configurations: [
-        ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-      ])
+      let container = try modelContainer(SnipSnapSchemaV8.self, at: url)
       let context = ModelContext(container)
       context.insert(SnipSnapSchemaV8.StoredListRecord(.inbox))
       context.insert(SnipSnapSchemaV8.StoredListRecord(
@@ -135,16 +109,11 @@ extension SnipLibraryBehaviorTests {
   /// No tagged build wrote a schema older than V4. A store in such a shape must be refused, not
   /// rebuilt: opening it fails and its rows stay readable in their original schema.
   func testStoreOlderThanVersion4IsRefusedAndLeftUnchanged() throws {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
+    let directory = temporaryDirectory()
     let url = directory.appendingPathComponent("snips.store")
     let snip = Snip(content: "Untagged schema", origin: .quickEntry)
     do {
-      let schema = Schema(versionedSchema: UntaggedVersion1Schema.self)
-      let container = try ModelContainer(for: schema, configurations: [
-        ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-      ])
+      let container = try modelContainer(UntaggedVersion1Schema.self, at: url)
       let context = ModelContext(container)
       context.insert(SnipSnapSchemaV4.StoredListRecord(.inbox))
       context.insert(StoredSnipRecord(snip))
@@ -155,10 +124,7 @@ extension SnipLibraryBehaviorTests {
       XCTAssertEqual(error as? SnipLibraryError, .invalidStore)
     }
 
-    let schema = Schema(versionedSchema: UntaggedVersion1Schema.self)
-    let container = try ModelContainer(for: schema, configurations: [
-      ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
-    ])
+    let container = try modelContainer(UntaggedVersion1Schema.self, at: url)
     let stored = try ModelContext(container).fetch(FetchDescriptor<StoredSnipRecord>())
     XCTAssertEqual(stored.map(\.id), [snip.id])
   }
@@ -194,7 +160,6 @@ extension SnipLibraryBehaviorTests {
 
   func testSwiftDataAdaptersDoNotOverwriteEachOthersUnrelatedWrites() async throws {
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     let storeURL = directory.appendingPathComponent("snips.store")
     let firstEnteredSaveHook = expectation(description: "First client entered save hook")
     let releaseFirstSave = DispatchSemaphore(value: 0)
@@ -255,7 +220,6 @@ extension SnipLibraryBehaviorTests {
   func testSwiftDataSaveFailureRollsBackRecordsAndNewAttachmentFiles() async throws {
     enum InjectedFailure: Error { case save }
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     let storeURL = directory.appendingPathComponent("snips.store")
     let sourceURL = directory.appendingPathComponent("source.txt")
     let requestID = UUID()
@@ -354,7 +318,6 @@ extension SnipLibraryBehaviorTests {
 
   func testSwiftDataRejectsAStoreWithRecordsButNoLists() throws {
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     let storeURL = directory.appendingPathComponent("snips.store")
     try makeRequestOnlySwiftDataStore(at: storeURL)
 
@@ -365,7 +328,6 @@ extension SnipLibraryBehaviorTests {
 
   func testSwiftDataV4StoreMigrationPreservesLibraryAndRequestHistory() async throws {
     let directory = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
     let storeURL = directory.appendingPathComponent("snips.store")
     let work = SnipList(
       id: UUID(uuidString: "31313131-3131-3131-3131-313131313131")!,
@@ -401,14 +363,7 @@ extension SnipLibraryBehaviorTests {
     try Data("V4 attachment".utf8).write(to: storedAttachmentURL)
 
     do {
-      let schema = Schema(versionedSchema: SnipSnapSchemaV4.self)
-      let configuration = ModelConfiguration(
-        "SnipSnapLocal",
-        schema: schema,
-        url: storeURL,
-        cloudKitDatabase: .none
-      )
-      let container = try ModelContainer(for: schema, configurations: [configuration])
+      let container = try modelContainer(SnipSnapSchemaV4.self, at: storeURL)
       let context = ModelContext(container)
       context.autosaveEnabled = false
       context.insert(SnipSnapSchemaV4.StoredListRecord(.inbox))
@@ -484,15 +439,16 @@ extension SnipLibraryBehaviorTests {
     }
   }
 
+  /// A container on the store at `url` with `version`'s schema, opened outside the library.
+  private func modelContainer(_ version: any VersionedSchema.Type, at url: URL) throws -> ModelContainer {
+    let schema = Schema(versionedSchema: version)
+    return try ModelContainer(for: schema, configurations: [
+      ModelConfiguration("SnipSnapLocal", schema: schema, url: url, cloudKitDatabase: .none)
+    ])
+  }
+
   private func makeRequestOnlySwiftDataStore(at storeURL: URL) throws {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV4.self)
-    let configuration = ModelConfiguration(
-      "SnipSnapLocal",
-      schema: schema,
-      url: storeURL,
-      cloudKitDatabase: .none
-    )
-    let container = try ModelContainer(for: schema, configurations: [configuration])
+    let container = try modelContainer(SnipSnapSchemaV4.self, at: storeURL)
     let context = ModelContext(container)
     context.autosaveEnabled = false
     context.insert(StoredRequestRecord(id: UUID()))
@@ -504,14 +460,7 @@ extension SnipLibraryBehaviorTests {
     lists: [SnipList],
     snips: [Snip]
   ) throws {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV4.self)
-    let configuration = ModelConfiguration(
-      "SnipSnapLocal",
-      schema: schema,
-      url: storeURL,
-      cloudKitDatabase: .none
-    )
-    let container = try ModelContainer(for: schema, configurations: [configuration])
+    let container = try modelContainer(SnipSnapSchemaV4.self, at: storeURL)
     let context = ModelContext(container)
     context.autosaveEnabled = false
     for list in lists { context.insert(SnipSnapSchemaV4.StoredListRecord(list)) }
