@@ -19,14 +19,8 @@ extension CloudCollectionCoordinatorTests {
     await transport.removeControl()
     let local = TestCloudCollectionLocalStore(active: namespace(old), hasSyncedBefore: true)
     let driver = TestCloudCollectionSyncDriver()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
-      makeDescriptor: { old }
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver, makeDescriptor: { old }
     )
 
     let status = try await coordinator.synchronize()
@@ -54,14 +48,8 @@ extension CloudCollectionCoordinatorTests {
     let local = TestCloudCollectionLocalStore(active: namespace(old), hasSyncedBefore: true)
     let driver = TestCloudCollectionSyncDriver()
     await driver.resetNextSend(.purged)
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
-      makeDescriptor: { old }
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver, makeDescriptor: { old }
     )
 
     let resetResult = try await coordinator.synchronize()
@@ -143,13 +131,8 @@ extension CloudCollectionCoordinatorTests {
     await transport.removeControl()
     let local = TestCloudCollectionLocalStore(active: namespace(old), hasSyncedBefore: true)
     let driver = TestCloudCollectionSyncDriver()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver,
       makeDescriptor: {
         XCTFail("Keeping sync off must not make a collection")
         return old
@@ -274,8 +257,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testInterruptedMissingControlPurgeKeepsTheRetiredSourceOnReopen() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudLegacyPurge-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudLegacyPurge")
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     try await persistence.seedEmptyActiveStore(namespace: binding(descriptor))
@@ -304,9 +286,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testModeLifecycleReopensAfterPurgeAndRequiresExplicitEnable() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("EncryptedResetLifecycleReopen-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("EncryptedResetLifecycleReopen")
     let old = descriptor(
       generation: "96969696-9696-9696-9696-969696969696",
       metadata: "lifecycle-old-metadata",
@@ -328,18 +308,10 @@ extension CloudCollectionCoordinatorTests {
     await transport.seedControl(old)
     await transport.removeControl()
     func lifecycle() -> SnipSnapICloudSyncLifecycle {
-      SnipSnapICloudSyncLifecycle(
-        rootURL: root,
-        sourceLibrary: source,
-        syncModeStore: modeStore,
-        cloudScope: "private",
-        accountLineage: "account-a",
-        ownerName: "owner",
-        controlTransport: transport,
-        makeRecordTransport: { context in
-          FakeCloudRecordTransport(server: server, namespace: context.namespace)
-        },
-        makeDescriptor: { fresh }
+      makeLifecycle(
+        at: root,
+        source: source, syncModeStore: modeStore, control: transport,
+        server: server, makeDescriptor: { fresh }
       )
     }
 

@@ -8,9 +8,7 @@ import XCTest
 extension CloudCollectionCoordinatorTests {
   @MainActor
   func testSimulatedAutomaticSyncPublishesResultAndActivatesWritableCloudLibrary() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("SimulatedAutomaticSync-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("SimulatedAutomaticSync")
     let original = try SwiftDataSnipLibrary(
       storeURL: root.appendingPathComponent("original.store", isDirectory: false)
     )
@@ -58,9 +56,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testDurableLocalAdapterKeepsTheLibraryWhenAnotherGenerationAppears() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CloudCollectionLocalStore-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudCollectionLocalStore")
     let old = descriptor(
       generation: "cccccccc-cccc-cccc-cccc-cccccccccccc",
       metadata: "durable-old-metadata",
@@ -267,9 +263,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testNormalSchedulingUsesCachedDescriptorButTryAgainWaitsForFetch() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CloudEngineFirstLifecycle-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudEngineFirstLifecycle")
     let active = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     try await persistence.seedEmptyActiveStore(namespace: binding(active))
@@ -333,8 +327,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testReadingTheLibraryKeepsItsEngineAliveUntilTheDelayedFetchCommits() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudLibraryOwner-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudLibraryOwner")
     let current = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     try await persistence.seedEmptyActiveStore(namespace: binding(current))
@@ -382,8 +375,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   private func verifyReplacedRecordWork(purge: Bool) async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudOldOwner-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudOldOwner")
     let old = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let fresh = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -462,8 +454,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testEngineRecordWorkThatFindsAnotherGenerationKeepsTheLibraryAndReportsTheReset() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudEngineReset-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudEngineReset")
     let old = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let next = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -517,8 +508,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testSourceBoundPurgeAndRecordMutationsRejectAReplacedStore() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudBoundMutation-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudBoundMutation")
     let old = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let fresh = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -545,8 +535,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testLibraryReadCannotReleaseAnActiveRecordCommitBeforeStoreReplacement() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudMutationAdmission-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudMutationAdmission")
     let old = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let fresh = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -574,8 +563,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testExplicitDriverReportsItsFetchIssueAfterSendingUnrelatedWork() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudExplicitFetchIssue-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudExplicitFetchIssue")
     let active = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     try await persistence.seedEmptyActiveStore(namespace: binding(active))
@@ -629,16 +617,9 @@ extension CloudCollectionCoordinatorTests {
     let transport = FakeCloudControlTransport(server: server)
     await transport.seedControl(active)
     let driver = TestCloudCollectionSyncDriver()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: TestCloudCollectionLocalStore(
-        active: namespace(active), hasSyncedBefore: true
-      ),
-      transport: transport,
-      syncDriver: driver,
-      makeDescriptor: { active }
+    let coordinator = makeCollectionCoordinator(
+      local: TestCloudCollectionLocalStore(active: namespace(active), hasSyncedBefore: true),
+      transport: transport, driver: driver, makeDescriptor: { active }
     )
 
     _ = try await coordinator.synchronize()
@@ -670,14 +651,8 @@ extension CloudCollectionCoordinatorTests {
       active: namespace(active), hasSyncedBefore: true
     )
     let driver = TestCloudCollectionSyncDriver()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
-      makeDescriptor: { active }
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver, makeDescriptor: { active }
     )
     let session = SnipSnapCloudSyncSession(
       synchronize: {
@@ -721,14 +696,8 @@ extension CloudCollectionCoordinatorTests {
     let local = TestCloudCollectionLocalStore(active: namespace(old), hasSyncedBefore: true)
     let driver = TestCloudCollectionSyncDriver()
     await driver.pauseNextFetch()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
-      makeDescriptor: { current }
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver, makeDescriptor: { current }
     )
 
     let syncing = Task { try await coordinator.synchronize() }

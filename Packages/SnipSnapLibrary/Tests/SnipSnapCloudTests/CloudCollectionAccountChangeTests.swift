@@ -29,9 +29,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testModeLifecycleKeepsCloudStoreLocallyBeforeSyncWhenAppleAccountChanges() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CloudAccountLifecycleGate-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudAccountLifecycleGate")
     let active = descriptor(
       generation: "91919191-9191-9191-9191-919191919191",
       metadata: "account-gate-metadata",
@@ -110,9 +108,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testAutomaticSchedulingDoesNoCloudWorkWhileAccountIsTemporarilyUnavailable() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CloudAutomaticAccountPause-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudAutomaticAccountPause")
     let active = descriptor(
       generation: "92929292-9292-9292-9292-929292929292",
       metadata: "account-pause-metadata",
@@ -162,9 +158,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testEnableDoesNotBindACollectionAfterTheAppleAccountChangesDuringBootstrap() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CloudEnableAccountRace-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CloudEnableAccountRace")
     let fresh = descriptor(
       generation: "92929292-9292-9292-9292-929292929292",
       metadata: "enable-account-race-metadata",

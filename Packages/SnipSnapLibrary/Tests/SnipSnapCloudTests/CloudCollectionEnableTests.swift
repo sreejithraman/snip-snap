@@ -8,9 +8,7 @@ import XCTest
 extension CloudCollectionCoordinatorTests {
   @MainActor
   func testExplicitModeEnableImportsLocalLibraryThenUsesGenerationGatedForegroundSync() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudSyncLifecycle-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudSyncLifecycle")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let source = try JSONSnipLibrary(
       fileURL: root.appendingPathComponent("legacy.json", isDirectory: false)
@@ -36,18 +34,9 @@ extension CloudCollectionCoordinatorTests {
     )
     let server = FakeCloudServer()
     let control = FakeCloudControlTransport(server: server)
-    let lifecycle = SnipSnapICloudSyncLifecycle(
-      rootURL: root.appendingPathComponent("SyncMode", isDirectory: true),
-      sourceLibrary: source,
-      syncModeStore: nil,
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      controlTransport: control,
-      makeRecordTransport: { context in
-        FakeCloudRecordTransport(server: server, namespace: context.namespace)
-      },
-      makeDescriptor: { active }
+    let lifecycle = makeLifecycle(
+      at: root.appendingPathComponent("SyncMode", isDirectory: true),
+      source: source, control: control, server: server, makeDescriptor: { active }
     )
     let session = SnipSnapCloudSyncSession(
       synchronize: { try await lifecycle.synchronize() },
@@ -82,9 +71,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testModeLifecycleTurnsSyncOffWithoutDeletingCloudContent() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudSyncDisable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudSyncDisable")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let source = try JSONSnipLibrary(
       fileURL: root.appendingPathComponent("source.json", isDirectory: false)
@@ -103,18 +90,10 @@ extension CloudCollectionCoordinatorTests {
     )
     let active = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let server = FakeCloudServer()
-    let lifecycle = SnipSnapICloudSyncLifecycle(
-      rootURL: root.appendingPathComponent("SyncMode", isDirectory: true),
-      sourceLibrary: source,
-      syncModeStore: nil,
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      controlTransport: FakeCloudControlTransport(server: server),
-      makeRecordTransport: { context in
-        FakeCloudRecordTransport(server: server, namespace: context.namespace)
-      },
-      makeDescriptor: { active }
+    let lifecycle = makeLifecycle(
+      at: root.appendingPathComponent("SyncMode", isDirectory: true),
+      source: source, control: FakeCloudControlTransport(server: server),
+      server: server, makeDescriptor: { active }
     )
 
     try await lifecycle.enableICloudSync()
@@ -134,9 +113,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testStartupReaderDoesNotTreatPendingOrFailedEnableAsActiveCloud() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudStartupState-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudStartupState")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     let namespace = ICloudSyncNamespaceBinding(
       scope: "private",
@@ -166,9 +143,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testCancelPendingEnableRemovesCandidateAndLeavesLocalStoreActive() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CancelPendingICloudEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CancelPendingICloudEnable")
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     let namespace = ICloudSyncNamespaceBinding(
       scope: "private",
@@ -191,9 +166,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testBackgroundExpiryKeepsEnablePendingAndResumesOnLaterSync() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudSyncPendingEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudSyncPendingEnable")
     let source = try JSONSnipLibrary(
       fileURL: root.appendingPathComponent("source.json", isDirectory: false)
     )
@@ -203,18 +176,9 @@ extension CloudCollectionCoordinatorTests {
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let syncRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
     func lifecycle() -> SnipSnapICloudSyncLifecycle {
-      SnipSnapICloudSyncLifecycle(
-        rootURL: syncRoot,
-        sourceLibrary: source,
-        syncModeStore: nil,
-        cloudScope: "private",
-        accountLineage: "account-a",
-        ownerName: "owner",
-        controlTransport: control,
-        makeRecordTransport: { context in
-          FakeCloudRecordTransport(server: server, namespace: context.namespace)
-        },
-        makeDescriptor: { descriptor }
+      makeLifecycle(
+        at: syncRoot,
+        source: source, control: control, server: server, makeDescriptor: { descriptor }
       )
     }
 
@@ -238,9 +202,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testOfflineEnableStaysPendingAndResumesOnLaterSync() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudSyncPendingEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudSyncPendingEnable")
     let source = try JSONSnipLibrary(
       fileURL: root.appendingPathComponent("source.json", isDirectory: false)
     )
@@ -250,18 +212,9 @@ extension CloudCollectionCoordinatorTests {
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let syncRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
     func lifecycle() -> SnipSnapICloudSyncLifecycle {
-      SnipSnapICloudSyncLifecycle(
-        rootURL: syncRoot,
-        sourceLibrary: source,
-        syncModeStore: nil,
-        cloudScope: "private",
-        accountLineage: "account-a",
-        ownerName: "owner",
-        controlTransport: control,
-        makeRecordTransport: { context in
-          FakeCloudRecordTransport(server: server, namespace: context.namespace)
-        },
-        makeDescriptor: { descriptor }
+      makeLifecycle(
+        at: syncRoot,
+        source: source, control: control, server: server, makeDescriptor: { descriptor }
       )
     }
 
@@ -320,26 +273,16 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testPendingOfflineEnableCanBeCanceledBeforeConnectivityReturns() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("CancelOfflineICloudEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("CancelOfflineICloudEnable")
     let source = try JSONSnipLibrary(fileURL: root.appendingPathComponent("source.json"))
     _ = try await source.add(content: "stay local", origin: .quickEntry)
     let server = FakeCloudServer()
     let control = OfflineThenOnlineControlTransport(server: server)
     let syncRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
-    let lifecycle = SnipSnapICloudSyncLifecycle(
-      rootURL: syncRoot,
-      sourceLibrary: source,
-      syncModeStore: nil,
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      controlTransport: control,
-      makeRecordTransport: { context in
-        FakeCloudRecordTransport(server: server, namespace: context.namespace)
-      },
-      makeDescriptor: { CloudCollectionDescriptor.fresh(ownerName: "owner") }
+    let lifecycle = makeLifecycle(
+      at: syncRoot,
+      source: source, control: control,
+      server: server, makeDescriptor: { CloudCollectionDescriptor.fresh(ownerName: "owner") }
     )
 
     let enableOutcome = try await lifecycle.enableICloudSync()
@@ -359,9 +302,7 @@ extension CloudCollectionCoordinatorTests {
 
   @MainActor
   func testTerminalEnableFailureRestartsAsLocalNeedsAttention() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("TerminalICloudEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("TerminalICloudEnable")
     let source = try JSONSnipLibrary(fileURL: root.appendingPathComponent("source.json"))
     let syncRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
     let lifecycle = SnipSnapICloudSyncLifecycle(
@@ -435,27 +376,17 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testFullRecordFetchRetryKeepsItsExactMessageAfterRestart() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("FullRecordFetchRetry-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("FullRecordFetchRetry")
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let namespace = descriptor.namespace(cloudScope: "private", accountLineage: "account-a")
     let server = FakeCloudServer()
     let writerSource = try JSONSnipLibrary(fileURL: root.appendingPathComponent("writer.json"))
     let added = try await writerSource.add(content: "remote fetch", origin: .quickEntry)
     let remoteSnip = try XCTUnwrap(added)
-    let writer = SnipSnapICloudSyncLifecycle(
-      rootURL: root.appendingPathComponent("Writer", isDirectory: true),
-      sourceLibrary: writerSource,
-      syncModeStore: nil,
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      controlTransport: FakeCloudControlTransport(server: server),
-      makeRecordTransport: { context in
-        FakeCloudRecordTransport(server: server, namespace: context.namespace)
-      },
-      makeDescriptor: { descriptor }
+    let writer = makeLifecycle(
+      at: root.appendingPathComponent("Writer", isDirectory: true),
+      source: writerSource, control: FakeCloudControlTransport(server: server),
+      server: server, makeDescriptor: { descriptor }
     )
     let writerOutcome = try await writer.enableICloudSync()
     XCTAssertEqual(writerOutcome, .enabled)
@@ -497,9 +428,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testExplicitEnableStagesConflictZonesBeforeCleanupAndRetriesOnForeground() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ICloudSyncConflict-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("ICloudSyncConflict")
     let losing = descriptor(
       generation: "45454545-4545-4545-4545-454545454545",
       metadata: "enable-losing-metadata",
@@ -574,13 +503,8 @@ extension CloudCollectionCoordinatorTests {
     let transport = FakeCloudControlTransport(server: server)
     let local = TestCloudCollectionLocalStore(active: nil, hasSyncedBefore: true)
     let driver = TestCloudCollectionSyncDriver()
-    let coordinator = CloudCollectionCoordinator(
-      cloudScope: "private",
-      accountLineage: "account-a",
-      ownerName: "owner",
-      localStore: local,
-      transport: transport,
-      syncDriver: driver,
+    let coordinator = makeCollectionCoordinator(
+      local: local, transport: transport, driver: driver,
       makeDescriptor: {
         XCTFail("Only an explicit enable may create a collection")
         return CloudCollectionDescriptor.fresh(ownerName: "owner")
@@ -597,9 +521,7 @@ extension CloudCollectionCoordinatorTests {
   }
 
   func testExplicitEnableAfterPurgeMergesTheKeptLibraryIntoAFreshGeneration() async throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("EncryptedResetLifecycleEnable-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
+    let root = temporaryRoot("EncryptedResetLifecycleEnable")
     let old = descriptor(
       generation: "98989898-9898-9898-9898-989898989898",
       metadata: "enable-again-old-metadata",
@@ -660,18 +582,10 @@ extension CloudCollectionCoordinatorTests {
     let server = FakeCloudServer()
     let transport = FakeCloudControlTransport(server: server)
     func lifecycle() -> SnipSnapICloudSyncLifecycle {
-      SnipSnapICloudSyncLifecycle(
-        rootURL: root,
-        sourceLibrary: source,
-        syncModeStore: modeStore,
-        cloudScope: "private",
-        accountLineage: "account-a",
-        ownerName: "owner",
-        controlTransport: transport,
-        makeRecordTransport: { context in
-          FakeCloudRecordTransport(server: server, namespace: context.namespace)
-        },
-        makeDescriptor: { fresh }
+      makeLifecycle(
+        at: root,
+        source: source, syncModeStore: modeStore, control: transport,
+        server: server, makeDescriptor: { fresh }
       )
     }
     await transport.seedControl(old)

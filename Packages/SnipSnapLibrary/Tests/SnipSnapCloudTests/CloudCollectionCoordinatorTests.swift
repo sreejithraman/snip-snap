@@ -269,6 +269,37 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
     }
   }
 
+  /// A fresh temporary folder named after `prefix`, removed when the test ends.
+  func temporaryRoot(_ prefix: String) -> URL {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    return root
+  }
+
+  /// A lifecycle in the private scope of `account-a` whose record transports all share `server`.
+  func makeLifecycle(
+    at rootURL: URL,
+    source: any SnipLibrary,
+    syncModeStore: SnipSyncModeStore? = nil,
+    control: any CloudCollectionControlTransport,
+    server: FakeCloudServer,
+    makeDescriptor: @escaping CloudCollectionCoordinator.DescriptorFactory
+  ) -> SnipSnapICloudSyncLifecycle {
+    SnipSnapICloudSyncLifecycle(
+      rootURL: rootURL,
+      sourceLibrary: source,
+      syncModeStore: syncModeStore,
+      cloudScope: "private",
+      accountLineage: "account-a",
+      ownerName: "owner",
+      controlTransport: control,
+      makeRecordTransport: { context in
+        FakeCloudRecordTransport(server: server, namespace: context.namespace)
+      },
+      makeDescriptor: makeDescriptor
+    )
+  }
+
   func makeCollectionCoordinator(
     local: any CloudCollectionLocalStore,
     transport: FakeCloudControlTransport,
@@ -295,13 +326,6 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
 
   func collectionStateURL(at root: URL) -> URL {
     root.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
-  }
-
-  func decodedCollectionStateFile(at root: URL) throws -> CollectionStateFile {
-    try JSONDecoder().decode(
-      CollectionStateFile.self,
-      from: Data(contentsOf: collectionStateURL(at: root))
-    )
   }
 
   func descriptor(
