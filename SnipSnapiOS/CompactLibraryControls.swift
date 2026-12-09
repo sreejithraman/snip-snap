@@ -51,7 +51,7 @@ struct CompactLibraryControls: View {
     let pageFrame: ListPageFrame?
     let pageWidth: CGFloat
     /// Where the page's content starts below its navigation bar, in global coordinates.
-    let contentTop: CGFloat?
+    let contentTop: () -> CGFloat?
     let deleteList: (UUID) async -> Void
     let createList: (LibraryPage, [LibraryPage]) async -> Void
     @Namespace private var composerGlass
@@ -88,7 +88,7 @@ struct CompactLibraryControls: View {
         motion: Binding<ListPageMotion> = .constant(ListPageMotion()),
         pageFrame: ListPageFrame? = nil,
         pageWidth: CGFloat = 0,
-        contentTop: CGFloat?,
+        contentTop: @escaping () -> CGFloat?,
         deleteList: @escaping (UUID) async -> Void,
         createList: @escaping (LibraryPage, [LibraryPage]) async -> Void
     ) {
@@ -411,7 +411,7 @@ struct CompactLibraryControls: View {
 
     /// The composer's bottom stays put as it grows, so the space above it reaches up to the page's content.
     private var composerAvailableHeight: CGFloat? {
-        guard let contentTop, let composerBottom else { return nil }
+        guard let contentTop = contentTop(), let composerBottom else { return nil }
         return composerBottom - contentTop - Self.contentClearance
     }
 
