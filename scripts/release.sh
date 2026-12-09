@@ -242,11 +242,7 @@ else
     /bin/mkdir -p "$dmg_source"
     /usr/bin/ditto "$app_path" "$dmg_source/Snip Snap.app"
     /bin/ln -s /Applications "$dmg_source/Applications"
-    /usr/bin/hdiutil create \
-        -volname "Snip Snap" \
-        -srcfolder "$dmg_source" \
-        -format UDZO \
-        "$submission_dmg"
+    signing_policy_create_release_dmg "Snip Snap" "$dmg_source" "$submission_dmg"
     /usr/bin/codesign \
         --sign "$signing_identity" \
         --timestamp \

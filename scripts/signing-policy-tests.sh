@@ -529,11 +529,57 @@ verify_lines=( ${(@f)$(/usr/bin/grep -n '^    verify_release_cloudkit$' \
     fail_test "the Mac release command must gate fresh and resumed releases"
 history_line="$(/usr/bin/grep -n 'history_json=' "$script_dir/release.sh" | \
     /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
-dmg_line="$(/usr/bin/grep -n '/usr/bin/hdiutil create' "$script_dir/release.sh" | \
+dmg_line="$(/usr/bin/grep -n 'signing_policy_create_release_dmg' "$script_dir/release.sh" | \
     /usr/bin/head -1 | /usr/bin/cut -d: -f1)"
 (( verify_lines[1] < history_line )) || \
     fail_test "the resumed release checks CloudKit after notarization work starts"
 (( verify_lines[2] < dmg_line )) || \
     fail_test "the fresh release checks CloudKit after the release image is made"
+
+fake_hdiutil="$test_root/fake-hdiutil"
+print -r -- '#!/bin/zsh
+set -euo pipefail
+print -r -- "${@[-1]}" >> "$SNIP_SNAP_FAKE_HDIUTIL_CALLS"
+print partial > "${@[-1]}"
+(( $(/usr/bin/wc -l < "$SNIP_SNAP_FAKE_HDIUTIL_CALLS") > SNIP_SNAP_FAKE_HDIUTIL_FAILURES )) || {
+    print -u2 "hdiutil: create failed - No such file or directory"
+    exit 1
+}
+print image > "${@[-1]}"' > "$fake_hdiutil"
+/bin/chmod +x "$fake_hdiutil"
+dmg_root="$test_root/dmg"
+create_test_dmg() {
+    /bin/rm -rf "$dmg_root"
+    /bin/mkdir -p "$dmg_root/source"
+    : > "$dmg_root/calls"
+    SNIP_SNAP_HDIUTIL="$fake_hdiutil" \
+    SNIP_SNAP_DMG_RETRY_DELAY=0 \
+    SNIP_SNAP_FAKE_HDIUTIL_CALLS="$dmg_root/calls" \
+    SNIP_SNAP_FAKE_HDIUTIL_FAILURES="$1" \
+        signing_policy_create_release_dmg "Snip Snap" "$dmg_root/source" "$dmg_root/release.dmg" \
+        > "$dmg_root/output" 2>&1
+}
+dmg_tries() {
+    /usr/bin/wc -l < "$dmg_root/calls" | /usr/bin/tr -d ' '
+}
+create_test_dmg 0 || fail_test "a release image was not made on the first try"
+[[ "$(dmg_tries)" == 1 && "$(<"$dmg_root/release.dmg")" == image ]] || \
+    fail_test "a first-try release image was not kept"
+create_test_dmg 2 || fail_test "a release image was not made after two failed tries"
+[[ "$(dmg_tries)" == 3 && "$(<"$dmg_root/release.dmg")" == image ]] || \
+    fail_test "a retried release image was not kept"
+[[ "$(/usr/bin/sort -u "$dmg_root/calls" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" == 3 ]] || \
+    fail_test "a retried release image reused a failed try's path"
+[[ "$(/bin/ls "$dmg_root")" == $'calls\noutput\nrelease.dmg\nsource' ]] || \
+    fail_test "failed release image tries were left behind: $(/bin/ls "$dmg_root")"
+create_test_dmg 3 && fail_test "a release image was reported after three failed tries"
+[[ "$(dmg_tries)" == 3 && ! -e "$dmg_root/release.dmg" ]] || \
+    fail_test "three failed release image tries did not stop cleanly"
+/usr/bin/grep -F 'could not create the release image after 3 tries' "$dmg_root/output" >/dev/null || \
+    fail_test "three failed release image tries did not say so: $(<"$dmg_root/output")"
+[[ "$(/bin/ls "$dmg_root")" == $'calls\noutput\nsource' ]] || \
+    fail_test "failed release image tries were left behind: $(/bin/ls "$dmg_root")"
+/usr/bin/grep -E '^[^#]*hdiutil[[:blank:]]+create' "$script_dir/release.sh" >/dev/null && \
+    fail_test "the Mac release makes its image without the retry"
 
 print "Signing policy checks passed."

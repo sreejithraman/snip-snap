@@ -685,3 +685,28 @@ signing_policy_write_export_options() {
             -string "$profile_specifier" "$output_file"
     fi
 }
+
+# Makes the release disk image. On hosted runners hdiutil sometimes fails to create an image for
+# no lasting reason, so each try writes to its own path, and the last of three failures fails.
+signing_policy_create_release_dmg() {
+    local volume_name="$1"
+    local source_folder="$2"
+    local output="$3"
+    local hdiutil_tool="${SNIP_SNAP_HDIUTIL:-/usr/bin/hdiutil}"
+    local attempt
+    local attempt_output
+
+    for attempt in 1 2 3; do
+        attempt_output="${output:r}-try-$attempt.dmg"
+        if "$hdiutil_tool" create -volname "$volume_name" -srcfolder "$source_folder" \
+            -format UDZO "$attempt_output"; then
+            /bin/mv "$attempt_output" "$output"
+            return 0
+        fi
+        /bin/rm -f "$attempt_output"
+        print -u2 "hdiutil could not create the release image on try $attempt of 3."
+        (( attempt < 3 )) && /bin/sleep "${SNIP_SNAP_DMG_RETRY_DELAY:-15}"
+    done
+    print -u2 "Signed Mac release: hdiutil could not create the release image after 3 tries."
+    return 1
+}
