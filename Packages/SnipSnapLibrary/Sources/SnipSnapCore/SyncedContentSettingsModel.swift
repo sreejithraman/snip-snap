@@ -365,7 +365,8 @@ public final class SyncedContentSettingsModel {
 
   public func disableICloudSync(_ choice: SyncedContentDisableChoice) async {
     guard canDisable, let disableAction else { return }
-    // A new session, so an enable that finishes after the disable can't switch back to iCloud.
+    // New sessions before and after the disable, so an enable that finishes after it, even one
+    // whose sync started during it, can't switch back to iCloud.
     statusSession = UUID()
     status.state = .disabling
     let session = statusSession
@@ -373,6 +374,7 @@ public final class SyncedContentSettingsModel {
       try await disableAction(choice)
       try await disableCompletionAction?()
       guard session == statusSession else { return }
+      statusSession = UUID()
       status = Status(mode: .localOnly, state: .ready)
     } catch {
       diagnostics.record(.failure(
