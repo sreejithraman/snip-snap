@@ -966,7 +966,7 @@ class CIChangesTest < Minitest::Test
   # might use is checked. Xcode resolves them from the project folder. A path whose location
   # depends on a variable this can't expand fails, so the guard never passes a path it couldn't
   # place.
-  def setting_paths(assignments, target_name)
+  def setting_paths(assignments, target_name, configuration)
     families = ios_target?(target_name) ? %w[iphoneos iphonesimulator] : %w[macosx]
     inherited = /\$[({]inherited[)}]/
     candidates = {}
@@ -983,7 +983,8 @@ class CIChangesTest < Minitest::Test
       candidates[name] = (kept + composed).uniq
     end
     candidates = candidates.transform_values { |values| values.map(&:first) }
-    fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
+    fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'CONFIGURATION' => configuration,
+              'inherited' => '',
               'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
     # Build output and toolchain locations lie outside the repository.
     %w[BUILT_PRODUCTS_DIR TARGET_BUILD_DIR CONFIGURATION_BUILD_DIR BUILD_DIR BUILD_ROOT OBJROOT SYMROOT
@@ -1044,7 +1045,7 @@ class CIChangesTest < Minitest::Test
           base = paths[item['baseConfigurationReference']]
           (base ? xcconfig_assignments(base) : []) + build_setting_assignments(item.fetch('buildSettings', {}))
         end
-        chains.flatten + setting_paths(assignments, target_name)
+        chains.flatten + setting_paths(assignments, target_name, name)
       end
     end
     root.fetch('targets').map do |id|
@@ -1108,8 +1109,12 @@ class CIChangesTest < Minitest::Test
     assert_equal 4, targets.keys.count { |name| ios_target?(name) }
     targets.each do |name, target|
       group = ios_target?(name) ? 'ios' : 'mac_tests'
-      # A folder input, such as a search path, stands for every file inside it.
-      inputs = target[:paths].map { |path| File.directory?(File.join(PROJECT, path)) ? "#{path}/file" : path }
+      # A folder input, such as a folder reference or a search path, stands for every file inside it.
+      inputs = target[:paths].flat_map do |path|
+        next [path] unless File.directory?(File.join(PROJECT, path))
+        tracked?(path)
+        ["#{path}/file", *@tracked.select { |file| file.start_with?("#{path}/") }]
+      end
       skipped = inputs.reject { |path| CIChanges.selection([path]).fetch(group) }
       assert_empty skipped, "#{name} builds from paths that skip its tests"
     end
