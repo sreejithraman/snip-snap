@@ -593,7 +593,7 @@ extension SnipSnapiOSUITests {
         }, object: nil)
         XCTAssertEqual(
             XCTWaiter.wait(for: [loaded], timeout: 15), .completed,
-            "The system Photos picker did not finish loading."
+            "The system Photos picker did not finish loading. A slim SimLock lease turns Photos off; lease with --except photos,search."
         )
         XCTAssertTrue(photos.waitForExistence(timeout: 5))
     }
@@ -606,7 +606,7 @@ extension SnipSnapiOSUITests {
         app.buttons["edit-snip-add-attachments"].tap()
         app.buttons["Choose Files"].firstMatch.tap()
         let browser = app.otherElements["Browse View (Picker)"]
-        let cancel = try XCTUnwrap(filesPickerCancel(inside: browser, in: app), "The inline editor's Files picker did not open")
+        let cancel = try XCTUnwrap(filesPickerCancel(inside: browser, in: app), "The inline editor's Files picker did not open. A slim SimLock lease turns off the Search it needs; lease with --except photos,search.")
         cancel.tap()
         XCTAssertTrue(browser.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["edit-snip-text"].exists)

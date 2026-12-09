@@ -13,7 +13,7 @@ and handoff. [Build and test](building.md#build-and-test) owns the check cadence
 | List creation, appearance, or moves | Affected methods or `lists` |
 | Done or delete feedback, Undo, or its deadline | Affected methods or `undo` |
 | Gathered selection, merge, or batch actions | Affected methods or `gathering` |
-| Attachments or system pickers | Affected methods or `attachments`; satisfy picker fixtures |
+| Attachments or system pickers | Affected methods or `attachments` on a [picker lease](#lease-a-simulator-for-the-system-pickers); satisfy picker fixtures |
 | Share sheet or embedded extension | Affected methods or `share`, with its own Share fixture |
 | Broad UI changes or a quick sanity check | `smoke`, then affected workflows |
 | Test runner or build scripts | Script policy checks and a real run of the affected path |
@@ -124,6 +124,24 @@ without `SIMLOCK_IOS_DEVICE_SET` uses Xcode's default set. `scripts/release.sh`
 and `scripts/testflight.sh archive` run `scripts/test.sh` after their signing
 preflight and before archiving, so give them the same two variables.
 `--mac-only`, CI, and Macs without SimLock behave as before.
+
+### Lease a Simulator for the system pickers
+
+SimLock's default slim lease turns off Simulator services the system pickers
+need. Without `photos`, the Photos picker never finishes loading. Without
+`search`, the Files picker can't load Recents. Lease from the CLI and keep both,
+because T3's `device_open` can't change the mode:
+
+```sh
+simlock lease --platform ios --device "iPhone 17" --except photos,search
+```
+
+It prints one JSON line, then renews the lease until you stop it, which
+releases the lease. Pass its `device.driverDeviceId` as `--simulator-id` and its
+`environment.SIMLOCK_IOS_DEVICE_SET` as `--simulator-set`. The Photos-picker
+tests, `testInlineEditorFilesPickerOpensAndCancels`, and
+`testNativePickerAddReplacePreviewAndSaveWhenFixturesAreSeeded` fail on a slim
+lease.
 
 ### Launch the Dev app on a leased Duo
 
@@ -438,7 +456,19 @@ Existing conditional tests have these preconditions:
   `attachment-one.txt` and `attachment-two.txt` in local Files and the test-runner
   environment `SNIP_SNAP_UI_TEST_PICKER_FIXTURES=1`. It declares a skip unless
   explicitly enabled. The files must be reachable through the native picker.
-  After seeding them, forward the opt-in to the test runner:
+  Seed them in On My iPhone on a
+  [picker lease](#lease-a-simulator-for-the-system-pickers):
+
+  ```sh
+  group="$(xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container \
+    "$SIMULATOR_ID" com.apple.DocumentsApp groups |
+    awk -F'\t' '/group.com.apple.FileProvider.LocalStorage/ { print $2 }')"
+  mkdir -p "$group/File Provider Storage"
+  printf 'one\n' > "$group/File Provider Storage/attachment-one.txt"
+  printf 'two\n' > "$group/File Provider Storage/attachment-two.txt"
+  ```
+
+  Then forward the opt-in to the test runner:
 
   ```sh
   TEST_RUNNER_SNIP_SNAP_UI_TEST_PICKER_FIXTURES=1 ./scripts/run.sh \

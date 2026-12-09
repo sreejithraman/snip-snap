@@ -556,7 +556,7 @@ extension SnipSnapiOSUITests {
 
         app.buttons["composer-add-attachments"].tap()
         app.buttons["Choose Files"].firstMatch.tap()
-        pickFile(named: "attachment-one.txt", in: app, confirmsSelection: true)
+        pickFile(named: "attachment-one.txt", in: app)
         let added = app.buttons["composer-attachment-attachment-one.txt"]
         XCTAssertTrue(added.waitForExistence(timeout: 5))
         added.tap()
@@ -568,7 +568,7 @@ extension SnipSnapiOSUITests {
         app.buttons["composer-remove-attachment-attachment-one.txt"].tap()
         app.buttons["composer-add-attachments"].tap()
         app.buttons["Choose Files"].firstMatch.tap()
-        pickFile(named: "attachment-two.txt", in: app, confirmsSelection: false)
+        pickFile(named: "attachment-two.txt", in: app)
         XCTAssertTrue(
             app.buttons["composer-attachment-attachment-two.txt"].waitForExistence(timeout: 5)
         )
@@ -578,7 +578,8 @@ extension SnipSnapiOSUITests {
         )
     }
 
-    private func pickFile(named fileName: String, in app: XCUIApplication, confirmsSelection: Bool) {
+    /// The composer's Files picker allows several files, so a tapped file only selects it until Open.
+    private func pickFile(named fileName: String, in app: XCUIApplication) {
         let url = URL(fileURLWithPath: fileName)
         let fileLabel = "\(url.deletingPathExtension().lastPathComponent), \(url.pathExtension)"
         var file = app.cells.matching(
@@ -597,36 +598,31 @@ extension SnipSnapiOSUITests {
         }
         XCTAssertTrue(file.waitForExistence(timeout: 5))
         file.tap()
-        if confirmsSelection {
-            let open = app.buttons["Open"]
-            XCTAssertTrue(open.waitForExistence(timeout: 3))
-            open.tap()
-        }
+        let open = app.buttons["Open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        open.tap()
     }
 
+    /// QuickLook's Done can appear before its presentation settles, and a tap then is lost. Tapping the
+    /// preview instead hides Done, and a swipe can't close a full-screen preview, so tap Done once it has
+    /// held its frame between polls.
     private func dismissQuickLook(_ preview: XCUIElement, in app: XCUIApplication) {
-        let candidates = [
-            app.buttons["Done"],
-            app.buttons["Close"],
-            app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"],
-        ]
-        if let visibleButton = candidates.first(where: { $0.waitForExistence(timeout: 1) }) {
-            visibleButton.tap()
-            if preview.waitForNonExistence(timeout: 3) {
-                return
+        let done = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        var lastFrame: CGRect?
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard done.exists, done.isHittable else {
+                lastFrame = nil
+                return false
             }
+            defer { lastFrame = done.frame }
+            return done.frame == lastFrame
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 3), .completed, "QuickLook's Done did not settle.")
+        done.tap()
+        if !preview.waitForNonExistence(timeout: 5) {
+            attachUIState("QuickLook after Done", in: app)
+            XCTFail("QuickLook did not close after Done.")
         }
-
-        preview.tap()
-        if let visibleButton = candidates.first(where: { $0.waitForExistence(timeout: 2) }) {
-            visibleButton.tap()
-            if preview.waitForNonExistence(timeout: 3) {
-                return
-            }
-        }
-
-        preview.swipeDown()
-        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
     }
 
     private func activityView(in app: XCUIApplication) -> XCUIElement {
