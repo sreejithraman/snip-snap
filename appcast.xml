@@ -4,6 +4,21 @@
         <title>Snip Snap</title>
         <item>
             <title>0.6.1</title>
+            <pubDate>Wed, 09 Dec 2026 18:40:36 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.366</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.366-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>366</sparkle:version>
+            <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1-beta.366/Snip-Snap-0.6.1.zip" length="17313504" type="application/octet-stream" sparkle:edSignature="eEUVuKNRRbapjY6mEUixYJo5dz+HJevHE6ufUfI83LgbbvVs2EzFLnuBBCHGD+lmLu5ZORlNVNuK+vUVEObcAw=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.6.1 Beta 366 — Mac
+
+- Start the cloud collection state fresh when its file is damaged
+</description>
+        </item>
+        <item>
+            <title>0.6.1</title>
             <pubDate>Wed, 09 Dec 2026 13:26:12 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.364</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.364-mac.txt</sparkle:fullReleaseNotesLink>
