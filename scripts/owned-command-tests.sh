@@ -144,4 +144,32 @@ else
     result=$?
 fi
 [[ "$result" == 130 && ! -e "$marker" ]] || fail 'INT cancellation status or cleanup was lost'
+for grace in '--grace' '--grace -1' '--grace soon'; do
+    if /usr/bin/ruby "$runner" ${=grace} 0 "$marker" /usr/bin/true > "$test_dir/output" 2>&1; then
+        fail "an invalid grace was accepted: $grace"
+    else
+        result=$?
+    fi
+    [[ "$result" == 2 ]] && grep -F 'Usage: owned-command.rb [--grace SECONDS]' "$test_dir/output" >/dev/null ||
+        fail "an invalid grace did not print usage: $grace"
+done
+# --grace lets a group that ignores TERM run past the default 2 s before KILL.
+/usr/bin/ruby "$runner" --grace 4 0 "$marker" /bin/zsh -c \
+    'trap "" TERM; print -r -- $$ > "$1"; /bin/sleep 60' grace-stub "$test_dir/grace-pid" > "$test_dir/output" 2>&1 &
+supervisor_pid=$!
+for attempt in {1..200}; do
+    [[ ! -s "$test_dir/grace-pid" ]] || break
+    /bin/sleep 0.01
+done
+grace_pid="$(<"$test_dir/grace-pid")"
+signal_owned_process "$supervisor_pid" "$test_dir/active-command" || fail 'grace supervisor exited before cancellation'
+/bin/sleep 2.5
+/bin/kill -0 "$grace_pid" 2>/dev/null || fail 'the group was killed before its grace ran out'
+if wait "$supervisor_pid"; then result=0; else result=$?; fi
+supervisor_pid=""
+[[ "$result" == 143 && ! -e "$marker" ]] || fail 'grace cancellation status or cleanup was lost'
+if /bin/kill -0 "$grace_pid" 2>/dev/null; then
+    /bin/kill -KILL "$grace_pid"
+    fail 'a TERM-resistant command outlived its grace'
+fi
 print 'Owned command tests passed (status, output, timeout, descendant cleanup, cancellation, and isolation).'

@@ -31,29 +31,37 @@ trap snip_snap_cleanup_derived_data EXIT
 if [[ "$run_common_tests" == YES ]]; then
     # The policy checks run beside the package tests: they share no files, so neither has to wait
     # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
-    # owned-command.rb gives the lane its own process group, so a cancelled run stops all of it
-    # instead of leaving it to hold CI's `| tee` pipe open.
-    stop_policy_lane() {
-        [[ -n "${policy_pid:-}" ]] || return 0
-        kill -TERM "$policy_pid" 2>/dev/null || true
-        wait "$policy_pid" 2>/dev/null || true
-        policy_pid=
-        /bin/rm -f "$policy_marker"
+    # owned-command.rb gives each lane its own process group, and test.sh only waits on them, which a
+    # signal interrupts. A cancelled run then stops both lanes instead of leaving them on CI's `| tee` pipe.
+    lane_pids=()
+    lane_markers=()
+    stop_lanes() {
+        local pid
+        for pid in "${lane_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+        for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+        lane_pids=()
+        (( ${#lane_markers} == 0 )) || /bin/rm -f "${lane_markers[@]}"
     }
-    trap 'stop_policy_lane; snip_snap_cleanup_derived_data' EXIT
+    trap 'stop_lanes; snip_snap_cleanup_derived_data' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     # zsh would otherwise lower a background job's priority, giving the checks less CPU than before.
     unsetopt bg_nice
-    policy_marker="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")"
-    /usr/bin/ruby "$script_dir/owned-command.rb" 0 "$policy_marker" /bin/zsh -o pipefail -c \
+    lane_markers=("$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")"
+        "$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-package-lane.XXXXXX")")
+    # The policy checks run owned commands of their own (the Simulator boot tests), which stop their
+    # groups within 2 s; the longer grace lets them finish that before this lane's KILL.
+    /usr/bin/ruby "$script_dir/owned-command.rb" --grace 5 0 "${lane_markers[1]}" /bin/zsh -o pipefail -c \
         '"$1" 2>&1 | /usr/bin/sed -l "s/^/policy: /"' policy-lane "$script_dir/policy-checks.sh" &
-    policy_pid=$!
+    lane_pids+=($!)
+    /usr/bin/ruby "$script_dir/owned-command.rb" 0 "${lane_markers[2]}" \
+        swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" &
+    lane_pids+=($!)
     package_status=0
-    swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" || package_status=$?
+    wait "${lane_pids[2]}" || package_status=$?
     policy_status=0
-    wait "$policy_pid" || policy_status=$?
-    policy_pid=
+    wait "${lane_pids[1]}" || policy_status=$?
+    lane_pids=()
     trap - INT TERM
     if (( policy_status != 0 )); then
         print -u2 "Policy checks failed (status $policy_status)."

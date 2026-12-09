@@ -3,8 +3,12 @@ require 'fileutils'
 
 # A separate group contains only this invocation and children that inherit it.
 class OwnedCommand
-  def initialize(timeout:, marker:, command:, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+  # grace is how long the group gets to exit after TERM before KILL. An owned command that runs
+  # other owned commands needs a longer grace than theirs, so they can stop their own groups first.
+  def initialize(timeout:, marker:, command:, grace: 2,
+                 clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
     @timeout = timeout
+    @grace = grace
     @marker = marker
     @command = command
     @clock = clock
@@ -76,7 +80,7 @@ class OwnedCommand
     return unless group_running?
 
     signal_group('TERM')
-    deadline = monotonic_time + 2
+    deadline = monotonic_time + @grace
     sleep 0.05 while group_running? && monotonic_time < deadline
     signal_group('KILL') if group_running?
     unless @reaped
@@ -90,12 +94,18 @@ end
 
 if $PROGRAM_NAME == __FILE__
   begin
+    grace = 2.0
+    if ARGV.first == '--grace'
+      ARGV.shift
+      grace = Float(ARGV.shift)
+      raise ArgumentError unless grace.finite? && grace >= 0
+    end
     timeout = Float(ARGV.shift)
     marker = ARGV.shift
     raise ArgumentError unless timeout.finite? && timeout >= 0 && marker && !ARGV.empty?
-    exit OwnedCommand.new(timeout: timeout, marker: marker, command: ARGV).run
+    exit OwnedCommand.new(timeout: timeout, marker: marker, command: ARGV, grace: grace).run
   rescue ArgumentError, TypeError
-    warn 'Usage: owned-command.rb TIMEOUT_SECONDS MARKER COMMAND [ARGUMENT...] (0 disables timeout)'
+    warn 'Usage: owned-command.rb [--grace SECONDS] TIMEOUT_SECONDS MARKER COMMAND [ARGUMENT...] (0 disables timeout)'
     exit 2
   end
 end

@@ -35,8 +35,12 @@ if [[ -n "$lanes" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]]; then
         /bin/sleep 0.3
     fi
     if [[ "${SNIP_SNAP_TEST_HANG:-}" == YES ]]; then
+        # A nested owned command that ignores TERM, like the Simulator boot tests run.
+        /usr/bin/ruby "${0:A:h}/owned-command.rb" 0 "$lanes/nested-marker" /bin/zsh -c \
+            '"'"'trap "" TERM; print -r -- $$ > "$1"; /bin/sleep 60'"'"' nested "$lanes/nested-pid" &
+        await nested-pid
         print -r -- $$ > "$lanes/hung-policy-pid"
-        /bin/sleep 60
+        wait
     fi
 fi
 print -r -- "policy:${0:t}" >> "$SNIP_SNAP_TEST_CALLS"
@@ -77,6 +81,12 @@ if [[ -n "$lanes" ]]; then
     if [[ "${SNIP_SNAP_TEST_LATE_LANE:-}" == package ]]; then
         await '[[ -e "$lanes/policy-finished" ]]'
         /bin/sleep 0.3
+    fi
+    if [[ "${SNIP_SNAP_TEST_HANG:-}" == YES ]]; then
+        # Track a child, as swift test has: stopping only this stub would leave it behind.
+        /bin/sleep 60 &
+        print -r -- $! > "$lanes/hung-package-pid"
+        wait
     fi
     print -r -- package-finished >> "$SNIP_SNAP_TEST_CALLS"
     /usr/bin/touch "$lanes/package-finished"
@@ -244,8 +254,8 @@ do
         exit 1
     fi
 done
-# A cancelled run stops the whole policy lane: Ctrl-C reaches the run's process group, and a
-# CI cancel can signal the runner alone.
+# A cancelled run stops both lanes, including a nested owned command that ignores TERM, while
+# both are still running: Ctrl-C reaches the run's process group, and a CI cancel can signal the runner alone.
 for cancel in group:INT:130 runner:TERM:143; do
     /bin/rm -rf "$test_root/lanes"
     /bin/mkdir -p "$test_root/lanes"
@@ -253,23 +263,31 @@ for cancel in group:INT:130 runner:TERM:143; do
     cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
       target, signal = ARGV.shift(2)
       pid = Process.spawn(*ARGV, pgroup: true, out: ENV.fetch("SNIP_SNAP_TEST_OUTPUT"), err: [:child, :out])
-      hung = File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), "hung-policy-pid")
-      200.times { break if File.size?(hung); sleep 0.05 }
-      abort "the policy lane never hung" unless File.size?(hung)
+      hung = %w[hung-policy-pid hung-package-pid].map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
+      200.times { break if hung.all? { |path| File.size?(path) }; sleep 0.05 }
+      unless hung.all? { |path| File.size?(path) }
+        Process.kill("KILL", -pid)
+        abort "the lanes never hung"
+      end
       Process.kill(signal, target == "group" ? -pid : pid)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       _, status = Process.wait2(pid)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      abort "the runner took #{elapsed.round(1)}s to stop" if elapsed > 15
       print status.exitstatus || 128 + status.termsig
     ' "${cancel%%:*}" "${${cancel#*:}%:*}" "$fixture/scripts/test.sh" --mac-only)"
     [[ "$cancel_status" == "${cancel##*:}" ]] || {
         print -u2 "A ${cancel%:*} cancel exited $cancel_status, not ${cancel##*:}."
         exit 1
     }
-    hung_pid="$(<"$test_root/lanes/hung-policy-pid")"
-    if /bin/kill -0 "$hung_pid" 2>/dev/null; then
-        /bin/kill -KILL "$hung_pid"
-        print -u2 "A ${cancel%:*} cancel left the policy lane running."
-        exit 1
-    fi
+    for hung in hung-policy-pid hung-package-pid nested-pid; do
+        hung_pid="$(<"$test_root/lanes/$hung")"
+        if /bin/kill -0 "$hung_pid" 2>/dev/null; then
+            /bin/kill -KILL "$hung_pid"
+            print -u2 "A ${cancel%:*} cancel left ${hung%-pid} running."
+            exit 1
+        fi
+    done
     if /usr/bin/grep -q -- '-scheme SnipSnap ' "$SNIP_SNAP_TEST_CALLS"; then
         print -u2 "Mac app tests ran after a ${cancel%:*} cancel."
         exit 1
