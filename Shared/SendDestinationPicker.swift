@@ -174,8 +174,11 @@ struct AppMorphingSendControl: View {
                 guard case .second(true, let drag) = value else { return }
                 // One press opens the menu once; if something else dismisses it, the press stops choosing.
                 if dragSelection.beginPress() {
+                    // Ready the tick before the first row, and again after each one, so a slow slide's ticks aren't late.
                     selectionFeedback?.prepare()
-                    dragSelection.selectionChanged = selectionFeedback?.changed
+                    dragSelection.selectionChanged = selectionFeedback.map { feedback in
+                        { feedback.changed(); feedback.prepare() }
+                    }
                     open()
                 }
                 if let drag { dragSelection.track(to: drag.location) }

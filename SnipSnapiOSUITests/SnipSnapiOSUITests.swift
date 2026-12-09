@@ -2133,6 +2133,18 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
 
         let origin = app.coordinate(withNormalizedOffset: .zero)
+        // Sliding up across the rows onto the menu's heading and lifting there leaves it open.
+        try visibleTouchCenter(of: send, in: app).press(
+            forDuration: 0.8,
+            thenDragTo: origin.withOffset(CGVector(dx: inboxFrame.midX, dy: pickerFrame.minY + 12)),
+            withVelocity: XCUIGestureVelocity(160),
+            thenHoldForDuration: 0.4
+        )
+        XCTAssertFalse(picker.waitForNonExistence(timeout: 1.5), "Lifting on the heading keeps the menu open.")
+        XCTAssertEqual(composer.value as? String, text)
+        app.buttons["composer-send-dismiss"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+
         let haptic = app.staticTexts["haptic-event"]
         let hapticBeforeCancel = haptic.label
         try visibleTouchCenter(of: send, in: app).press(
