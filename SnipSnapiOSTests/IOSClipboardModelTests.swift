@@ -10,108 +10,6 @@ import XCTest
 @testable import SnipSnapiOS
 
 @MainActor
-private final class IOSClipboardGenerationGate {
-    private(set) var requestCount = 0
-    private let heldRequests: Set<Int>
-    private var held: [Int: CheckedContinuation<String?, any Error>] = [:]
-
-    init(holding requests: Set<Int>) {
-        heldRequests = requests
-    }
-
-    func generation() async throws -> String? {
-        requestCount += 1
-        let request = requestCount
-        guard heldRequests.contains(request) else { return nil }
-        return try await withCheckedThrowingContinuation { held[request] = $0 }
-    }
-
-    func isHolding(_ request: Int) -> Bool {
-        held[request] != nil
-    }
-
-    func release(_ request: Int) {
-        held.removeValue(forKey: request)?.resume(returning: nil)
-    }
-
-    /// The clipboard cloud service rejects an empty generation as unavailable before it uses
-    /// CloudKit. A released run that reaches the service while sync is on reports that error.
-    func releaseWithEmptyGeneration(_ request: Int) {
-        held.removeValue(forKey: request)?.resume(returning: "")
-    }
-}
-
-/// The saved-snips namespace key the app passes as the clipboard generation, for a new sync
-/// generation in one account.
-private func clipboardSyncGeneration(account: String = "account-A") -> String {
-    let generation = UUID()
-    let value = generation.uuidString.lowercased()
-    let namespace = ICloudSyncNamespaceBinding(
-        scope: "private",
-        accountLineage: account,
-        generation: generation,
-        zones: [
-            ICloudSyncZoneBinding(name: "snips-\(value)", ownerName: "_defaultOwner"),
-            ICloudSyncZoneBinding(name: "payloads-\(value)", ownerName: "_defaultOwner"),
-        ]
-    )
-    return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)!.rawValue
-}
-
-/// The sync generation the app reports; a test changes it to adopt a new one.
-@MainActor
-private final class IOSClipboardSyncGenerationSource {
-    var current: String
-
-    init(_ current: String) {
-        self.current = current
-    }
-
-    func generation() async -> String? { current }
-}
-
-/// Holds the first upload, if asked, until the test resumes it; a cancelled run then uploads nothing.
-private actor IOSClipboardHeldUploadCloud: ClipboardCloudTransport {
-    private var snapshot = ClipboardCloudSnapshot()
-    private var holdsNextSave: Bool
-    private var heldSave: CheckedContinuation<Void, Never>?
-
-    init(holdsFirstUpload: Bool = true) {
-        holdsNextSave = holdsFirstUpload
-    }
-
-    var uploadedEntryIDs: Set<UUID> { Set(snapshot.entries.keys) }
-    var uploadedTombstoneIDs: Set<UUID> { Set(snapshot.tombstones.keys) }
-
-    /// Waits for the upload to be held. On timeout it stops holding, so no later upload hangs.
-    func uploadHeld(within timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while heldSave == nil, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        if heldSave == nil { holdsNextSave = false }
-        return heldSave != nil
-    }
-
-    func resumeUpload() {
-        heldSave?.resume()
-        heldSave = nil
-    }
-
-    func fetch() -> ClipboardCloudSnapshot { snapshot }
-
-    func save(_ incoming: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
-        if holdsNextSave {
-            holdsNextSave = false
-            await withCheckedContinuation { heldSave = $0 }
-        }
-        try cancellation.check()
-        snapshot = incoming
-    }
-
-}
-
-@MainActor
 final class IOSClipboardModelTests: IOSModelTestCase {
     func testClipboardSyncPreferenceDoesNotImplyMainSyncIsActive() {
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
@@ -123,7 +21,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     func testDisablingClipboardSyncDuringAGenerationFetchEndsTheRunAtOnce() async throws {
-        let gate = IOSClipboardGenerationGate(holding: [1])
+        let gate = ClipboardSyncGenerationGate(holding: [1])
         let model = makeSyncingClipboardModel(gate)
         let stoppedSync = Task { await model.synchronize() }
         try await waitUntil { gate.isHolding(1) }
@@ -141,7 +39,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     func testStoppingClipboardSyncDuringAGenerationFetchEndsTheRunAtOnce() async throws {
-        let gate = IOSClipboardGenerationGate(holding: [1, 2])
+        let gate = ClipboardSyncGenerationGate(holding: [1, 2])
         let model = makeSyncingClipboardModel(gate)
         let stoppedSync = Task { await model.synchronize() }
         try await waitUntil { gate.isHolding(1) }
@@ -162,7 +60,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     func testTurningICloudSyncOffDuringAGenerationFetchShowsNoSyncError() async throws {
-        let gate = IOSClipboardGenerationGate(holding: [1])
+        let gate = ClipboardSyncGenerationGate(holding: [1])
         let (disableFinished, finishDisable) = AsyncStream<Void>.makeStream()
         let settings = SyncedContentSettingsModel(
             mode: .iCloudSync,
@@ -212,13 +110,13 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     func testClipboardSyncSetsAsideHistoryAndFollowsANewSyncGeneration() async throws {
         let firstGeneration = clipboardSyncGeneration()
         let secondGeneration = clipboardSyncGeneration()
-        let firstCloud = IOSClipboardHeldUploadCloud(holdsFirstUpload: false)
-        let secondCloud = IOSClipboardHeldUploadCloud(holdsFirstUpload: false)
+        let firstCloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
+        let secondCloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
         preferences.set(true, forKey: "syncClipboardHistory")
-        let source = IOSClipboardSyncGenerationSource(firstGeneration)
+        let source = ClipboardSyncGenerationSource(firstGeneration)
         var madeStore: ClipboardHistoryStore?
         let model = IOSClipboardModel(
             rootURL: root,
@@ -276,7 +174,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     func testSyncUnderAnotherAccountUploadsNothing() async throws {
-        let cloud = IOSClipboardHeldUploadCloud(holdsFirstUpload: false)
+        let cloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
@@ -438,7 +336,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     func testOverlappingClipboardSyncsStartOneRun() async throws {
-        let gate = IOSClipboardGenerationGate(holding: [1])
+        let gate = ClipboardSyncGenerationGate(holding: [1])
         let model = makeSyncingClipboardModel(gate)
         // Immediate tasks run in call order up to their first suspension, so only the first
         // sync can hold request 1.
@@ -668,7 +566,7 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     }
 
     private func makeSyncingClipboardModel(
-        _ gate: IOSClipboardGenerationGate,
+        _ gate: ClipboardSyncGenerationGate,
         settings: SyncedContentSettingsModel = SyncedContentSettingsModel(mode: .iCloudSync)
     ) -> IOSClipboardModel {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -687,8 +585,8 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     /// A model with clipboard sync on and one entry to upload to `cloud`.
     private func makeUploadingClipboardModel(
         settings: SyncedContentSettingsModel
-    ) async throws -> (IOSClipboardModel, ClipboardCloudSyncService, IOSClipboardHeldUploadCloud) {
-        let cloud = IOSClipboardHeldUploadCloud()
+    ) async throws -> (IOSClipboardModel, ClipboardCloudSyncService, ClipboardHeldUploadCloud) {
+        let cloud = ClipboardHeldUploadCloud()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
@@ -719,15 +617,15 @@ final class IOSClipboardModelTests: IOSModelTestCase {
     private func makeUnboundClipboardModel(
         holding entries: [ClipboardEntry], syncEnabled: Bool
     ) async throws -> (
-        model: IOSClipboardModel, root: URL, cloud: IOSClipboardHeldUploadCloud,
-        source: IOSClipboardSyncGenerationSource, preferences: UserDefaults
+        model: IOSClipboardModel, root: URL, cloud: ClipboardHeldUploadCloud,
+        source: ClipboardSyncGenerationSource, preferences: UserDefaults
     ) {
-        let cloud = IOSClipboardHeldUploadCloud(holdsFirstUpload: false)
+        let cloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
         preferences.set(syncEnabled, forKey: "syncClipboardHistory")
-        let source = IOSClipboardSyncGenerationSource(clipboardSyncGeneration())
+        let source = ClipboardSyncGenerationSource(clipboardSyncGeneration())
         var madeStore: ClipboardHistoryStore?
         let model = IOSClipboardModel(
             rootURL: root,
