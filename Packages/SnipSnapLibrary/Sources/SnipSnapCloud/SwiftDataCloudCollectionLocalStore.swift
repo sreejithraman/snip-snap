@@ -26,8 +26,18 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
   ) throws {
     self.persistence = try persistence ?? SwiftDataSyncModePersistence(rootURL: rootURL)
     stateURL = rootURL.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
-    // Checks the entry itself, so a dangling symlink is refused rather than replaced.
-    if (try? FileManager.default.attributesOfItem(atPath: stateURL.path)) != nil {
+    // Checks the entry itself, so a dangling symlink is refused rather than replaced. Only a
+    // missing entry counts as absent; any other lookup failure refuses the file.
+    let exists: Bool
+    do {
+      _ = try FileManager.default.attributesOfItem(atPath: stateURL.path)
+      exists = true
+    } catch CocoaError.fileReadNoSuchFile {
+      exists = false
+    } catch {
+      throw CloudCollectionLocalStoreError.invalidState
+    }
+    if exists {
       let data: Data
       do {
         let values = try stateURL.resourceValues(forKeys: [
