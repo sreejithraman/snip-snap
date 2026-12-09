@@ -539,6 +539,11 @@ dmg_line="$(/usr/bin/grep -n 'signing_policy_create_release_dmg' "$script_dir/re
 fake_hdiutil="$test_root/fake-hdiutil"
 print -r -- '#!/bin/zsh
 set -euo pipefail
+expected=(create -volname "Snip Snap" -srcfolder "$SNIP_SNAP_FAKE_HDIUTIL_SOURCE" -format UDZO)
+[[ "$#" == 8 && "${(j:|:)@[1,7]}" == "${(j:|:)expected}" ]] || {
+    print -u2 "unexpected hdiutil arguments: $*"
+    exit 2
+}
 print -r -- "${@[-1]}" >> "$SNIP_SNAP_FAKE_HDIUTIL_CALLS"
 print partial > "${@[-1]}"
 (( $(/usr/bin/wc -l < "$SNIP_SNAP_FAKE_HDIUTIL_CALLS") > SNIP_SNAP_FAKE_HDIUTIL_FAILURES )) || {
@@ -552,11 +557,15 @@ create_test_dmg() {
     /bin/rm -rf "$dmg_root"
     /bin/mkdir -p "$dmg_root/source"
     : > "$dmg_root/calls"
+    # A separate shell keeps errexit on inside the helper, as in release.sh.
     SNIP_SNAP_HDIUTIL="$fake_hdiutil" \
     SNIP_SNAP_DMG_RETRY_DELAY=0 \
     SNIP_SNAP_FAKE_HDIUTIL_CALLS="$dmg_root/calls" \
     SNIP_SNAP_FAKE_HDIUTIL_FAILURES="$1" \
-        signing_policy_create_release_dmg "Snip Snap" "$dmg_root/source" "$dmg_root/release.dmg" \
+    SNIP_SNAP_FAKE_HDIUTIL_SOURCE="$dmg_root/source" \
+        /bin/zsh -euo pipefail -c 'source "$1"
+signing_policy_create_release_dmg "Snip Snap" "$2" "$3"' \
+        create-test-dmg "$script_dir/signing-policy.sh" "$dmg_root/source" "$dmg_root/release.dmg" \
         > "$dmg_root/output" 2>&1
 }
 dmg_tries() {
