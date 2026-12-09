@@ -415,6 +415,7 @@ final class SyncedContentSettingsModelTests: XCTestCase {
     let cancel = Task { @MainActor in await model.cancelICloudSyncSetup() }
     await cancelGate.waitUntilSuspended()
     model.recordSyncFailure(.appDataIssue)
+    XCTAssertEqual(model.state, .enabling(), "Settings keeps showing setup while the cancel finishes")
     reloadGate.open()
     await enable.value
     cancelGate.open()
@@ -422,6 +423,60 @@ final class SyncedContentSettingsModelTests: XCTestCase {
 
     XCTAssertEqual(model.mode, .iCloudSync)
     XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testTryAgainAfterACancelsFailedReloadShowsItsOwnFailure() async {
+    struct ReloadFailure: Error {}
+    struct StaleReloadFailure: Error {}
+    let reloadGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      issueMapper: { $0 is StaleReloadFailure ? .iCloudStorageFull : .appDataIssue },
+      enableAction: { .enabled },
+      cancelEnableAction: { .switched }
+    )
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      guard reloads == 1 else { throw ReloadFailure() }
+      await reloadGate.wait()
+      throw StaleReloadFailure()
+    }
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    await model.cancelICloudSyncSetup()
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed reload")
+    reloadGate.open()
+    await enable.value
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "The cancelled enable's reload is stale")
+    await model.performExplicitSync {
+      _ = model.recordSyncStarted()
+      model.recordSyncFailure(.waitingForConnection)
+    }
+
+    XCTAssertEqual(model.state, .failed(.waitingForConnection), "Settings must name the new failure")
+  }
+
+  @MainActor
+  func testTurningOnAgainAfterAFailedReloadShowsTheSwitchedStoresSyncFailure() async {
+    struct ReloadFailure: Error {}
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      guard reloads == 1 else { return }
+      model.recordSyncFailure(.waitingForConnection)
+      throw ReloadFailure()
+    }
+
+    await model.enableICloudSync()
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed reload")
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.waitingForConnection), "Settings must name the failed sync")
   }
 
   @MainActor

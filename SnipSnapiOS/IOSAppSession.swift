@@ -286,7 +286,7 @@ final class IOSAppSession {
             case .syncScheduled:
                 break
             case .iCloudSyncSettingUp, .iCloudSyncEnabled:
-                guard try await result.applyEnableProgress(to: settings, started: syncStart, reload: {
+                guard await result.applyEnableProgress(to: settings, started: syncStart, reload: {
                     let active = try await session.iosActiveLibrary()
                     await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
                 }) else { return }
