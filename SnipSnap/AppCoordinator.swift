@@ -72,8 +72,22 @@ enum SelectionAttachmentStagingError: Error, Equatable, Sendable {
     case writeFailed
 }
 
+/// Moves focus to Snip Snap or back to another app. The test host swaps in an
+/// inert one so hosted tests never take focus.
+struct ApplicationActivation: Sendable {
+    var activateSnipSnap: @MainActor @Sendable () -> Void
+    var activate: @MainActor @Sendable (NSRunningApplication) -> Void
+
+    static let system = ApplicationActivation(
+        activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
+        activate: { _ = $0.activate(options: []) }
+    )
+}
+
 @MainActor
 final class AppCoordinator {
+    static var defaultApplicationActivation = ApplicationActivation.system
+
     typealias BeginFilePanel = (
         NSSavePanel,
         NSWindow,
@@ -102,6 +116,7 @@ final class AppCoordinator {
     private var applicationActivationObserver: NSObjectProtocol?
     private let beginFilePanel: BeginFilePanel
     private let cancelFilePanel: (NSSavePanel) -> Void
+    private let applicationActivation: ApplicationActivation
     private var pendingPanelDialogs: [PendingPanelDialog] = []
     private var panelUsabilitySubscriptions: Set<AnyCancellable> = []
 
@@ -137,13 +152,15 @@ final class AppCoordinator {
         },
         cancelFilePanel: @escaping (NSSavePanel) -> Void = { panel in
             panel.cancel(nil)
-        }
+        },
+        applicationActivation: ApplicationActivation = AppCoordinator.defaultApplicationActivation
     ) {
         self.model = model
         self.shortcutSettings = shortcutSettings
         self.makeHotKeyManager = makeHotKeyManager
         self.beginFilePanel = beginFilePanel
         self.cancelFilePanel = cancelFilePanel
+        self.applicationActivation = applicationActivation
         accessibilityPermissions = AccessibilityPermissionController(
             defaults: accessibilitySetupDefaults,
             notificationCenter: accessibilityNotificationCenter,
@@ -298,7 +315,7 @@ final class AppCoordinator {
         if let externalApplication = frontmostExternalApplication() {
             previousExternalApplication = externalApplication
         }
-        NSApp.activate(ignoringOtherApps: true)
+        applicationActivation.activateSnipSnap()
         if panelWindow.isMiniaturized {
             panelWindow.deminiaturize(nil)
         } else if panelWindow.isVisible && !panelWindow.isOnActiveSpace {
@@ -387,7 +404,9 @@ final class AppCoordinator {
         pendingPanelDialogs.removeAll()
         panelWindow?.orderOut(nil)
         if restoringPreviousApplication {
-            previousExternalApplication?.activate(options: [])
+            if let previousExternalApplication {
+                applicationActivation.activate(previousExternalApplication)
+            }
         }
         previousExternalApplication = nil
         panelDialogs.active = .idle

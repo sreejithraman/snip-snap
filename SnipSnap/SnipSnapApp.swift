@@ -412,6 +412,17 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // As a test host the app runs in the background, so tests that show panels never take focus.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApp.setActivationPolicy(.prohibited)
+            AppCoordinator.defaultApplicationActivation = ApplicationActivation(
+                activateSnipSnap: {},
+                activate: { _ in }
+            )
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
             return

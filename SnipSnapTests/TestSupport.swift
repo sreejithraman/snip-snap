@@ -47,3 +47,21 @@ final class StubGlobalHotKeyManager: GlobalHotKeyManaging {
         unregisterCount += 1
     }
 }
+
+/// Records the coordinator's focus requests instead of moving focus between apps.
+@MainActor
+final class ApplicationActivationRecorder {
+    enum Request: Equatable {
+        case snipSnap
+        case application(pid_t)
+    }
+
+    private(set) var requests: [Request] = []
+
+    var activation: ApplicationActivation {
+        ApplicationActivation(
+            activateSnipSnap: { [weak self] in self?.requests.append(.snipSnap) },
+            activate: { [weak self] in self?.requests.append(.application($0.processIdentifier)) }
+        )
+    }
+}
