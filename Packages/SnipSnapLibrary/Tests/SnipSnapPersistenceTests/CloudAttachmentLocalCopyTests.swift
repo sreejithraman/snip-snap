@@ -420,21 +420,8 @@ extension CloudAttachmentLifecycleTests {
   // attachment references it, so after a restart it must not block keeping a local copy
   // (opt-out and account isolation's Keep Local Copy both prepare this way).
   func testInterruptedDurableCopyDoesNotBlockKeepingALocalCopyAfterRestart() async throws {
-    let root = try temporaryDirectory()
-    let storeURL = root.appendingPathComponent("store")
     let bytes = Data("bytes an interrupted durable copy only half wrote".utf8)
-    let metadata: CloudAttachmentMetadataValue
-    do {
-      let library = try SwiftDataSnipLibrary(storeURL: storeURL)
-      metadata = try await makeDownloadedAttachment(
-        in: library,
-        fileName: "interrupted.txt",
-        bytes: bytes
-      )
-    }
-    let durableURL = durableCopyURL(storeURL: storeURL, metadata: metadata)
-    try seedInterruptedDurableCopy(at: durableURL, bytes: bytes)
-    let reopened = try SwiftDataSnipLibrary(storeURL: storeURL)
+    let (reopened, metadata, durableURL) = try await reopenAfterInterruptedDurableCopy(bytes: bytes)
 
     do {
       let isReady = try await reopened.materializeCloudAttachmentForLocalCopy(
@@ -454,21 +441,8 @@ extension CloudAttachmentLifecycleTests {
   // DC1 through iCloud data reset recovery, which makes the same durable copy before it
   // clears the namespace.
   func testInterruptedDurableCopyDoesNotBlockICloudDataResetRecoveryAfterRestart() async throws {
-    let root = try temporaryDirectory()
-    let storeURL = root.appendingPathComponent("store")
     let bytes = Data("bytes an interrupted durable copy only half wrote".utf8)
-    let metadata: CloudAttachmentMetadataValue
-    do {
-      let library = try SwiftDataSnipLibrary(storeURL: storeURL)
-      metadata = try await makeDownloadedAttachment(
-        in: library,
-        fileName: "interrupted.txt",
-        bytes: bytes
-      )
-    }
-    let durableURL = durableCopyURL(storeURL: storeURL, metadata: metadata)
-    try seedInterruptedDurableCopy(at: durableURL, bytes: bytes)
-    let reopened = try SwiftDataSnipLibrary(storeURL: storeURL)
+    let (reopened, metadata, durableURL) = try await reopenAfterInterruptedDurableCopy(bytes: bytes)
 
     do {
       try await reopened.promoteAvailableCloudAttachments(namespaceKey: namespace)
@@ -801,6 +775,26 @@ extension CloudAttachmentLifecycleTests {
     SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
       .appendingPathComponent(metadata.attachmentID.uuidString, isDirectory: true)
       .appendingPathComponent(metadata.fileName, isDirectory: false)
+  }
+
+  /// Reopens a store after a durable copy of a downloaded attachment was killed midway, leaving
+  /// a partial file at its destination that no stored attachment references.
+  private func reopenAfterInterruptedDurableCopy(
+    bytes: Data
+  ) async throws -> (library: SwiftDataSnipLibrary, metadata: CloudAttachmentMetadataValue, durableURL: URL) {
+    let storeURL = try temporaryDirectory().appendingPathComponent("store")
+    let metadata: CloudAttachmentMetadataValue
+    do {
+      let library = try SwiftDataSnipLibrary(storeURL: storeURL)
+      metadata = try await makeDownloadedAttachment(
+        in: library,
+        fileName: "interrupted.txt",
+        bytes: bytes
+      )
+    }
+    let durableURL = durableCopyURL(storeURL: storeURL, metadata: metadata)
+    try seedInterruptedDurableCopy(at: durableURL, bytes: bytes)
+    return (try SwiftDataSnipLibrary(storeURL: storeURL), metadata, durableURL)
   }
 
   private func seedInterruptedDurableCopy(at url: URL, bytes: Data) throws {
