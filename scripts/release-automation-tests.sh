@@ -428,6 +428,100 @@ run_release_retry publish-beta.sh 0 "" || \
 /usr/bin/grep -Fx 'release_exists=0' "$retry_root/output" >/dev/null || \
     fail_test "first beta guard reported an existing release"
 
+# A merge can land on main while a beta publishes. The publish commit is replayed on it unless the
+# merge touched the published files, and main is never force-pushed.
+push_root="$test_root/publish-push"
+/bin/mkdir -p "$push_root"
+push_git() {
+    command git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false \
+        -c init.defaultBranch=main "$@"
+}
+push_commit() {
+    local clone="$1"
+    local file="$2"
+
+    /bin/mkdir -p "$clone/${file:h}"
+    print -r -- "$3" > "$clone/$file"
+    push_git -C "$clone" add "$file"
+    push_git -C "$clone" commit --quiet -m "Change $file"
+}
+reset_publish_push() {
+    /bin/rm -rf "$push_root/origin.git" "$push_root/publisher" "$push_root/merger"
+    push_git init --quiet --bare "$push_root/origin.git"
+    push_git clone --quiet "$push_root/origin.git" "$push_root/merger" 2>/dev/null
+    push_commit "$push_root/merger" appcast.xml '<rss>old</rss>'
+    push_commit "$push_root/merger" SnipSnap/App.swift 'app 1'
+    push_git -C "$push_root/merger" push --quiet origin HEAD:main
+    push_git clone --quiet "$push_root/origin.git" "$push_root/publisher"
+    push_commit "$push_root/publisher" appcast.xml '<rss>beta 9</rss>'
+    push_commit "$push_root/publisher" docs/releases/Snip-Snap-0.5.0-beta.9.md 'notes'
+    push_git -C "$push_root/publisher" reset --quiet --soft HEAD~2
+    push_git -C "$push_root/publisher" commit --quiet -m "Publish Snip Snap 0.5.0 beta 9"
+}
+run_publish_push() {
+    (
+        git() { push_git "$@"; }
+        release_automation_push_publish_commit "$push_root/publisher" \
+            appcast.xml docs/releases/Snip-Snap-0.5.0-beta.9.md
+    ) > "$push_root/output" 2>&1
+}
+origin_file() {
+    push_git -C "$push_root/origin.git" show "main:$1"
+}
+
+reset_publish_push
+run_publish_push || fail_test "a publish with no concurrent merge failed: $(<"$push_root/output")"
+[[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' ]] || fail_test "the publish commit did not reach main"
+
+reset_publish_push
+push_commit "$push_root/merger" SnipSnap/App.swift 'app 2'
+push_git -C "$push_root/merger" push --quiet origin HEAD:main
+run_publish_push || fail_test "a merge that landed mid-publish stopped the beta: $(<"$push_root/output")"
+[[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' &&
+   "$(origin_file docs/releases/Snip-Snap-0.5.0-beta.9.md)" == notes &&
+   "$(origin_file SnipSnap/App.swift)" == 'app 2' ]] || fail_test "the replayed publish lost a file"
+[[ "$(push_git -C "$push_root/origin.git" log -1 --format=%s main)" == 'Publish Snip Snap 0.5.0 beta 9' &&
+   "$(push_git -C "$push_root/origin.git" log -1 --format=%s main~1)" == 'Change SnipSnap/App.swift' ]] || \
+    fail_test "the publish commit was not replayed on the merge"
+
+# Each attempt loses the race to another merge: three tries, then a loud stop.
+reset_publish_push
+/bin/cat > "$push_root/publisher/.git/hooks/pre-push" <<HOOK
+#!/bin/zsh
+print -r -- attempt >> "$push_root/attempts"
+cd "$push_root/merger"
+print -r -- "\$RANDOM" > SnipSnap/App.swift
+git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit --quiet -am race
+git push --quiet origin HEAD:main
+HOOK
+/bin/chmod +x "$push_root/publisher/.git/hooks/pre-push"
+: > "$push_root/attempts"
+run_publish_push && fail_test "a publish that never won the race reported success"
+[[ "$(/usr/bin/wc -l < "$push_root/attempts" | /usr/bin/tr -d ' ')" == 3 ]] || \
+    fail_test "the publish push was not tried exactly three times"
+/usr/bin/grep -F 'could not push the publish commit to main after 3 tries' "$push_root/output" >/dev/null || \
+    fail_test "the exhausted retry did not say why: $(<"$push_root/output")"
+[[ "$(origin_file appcast.xml)" == '<rss>old</rss>' ]] || fail_test "a failed publish changed main's appcast"
+
+# A merge that changes a published file stops the publish instead of overwriting main.
+reset_publish_push
+push_commit "$push_root/merger" appcast.xml '<rss>edited</rss>'
+push_git -C "$push_root/merger" push --quiet origin HEAD:main
+merged_head="$(push_git -C "$push_root/origin.git" rev-parse main)"
+run_publish_push && fail_test "a publish replayed over a merge that changed the appcast"
+/usr/bin/grep -F 'main changed appcast.xml' "$push_root/output" >/dev/null || \
+    fail_test "the conflicting publish did not say why: $(<"$push_root/output")"
+[[ "$(push_git -C "$push_root/origin.git" rev-parse main)" == "$merged_head" ]] || \
+    fail_test "a conflicting publish moved main"
+[[ -z "$(push_git -C "$push_root/publisher" status --porcelain)" ]] || \
+    fail_test "a conflicting publish left its checkout mid-rebase"
+/usr/bin/grep -F 'release_automation_push_publish_commit "$release_checkout"' \
+    "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes main without the retry"
+/usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \
+    "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes the tap without the retry"
+/usr/bin/grep -E 'push (--force|-f)|push origin \+' "$script_dir/publish-beta.sh" "$script_dir/release-automation.sh" >/dev/null && \
+    fail_test "release automation can force-push"
+
 /usr/bin/grep -F 'Casks/snip-snap@beta.rb' "$script_dir/publish-beta.sh" >/dev/null || \
     fail_test "beta publish does not use the beta cask"
 /usr/bin/grep -F 'Casks/snip-snap.rb' "$script_dir/promote-release.sh" >/dev/null || \

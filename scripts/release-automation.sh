@@ -78,6 +78,30 @@ release_automation_remove_working_tap() {
     "$brew_tool" untap --force "$working_tap_name" >/dev/null 2>&1
 }
 
+# Pushes a checkout's publish commit to main. A merge can land while a release publishes, so a
+# rejected push fetches main and replays the commit on it, at most three pushes in all. It stops
+# instead when the merge changed any of the published paths, so main is never overwritten.
+release_automation_push_publish_commit() {
+    local checkout="$1"
+    shift
+    local base
+    local attempt
+
+    base="$(git -C "$checkout" rev-parse HEAD~1)" || return 1
+    for attempt in 1 2 3; do
+        git -C "$checkout" push --quiet origin HEAD:main && return 0
+        (( attempt < 3 )) || break
+        git -C "$checkout" fetch --quiet origin main || return 1
+        git -C "$checkout" diff --quiet "$base" FETCH_HEAD -- "$@" || {
+            release_automation_fail "main changed ${(j:, :)@} while this release was publishing"
+            return 1
+        }
+        git -C "$checkout" rebase --quiet FETCH_HEAD || return 1
+        base="$(git -C "$checkout" rev-parse FETCH_HEAD)" || return 1
+    done
+    release_automation_fail "could not push the publish commit to main after 3 tries"
+}
+
 release_automation_build_number() {
     local run_number="$1"
     local offset="${2:-6}"

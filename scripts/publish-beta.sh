@@ -237,12 +237,14 @@ if [[ -n "$(git -C "$release_checkout" status --short)" ]]; then
     git -C "$release_checkout" add appcast.xml "$notes_relative_dir/$notes_name" \
         "$notes_relative_dir/$mac_notes_name" "$notes_relative_dir/$ios_notes_name"
     git -C "$release_checkout" commit -m "Publish Snip Snap $version beta $build_number"
-    git -C "$release_checkout" push origin main
+    release_automation_push_publish_commit "$release_checkout" appcast.xml \
+        "$notes_relative_dir/$notes_name" "$notes_relative_dir/$mac_notes_name" \
+        "$notes_relative_dir/$ios_notes_name"
 fi
 if [[ -n "$(git -C "$tap_checkout" status --short)" ]]; then
     git -C "$tap_checkout" add 'Casks/snip-snap@beta.rb'
     git -C "$tap_checkout" commit -m "Publish Snip Snap $version beta $build_number cask"
-    git -C "$tap_checkout" push origin main
+    release_automation_push_publish_commit "$tap_checkout" 'Casks/snip-snap@beta.rb'
 fi
 
 print "GitHub prerelease: https://github.com/$release_repo/releases/tag/$beta_tag"
