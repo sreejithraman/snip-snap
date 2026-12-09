@@ -490,7 +490,7 @@ reset_publish_push
 #!/bin/zsh
 print -r -- attempt >> "$push_root/attempts"
 cd "$push_root/merger"
-print -r -- "\$RANDOM" > SnipSnap/App.swift
+print -r -- "race \$(/usr/bin/wc -l < "$push_root/attempts")" > SnipSnap/App.swift
 git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit --quiet -am race
 git push --quiet origin HEAD:main
 HOOK
@@ -502,6 +502,21 @@ run_publish_push && fail_test "a publish that never won the race reported succes
 /usr/bin/grep -F 'could not push the publish commit to main after 3 tries' "$push_root/output" >/dev/null || \
     fail_test "the exhausted retry did not say why: $(<"$push_root/output")"
 [[ "$(origin_file appcast.xml)" == '<rss>old</rss>' ]] || fail_test "a failed publish changed main's appcast"
+
+# A push the remote accepted but reported as failed isn't mistaken for a conflicting merge.
+reset_publish_push
+/bin/cat > "$push_root/publisher/.git/hooks/pre-push" <<HOOK
+#!/bin/zsh
+[[ -f "$push_root/dropped" ]] && exit 0
+: > "$push_root/dropped"
+git push --quiet --no-verify origin HEAD:main
+exit 1
+HOOK
+/bin/chmod +x "$push_root/publisher/.git/hooks/pre-push"
+run_publish_push || fail_test "a push that reached main was reported as failed: $(<"$push_root/output")"
+[[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' &&
+   "$(push_git -C "$push_root/origin.git" rev-list --count main)" == 3 ]] || \
+    fail_test "a dropped push left main with the wrong history"
 
 # A merge that changes a published file stops the publish instead of overwriting main.
 reset_publish_push
@@ -519,7 +534,7 @@ run_publish_push && fail_test "a publish replayed over a merge that changed the 
     "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes main without the retry"
 /usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \
     "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes the tap without the retry"
-/usr/bin/grep -E 'push (--force|-f)|push origin \+' "$script_dir/publish-beta.sh" "$script_dir/release-automation.sh" >/dev/null && \
+/usr/bin/grep -E 'push .*(--force|-f\b|\+[A-Za-z])' "$script_dir/publish-beta.sh" "$script_dir/release-automation.sh" >/dev/null && \
     fail_test "release automation can force-push"
 
 /usr/bin/grep -F 'Casks/snip-snap@beta.rb' "$script_dir/publish-beta.sh" >/dev/null || \

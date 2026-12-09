@@ -92,6 +92,8 @@ release_automation_push_publish_commit() {
         git -C "$checkout" push --quiet origin HEAD:main && return 0
         (( attempt < 3 )) || break
         git -C "$checkout" fetch --quiet origin main || return 1
+        # A push the remote accepted can still report an error, such as a dropped connection.
+        git -C "$checkout" merge-base --is-ancestor HEAD FETCH_HEAD && return 0
         git -C "$checkout" diff --quiet "$base" FETCH_HEAD -- "$@" || {
             release_automation_fail "main changed ${(j:, :)@} while this release was publishing"
             return 1
