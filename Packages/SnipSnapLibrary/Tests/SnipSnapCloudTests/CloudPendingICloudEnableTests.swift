@@ -103,6 +103,38 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: marker), Data("pending".utf8))
   }
 
+  @MainActor
+  func testSettingsReloadIntoICloudWhenEnableFailsAfterTheSwitch() async throws {
+    let syncRoot = self.syncRoot!
+    let source = try JSONSnipLibrary(fileURL: root.appendingPathComponent("source.json"))
+    _ = try await source.add(content: "stay local", origin: .quickEntry)
+    let server = FakeCloudServer()
+    let lifecycle = makeLifecycle(
+      source: source, server: server,
+      control: CollectionStateBreakingControlTransport(server: server, syncRoot: syncRoot)
+    )
+    let reload = EnableCompletionProbe()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      issueMapper: SnipSnapCloudSyncIssueMapper.issue(for:),
+      enableAction: { try await lifecycle.enableICloudSync() },
+      disableAction: { choice in try await lifecycle.disableICloudSync(choice) },
+      diagnostics: AppDiagnosticRecorder(record: { _ in })
+    )
+    model.setEnableCompletionAction { reload.ran = true }
+
+    await model.enableICloudSync()
+
+    XCTAssertNotNil(
+      SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot),
+      "Setup failed after the switch, so the iCloud store is active"
+    )
+    XCTAssertTrue(reload.ran, "The app must reload into the store it is on")
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.mode, startupSettings().mode, "A relaunch must find the same mode")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "Sync finishes the rest")
+  }
+
   func testTurningOffICloudSyncClearsAPendingEnable() async throws {
     let (lifecycle, _, _) = try await enabledICloudSyncWithPendingMarker()
     setMarkerLocked(false)
@@ -231,10 +263,9 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       server: server,
       syncModeStore: SnipSyncModeStore(crashing)
     )
-    do {
-      _ = try await lifecycle.enableICloudSync()
-      XCTFail("Expected the injected crash")
-    } catch CrashInjector.Failure.injected {}
+    _ = try await lifecycle.enableICloudSync()
+    let crashed = try await crashing.snapshot()
+    XCTAssertEqual(crashed.transition?.phase, .swapped, "Expected the injected crash")
     XCTAssertNotNil(SyncModeActivationManifestReader.activeCloudNamespace(
       atSyncModeRootURL: syncRoot
     ))
@@ -640,6 +671,39 @@ private actor PendingMarkerProbe: ICloudAccountStateSource {
       try? FileManager.default.setAttributes([.immutable: true], ofItemAtPath: marker.path)
     }
     return .available(accountLineage: "account-a")
+  }
+}
+
+/// Breaks the collection's saved local state at every control fetch. Setup rewrites it from
+/// memory until the last fetch, right before the switch, so only the collection opened after
+/// the switch reads the broken file.
+private actor CollectionStateBreakingControlTransport: CloudCollectionControlTransport {
+  private let base: FakeCloudControlTransport
+  private let state: URL
+
+  init(server: FakeCloudServer, syncRoot: URL) {
+    base = FakeCloudControlTransport(server: server)
+    state = syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
+  }
+
+  func fetchControl() async throws -> CloudCollectionControlRecord? {
+    try Data("broken".utf8).write(to: state)
+    return await base.fetchControl()
+  }
+
+  func createZones(_ zones: Set<CloudZoneID>) async throws {
+    await base.createZones(zones)
+  }
+
+  func saveControl(
+    _ descriptor: CloudCollectionDescriptor,
+    replacing version: Data?
+  ) async throws -> CloudCollectionControlSaveResult {
+    await base.saveControl(descriptor, replacing: version)
+  }
+
+  func deleteZones(_ zones: Set<CloudZoneID>) async throws {
+    try await base.deleteZones(zones)
   }
 }
 
