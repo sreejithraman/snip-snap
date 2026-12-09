@@ -503,20 +503,33 @@ run_publish_push && fail_test "a publish that never won the race reported succes
     fail_test "the exhausted retry did not say why: $(<"$push_root/output")"
 [[ "$(origin_file appcast.xml)" == '<rss>old</rss>' ]] || fail_test "a failed publish changed main's appcast"
 
-# A push the remote accepted but reported as failed isn't mistaken for a conflicting merge.
-reset_publish_push
-/bin/cat > "$push_root/publisher/.git/hooks/pre-push" <<HOOK
+# A push the remote accepted but reported as failed counts as done, on the first try or the last.
+for dropped_attempt in 1 3; do
+    reset_publish_push
+    : > "$push_root/attempts"
+    /bin/cat > "$push_root/publisher/.git/hooks/pre-push" <<HOOK
 #!/bin/zsh
-[[ -f "$push_root/dropped" ]] && exit 0
-: > "$push_root/dropped"
+print -r -- attempt >> "$push_root/attempts"
+attempt=\$(/usr/bin/wc -l < "$push_root/attempts")
+if (( attempt < $dropped_attempt )); then
+    cd "$push_root/merger"
+    print -r -- "race \$attempt" > SnipSnap/App.swift
+    git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit --quiet -am race
+    git push --quiet origin HEAD:main
+    exit
+fi
+(( attempt == $dropped_attempt )) || exit 0
 git push --quiet --no-verify origin HEAD:main
 exit 1
 HOOK
-/bin/chmod +x "$push_root/publisher/.git/hooks/pre-push"
-run_publish_push || fail_test "a push that reached main was reported as failed: $(<"$push_root/output")"
-[[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' &&
-   "$(push_git -C "$push_root/origin.git" rev-list --count main)" == 3 ]] || \
-    fail_test "a dropped push left main with the wrong history"
+    /bin/chmod +x "$push_root/publisher/.git/hooks/pre-push"
+    run_publish_push || \
+        fail_test "a push that reached main on try $dropped_attempt was reported as failed: $(<"$push_root/output")"
+    [[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' &&
+       "$(push_git -C "$push_root/origin.git" log -1 --format=%s main)" == 'Publish Snip Snap 0.5.0 beta 9' &&
+       "$(push_git -C "$push_root/origin.git" rev-list --count main)" == $(( 2 + dropped_attempt )) ]] || \
+        fail_test "a push dropped on try $dropped_attempt left main with the wrong history"
+done
 
 # A merge that changes a published file stops the publish instead of overwriting main.
 reset_publish_push
