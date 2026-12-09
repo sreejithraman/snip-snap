@@ -106,7 +106,7 @@ for arguments in '--udid' '--find-only' '--find-only --version' '--udid -x' '' '
     usage_status=0
     FAKE_BOOT=ready "$boot" ${=arguments} > "$work/usage-out" 2> "$work/usage-err" || usage_status=$?
     (( usage_status == 2 )) || fail "arguments '$arguments' exited $usage_status, not 2"
-    /usr/bin/grep -q '^Usage: ' "$work/usage-err" || fail "arguments '$arguments' did not print usage"
+    /usr/bin/grep -q "^Usage: $boot " "$work/usage-err" || fail "arguments '$arguments' did not print usage naming the script"
     [[ ! -s "$work/usage-out" && ! -e "$work/booted" ]] || fail "arguments '$arguments' printed a device or booted"
 done
 

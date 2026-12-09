@@ -5,8 +5,9 @@
 # build before a boot loads the runner and still boot the exact Simulator it built for.
 set -euo pipefail
 
+script_name="$0"
 usage() {
-    print -u2 -- "Usage: $0 [--find-only] DEVICE_NAME | --udid UDID"
+    print -u2 -- "Usage: $script_name [--find-only] DEVICE_NAME | --udid UDID"
     exit 2
 }
 mode=boot
