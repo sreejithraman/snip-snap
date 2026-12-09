@@ -336,6 +336,36 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     XCTAssertEqual(settings.state, .failed(.appDataIssue), "Only settled sync work clears a failure")
   }
 
+  @MainActor
+  func testAFailedReloadKeepsTheSyncFailureForAnotherReloadOfTheSameSwitch() async throws {
+    struct ReloadFailure: Error {}
+    let failingReload = CloudApplyGate()
+    let reload = CloudApplyGate()
+    let settings = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    settings.setEnableCompletionAction {
+      try await failingReload.pause()
+      throw ReloadFailure()
+    }
+
+    let enable = Task { @MainActor in await settings.enableICloudSync() }
+    await failingReload.waitUntilPaused()
+    let started = settings.recordSyncStarted()
+    let tryAgain = Task { @MainActor in
+      try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+        try await reload.pause()
+      }
+    }
+    await reload.waitUntilPaused()
+    settings.recordSyncFailure(.appDataIssue)
+    await failingReload.resume()
+    await enable.value
+    await reload.resume()
+    _ = try await tryAgain.value
+
+    XCTAssertEqual(settings.mode, .iCloudSync)
+    XCTAssertEqual(settings.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
   // MARK: Stored marker format
 
   func testEveryStoredMarkerFormRestartsWithTodaysSettingsState() throws {

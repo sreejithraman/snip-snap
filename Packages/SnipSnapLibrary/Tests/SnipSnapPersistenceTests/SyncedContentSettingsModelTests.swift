@@ -447,6 +447,28 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testEnableFinishingAfterAStopLeavesLaterSetupFailuresVisible() async {
+    let gate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: {
+        await gate.wait()
+        return .enabled
+      }
+    )
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await gate.waitUntilSuspended()
+    model.recordSyncStopped(.iCloudAccountChanged)
+    gate.open()
+    await enable.value
+    model.recordEnableSettingUp(.waitingForConnection)
+    model.recordSyncFailure(.appDataIssue)
+
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the setup failure")
+  }
+
+  @MainActor
   func testSyncStopDuringEnableKeepsTheStopAndStillReplacesTheLibrary() async {
     let calls = DeleteEventRecorder()
     let gate = SyncedContentActionGate()

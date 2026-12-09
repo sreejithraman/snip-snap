@@ -515,13 +515,8 @@ public final class SyncedContentSettingsModel {
     reload: @MainActor () async throws -> Void,
     accepts: () -> Bool
   ) async throws -> Bool {
-    if mode == .localOnly { hasUnshownSwitch = true }
-    do {
-      try await reload()
-    } catch {
-      if accepts() { forgetUnshownSwitch() }
-      throw error
-    }
+    if mode == .localOnly, accepts() { hasUnshownSwitch = true }
+    try await reload()
     guard accepts() else { return false }
     recordEnableCompleted()
     return true
