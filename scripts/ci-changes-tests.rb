@@ -887,6 +887,9 @@ class CIChangesTest < Minitest::Test
     # A plugin can read any file, so the guard can't place a plugin's inputs.
     assert_empty targets.map { |target| target['type'] }.uniq - %w[regular executable test]
     assert_empty targets.flat_map { |target| target['pluginUsages'] || [] }
+    # A local package dependency could live under an iOS-only path; remote ones are pinned.
+    manifest = JSON.parse(output)
+    assert_empty manifest.fetch('dependencies').map(&:keys).flatten.uniq - %w[sourceControl registry]
     tests, others = targets.partition { |target| target['type'] == 'test' }
     assert_equal tests.map { |target| folder.call(target['path'] || "Tests/#{target['name']}") }.sort,
                  CIChanges::PACKAGE_TEST_TARGETS.sort
@@ -1023,7 +1026,12 @@ class CIChangesTest < Minitest::Test
     root.fetch('targets').map do |id|
       target = objects.fetch(id)
       sources = target.fetch('buildPhases').flat_map do |phase|
-        objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
+        objects.fetch(phase).fetch('files', []).flat_map do |file|
+          reference = objects.fetch(file)['fileRef']
+          # A localized resource builds from every language's file in its variant group.
+          variants = reference && objects.fetch(reference)['isa'] == 'PBXVariantGroup'
+          variants ? objects.fetch(reference).fetch('children').map { |child| paths[child] } : [paths[reference]]
+        end
       end
       files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'))).compact.uniq
       [target.fetch('name'), { id: id, paths: files }]
@@ -1031,12 +1039,14 @@ class CIChangesTest < Minitest::Test
   end
 
   # The guards below place inputs only for what the project uses today: files in Sources,
-  # Frameworks, Resources and Copy Files phases, and build settings. A Run Script phase, build
-  # rule, synchronized folder, scheme pre- or post-action or package plugin can read any file,
-  # including skippable tooling, so each fails here until the guards learn to place its inputs.
+  # Frameworks, Resources and Copy Files phases (localized variants included), and build
+  # settings. A Run Script phase, build rule, synchronized folder, scheme action, test plan, other
+  # local package or package plugin can read any file, including skippable tooling or iOS-only
+  # paths, so each fails here until the guards learn to place its inputs.
   KNOWN_PROJECT_OBJECTS = %w[
     PBXBuildFile PBXContainerItemProxy PBXCopyFilesBuildPhase PBXFileReference PBXFrameworksBuildPhase
     PBXGroup PBXNativeTarget PBXProject PBXResourcesBuildPhase PBXSourcesBuildPhase PBXTargetDependency
+    PBXVariantGroup
     XCBuildConfiguration XCConfigurationList XCLocalSwiftPackageReference XCRemoteSwiftPackageReference
     XCSwiftPackageProductDependency
   ].freeze
@@ -1052,11 +1062,13 @@ class CIChangesTest < Minitest::Test
       assert_empty target.keys - KNOWN_TARGET_KEYS, target['name']
       assert_empty target.fetch('buildRules'), target['name']
     end
+    local_packages = objects.select { |object| object['isa'] == 'XCLocalSwiftPackageReference' }
+    assert_equal ['Packages/SnipSnapLibrary'], local_packages.map { |package| package['relativePath'] }
     schemes = Dir[File.join(PROJECT, 'SnipSnap.xcodeproj/xcshareddata/xcschemes/*.xcscheme')]
     refute_empty schemes
     schemes.each do |scheme|
-      actions = REXML::XPath.match(REXML::Document.new(File.read(scheme)), '//PreActions | //PostActions')
-      assert_empty actions, "#{File.basename(scheme)} runs scheme actions"
+      actions = REXML::XPath.match(REXML::Document.new(File.read(scheme)), '//PreActions | //PostActions | //TestPlans')
+      assert_empty actions, "#{File.basename(scheme)} runs scheme actions or a test plan"
     end
   end
 

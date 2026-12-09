@@ -551,6 +551,8 @@ Dir.mktmpdir('snipsnap-ci-pr-select') do |root|
   git.call('add', '.')
   git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'head')
   head = `git -C #{root} rev-parse HEAD`.strip
+  # The checkout differs from the event's head, so the selection must use the SHAs it is given.
+  git.call('checkout', '-q', base)
   output = File.join(root, 'output')
   environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }
   select_step.fetch('env').each do |name, expression|
