@@ -4,6 +4,22 @@
         <title>Snip Snap</title>
         <item>
             <title>0.6.1</title>
+            <pubDate>Wed, 09 Dec 2026 04:17:10 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.340</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.340-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>340</sparkle:version>
+            <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1-beta.340/Snip-Snap-0.6.1.zip" length="17285873" type="application/octet-stream" sparkle:edSignature="Az1no97anGUe2tgTj+nIUDcYhe4Hw6hVpAAlr3MGOqpeDy+bDD1pjtkb5IUcbsNbqLUGDi+rKaxLxUlUBpa2Dw=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.6.1 Beta 340 — Mac
+
+- Choose a Send destination by pressing and sliding, like a system menu
+- Report a transition that ran before its library was published
+</description>
+        </item>
+        <item>
+            <title>0.6.1</title>
             <pubDate>Wed, 09 Dec 2026 00:46:56 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.334</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.334-mac.txt</sparkle:fullReleaseNotesLink>
