@@ -333,7 +333,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertEqual(ready, .completed, lastObservation, file: file, line: line)
     }
 
-    private struct KeyboardObservation {
+    struct KeyboardObservation {
         let rawFrames: [CGRect]
         let visibleFrame: CGRect?
     }
