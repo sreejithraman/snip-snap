@@ -468,6 +468,15 @@ struct CompactLibraryControls: View {
 
             GlassEffectContainer {
                 VStack(spacing: SnipSnapSpacing.relatedContent) {
+                    if let pendingImport = storage.pendingImport, pendingImport.listID != list.id,
+                       let importList = model.lists.first(where: { $0.id == pendingImport.listID }) {
+                        CompactImportElsewhereNotice(
+                            listName: importList.displayName, count: pendingImport.attachments.progress.count
+                        )
+                        .padding(.horizontal, SnipSnapSpacing.cardContentInset)
+                        .padding(.top, 10)
+                    }
+
                     let pending = storage.pendingAttachments(for: list.id)
                     if !draft.attachments.isEmpty || pending != nil {
                         attachmentStrip(for: draft, pending: pending, isPreview: isPreview)
@@ -484,7 +493,9 @@ struct CompactLibraryControls: View {
                             isPasteEnabled: !storage.isStaging,
                             isTextInputEnabled: !storage.isStagingPaste,
                             onPasteAttachments: { providers, selection in
-                                if !isPreview { stagePastedAttachments(providers, at: selection, to: list.id) }
+                                if !isPreview {
+                                    storage.stagePastedAttachments(providers, at: selection, to: list.id, model: model)
+                                }
                             }
                         )
                             .padding(SnipSnapSpacing.relatedContent)
@@ -675,28 +686,6 @@ struct CompactLibraryControls: View {
         }
     }
 
-    private func stagePastedAttachments(_ providers: [NSItemProvider], at selection: NSRange, to listID: UUID) {
-        guard !storage.isStaging, !storage.isSaving else { return }
-        let body = storage.draftStore.draft(for: listID).text
-        let scope = storage.draftStore.scope
-        let pending = PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count)
-        storage.stage(blocksTyping: true, pending: (listID, pending)) {
-            do {
-                let pasted = try await ComposerPasteboard.stage(providers, in: storage.stagingDirectory)
-                guard !Task.isCancelled, storage.draftStore.scope == scope,
-                      model.lists.contains(where: { $0.id == listID }) else {
-                    AttachmentDraftStager.clean(pasted.files)
-                    return
-                }
-                storage.draftStore.setText(pasted.inserting(into: body, at: selection), for: listID)
-                storage.addStagedAttachments(pasted.files.map(\.url), to: listID)
-            } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                model.presentError(error, operation: "composer.paste_stage")
-            }
-        }
-    }
-
     private func stagePastedText(_ text: String) {
         guard !storage.isStaging else { return }
         let listID = model.lastSelectedListID
@@ -807,9 +796,15 @@ final class CompactComposerStorage {
         if case .active(_, _, let blocksTyping, _) = staging { blocksTyping } else { false }
     }
 
+    /// The list the running staging adds attachments to, and their pending thumbnails.
+    var pendingImport: (listID: UUID, attachments: PendingAttachments)? {
+        guard case .active(_, _, _, let pending?) = staging else { return nil }
+        return (pending.listID, pending.attachments)
+    }
+
     func pendingAttachments(for listID: UUID) -> PendingAttachments? {
-        guard case .active(_, _, _, let pending?) = staging, pending.listID == listID else { return nil }
-        return pending.attachments
+        guard let pendingImport, pendingImport.listID == listID else { return nil }
+        return pendingImport.attachments
     }
 
     var attachmentPicker: ComposerAttachmentPickerRequest? {
@@ -911,6 +906,31 @@ final class CompactComposerStorage {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 model.presentError(error, operation: "attachment.import_stage")
+            }
+        }
+    }
+
+    /// Inserts pasted text at `selection` in the list's draft and adds its attachments, after all of them stage.
+    func stagePastedAttachments(
+        _ providers: [NSItemProvider], at selection: NSRange, to listID: UUID, model: IOSAppModel
+    ) {
+        guard !isStaging, !isSaving else { return }
+        let body = draftStore.draft(for: listID).text
+        let scope = draftStore.scope
+        let pending = PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count)
+        stage(blocksTyping: true, pending: (listID, pending)) { [self] in
+            do {
+                let pasted = try await ComposerPasteboard.stage(providers, in: stagingDirectory)
+                guard !Task.isCancelled, draftStore.scope == scope,
+                      model.lists.contains(where: { $0.id == listID }) else {
+                    AttachmentDraftStager.clean(pasted.files)
+                    return
+                }
+                draftStore.setText(pasted.inserting(into: body, at: selection), for: listID)
+                addStagedAttachments(pasted.files.map(\.url), to: listID)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                model.presentError(error, operation: "composer.paste_stage")
             }
         }
     }
@@ -1172,6 +1192,40 @@ private struct CompactPendingAttachment: View {
             CompactAttachmentRemoveButton(action: stop)
                 .accessibilityLabel("Stop Import")
                 .accessibilityIdentifier("composer-stop-attachment-import")
+        }
+    }
+}
+
+/// Tells another list's composer why Add, Paste, and Send wait for an import.
+private struct CompactImportElsewhereNotice: View {
+    let listName: String
+    let count: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if reduceMotion {
+                Image(systemName: "hourglass")
+            } else {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+            message
+                .lineLimit(1)
+        }
+        .appFont(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message)
+        .accessibilityIdentifier("composer-import-elsewhere")
+    }
+
+    private var message: Text {
+        if count == 1 {
+            Text("Adding an attachment to \(listName)…")
+        } else {
+            Text("Adding attachments to \(listName)…")
         }
     }
 }

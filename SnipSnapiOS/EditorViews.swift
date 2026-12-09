@@ -430,10 +430,7 @@ struct SnipEditComposer: View {
                                     if let pending = draft.pendingAttachments {
                                         HStack(alignment: .top, spacing: 12) {
                                             ForEach(pending.progress.indices, id: \.self) { index in
-                                                PendingAttachmentThumbnail(progress: pending.progress[index])
-                                                    .frame(width: 112, height: 112)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                                                    .accessibilityIdentifier("edit-snip-pending-attachment")
+                                                PendingAttachmentEditorTile(progress: pending.progress[index])
                                             }
                                         }
                                         .modifier(RevealPendingAttachments(proxy: proxy))

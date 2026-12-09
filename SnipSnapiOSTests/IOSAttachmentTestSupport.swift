@@ -86,3 +86,26 @@ final class HeldMediaStaging {
         gate = nil
     }
 }
+
+/// A pasted photo that loads only after `release()`, as a large copy would. `didStart` is fulfilled
+/// when a paste begins loading it.
+final class HeldPastedPhoto {
+    let provider = NSItemProvider()
+    let didStart = XCTestExpectation(description: "Held photo began loading")
+    private let gate = DispatchSemaphore(value: 0)
+
+    init(_ photo: URL) {
+        provider.registerFileRepresentation(
+            forTypeIdentifier: UTType.png.identifier, fileOptions: [], visibility: .all
+        ) { [didStart, gate] completion in
+            didStart.fulfill()
+            DispatchQueue.global().async {
+                gate.wait()
+                completion(photo, false, nil)
+            }
+            return Progress(totalUnitCount: 1)
+        }
+    }
+
+    func release() { gate.signal() }
+}
