@@ -372,4 +372,27 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.navigationBars["New List"].waitForExistence(timeout: 3))
         XCTAssertTrue(compactListTab(named: "New List", in: app).isSelected)
     }
+
+    func testClipboardHidesSavedListActionsOnIPad() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        if app.descendants(matching: .any)["list-selector"].waitForExistence(timeout: 3) {
+            throw XCTSkip("This check needs the regular-width rail.")
+        }
+        createList("Work", in: app)
+        let clipboard = app.buttons["clipboard-sidebar"]
+        XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
+        clipboard.tap()
+        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(clipboard.isSelected)
+
+        // The rail has no actions menu of its own, so this is the page's.
+        let actions = app.buttons["library-actions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 3))
+        actions.tap()
+        XCTAssertFalse(app.buttons["select-snips"].exists)
+        XCTAssertFalse(app.menuItems["Edit List…"].exists)
+        XCTAssertFalse(app.menuItems["Delete List"].exists)
+        XCTAssertTrue(app.buttons["settings"].exists)
+    }
 }

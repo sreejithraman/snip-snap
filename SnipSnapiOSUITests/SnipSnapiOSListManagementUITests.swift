@@ -909,4 +909,31 @@ extension SnipSnapiOSUITests {
         openListEditor(named: "Reading", in: app)
         XCTAssertTrue(app.images["list-icon-preview"].label.contains("Star"))
     }
+
+    func testRegularSidebarNewListMeetsTouchTargetMinimum() throws {
+        continueAfterFailure = false
+        // Bar buttons draw shorter than 44 pt inside a 44-pt touch target with exclusive
+        // edges, so tap half a point inside each edge.
+        let app = launchApp()
+        if app.descendants(matching: .any)["list-selector"].waitForExistence(timeout: 3) {
+            throw XCTSkip("This check needs the regular-width rail.")
+        }
+        returnToLists(in: app)
+        XCTAssertGreaterThanOrEqual(app.buttons["new-list"].frame.width, 44)
+
+        func assertTapStartsNewList(offset: CGFloat, in app: XCUIApplication) {
+            app.buttons["new-list"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: 0, dy: offset))
+                .tap()
+            XCTAssertTrue(
+                app.textFields["list-name"].waitForExistence(timeout: 3),
+                "A tap \(offset) pt from New List's center must start a new list."
+            )
+        }
+        assertTapStartsNewList(offset: -21.5, in: app)
+        app.terminate()
+        let relaunched = launchApp()
+        returnToLists(in: relaunched)
+        assertTapStartsNewList(offset: 21.5, in: relaunched)
+    }
 }
