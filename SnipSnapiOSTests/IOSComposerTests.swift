@@ -69,6 +69,42 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure, "A pass that fails while stopping reports nothing")
     }
 
+    func testImportIntoADeletedListStopsAndFreesTheComposer() async throws {
+        let (storage, model, held) = try await makeHeldComposer()
+        let trip = try await makeList("Trip", in: model)
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("tent.txt")])), to: trip.id, model: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        storage.stopImport(unlessListIn: model.lists.map(\.id))
+        XCTAssertNotNil(storage.stagingTask, "An import into a list that still exists keeps going")
+
+        let deleted = await model.deleteList(id: trip.id)
+        XCTAssertTrue(deleted)
+        storage.stopImport(unlessListIn: model.lists.map(\.id))
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.stagingTask, "Add, Paste, and Send are free again")
+        XCTAssertNil(storage.pendingImport)
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+    }
+
+    func testPasteAndSaveShowsItsSavingStateUntilTheSaveEnds() async throws {
+        let (storage, _) = try await makeComposer { _, _, _ in [] }
+        let (finish, finished) = AsyncStream<Void>.makeStream()
+
+        storage.pasteAndSave {
+            for await _ in finish {}
+        }
+        XCTAssertTrue(storage.isSavingClipboard)
+        XCTAssertTrue(storage.isSaving)
+
+        finished.finish()
+        let ended = await TestReadiness.wait { !storage.isSaving }
+        XCTAssertTrue(ended)
+        XCTAssertFalse(storage.isSavingClipboard)
+    }
+
     func testFailedImportPresentsItsErrorAndLeavesNoPendingThumbnail() async throws {
         let (storage, model, held) = try await makeHeldComposer()
 
