@@ -124,7 +124,18 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     ) != nil
     let outcome: SyncedContentEnableOutcome
     do {
-      outcome = try await finishPendingEnable()
+      do {
+        outcome = try await finishPendingEnable()
+      } catch where !wasICloudActive {
+        guard (try? await persistence?.snapshot())?.activeStore.namespace != nil else { throw error }
+        // This attempt already switched to the iCloud store, which a relaunch treats as enabled,
+        // so the caller must reload into it. The enable stays pending until a sync finishes it.
+        AppDiagnosticRecorder.live.record(
+          .failure(operation: "sync.enable", error: error, visibility: .background)
+        )
+        try? PendingICloudSyncEnable.mark(at: rootURL)
+        return .enabled
+      }
     } catch let reset as CloudSyncIssueError where reset.issue == .iCloudDataReset {
       throw reset
     } catch where Self.isRetryableSetupError(error) {
