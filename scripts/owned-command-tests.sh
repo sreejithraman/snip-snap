@@ -144,14 +144,14 @@ else
     result=$?
 fi
 [[ "$result" == 130 && ! -e "$marker" ]] || fail 'INT cancellation status or cleanup was lost'
-for grace in '--grace' '--grace -1' '--grace soon'; do
+for grace in '--grace' '--grace -1' '--grace soon' '--signal' '--signal KILL' '--unknown'; do
     if /usr/bin/ruby "$runner" ${=grace} 0 "$marker" /usr/bin/true > "$test_dir/output" 2>&1; then
-        fail "an invalid grace was accepted: $grace"
+        fail "an invalid option was accepted: $grace"
     else
         result=$?
     fi
-    [[ "$result" == 2 ]] && grep -F 'Usage: owned-command.rb [--grace SECONDS]' "$test_dir/output" >/dev/null ||
-        fail "an invalid grace did not print usage: $grace"
+    [[ "$result" == 2 ]] && grep -F 'Usage: owned-command.rb [--grace SECONDS] [--signal INT|TERM]' "$test_dir/output" >/dev/null ||
+        fail "an invalid option did not print usage: $grace"
 done
 # --grace lets a group that ignores TERM run past the default 2 s before KILL.
 /usr/bin/ruby "$runner" --grace 4 0 "$marker" /bin/zsh -c \
@@ -172,4 +172,17 @@ if /bin/kill -0 "$grace_pid" 2>/dev/null; then
     /bin/kill -KILL "$grace_pid"
     fail 'a TERM-resistant command outlived its grace'
 fi
+# --signal INT stops the group with INT, which SwiftPM needs to clean up its test processes.
+/usr/bin/ruby "$runner" --signal INT 0 "$marker" /bin/zsh -c \
+    'trap "print -r -- stopped-by-int > \"\$2\"; exit 130" INT; print -r -- $$ > "$1"; while true; do /bin/sleep 0.05; done' \
+    signal-stub "$test_dir/signal-pid" "$test_dir/signal-result" > "$test_dir/output" 2>&1 &
+supervisor_pid=$!
+for attempt in {1..200}; do
+    [[ ! -s "$test_dir/signal-pid" ]] || break
+    /bin/sleep 0.01
+done
+signal_owned_process "$supervisor_pid" "$test_dir/active-command" || fail 'signal supervisor exited before cancellation'
+if wait "$supervisor_pid"; then result=0; else result=$?; fi
+supervisor_pid=""
+[[ "$result" == 143 && "$(<"$test_dir/signal-result")" == stopped-by-int ]] || fail '--signal INT did not stop the group with INT'
 print 'Owned command tests passed (status, output, timeout, descendant cleanup, cancellation, and isolation).'

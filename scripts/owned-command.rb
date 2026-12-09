@@ -3,12 +3,14 @@ require 'fileutils'
 
 # A separate group contains only this invocation and children that inherit it.
 class OwnedCommand
-  # grace is how long the group gets to exit after TERM before KILL. An owned command that runs
-  # other owned commands needs a longer grace than theirs, so they can stop their own groups first.
-  def initialize(timeout:, marker:, command:, grace: 2,
+  # stop_signal asks the group to exit; grace is how long it gets before KILL. An owned command that
+  # runs other owned commands needs a longer grace than theirs, so they can stop their own groups first.
+  # SwiftPM cleans up its test processes, which run in groups of their own, only on INT.
+  def initialize(timeout:, marker:, command:, grace: 2, stop_signal: 'TERM',
                  clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
     @timeout = timeout
     @grace = grace
+    @stop_signal = stop_signal
     @marker = marker
     @command = command
     @clock = clock
@@ -79,7 +81,7 @@ class OwnedCommand
   def stop_group
     return unless group_running?
 
-    signal_group('TERM')
+    signal_group(@stop_signal)
     deadline = monotonic_time + @grace
     sleep 0.05 while group_running? && monotonic_time < deadline
     signal_group('KILL') if group_running?
@@ -95,17 +97,25 @@ end
 if $PROGRAM_NAME == __FILE__
   begin
     grace = 2.0
-    if ARGV.first == '--grace'
-      ARGV.shift
-      grace = Float(ARGV.shift)
-      raise ArgumentError unless grace.finite? && grace >= 0
+    stop_signal = 'TERM'
+    while ARGV.first&.start_with?('--')
+      case ARGV.shift
+      when '--grace'
+        grace = Float(ARGV.shift)
+        raise ArgumentError unless grace.finite? && grace >= 0
+      when '--signal'
+        stop_signal = ARGV.shift
+        raise ArgumentError unless %w[INT TERM].include?(stop_signal)
+      else
+        raise ArgumentError
+      end
     end
     timeout = Float(ARGV.shift)
     marker = ARGV.shift
     raise ArgumentError unless timeout.finite? && timeout >= 0 && marker && !ARGV.empty?
-    exit OwnedCommand.new(timeout: timeout, marker: marker, command: ARGV, grace: grace).run
+    exit OwnedCommand.new(timeout: timeout, marker: marker, command: ARGV, grace: grace, stop_signal: stop_signal).run
   rescue ArgumentError, TypeError
-    warn 'Usage: owned-command.rb [--grace SECONDS] TIMEOUT_SECONDS MARKER COMMAND [ARGUMENT...] (0 disables timeout)'
+    warn 'Usage: owned-command.rb [--grace SECONDS] [--signal INT|TERM] TIMEOUT_SECONDS MARKER COMMAND [ARGUMENT...] (0 disables timeout)'
     exit 2
   end
 end

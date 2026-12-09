@@ -51,7 +51,12 @@ done
 
 cat > "$fixture/scripts/cloudkit-schema-tests.rb" <<'RUBY'
 File.open(ENV.fetch('SNIP_SNAP_TEST_CALLS'), 'a') { |file| file.puts('policy:cloudkit-schema-tests.rb') }
-exit 41 if ENV['SNIP_SNAP_TEST_FAILURE'] == 'cloudkit-schema'
+if ENV['SNIP_SNAP_TEST_FAILURE'] == 'cloudkit-schema'
+  # The policy lane ends here; with the package lane ending last, it is still running now.
+  lanes = ENV['SNIP_SNAP_TEST_LANES']
+  File.write(File.join(lanes, 'policy-finished'), '') if lanes
+  exit 41
+end
 RUBY
 
 cat > "$fixture/scripts/share-fixture-tests.py" <<'PYTHON'
@@ -83,10 +88,12 @@ if [[ -n "$lanes" ]]; then
         /bin/sleep 0.3
     fi
     if [[ "${SNIP_SNAP_TEST_HANG:-}" == YES ]]; then
-        # Track a child, as swift test has: stopping only this stub would leave it behind.
-        /bin/sleep 60 &
-        print -r -- $! > "$lanes/hung-package-pid"
-        wait
+        # Like SwiftPM, run the tests in a group of their own and stop them only on INT.
+        test_pid="$(/usr/bin/ruby -e 'pid = Process.spawn("/bin/sleep", "60", pgroup: true, [:in, :out, :err] => File::NULL); Process.detach(pid); print pid')"
+        [[ "$test_pid" == <-> ]] && /bin/kill -0 "$test_pid" || exit 87
+        print -r -- "$test_pid" > "$lanes/hung-package-pid"
+        trap '/bin/kill -TERM -- "-$test_pid"; exit 130' INT
+        while /bin/kill -0 "$test_pid" 2>/dev/null; do /bin/sleep 0.05; done
     fi
     print -r -- package-finished >> "$SNIP_SNAP_TEST_CALLS"
     /usr/bin/touch "$lanes/package-finished"
@@ -232,7 +239,7 @@ for late_lane in policy package; do
 done
 # A failure in either lane keeps its status, waits for the other lane, and skips the Mac app tests.
 for failure late_lane other_lane_end in \
-    cloudkit-schema:41 '' package-finished \
+    cloudkit-schema:41 package package-finished \
     package:42 policy policy:ci-simulator-crash-reports-tests.sh
 do
     if SNIP_SNAP_TEST_FAILURE="${failure%:*}" SNIP_SNAP_TEST_LATE_LANE="$late_lane" run_lanes --mac-only; then
@@ -262,13 +269,24 @@ for cancel in group:INT:130 runner:TERM:143; do
     : > "$SNIP_SNAP_TEST_CALLS"
     cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
       target, signal = ARGV.shift(2)
+      # The fixture runs in a group of its own, so pass on a cancel of this check and never KILL it:
+      # its runner has to stop its lanes itself.
+      pid = nil
+      cancelled = nil
+      %w[INT TERM].each { |name| Signal.trap(name) { cancelled = name; Process.kill("TERM", pid) if pid } }
       pid = Process.spawn(*ARGV, pgroup: true, out: ENV.fetch("SNIP_SNAP_TEST_OUTPUT"), err: [:child, :out])
-      hung = %w[hung-policy-pid hung-package-pid].map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
-      200.times { break if hung.all? { |path| File.size?(path) }; sleep 0.05 }
-      unless hung.all? { |path| File.size?(path) }
-        Process.kill("KILL", -pid)
-        abort "the lanes never hung"
+      stop_fixture = lambda do |reason|
+        begin
+          Process.kill("TERM", pid)
+        rescue Errno::ESRCH
+        end
+        Process.wait(pid)
+        abort reason
       end
+      hung = %w[hung-policy-pid hung-package-pid].map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
+      200.times { break if cancelled || hung.all? { |path| File.size?(path) }; sleep 0.05 }
+      stop_fixture.call("this check was cancelled (#{cancelled})") if cancelled
+      stop_fixture.call("the lanes never hung") unless hung.all? { |path| File.size?(path) }
       Process.kill(signal, target == "group" ? -pid : pid)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       _, status = Process.wait2(pid)

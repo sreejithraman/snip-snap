@@ -54,7 +54,9 @@ if [[ "$run_common_tests" == YES ]]; then
     /usr/bin/ruby "$script_dir/owned-command.rb" --grace 5 0 "${lane_markers[1]}" /bin/zsh -o pipefail -c \
         '"$1" 2>&1 | /usr/bin/sed -l "s/^/policy: /"' policy-lane "$script_dir/policy-checks.sh" &
     lane_pids+=($!)
-    /usr/bin/ruby "$script_dir/owned-command.rb" 0 "${lane_markers[2]}" \
+    # SwiftPM runs its test processes in groups of their own and stops them only on INT; GitHub
+    # escalates a cancel to KILL after about 10 s.
+    /usr/bin/ruby "$script_dir/owned-command.rb" --signal INT --grace 10 0 "${lane_markers[2]}" \
         swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" &
     lane_pids+=($!)
     package_status=0
