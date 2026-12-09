@@ -88,7 +88,7 @@ struct CompactLibraryControls: View {
         motion: Binding<ListPageMotion> = .constant(ListPageMotion()),
         pageFrame: ListPageFrame? = nil,
         pageWidth: CGFloat = 0,
-        contentTop: CGFloat? = nil,
+        contentTop: CGFloat?,
         deleteList: @escaping (UUID) async -> Void,
         createList: @escaping (LibraryPage, [LibraryPage]) async -> Void
     ) {

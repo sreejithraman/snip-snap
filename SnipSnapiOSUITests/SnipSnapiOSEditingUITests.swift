@@ -101,6 +101,37 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
     }
 
+    func testEditingWithLargeTextInLandscapeStaysBelowTheNavigationBar() throws {
+        continueAfterFailure = false
+        let app = launchApp(contentSizeCategory: .accessibilityLarge)
+        let text = (1...16).map { "Line \($0)" }.joined(separator: "\n")
+        let composer = app.descendants(matching: .any)["composer-text"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        composer.tap()
+        composer.typeText(text)
+        app.buttons["composer-send"].tap()
+        let savedRow = row(named: "Line 1", in: app)
+        XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
+
+        try visibleTouchCenter(of: savedRow, in: app).tap()
+        let editor = app.descendants(matching: .any)["edit-snip-text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        // Drag the list beside the editor to dismiss the keyboard, which brings back the list selector.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.21))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.55)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let selector = app.descendants(matching: .any)["list-selector"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 3))
+        XCTAssertTrue(editor.exists)
+        let cancel = app.buttons["edit-snip-cancel"]
+        XCTAssertGreaterThanOrEqual(cancel.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertTrue(cancel.isHittable)
+        XCTAssertLessThanOrEqual(selector.frame.maxY, app.windows.firstMatch.frame.maxY)
+    }
+
     func testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying() throws {
         continueAfterFailure = false
         let storeName = "markdown-\(UUID().uuidString)"

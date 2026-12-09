@@ -612,7 +612,7 @@ struct IOSAppRootView: View {
         showsListTabs: Bool = true,
         pageFrame: ListPageFrame? = nil,
         pageWidth: CGFloat = 0,
-        contentTop: CGFloat? = nil
+        contentTop: CGFloat?
     ) -> some View {
         CompactLibraryControls(
             model: model,

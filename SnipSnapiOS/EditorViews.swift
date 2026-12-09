@@ -549,7 +549,7 @@ struct SnipEditComposer: View {
     private var expandButton: some View {
         Button {
             isExpanded.toggle()
-            // The expanded height assumes the keyboard and hides the list controls.
+            // Editing with the keyboard hides the list controls, so the expanded field has the most room.
             if isExpanded { isFocused = true }
         } label: {
             EditorSecondaryActionIcon(
