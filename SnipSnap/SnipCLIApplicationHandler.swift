@@ -88,19 +88,22 @@ final class SnipCLIApplicationHandler {
             try requireCLIRevision(revision, current: cliSyncResult())
             try model.beginCLIScopeChange()
             defer { model.endCLIScopeChange() }
+            var switched = false
             if enabled {
                 if syncedContentSettings.mode != .iCloudSync {
                     guard syncedContentSettings.canEnable else { throw cliApplicationError(syncedContentSettings.detail) }
                     await syncedContentSettings.enableICloudSync()
+                    switched = true
                 }
             } else if syncedContentSettings.mode != .localOnly {
                 guard syncedContentSettings.canDisable else { throw cliApplicationError(syncedContentSettings.detail) }
                 model.clipboardHistory.stopSync()
                 await syncedContentSettings.disableICloudSync(currentCache ? .useCurrentCache : .refreshThenCopy)
+                switched = true
             } else if syncedContentSettings.canCancelEnable {
                 throw cliApplicationError("iCloud setup is still pending. Use sync cancel-setup with the current revision.")
             }
-            return try await syncTransitionReceipt(request)
+            return try await syncTransitionReceipt(request, switched: switched)
         case .cancelSyncSetup(let revision):
             try requireCLIRevision(revision, current: cliSyncResult())
             try model.beginCLIScopeChange()
@@ -338,16 +341,25 @@ final class SnipCLIApplicationHandler {
     /// A switch that commits keeps its result in the active store's library even when the
     /// readiness check that would show that library fails, so stamp that library, not the
     /// one the model still shows. If it can't be read, the outcome is unknown.
-    private func syncTransitionReceipt(_ request: SnipCLIRequest) async throws -> SnipCLIReceipt {
+    private func syncTransitionReceipt(
+        _ request: SnipCLIRequest, switched: Bool = true
+    ) async throws -> SnipCLIReceipt {
+        // Capture the outcome first: sync work can change the settings while the read waits.
+        let status: SnipCLIReceipt.Status = cliSyncHasFailure ? .failed : .success
+        let message = syncedContentSettings.detail
+        let result = cliSyncResult()
         let resultingScopeToken: String
-        do {
-            resultingScopeToken = try await activeScopeToken()
-        } catch {
-            throw SnipCLIOutcomeUncertain()
+        if switched {
+            do {
+                resultingScopeToken = try await activeScopeToken()
+            } catch {
+                throw SnipCLIOutcomeUncertain()
+            }
+        } else {
+            resultingScopeToken = model.cliScopeToken
         }
-        return SnipCLIReceipt(request: request, status: cliSyncHasFailure ? .failed : .success,
-            message: syncedContentSettings.detail, extendedResult: .application(cliSyncResult()),
-            resultingScopeToken: resultingScopeToken)
+        return SnipCLIReceipt(request: request, status: status, message: message,
+            extendedResult: .application(result), resultingScopeToken: resultingScopeToken)
     }
 
     private func cliSyncResult() -> SnipCLIApplicationResult {
