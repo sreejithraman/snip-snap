@@ -136,7 +136,7 @@ because T3's `device_open` can't change the mode:
 simlock lease --platform ios --device "iPhone 17" --mode slim \
   --except photos,search > lease.json &
 lease_pid=$!
-until [ -s lease.json ]; do sleep 2; done
+until [ -s lease.json ] || ! kill -0 "$lease_pid" 2>/dev/null; do sleep 2; done
 lease() { ruby -rjson -e 'puts JSON.parse(File.foreach(ARGV[0]).first).dig(*ARGV[1..])' lease.json "$@"; }
 SIMULATOR_ID="$(lease device driverDeviceId)"
 SIMLOCK_IOS_DEVICE_SET="$(lease environment SIMLOCK_IOS_DEVICE_SET)"
@@ -465,13 +465,15 @@ Existing conditional tests have these preconditions:
   [picker lease](#lease-a-simulator-for-the-system-pickers):
 
   ```sh
-  group="$(xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container \
-    "$SIMULATOR_ID" com.apple.DocumentsApp groups |
-    awk -F'\t' '/group.com.apple.FileProvider.LocalStorage/ { print $2 }')"
-  storage="${group:?No Files storage on $SIMULATOR_ID}/File Provider Storage"
-  mkdir -p "$storage"
-  printf 'one\n' > "$storage/attachment-one.txt"
-  printf 'two\n' > "$storage/attachment-two.txt"
+  (
+    group="$(xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container \
+      "$SIMULATOR_ID" com.apple.DocumentsApp groups |
+      awk -F'\t' '/group.com.apple.FileProvider.LocalStorage/ { print $2 }')"
+    storage="${group:?No Files storage on $SIMULATOR_ID}/File Provider Storage"
+    mkdir -p "$storage"
+    printf 'one\n' > "$storage/attachment-one.txt"
+    printf 'two\n' > "$storage/attachment-two.txt"
+  )
   ```
 
   Then forward the opt-in to the test runner:
