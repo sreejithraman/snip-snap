@@ -543,6 +543,32 @@ run_publish_push && fail_test "a publish replayed over a merge that changed the 
     fail_test "a conflicting publish moved main"
 [[ -z "$(push_git -C "$push_root/publisher" status --porcelain)" ]] || \
     fail_test "a conflicting publish left its checkout mid-rebase"
+
+# An appcast edit that a later merge reverted still stops the publish: replaying over it could
+# drop the publish commit as already applied.
+reset_publish_push
+push_commit "$push_root/merger" appcast.xml '<rss>beta 9</rss>'
+push_git -C "$push_root/merger" revert --quiet --no-edit HEAD
+push_git -C "$push_root/merger" push --quiet origin HEAD:main
+merged_head="$(push_git -C "$push_root/origin.git" rev-parse main)"
+run_publish_push && fail_test "a publish replayed over a reverted appcast edit"
+/usr/bin/grep -F 'main changed appcast.xml' "$push_root/output" >/dev/null || \
+    fail_test "the reverted-edit publish did not say why: $(<"$push_root/output")"
+[[ "$(push_git -C "$push_root/origin.git" rev-parse main)" == "$merged_head" ]] || \
+    fail_test "a publish over a reverted edit moved main"
+
+# A push whose result can't be confirmed stops and says so.
+reset_publish_push
+/bin/cat > "$push_root/publisher/.git/hooks/pre-push" <<HOOK
+#!/bin/zsh
+git push --quiet --no-verify origin HEAD:main
+git config remote.origin.url "$push_root/unreachable.git"
+exit 1
+HOOK
+/bin/chmod +x "$push_root/publisher/.git/hooks/pre-push"
+run_publish_push && fail_test "a publish reported success without confirming its push"
+/usr/bin/grep -F 'could not read main to confirm whether the publish commit reached it' \
+    "$push_root/output" >/dev/null || fail_test "an unconfirmed push did not say so: $(<"$push_root/output")"
 /usr/bin/grep -F 'release_automation_push_publish_commit "$release_checkout"' \
     "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes main without the retry"
 /usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \

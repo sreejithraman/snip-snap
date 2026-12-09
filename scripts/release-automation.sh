@@ -80,21 +80,27 @@ release_automation_remove_working_tap() {
 
 # Pushes a checkout's publish commit to main. A merge can land while a release publishes, so a
 # rejected push fetches main and replays the commit on it, at most three pushes in all. It stops
-# instead when the merge changed any of the published paths, so main is never overwritten.
+# instead when any new commit on main touched a published path, even one a later commit reverted,
+# so main is never overwritten and the publish commit is never dropped as already applied.
 release_automation_push_publish_commit() {
     local checkout="$1"
     shift
     local base
     local attempt
+    local touched
 
     base="$(git -C "$checkout" rev-parse HEAD~1)" || return 1
     for attempt in 1 2 3; do
         git -C "$checkout" push --quiet origin HEAD:main && return 0
-        git -C "$checkout" fetch --quiet origin main || return 1
+        git -C "$checkout" fetch --quiet origin main || {
+            release_automation_fail "could not read main to confirm whether the publish commit reached it"
+            return 1
+        }
         # A push the remote accepted can still report an error, such as a dropped connection.
         git -C "$checkout" merge-base --is-ancestor HEAD FETCH_HEAD && return 0
         (( attempt < 3 )) || break
-        git -C "$checkout" diff --quiet "$base" FETCH_HEAD -- "$@" || {
+        touched="$(git -C "$checkout" log --format=%H "$base..FETCH_HEAD" -- "$@")" || return 1
+        [[ -z "$touched" ]] || {
             release_automation_fail "main changed ${(j:, :)@} while this release was publishing"
             return 1
         }
