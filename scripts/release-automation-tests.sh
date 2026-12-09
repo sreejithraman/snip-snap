@@ -575,11 +575,17 @@ HOOK
 run_publish_push && fail_test "a publish reported success without confirming its push"
 /usr/bin/grep -F 'could not read main to confirm whether the publish commit reached it' \
     "$push_root/output" >/dev/null || fail_test "an unconfirmed push did not say so: $(<"$push_root/output")"
-/usr/bin/grep -F 'release_automation_push_publish_commit "$release_checkout"' \
-    "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes main without the retry"
-/usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \
-    "$script_dir/publish-beta.sh" >/dev/null || fail_test "beta publish pushes the tap without the retry"
-/usr/bin/grep -E 'push .*(--force|-f\b|\+[A-Za-z])' "$script_dir/publish-beta.sh" "$script_dir/release-automation.sh" >/dev/null && \
+for publish_script in publish-beta.sh promote-release.sh; do
+    /usr/bin/grep -F 'release_automation_push_publish_commit "$release_checkout"' \
+        "$script_dir/$publish_script" >/dev/null || fail_test "$publish_script pushes main without the retry"
+    /usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \
+        "$script_dir/$publish_script" >/dev/null || fail_test "$publish_script pushes the tap without the retry"
+    # Only the helper pushes, so the word push appears in neither script outside comments.
+    /usr/bin/grep -wn push "$script_dir/$publish_script" | /usr/bin/grep -vE '^[0-9]+:[[:blank:]]*#' >/dev/null && \
+        fail_test "$publish_script pushes without the retry"
+done
+/usr/bin/grep -E 'push .*(--force|-f\b|\+[A-Za-z])' "$script_dir/publish-beta.sh" "$script_dir/promote-release.sh" \
+    "$script_dir/release-automation.sh" >/dev/null && \
     fail_test "release automation can force-push"
 
 /usr/bin/grep -F 'Casks/snip-snap@beta.rb' "$script_dir/publish-beta.sh" >/dev/null || \
