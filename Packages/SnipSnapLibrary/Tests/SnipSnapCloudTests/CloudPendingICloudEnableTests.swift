@@ -312,6 +312,19 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       XCTAssertEqual(settings.mode, .localOnly)
   }
 
+  @MainActor
+  func testSyncFailingWhileTryAgainReloadsShowsOnceSyncIsOn() async throws {
+    let settings = SyncedContentSettingsModel(mode: .localOnly, initialState: .failed(.appDataIssue))
+    let started = settings.recordSyncStarted()
+
+    try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+      settings.recordSyncFailure(.waitingForConnection)
+    }
+
+    XCTAssertEqual(settings.mode, .iCloudSync)
+    XCTAssertEqual(settings.state, .failed(.waitingForConnection), "Settings must name the failed sync")
+  }
+
   // MARK: Stored marker format
 
   func testEveryStoredMarkerFormRestartsWithTodaysSettingsState() throws {

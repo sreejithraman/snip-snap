@@ -21,14 +21,7 @@ extension SnipSnapCloudSyncResult {
       guard settings.acceptsEnableCompletion(started: started) else { return false }
       settings.recordEnableSettingUp(issue)
     case .iCloudSyncEnabled:
-      do {
-        try await reload()
-      } catch {
-        guard settings.acceptsEnableCompletion(started: started) else { return false }
-        throw error
-      }
-      guard settings.acceptsEnableCompletion(started: started) else { return false }
-      settings.recordEnableCompleted()
+      return try await settings.completeEnable(started: started, reload: reload)
     default:
       return false
     }

@@ -355,6 +355,44 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testFirstSyncFailingWhileEnableReloadsShowsOnceSyncIsOn() async {
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    model.setEnableCompletionAction { model.recordSyncFailure(.appDataIssue) }
+
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testFirstSyncRecoveringWhileEnableReloadsShowsSyncOn() async {
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    model.setEnableCompletionAction {
+      model.recordSyncFailure(.appDataIssue)
+      model.recordOutstandingSyncRecovered()
+    }
+
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .ready)
+  }
+
+  @MainActor
+  func testFirstSyncFailingWhileCancelledSetupReloadsShowsOnceSyncIsOn() async {
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly, initialState: .enabling(), cancelEnableAction: { .switched }
+    )
+    model.setEnableCompletionAction { model.recordSyncFailure(.appDataIssue) }
+
+    await model.cancelICloudSyncSetup()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
   func testSyncStopDuringEnableKeepsTheStopAndStillReplacesTheLibrary() async {
     let calls = DeleteEventRecorder()
     let gate = SyncedContentActionGate()
