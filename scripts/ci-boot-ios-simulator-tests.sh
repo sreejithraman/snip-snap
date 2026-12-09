@@ -63,7 +63,7 @@ start_boot() {
     (
         set -o pipefail
         {
-            "$boot" "$1" > "$work/udid" &
+            "$boot" "$@" > "$work/udid" &
             print -r -- $! > "$work/script-pid"
             wait $!
         } 2>&1 | /usr/bin/tee "$work/log" >/dev/null
@@ -100,6 +100,11 @@ finish_boot 10
 found="$(FAKE_BOOT=fail "$boot" --find-only "iPhone 18 Pro")" || fail "--find-only failed"
 [[ "$found" == NEWEST ]] || fail "--find-only printed $found, not the newest iOS runtime's device"
 [[ ! -e "$work/booted" ]] || fail "--find-only booted the Simulator"
+
+FAKE_BOOT=ready start_boot --udid OLDER
+finish_boot 10
+(( boot_status == 0 )) || fail "a --udid boot exited $boot_status"
+[[ "$(<"$work/udid")" == OLDER && "$(<"$work/booted")" == OLDER ]] || fail "--udid did not boot the given device"
 
 FAKE_BOOT=fail start_boot "iPhone 18 Pro"
 finish_boot 10

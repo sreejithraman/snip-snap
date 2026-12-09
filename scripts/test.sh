@@ -96,7 +96,8 @@ if [[ "$run_ios_app_tests" == YES ]]; then
     boot_ci_simulator=NO
     if [[ "${CI:-}" == true && -z "${SNIP_SNAP_IOS_TEST_DESTINATION:-}" ]]; then
         boot_ci_simulator=YES
-        ios_test_destination="platform=iOS Simulator,id=$("$script_dir/ci-boot-ios-simulator.sh" --find-only "$ios_test_device")"
+        ios_test_udid="$("$script_dir/ci-boot-ios-simulator.sh" --find-only "$ios_test_device")"
+        ios_test_destination="platform=iOS Simulator,id=$ios_test_udid"
     fi
     ios_xcodebuild() {
         xcodebuild \
@@ -114,7 +115,7 @@ if [[ "$run_ios_app_tests" == YES ]]; then
     ios_xcodebuild build-for-testing || test_status=$?
     if (( test_status == 0 )); then
         if [[ "$boot_ci_simulator" == YES ]]; then
-            "$script_dir/ci-boot-ios-simulator.sh" "$ios_test_device" > /dev/null
+            "$script_dir/ci-boot-ios-simulator.sh" --udid "$ios_test_udid" > /dev/null
             "$script_dir/ci-simulator-crash-reports.sh" after-boot
         fi
         ios_xcodebuild \
