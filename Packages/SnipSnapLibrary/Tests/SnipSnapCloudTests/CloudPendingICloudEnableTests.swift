@@ -960,9 +960,8 @@ private let newerBuildsCollectionState = Data(
   #"{"cleanupZones":[],"hasSyncedBefore":false,"version":2}"#.utf8
 )
 
-/// Writes a newer build's collection state at every control fetch. Setup rewrites it from memory
-/// until the last fetch, right before the switch, so only the collection opened after the switch
-/// is refused. It can fail the first setup before the switch instead.
+/// Writes a newer build's collection state at every control fetch, so the store switch commits and
+/// opening the collection fails. It can fail the first setup before the switch instead.
 private actor CollectionStateBreakingControlTransport: CloudCollectionControlTransport {
   struct Failure: Error {}
 
