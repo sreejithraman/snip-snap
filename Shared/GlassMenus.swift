@@ -66,6 +66,7 @@ final class GlassMenuDragSelection<ID: Hashable> {
     @ObservationIgnored private var isInteractive = false
     @ObservationIgnored private var rowFrames: [ID: CGRect] = [:]
     @ObservationIgnored private var visibleFrame = CGRect.null
+    @ObservationIgnored private var panelFrame = CGRect.null
 
     private let rowSpacing: CGFloat = 2
     private let scrollBand: CGFloat = 24
@@ -104,7 +105,7 @@ final class GlassMenuDragSelection<ID: Hashable> {
         defer { stopTracking() }
         guard isFollowing, let point else { return .stayOpen }
         if let highlighted { return .choose(highlighted) }
-        if isInteractive && visibleFrame.contains(point) { return .stayOpen }
+        if isInteractive && panelFrame.contains(point) { return .stayOpen }
         return hasReachedRows ? .cancel : .stayOpen
     }
 
@@ -119,10 +120,20 @@ final class GlassMenuDragSelection<ID: Hashable> {
         update()
     }
 
+    /// The whole menu, heading and insets included. Lifting anywhere inside it leaves the menu open.
+    func setPanelFrame(_ frame: CGRect) {
+        panelFrame = frame
+    }
+
     /// Rows can be chosen only once the menu has finished opening and accepts input.
     func setInteractive(_ interactive: Bool) {
         isInteractive = interactive
         update()
+    }
+
+    /// The next row to scroll in while the finger still rests against `edge`, or nil once it has left.
+    func scrollStep(toward edge: VerticalEdge) -> ID? {
+        scrollEdge == edge ? nextHiddenRow(toward: edge) : nil
     }
 
     /// The nearest row hidden past `edge`, to scroll into view next.
@@ -163,13 +174,20 @@ final class GlassMenuDragSelection<ID: Hashable> {
     }
 }
 
+/// The app's selection feedback for a press moving between glass menu rows.
+struct GlassMenuSelectionFeedback {
+    /// Runs when a press opens the menu, so the first row's tick plays without delay.
+    let prepare: @MainActor () -> Void
+    /// Runs each time the press comes to rest on a different row.
+    let changed: @MainActor () -> Void
+}
+
 private struct GlassMenuSelectionFeedbackKey: EnvironmentKey {
-    static var defaultValue: (@MainActor () -> Void)? { nil }
+    static var defaultValue: GlassMenuSelectionFeedback? { nil }
 }
 
 extension EnvironmentValues {
-    /// Plays the app's selection feedback as a press moves between glass menu rows.
-    var glassMenuSelectionFeedback: (@MainActor () -> Void)? {
+    var glassMenuSelectionFeedback: GlassMenuSelectionFeedback? {
         get { self[GlassMenuSelectionFeedbackKey.self] }
         set { self[GlassMenuSelectionFeedbackKey.self] = newValue }
     }

@@ -27,7 +27,7 @@ token. A newer action or flow change invalidates unfinished work. Published
 results remain distinct from pending work: successful sheet dismissal or ending
 selection must not erase a result that just completed.
 
-`IOSHapticPlaying` has one operation: play a meaning. The UIKit adapter calls
+`IOSHapticPlaying` has two operations: prepare a meaning's generator without playing it, and play a meaning. The UIKit adapter calls
 Apple's feedback generators directly on the main actor. It owns no engine,
 custom patterns, intensity curves, timers, playback queue, or trace file.
 [iOS haptic policy](haptics.md) owns the mapping from outcomes to meanings and

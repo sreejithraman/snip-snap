@@ -174,7 +174,11 @@ struct AppMorphingSendControl: View {
                 guard case .second(true, let drag) = value else { return }
                 // One press opens the menu once; if something else dismisses it, the press stops choosing.
                 if dragSelection.beginPress() {
-                    dragSelection.selectionChanged = selectionFeedback
+                    // Ready the tick before the first row, and again after each one, so a slow slide's ticks aren't late.
+                    selectionFeedback?.prepare()
+                    dragSelection.selectionChanged = selectionFeedback.map { feedback in
+                        { feedback.changed(); feedback.prepare() }
+                    }
                     open()
                 }
                 if let drag { dragSelection.track(to: drag.location) }
@@ -298,7 +302,7 @@ private struct SendPickerPanel: View {
                 .task(id: dragSelection.scrollEdge) {
                     guard let edge = dragSelection.scrollEdge else { return }
                     while (try? await Task.sleep(for: .milliseconds(180))) != nil,
-                          let id = dragSelection.nextHiddenRow(toward: edge) {
+                          let id = dragSelection.scrollStep(toward: edge) {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                             proxy.scrollTo(id, anchor: edge == .top ? .top : .bottom)
                         }
@@ -315,6 +319,11 @@ private struct SendPickerPanel: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 8)
         }
+#if os(iOS)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            dragSelection.setPanelFrame($0)
+        }
+#endif
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text("Cancel"), cancel)
         .accessibilityAction(.escape, cancel)

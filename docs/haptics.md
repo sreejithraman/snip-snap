@@ -4,7 +4,7 @@ Actions report an outcome to `IOSHapticFeedback`. Its `Kind.meaning` groups thos
 
 | Meaning | System response | Current outcomes |
 | --- | --- | --- |
-| Selection changed | Selection tick | Explicit snip selection |
+| Selection changed | Selection tick | Explicit snip selection; each row a press slides onto in the Send menu |
 | Gesture committed | Medium impact | Pull-to-create snap |
 | Action completed | Light impact | Save, copy, mark done, reopen, delete, restore, move |
 | Significant success | Success notification | Merge |
@@ -20,6 +20,7 @@ These mappings are app design choices. Apple recommends consistent meanings, cle
 - Keep ordinary navigation, scrolling, and screen opening quiet.
 - A compound result makes one request: error wins over warning, then the last outcome wins.
 - Honor the haptics preference, scene state, task cancellation, and interaction token. Old work must not emit after the user starts another interaction or leaves the flow.
+- Prepare a generator only just before feedback is likely, such as when a press opens the Send menu. Preparing follows the same preference and scene gates and never plays.
 - Keep visible and accessible confirmation when haptics are off. Reduce Motion uses the same committed state without waiting for an animation.
 
 Heavy and rigid impacts are outside the default set. Add a new meaning only when an existing meaning cannot describe the event.
