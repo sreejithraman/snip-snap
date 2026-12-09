@@ -544,18 +544,24 @@ run_publish_push && fail_test "a publish replayed over a merge that changed the 
 [[ -z "$(push_git -C "$push_root/publisher" status --porcelain)" ]] || \
     fail_test "a conflicting publish left its checkout mid-rebase"
 
-# An appcast edit that a later merge reverted still stops the publish: replaying over it could
-# drop the publish commit as already applied.
+# A branch that made the publish's exact change and then reverted it, merged meanwhile, leaves
+# main's published files as they were. The publish is replayed on it, not dropped as already applied.
 reset_publish_push
+push_git -C "$push_root/merger" switch --quiet -c topic
 push_commit "$push_root/merger" appcast.xml '<rss>beta 9</rss>'
+push_commit "$push_root/merger" docs/releases/Snip-Snap-0.5.0-beta.9.md 'notes'
+push_git -C "$push_root/merger" reset --quiet --soft HEAD~2
+push_git -C "$push_root/merger" commit --quiet -m "Same change as the publish"
 push_git -C "$push_root/merger" revert --quiet --no-edit HEAD
+push_git -C "$push_root/merger" switch --quiet main
+push_commit "$push_root/merger" SnipSnap/App.swift 'app 2'
+push_git -C "$push_root/merger" merge --quiet --no-ff --no-edit topic
 push_git -C "$push_root/merger" push --quiet origin HEAD:main
-merged_head="$(push_git -C "$push_root/origin.git" rev-parse main)"
-run_publish_push && fail_test "a publish replayed over a reverted appcast edit"
-/usr/bin/grep -F 'main changed appcast.xml' "$push_root/output" >/dev/null || \
-    fail_test "the reverted-edit publish did not say why: $(<"$push_root/output")"
-[[ "$(push_git -C "$push_root/origin.git" rev-parse main)" == "$merged_head" ]] || \
-    fail_test "a publish over a reverted edit moved main"
+run_publish_push || fail_test "a reverted appcast change on main stopped the beta: $(<"$push_root/output")"
+[[ "$(origin_file appcast.xml)" == '<rss>beta 9</rss>' &&
+   "$(origin_file docs/releases/Snip-Snap-0.5.0-beta.9.md)" == notes &&
+   "$(push_git -C "$push_root/origin.git" log -1 --format=%s main)" == 'Publish Snip Snap 0.5.0 beta 9' ]] || \
+    fail_test "the publish commit was dropped over a reverted appcast change"
 
 # A push whose result can't be confirmed stops and says so.
 reset_publish_push
