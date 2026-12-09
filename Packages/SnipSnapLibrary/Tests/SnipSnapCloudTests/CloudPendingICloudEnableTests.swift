@@ -369,21 +369,67 @@ final class CloudPendingICloudEnableTests: XCTestCase {
   @MainActor
   func testTryAgainWhoseReloadFailsShowsThatFailure() async {
     struct ReloadFailure: Error {}
-    let settings = SyncedContentSettingsModel(mode: .localOnly, initialState: .failed(.appDataIssue))
+    let settings = SyncedContentSettingsModel(
+      mode: .localOnly, initialState: .failed(.appDataIssue), issueMapper: { _ in .waitingForConnection }
+    )
 
+    var applied = true
     await settings.performExplicitSync {
       let started = settings.recordSyncStarted()
-      do {
-        try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
-          throw ReloadFailure()
-        }
-        XCTFail("Expected the reload to fail")
-      } catch {
-        settings.recordSyncFailure(.waitingForConnection)
-      }
+      applied = (try? await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+        throw ReloadFailure()
+      }) ?? true
     }
 
+    XCTAssertFalse(applied)
     XCTAssertEqual(settings.state, .failed(.waitingForConnection), "Settings must name the new failure")
+  }
+
+  @MainActor
+  func testTryAgainWhoseReloadFailsKeepsTheSyncIssueForAnotherReloadOfTheSameSwitch() async throws {
+    struct ReloadFailure: Error {}
+    let reload = CloudApplyGate()
+    let settings = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    settings.setEnableCompletionAction { try await reload.pause() }
+
+    let enable = Task { @MainActor in await settings.enableICloudSync() }
+    await reload.waitUntilPaused()
+    settings.recordSyncFailure(.waitingForConnection)
+    let started = settings.recordSyncStarted()
+    let applied = try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(
+      to: settings, started: started
+    ) { throw ReloadFailure() }
+    XCTAssertFalse(applied)
+    XCTAssertEqual(settings.state, .failed(.appDataIssue), "Settings must name the failed reload")
+    await reload.resume()
+    await enable.value
+
+    XCTAssertEqual(settings.mode, .iCloudSync)
+    XCTAssertEqual(settings.state, .failed(.waitingForConnection), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testEnableFinishingAfterADisableKeepsSyncOff() async throws {
+    let reload = CloudApplyGate()
+    let settings = SyncedContentSettingsModel(
+      mode: .localOnly, initialState: .enabling(), disableAction: { _ in }
+    )
+    let started = settings.recordSyncStarted()
+    let lateEnable = Task { @MainActor in
+      try await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+        try await reload.pause()
+      }
+    }
+    await reload.waitUntilPaused()
+    settings.recordEnableCompleted()
+    await settings.disableICloudSync(.useCurrentCache)
+    XCTAssertEqual(settings.mode, .localOnly)
+    await reload.resume()
+    let applied = try await lateEnable.value
+
+    XCTAssertFalse(applied)
+    XCTAssertEqual(settings.mode, .localOnly, "Sync was turned off after this enable started")
+    XCTAssertEqual(settings.state, .ready)
   }
 
   // MARK: Stored marker format

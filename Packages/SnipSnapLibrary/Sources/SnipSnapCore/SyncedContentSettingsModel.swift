@@ -363,6 +363,8 @@ public final class SyncedContentSettingsModel {
 
   public func disableICloudSync(_ choice: SyncedContentDisableChoice) async {
     guard canDisable, let disableAction else { return }
+    // A new session, so an enable that finishes after the disable can't switch back to iCloud.
+    statusSession = UUID()
     status.state = .disabling
     let session = statusSession
     do {
@@ -490,18 +492,20 @@ public final class SyncedContentSettingsModel {
   }
 
   /// Reloads the library for an enable that switched to the iCloud store, then shows iCloud.
-  /// Returns false when `started` belongs to an earlier session or a disable is running.
+  /// Returns false when `started` belongs to an earlier session, a disable is running, or the
+  /// reload fails. A failed reload shows as this sync's failure and leaves the held sync issue
+  /// for another reload of the same switch.
   package func completeEnable(
     started: SyncedContentSyncStart,
     reload: @MainActor () async throws -> Void
-  ) async throws -> Bool {
+  ) async -> Bool {
     do {
       return try await completeSwitch(reload: reload) { acceptsEnableCompletion(started: started) }
     } catch {
       guard acceptsEnableCompletion(started: started) else { return false }
-      // The caller reports this error as the sync's failure, so it must show as one.
-      forgetUnshownSwitch()
-      throw error
+      diagnostics.record(.failure(operation: "sync.enable", error: error, visibility: .user))
+      status.state = .failed(issueMapper(error))
+      return false
     }
   }
 
