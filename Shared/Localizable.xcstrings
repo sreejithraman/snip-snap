@@ -127,6 +127,8 @@
     "Adding an attachment to %@…" : {},
     "Adding attachments to %@…" : {},
     "Saving the clipboard…" : {},
+    "Saving a snip…" : {},
+    "Stopping an import…" : {},
     "Can’t read an attachment. Retry sync. If it still fails, contact support." : {},
     "Attachment unavailable" : {},
     "Can’t access iCloud" : {},

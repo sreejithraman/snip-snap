@@ -467,8 +467,14 @@ struct CompactLibraryControls: View {
         if storage.isSavingClipboard {
             return CompactComposerBusyNotice(message: Text("Saving the clipboard…"), identifier: "composer-saving-clipboard")
         }
-        guard let pendingImport = storage.pendingImport, pendingImport.listID != list.id,
-              let importList = model.lists.first(where: { $0.id == pendingImport.listID }) else { return nil }
+        if let savingListID = storage.savingListID, savingListID != list.id {
+            return CompactComposerBusyNotice(message: Text("Saving a snip…"), identifier: "composer-saving-snip")
+        }
+        guard let pendingImport = storage.pendingImport, pendingImport.listID != list.id else { return nil }
+        // A stopped Files import ends only once its current copy does.
+        guard let importList = model.lists.first(where: { $0.id == pendingImport.listID }) else {
+            return CompactComposerBusyNotice(message: Text("Stopping an import…"), identifier: "composer-stopping-import")
+        }
         let message = pendingImport.attachments.progress.count == 1
             ? Text("Adding an attachment to \(importList.displayName)…")
             : Text("Adding attachments to \(importList.displayName)…")
