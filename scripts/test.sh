@@ -21,6 +21,15 @@ case "${1:-}" in
     --without-mac-app-tests) run_mac_app_tests=NO ;;
     *) usage ;;
 esac
+# On a Mac that shares simulators through SimLock, booting one from Xcode's default set collides
+# with other agents' leases. Run on a leased simulator instead, as scripts/run.sh --ios-simulator does.
+if [[ "$run_ios_app_tests" == YES && "${CI:-}" != true && -z "${SNIP_SNAP_IOS_TEST_DESTINATION:-}" ]] &&
+    (( $+commands[simlock] ))
+then
+    print -u2 "SimLock is installed, so run the iOS tests on a simulator you lease from it:"
+    print -ru2 -- "  SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=<UDID>' SIMLOCK_IOS_DEVICE_SET='<device set>' ${(q)0} $*"
+    exit 2
+fi
 
 source "$script_dir/derived-data.sh"
 source "$script_dir/ios-bundle-check.sh"
@@ -102,6 +111,11 @@ elif [[ "$run_common_tests" == YES ]]; then
 fi
 
 if [[ "$run_ios_app_tests" == YES ]]; then
+    ios_simulator_set_arguments=()
+    if [[ -n "${SNIP_SNAP_IOS_TEST_DESTINATION:-}" && -n "${SIMLOCK_IOS_DEVICE_SET:-}" ]]; then
+        # A SimLock device set needs Xcode 27 or later, as in scripts/dev-ios-simulator.sh.
+        ios_simulator_set_arguments=("-DVTSimulatorSetLocation=$SIMLOCK_IOS_DEVICE_SET")
+    fi
     boot_ci_simulator=NO
     if [[ "${CI:-}" == true && -z "${SNIP_SNAP_IOS_TEST_DESTINATION:-}" ]]; then
         boot_ci_simulator=YES
@@ -114,6 +128,7 @@ if [[ "$run_ios_app_tests" == YES ]]; then
             -scheme SnipSnapiOS \
             -configuration Debug \
             -destination "$ios_test_destination" \
+            "${ios_simulator_set_arguments[@]}" \
             -derivedDataPath "$derived_data/ios" \
             CODE_SIGNING_ALLOWED=NO \
             SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
