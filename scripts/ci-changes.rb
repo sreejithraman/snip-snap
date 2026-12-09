@@ -45,15 +45,39 @@ module CIChanges
     scripts/ci-simulator-crash-reports.sh
   ].freeze
 
+  # Release, delivery, local development and policy tooling the test jobs never run: a change to
+  # it alone needs only the policy checks. Tooling missing from both lists runs every test.
+  SKIPPABLE_TOOLING = %w[
+    .github/workflows/beta-candidate.yml .github/workflows/beta.yml .github/workflows/promote-stable.yml
+    scripts/*-tests.sh scripts/*-tests.rb scripts/*-tests.py scripts/*.rb.template
+    scripts/build.sh scripts/build-matrix.sh scripts/ci-apple-setup.sh
+    scripts/cloud-dev.sh scripts/cloud-dev-transport-contract.sh scripts/run-cloud-dev.sh
+    scripts/cloudkit-release-preflight.sh scripts/cloudkit-schema.rb
+    scripts/dev-app.sh scripts/dev-ios-simulator.sh scripts/dev-slot.sh
+    scripts/ios-test-selection.rb scripts/local-share-fixture.py scripts/share-fixture.sh
+    scripts/promote-release.sh scripts/publish-beta.sh scripts/set-release.sh
+    scripts/release.sh scripts/release-automation.sh scripts/release-build-number.sh
+    scripts/release-matrix-tests.sh scripts/release-notes.rb scripts/release-policy.sh
+    scripts/run.sh scripts/run-ios-device.sh scripts/run-ios-simulator.sh
+    scripts/setup-local-signing.sh scripts/signed-lane-preflight.sh scripts/signing-policy.sh
+    scripts/showroom-delivery.sh scripts/showroom-ios-delivery.sh scripts/test-diagnostic.sh
+    scripts/testflight.sh scripts/testflight-notes.rb scripts/testflight-policy.sh
+    scripts/tracked-input-policy.sh scripts/update-symbol-availability.py
+  ].freeze
+
   def self.mac_only?(path)
     return false if SHARED_MAC_PATHS.include?(path)
     path.start_with?('SnipSnap/', 'SnipSnapTests/') || path.match?(%r{\AConfig/(?:Mac|Debug\.|Release\.)})
   end
 
-  # A script or workflow the test jobs never run: its own policy check covers it.
+  def self.ci_test_input?(path)
+    CI_TEST_INPUTS.any? { |input| input.end_with?('/') ? path.start_with?(input) : path == input }
+  end
+
+  # A script or workflow the test jobs never run: the policy checks cover it.
   def self.tooling_only?(path)
-    path.start_with?('scripts/', '.github/') &&
-      CI_TEST_INPUTS.none? { |input| input.end_with?('/') ? path.start_with?(input) : path == input }
+    !ci_test_input?(path) &&
+      SKIPPABLE_TOOLING.any? { |pattern| File.fnmatch?(pattern, path, File::FNM_PATHNAME) }
   end
 
   # mac: the Mac job runs, with the policy checks. mac_tests: it also runs the package and Mac

@@ -5,6 +5,7 @@ require 'open3'
 require 'yaml'
 require 'json'
 require 'rexml/document'
+require 'pathname'
 
 require_relative 'ci-changes'
 
@@ -815,6 +816,26 @@ class CIChangesTest < Minitest::Test
     assert_equal IOS_ONLY, selection('pr')
   end
 
+  # Tooling on neither list, such as a file a CI step might read by a computed name, runs everything.
+  def test_unknown_tooling_runs_every_test
+    ['.github/xcode-ios', 'scripts/new-tool.sh', '.github/workflows/new.yml', 'scripts/release-notes'].each do |path|
+      commit(path)
+      assert_equal ALL, selection('pr'), path
+      @base = git('rev-parse', 'HEAD')
+    end
+  end
+
+  def test_skippable_tooling_names_real_files_and_no_ci_input
+    tracked = Dir.chdir(PROJECT) { CIChanges.git('ls-files', '-z', '--', 'scripts', '.github').split("\0") }
+    CIChanges::SKIPPABLE_TOOLING.each do |pattern|
+      assert tracked.any? { |path| File.fnmatch?(pattern, path, File::FNM_PATHNAME) }, "#{pattern} matches nothing"
+    end
+    tracked.select { |path| CIChanges.ci_test_input?(path) }.each do |path|
+      refute CIChanges::SKIPPABLE_TOOLING.any? { |pattern| File.fnmatch?(pattern, path, File::FNM_PATHNAME) },
+             "#{path} is a CI input"
+    end
+  end
+
   # Follows every script, action and tooling file the Mac and iOS jobs reach, by path, by file
   # name, or by require_relative, without following the policy list: those checks run for every
   # non-doc change. A file the jobs start to reach must join CI_TEST_INPUTS, and one they stop
@@ -857,15 +878,25 @@ class CIChangesTest < Minitest::Test
     output, status = Open3.capture2e('swift', 'package', '--package-path',
                                      File.join(PROJECT, 'Packages/SnipSnapLibrary'), 'dump-package')
     assert status.success?, output
-    targets = JSON.parse(output).fetch('targets').map do |target|
-      default = target['type'] == 'test' ? 'Tests' : 'Sources'
-      [target['type'], "Packages/SnipSnapLibrary/#{target['path'] || "#{default}/#{target['name']}"}/"]
+    folder = lambda do |path|
+      clean = Pathname.new("Packages/SnipSnapLibrary/#{path}").cleanpath.to_s
+      clean.end_with?('/') ? clean : "#{clean}/"
     end
-    tests, others = targets.partition { |type, _| type == 'test' }
-    assert_equal tests.map(&:last).sort, CIChanges::PACKAGE_TEST_TARGETS.sort
+    targets = JSON.parse(output).fetch('targets')
+    tests, others = targets.partition { |target| target['type'] == 'test' }
+    assert_equal tests.map { |target| folder.call(target['path'] || "Tests/#{target['name']}") }.sort,
+                 CIChanges::PACKAGE_TEST_TARGETS.sort
     refute_empty others
-    others.each do |_, directory|
-      refute directory.start_with?(*CIChanges::PACKAGE_TEST_TARGETS), "#{directory} is no test target"
+    # Every folder or file another target builds from, explicit sources and resources included.
+    others.each do |target|
+      root = target['path'] || "Sources/#{target['name']}"
+      inputs = (target['sources'] || ['']) + target.fetch('resources', []).map { |resource| resource.fetch('path') }
+      inputs.map { |input| folder.call(File.join(root, input)) }.each do |input|
+        CIChanges::PACKAGE_TEST_TARGETS.each do |test_folder|
+          refute input.start_with?(test_folder) || test_folder.start_with?(input),
+                 "#{target['name']} builds from #{input}, beside the #{test_folder} tests"
+        end
+      end
     end
   end
 
@@ -878,15 +909,40 @@ class CIChangesTest < Minitest::Test
     end
   end
 
-  # The xcconfig and every file it includes, relative to the repository.
+  def clean(path)
+    Pathname.new(path).cleanpath.to_s
+  end
+
+  def tracked?(path)
+    @tracked ||= Dir.chdir(PROJECT) { CIChanges.git('ls-files', '-z').split("\0") }
+    @tracked.include?(path)
+  end
+
+  # The xcconfig and every tracked file it includes, relative to the repository. A CI checkout
+  # has no untracked local overrides.
   def xcconfig_chain(path, seen = [])
-    return seen if path.nil? || seen.include?(path)
+    return seen if path.nil?
+    path = clean(path)
+    return seen if seen.include?(path)
     seen << path
     File.read(File.join(PROJECT, path)).scan(/^\s*#include\??\s+"([^"]+)"/).flatten.each do |name|
       included = File.join(File.dirname(path), name)
-      xcconfig_chain(included, seen) if File.exist?(File.join(PROJECT, included))
+      xcconfig_chain(included, seen) if tracked?(clean(included))
     end
     seen
+  end
+
+  # Paths named in build setting values, which Xcode resolves from the project folder.
+  def setting_paths(values)
+    values.flatten.compact.flat_map { |value| value.to_s.split(/[\s"']+/) }
+          .map { |token| token.sub(%r{\A\$[({](?:SRCROOT|PROJECT_DIR)[)}]/}, '') }
+          .select { |token| token.include?('/') && !token.start_with?('$', '/', '@') }
+          .map { |token| clean(token) }
+  end
+
+  def xcconfig_values(path)
+    File.read(File.join(PROJECT, path)).lines.map { |line| line.sub(%r{//.*}, '') }
+        .grep(/\A\s*[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])*\s*=/).map { |line| line.split('=', 2).last }
   end
 
   # Each target's ID, and every file it builds from: build phase files, entitlements, Info.plist,
@@ -897,15 +953,17 @@ class CIChangesTest < Minitest::Test
     paths = {}
     visit = lambda do |id, parent|
       node = objects.fetch(id)
-      paths[id] = [parent, node['path']].compact.reject(&:empty?).join('/')
+      joined = [parent, node['path']].compact.reject(&:empty?).join('/')
+      paths[id] = joined.empty? ? joined : clean(joined)
       node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id)) }
     end
     visit.call(root.fetch('mainGroup'), '')
+    # Each configuration's xcconfigs, with their includes, and every path any of its settings names.
     settings_files = lambda do |list|
       objects.fetch(list).fetch('buildConfigurations').flat_map do |id|
         config = objects.fetch(id)
-        xcconfig_chain(paths[config['baseConfigurationReference']]) +
-          config.fetch('buildSettings').values_at('CODE_SIGN_ENTITLEMENTS', 'INFOPLIST_FILE')
+        chain = xcconfig_chain(paths[config['baseConfigurationReference']])
+        chain + setting_paths(config.fetch('buildSettings').values + chain.flat_map { |file| xcconfig_values(file) })
       end
     end
     project_files = settings_files.call(root.fetch('buildConfigurationList'))

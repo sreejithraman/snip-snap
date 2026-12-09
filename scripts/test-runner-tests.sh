@@ -27,7 +27,7 @@ print -r -- "policy-output:${0:t}"
 print -u2 -r -- "policy-error:${0:t}"
 if [[ -n "$lanes" && "${0:t}" == release-policy-tests.sh ]]; then
     /usr/bin/touch "$lanes/policy-started"
-    await package-started
+    [[ "${SNIP_SNAP_TEST_POLICY_ONLY:-}" == YES ]] || await package-started
 fi
 if [[ -n "$lanes" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]]; then
     if [[ "${SNIP_SNAP_TEST_LATE_LANE:-}" == policy ]]; then
@@ -278,11 +278,23 @@ done
 # A cancelled run stops both lanes, including a nested owned command that ignores TERM, while
 # both are still running: Ctrl-C reaches the run's process group, and a CI cancel can signal the runner alone.
 # A second signal during cleanup, a repeated Ctrl-C or a CI cancel's TERM, keeps the first one's status.
-for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+runner:TERM:130; do
+# --policy-only runs the policy lane alone, and a cancel stops it the same way.
+for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+runner:TERM:130 \
+    policy-only:group:INT:130 policy-only:runner:TERM:143; do
+    cancel_group=--mac-only
+    hung_lanes=(hung-policy-pid hung-package-pid nested-pid)
+    policy_only=NO
+    if [[ "$cancel" == policy-only:* ]]; then
+        cancel="${cancel#policy-only:}"
+        cancel_group=--policy-only
+        hung_lanes=(hung-policy-pid nested-pid)
+        policy_only=YES
+    fi
     /bin/rm -rf "$test_root/lanes"
     /bin/mkdir -p "$test_root/lanes"
     : > "$SNIP_SNAP_TEST_CALLS"
-    cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
+    cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES \
+        SNIP_SNAP_TEST_POLICY_ONLY="$policy_only" SNIP_SNAP_TEST_HUNG="${hung_lanes[1,-2]}" /usr/bin/ruby -e '
       signals = ARGV.shift.split("+").map { |entry| entry.split(":") }
       # The fixture runs in a group of its own, so pass on a cancel of this check and never KILL it:
       # its runner has to stop its lanes itself.
@@ -298,7 +310,7 @@ for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+ru
         Process.wait(pid)
         abort reason
       end
-      hung = %w[hung-policy-pid hung-package-pid].map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
+      hung = ENV.fetch("SNIP_SNAP_TEST_HUNG").split.map { |name| File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), name) }
       200.times { break if cancelled || hung.all? { |path| File.size?(path) }; sleep 0.05 }
       stop_fixture.call("this check was cancelled (#{cancelled})") if cancelled
       stop_fixture.call("the lanes never hung") unless hung.all? { |path| File.size?(path) }
@@ -311,12 +323,12 @@ for cancel in group:INT:130 runner:TERM:143 group:INT+group:INT:130 group:INT+ru
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       abort "the runner took #{elapsed.round(1)}s to stop" if elapsed > 15
       print status.exitstatus || 128 + status.termsig
-    ' "${cancel%:*}" "$fixture/scripts/test.sh" --mac-only)"
+    ' "${cancel%:*}" "$fixture/scripts/test.sh" "$cancel_group")"
     [[ "$cancel_status" == "${cancel##*:}" ]] || {
         print -u2 "A ${cancel%:*} cancel exited $cancel_status, not ${cancel##*:}."
         exit 1
     }
-    for hung in hung-policy-pid hung-package-pid nested-pid; do
+    for hung in "${hung_lanes[@]}"; do
         hung_pid="$(<"$test_root/lanes/$hung")"
         if /bin/kill -0 "$hung_pid" 2>/dev/null; then
             /bin/kill -KILL "$hung_pid"
@@ -569,8 +581,9 @@ abort 'The required check must read both job results' unless step.fetch('env') =
       '/bin/bash', '--noprofile', '--norc', '-e', '-c', step.fetch('run'),
       out: File::NULL, err: File::NULL
     )
-    # Mac tests can't be selected without the Mac job, and a missing selection fails.
-    expected = changes == 'success' && (mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false') &&
+    # Only a docs-only change skips the Mac job, and a missing selection fails.
+    consistent = mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false' && ios_required == 'false'
+    expected = changes == 'success' && consistent &&
       mac == (mac_required == 'true' ? 'success' : 'skipped') &&
       ios == (ios_required == 'true' ? 'success' : 'skipped')
     abort "Wrong required check: #{[changes, mac_required, mac_tests_required, mac, ios_required, ios]}" unless passed == expected

@@ -136,9 +136,10 @@ jobs:
           IOS_RESULT: ${{ needs.ios.result }}
         run: |
           test "$CHANGES_RESULT" = success
-          # The Mac tests run only in the Mac job, so selecting them without it is a selection bug.
-          case "$MAC_REQUIRED:$MAC_TESTS_REQUIRED" in
-            true:true|true:false|false:false) ;;
+          # Only a docs-only change skips the Mac job, which runs the policy checks for every other
+          # change; any other selection without it is a selection bug.
+          case "$MAC_REQUIRED:$MAC_TESTS_REQUIRED:$IOS_REQUIRED" in
+            true:true:true|true:true:false|true:false:true|true:false:false|false:false:false) ;;
             *) exit 1 ;;
           esac
           for platform in MAC IOS; do

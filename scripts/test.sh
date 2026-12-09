@@ -31,11 +31,10 @@ source "$script_dir/test-failure-evidence.sh"
 snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
-if [[ "$run_common_tests" == YES && "$run_package_tests" == NO ]]; then
-    "$script_dir/policy-checks.sh"
-elif [[ "$run_common_tests" == YES ]]; then
+if [[ "$run_common_tests" == YES ]]; then
     # The policy checks run beside the package tests: they share no files, so neither has to wait
     # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
+    # --policy-only starts the policy lane alone, so a cancel stops it the same way.
     # owned-command.rb gives each lane its own process group, and test.sh only waits on them, which a
     # signal interrupts. A cancelled run then stops both lanes instead of leaving them on CI's `| tee` pipe.
     lane_pids=()
@@ -54,20 +53,22 @@ elif [[ "$run_common_tests" == YES ]]; then
     trap 'exit 143' TERM
     # zsh would otherwise lower a background job's priority, giving the checks less CPU than before.
     unsetopt bg_nice
-    lane_markers=("$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")"
-        "$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-package-lane.XXXXXX")")
+    lane_markers=("$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")")
     # The policy checks run owned commands of their own (the Simulator boot tests), which stop their
     # groups within 2 s; the longer grace lets them finish that before this lane's KILL.
     /usr/bin/ruby "$script_dir/owned-command.rb" --grace 5 0 "${lane_markers[1]}" /bin/zsh -o pipefail -c \
         '"$1" 2>&1 | /usr/bin/sed -l "s/^/policy: /"' policy-lane "$script_dir/policy-checks.sh" &
     lane_pids+=($!)
-    # SwiftPM runs its test processes in groups of their own and stops them only on INT; GitHub
-    # escalates a cancel to KILL after about 10 s.
-    /usr/bin/ruby "$script_dir/owned-command.rb" --signal INT --grace 10 0 "${lane_markers[2]}" \
-        swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" &
-    lane_pids+=($!)
     package_status=0
-    wait "${lane_pids[2]}" || package_status=$?
+    if [[ "$run_package_tests" == YES ]]; then
+        lane_markers+=("$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-package-lane.XXXXXX")")
+        # SwiftPM runs its test processes in groups of their own and stops them only on INT; GitHub
+        # escalates a cancel to KILL after about 10 s.
+        /usr/bin/ruby "$script_dir/owned-command.rb" --signal INT --grace 10 0 "${lane_markers[2]}" \
+            swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" &
+        lane_pids+=($!)
+        wait "${lane_pids[2]}" || package_status=$?
+    fi
     policy_status=0
     wait "${lane_pids[1]}" || policy_status=$?
     lane_pids=()
