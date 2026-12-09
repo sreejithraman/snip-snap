@@ -574,7 +574,7 @@ extension SnipSnapiOSUITests {
         )
         app.buttons["composer-send"].tap()
         XCTAssertTrue(
-            app.buttons["attachment-preview-attachment-two.txt"].waitForExistence(timeout: 5)
+            app.buttons["compact-attachment-preview-attachment-two.txt"].waitForExistence(timeout: 5)
         )
     }
 
@@ -605,19 +605,20 @@ extension SnipSnapiOSUITests {
 
     /// QuickLook's Done can appear before its presentation settles, and a tap then is lost. Tapping the
     /// preview instead hides Done, and a swipe can't close a full-screen preview, so tap Done once it has
-    /// held its frame between polls.
+    /// held its frame between polls. Done is remote and is replaced while QuickLook lays out; a snapshot
+    /// reports that as not ready, where a direct query would fail the test.
     private func dismissQuickLook(_ preview: XCUIElement, in app: XCUIApplication) {
         let done = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
         var lastFrame: CGRect?
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard done.exists, done.isHittable else {
+            guard let frame = try? done.snapshot().frame, !frame.isEmpty else {
                 lastFrame = nil
                 return false
             }
-            defer { lastFrame = done.frame }
-            return done.frame == lastFrame
+            defer { lastFrame = frame }
+            return frame == lastFrame
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 3), .completed, "QuickLook's Done did not settle.")
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed, "QuickLook's Done did not settle.")
         done.tap()
         if !preview.waitForNonExistence(timeout: 5) {
             attachUIState("QuickLook after Done", in: app)
