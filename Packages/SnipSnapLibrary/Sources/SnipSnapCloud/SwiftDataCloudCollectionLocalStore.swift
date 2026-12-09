@@ -26,34 +26,24 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
   ) throws {
     self.persistence = try persistence ?? SwiftDataSyncModePersistence(rootURL: rootURL)
     stateURL = rootURL.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
-    // Checks the entry itself, so a dangling symlink is refused rather than replaced. Only a
-    // missing entry counts as absent; any other lookup failure refuses the file.
-    let exists: Bool
+    // One lookup of the entry itself, without following a symlink, decides what happens: a
+    // missing file starts fresh, a regular file is read, and anything else is refused.
+    let entryType: FileAttributeType?
     do {
-      _ = try FileManager.default.attributesOfItem(atPath: stateURL.path)
-      exists = true
+      let attributes = try FileManager.default.attributesOfItem(atPath: stateURL.path)
+      entryType = attributes[.type] as? FileAttributeType
     } catch CocoaError.fileReadNoSuchFile {
-      exists = false
+      entryType = nil
     } catch {
       throw CloudCollectionLocalStoreError.invalidState
     }
-    if exists {
-      let data: Data
-      do {
-        let values = try stateURL.resourceValues(forKeys: [
-          .isRegularFileKey, .isSymbolicLinkKey,
-        ])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-          throw CloudCollectionLocalStoreError.invalidState
-        }
-        data = try Data(contentsOf: stateURL)
-      } catch {
+    if let entryType {
+      guard entryType == .typeRegular, let data = try? Data(contentsOf: stateURL) else {
         throw CloudCollectionLocalStoreError.invalidState
       }
       // A newer build's format is kept for that build.
-      if let version = try? JSONDecoder().decode(StoredVersion.self, from: data).version, version != 1 {
-        throw CloudCollectionLocalStoreError.invalidState
-      }
+      let version = try? JSONDecoder().decode(StoredVersion.self, from: data).version
+      if let version, version != 1 { throw CloudCollectionLocalStoreError.invalidState }
       if let value = try? JSONDecoder().decode(StoredState.self, from: data) {
         stored = value
       } else {
