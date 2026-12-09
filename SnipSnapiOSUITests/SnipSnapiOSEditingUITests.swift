@@ -122,6 +122,7 @@ extension SnipSnapiOSUITests {
         // dismiss the keyboard, which brings back the list selector.
         let cancel = app.buttons["edit-snip-cancel"]
         let barBottom = app.navigationBars.firstMatch.frame.maxY
+        XCTAssertLessThan(barBottom + 8, cancel.frame.minY - 8, "The list shows between the bar and the editor")
         let dragY = min(max(savedRow.frame.midY, barBottom + 8), cancel.frame.minY - 8)
         let dragStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: savedRow.frame.midX, dy: dragY))
@@ -129,6 +130,10 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
 
         XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        let landscape = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 3), .completed)
         try requireCompactSelector(in: app)
         XCTAssertTrue(editor.exists)
         XCTAssertGreaterThanOrEqual(cancel.frame.minY, app.navigationBars.firstMatch.frame.maxY)
