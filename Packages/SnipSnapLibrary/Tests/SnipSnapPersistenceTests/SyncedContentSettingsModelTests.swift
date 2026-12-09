@@ -425,6 +425,55 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testTryAgainAfterACancelsFailedReloadShowsItsOwnFailure() async {
+    struct ReloadFailure: Error {}
+    let reloadGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: { .enabled },
+      cancelEnableAction: { .switched }
+    )
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      if reloads == 1 { await reloadGate.wait() } else { throw ReloadFailure() }
+    }
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    await model.cancelICloudSyncSetup()
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed reload")
+    reloadGate.open()
+    await enable.value
+    await model.performExplicitSync {
+      _ = model.recordSyncStarted()
+      model.recordSyncFailure(.waitingForConnection)
+    }
+
+    XCTAssertEqual(model.state, .failed(.waitingForConnection), "Settings must name the new failure")
+  }
+
+  @MainActor
+  func testTurningOnAgainAfterAFailedReloadShowsTheSwitchedStoresSyncFailure() async {
+    struct ReloadFailure: Error {}
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      guard reloads == 1 else { return }
+      model.recordSyncFailure(.waitingForConnection)
+      throw ReloadFailure()
+    }
+
+    await model.enableICloudSync()
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed reload")
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.waitingForConnection), "Settings must name the failed sync")
+  }
+
+  @MainActor
   func testSyncFailureBeforeAStopDoesNotFollowALaterEnable() async {
     let reloadGate = SyncedContentActionGate()
     let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })

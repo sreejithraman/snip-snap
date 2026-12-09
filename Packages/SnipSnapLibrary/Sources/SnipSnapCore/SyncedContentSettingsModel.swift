@@ -219,8 +219,9 @@ public final class SyncedContentSettingsModel {
   /// Sync already runs on that store, so its latest issue waits for the completion that shows it.
   @ObservationIgnored private var hasUnshownSwitch = false
   @ObservationIgnored private var switchSyncIssue: SyncedContentSyncIssue?
-  /// Switch reloads still running. After a reload fails, only one of them can show the held issue.
-  @ObservationIgnored private var switchReloads = 0
+  /// Running switch reloads, by the session that accepted them. A sync issue stays hidden only
+  /// while a reload in the current session can still show it.
+  @ObservationIgnored private var switchReloads: [UUID: Int] = [:]
 
   public init(
     mode: SyncedContentMode,
@@ -446,9 +447,12 @@ public final class SyncedContentSettingsModel {
 
   public func recordSyncFailure(_ issue: SyncedContentSyncIssue) {
     if hasUnshownSwitch {
-      if issue != switchSyncIssue { record(issue, operation: "sync.run") }
+      let isNew = issue != switchSyncIssue
       switchSyncIssue = issue
-      return
+      if switchReloads[statusSession] != nil {
+        if isNew { record(issue, operation: "sync.run") }
+        return
+      }
     }
     switch (mode, state) {
     case (.iCloudSync, .failed(let existing)) where existing == issue:
@@ -523,17 +527,17 @@ public final class SyncedContentSettingsModel {
     reload: @MainActor () async throws -> Void,
     accepts: () -> Bool
   ) async throws -> Bool {
-    if mode == .localOnly, accepts() { hasUnshownSwitch = true }
-    switchReloads += 1
-    do {
-      try await reload()
-      switchReloads -= 1
-    } catch {
-      switchReloads -= 1
-      // This failure shows instead. Another running reload of the switch still shows the held issue.
-      if accepts(), switchReloads == 0 { forgetUnshownSwitch() }
-      throw error
+    let session = accepts() ? statusSession : nil
+    if let session {
+      if mode == .localOnly { hasUnshownSwitch = true }
+      switchReloads[session, default: 0] += 1
     }
+    defer {
+      if let session, let running = switchReloads[session] {
+        switchReloads[session] = running > 1 ? running - 1 : nil
+      }
+    }
+    try await reload()
     guard accepts() else { return false }
     recordEnableCompleted()
     return true
