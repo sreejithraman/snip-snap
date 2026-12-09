@@ -24,8 +24,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    runs-on: xcode-27
+    # Prepare needs no Xcode, so it skips the macOS runner queue.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      LANG: C.UTF-8
     outputs:
       current: ${{ steps.source.outputs.current }}
       build: ${{ steps.release.outputs.build }}
@@ -37,19 +40,35 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
 
+      # The release scripts are zsh, which the Linux image doesn't include.
+      - name: Install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
+
       - name: Check current main
         id: source
         env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_CREATED: ${{ github.event.workflow_run.created_at }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
           freshness="$(/usr/bin/ruby scripts/ci-changes.rb current "$SOURCE_SHA" FETCH_HEAD)"
-          printf '%s\n' "$freshness" >> "$GITHUB_OUTPUT"
           if [[ "$freshness" == current=false ]]; then
             printf "### Beta delivery skipped\n\nThe tested candidate was superseded.\n\n- Tested candidate: \`%s\`\n- Observed \`main\`: \`%s\`\n" \
               "$SOURCE_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # Deliveries run one at a time, so a candidate that tested this commit alongside another finds
+            # the beta the other one shipped. A rerun of this delivery keeps its build, so it ignores its own tag.
+            build="$(./scripts/release-build-number.sh "$GITHUB_RUN_NUMBER")"
+            delivered="$(/usr/bin/ruby scripts/ci-changes.rb delivered "$SOURCE_SHA" "$SOURCE_CREATED" "$build")"
+            if [[ -n "$delivered" ]]; then
+              freshness=current=false
+              printf "### Beta delivery skipped\n\nThe tested candidate \`%s\` already shipped as \`%s\` after this candidate run was created.\n" \
+                "$SOURCE_SHA" "${delivered//$'\n'/\`, \`}" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
+          printf '%s\n' "$freshness" >> "$GITHUB_OUTPUT"
 
       - name: Resolve version and build
         id: release
@@ -243,17 +262,17 @@ jobs:
   ios-notes:
     name: Publish iOS beta notes
     needs: [prepare, ios-upload]
-    runs-on: xcode-27
+    # Notes only call the App Store Connect API, so they skip the macOS runner queue.
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: apple-release
+    env:
+      LANG: C.UTF-8
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Select Xcode
-        uses: ./.github/actions/xcode
 
       - name: Download platform release notes
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

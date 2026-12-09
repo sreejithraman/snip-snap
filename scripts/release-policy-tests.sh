@@ -94,6 +94,8 @@ print '{"version":"01.0.0"}' > "$manifest"
 assert_fails release_policy_load_manifest "$manifest"
 print '{"version":"0.1.0","build":1}' > "$manifest"
 assert_fails release_policy_load_manifest "$manifest"
+print '{"version":"0.1.0","build":null}' > "$manifest"
+assert_succeeds release_policy_load_manifest "$manifest"
 print '{"version":"0.1.0"}' > "$manifest"
 assert_succeeds release_policy_load_release "$manifest" 1
 assert_fails release_policy_set_build_number 0

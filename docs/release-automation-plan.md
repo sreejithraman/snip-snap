@@ -36,7 +36,9 @@ should not make a beta. The candidate is the only full verification run on
 `main`; PR CI does not repeat on merge. The delivery workflow starts only after a candidate finishes
 successfully on `main`. Changes to release workflows or PR CI also start a candidate.
 
-Cancel an older candidate when a newer app change reaches `main`. Beta delivery
+Candidates never cancel each other, because GitHub can start back-to-back pushes
+in either order. An older candidate stops itself, before or during its tests,
+once a newer app change reaches `main`. Beta delivery
 and stable promotion share one non-canceling publication queue. Neither can
 interrupt an active delivery or replace a pending promotion. GitHub's
 [`queue: max`](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
@@ -51,8 +53,11 @@ require the source to remain on public `main`, using
 `SNIP_SNAP_RELEASE_SOURCE_RELATION=on-main`. Local release commands default to
 requiring the exact current tip.
 
-For several merges in quick succession, intermediate candidates can be canceled.
-The newest candidate tests all accumulated changes. An active delivery finishes;
+For several merges in quick succession, intermediate candidates stop as stale.
+The newest candidate tests all accumulated changes. When two candidates test the
+same commit at once, such as a manual dispatch during its push candidate, the
+second delivery skips the beta the first one shipped. A dispatch after a commit's
+beta shipped still delivers it again. An active delivery finishes;
 queued betas recheck freshness when they start. Notes include every unpublished
 app change since the prior release tag, even when intermediate candidates were
 skipped. Stable promotion waits its turn and preserves the exact tested files.
@@ -68,7 +73,7 @@ The workflows:
    offset, then build iOS and Mac from the same clean commit and number. Local
    release commands still test by default.
 4. Upload iOS to internal TestFlight.
-   A separate job waits for that exact iOS version and build to finish processing,
+   A separate Linux job waits for that exact iOS version and build to finish processing,
    writes its English What to Test notes, then reads them back. Rerun failed jobs
    if notes fail; the successful upload job does not need to run again.
 5. Sign and notarize the Mac app.
@@ -83,7 +88,8 @@ The workflows:
 
 ### Release notes
 
-The prepare job writes notes once from the tested commit and keeps them as a
+The prepare job runs on Linux, so it does not wait for a macOS runner. It writes
+notes once from the tested commit and keeps them as a
 workflow artifact for both platforms. Beta notes use changes since the nearest
 earlier release tag. Stable notes include all changes since the previous stable
 tag, rather than just the last beta's changes.
@@ -152,7 +158,9 @@ Dispatch on current `main` only if no current candidate exists. Reruns keep the
 original source and scripts.
 
 Rerunning a delivery keeps its build number and files. Rerunning a candidate
-starts a new delivery run and therefore gets a new build number.
+starts a new delivery run and therefore gets a new build number. That delivery
+skips when the commit's beta shipped after the candidate run was first created;
+dispatch on `main` to deliver the commit again.
 
 Publish in that order. If a later step fails, keep the prior beta live and rerun
 the failed job with the same build and files.

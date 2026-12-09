@@ -254,7 +254,8 @@ submitted feedback; do not treat an empty result as proof that no crash occurred
 ## Protected beta delivery
 
 `.github/workflows/beta-candidate.yml` tests each release-sized push to `main`.
-A newer push cancels an older candidate that is still testing. After a candidate
+An older candidate stops itself once a newer push changes the release inputs;
+candidates never cancel each other. After a candidate
 passes, `.github/workflows/beta.yml` checks that its commit is on `main` and
 that no later commit changed the watched release inputs, then uses the protected
 `apple-release` environment for signed work. The delivery workflow runs one
@@ -266,7 +267,8 @@ Mac beta to GitHub, Sparkle's `beta` channel, and the `snip-snap@beta` cask. Set
 the repository environment variable `SNIP_SNAP_BETA_DELIVERY_ENABLED` to `true`
 only after all protected inputs have been added. Until then, candidates run the
 public checks and protected delivery jobs stay skipped. To start a beta by hand,
-dispatch the Beta candidate workflow; delivery cannot bypass its checks.
+dispatch the Beta candidate workflow; delivery cannot bypass its checks. A
+dispatch that overlaps the same commit's push candidate delivers only once.
 The release record saves both the candidate and delivery run IDs so stable
 promotion can check the unsigned tests and signed jobs for the same commit.
 
