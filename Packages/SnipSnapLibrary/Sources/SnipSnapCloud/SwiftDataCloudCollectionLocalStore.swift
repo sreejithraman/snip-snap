@@ -12,6 +12,10 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
     var cleanupZones: Set<CloudZoneID> = []
   }
 
+  private struct StoredVersion: Decodable {
+    var version: Int
+  }
+
   private let persistence: SwiftDataSyncModePersistence
   private let stateURL: URL
   private var stored: StoredState
@@ -22,22 +26,35 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
   ) throws {
     self.persistence = try persistence ?? SwiftDataSyncModePersistence(rootURL: rootURL)
     stateURL = rootURL.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
-    if FileManager.default.fileExists(atPath: stateURL.path) {
-      do {
-        let values = try stateURL.resourceValues(forKeys: [
-          .isRegularFileKey, .isSymbolicLinkKey,
-        ])
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-          throw CloudCollectionLocalStoreError.invalidState
-        }
-        let value = try JSONDecoder().decode(
-          StoredState.self,
-          from: Data(contentsOf: stateURL)
-        )
-        guard value.version == 1 else { throw CloudCollectionLocalStoreError.invalidState }
-        stored = value
-      } catch {
+    // One lookup of the entry itself, without following a symlink, decides what happens: a
+    // missing file starts fresh, a regular file is read, and anything else is refused.
+    let entryType: FileAttributeType?
+    do {
+      let attributes = try FileManager.default.attributesOfItem(atPath: stateURL.path)
+      entryType = attributes[.type] as? FileAttributeType
+    } catch CocoaError.fileReadNoSuchFile {
+      entryType = nil
+    } catch {
+      throw CloudCollectionLocalStoreError.invalidState
+    }
+    if let entryType {
+      guard entryType == .typeRegular, let data = try? Data(contentsOf: stateURL) else {
         throw CloudCollectionLocalStoreError.invalidState
+      }
+      // A newer build's format is kept for that build.
+      let version = try? JSONDecoder().decode(StoredVersion.self, from: data).version
+      if let version, version != 1 { throw CloudCollectionLocalStoreError.invalidState }
+      if let value = try? JSONDecoder().decode(StoredState.self, from: data) {
+        stored = value
+      } else {
+        // Damaged contents. Starting fresh lets sync open the collection again, and `state()`
+        // still derives `hasSyncedBefore` from the active store. Zones staged for deletion are
+        // forgotten and stay in iCloud unused.
+        AppDiagnosticRecorder.live.record(.failure(
+          operation: "sync.run", error: CocoaError(.fileReadCorruptFile), visibility: .background
+        ))
+        stored = StoredState()
+        try Self.write(stored, to: stateURL)
       }
     } else {
       stored = StoredState()

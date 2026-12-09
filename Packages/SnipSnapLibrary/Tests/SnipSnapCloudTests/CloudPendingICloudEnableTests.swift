@@ -191,7 +191,7 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       sortedBy: .manual
     )
     let added = try XCTUnwrap(afterAdd.snapshot.snips.first { $0.content == "added while synced" })
-    try Data("broken".utf8).write(
+    try newerBuildsCollectionState.write(
       to: syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
     )
     let relaunched = try relaunchedLifecycle(source: source, server: server)
@@ -208,6 +208,36 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       "Turning off must keep this device's snips"
     )
     XCTAssertEqual(kept.snips.first { $0.id == added.id }?.content, "added while synced")
+  }
+
+  func testSyncRecoversFromADamagedCollectionStateAndKeepsEverySnip() async throws {
+    let source = try await seededSource()
+    let server = FakeCloudServer()
+    let lifecycle = makeLifecycle(source: source, server: server)
+    let outcome = try await lifecycle.enableICloudSync()
+    XCTAssertEqual(outcome, .enabled)
+    let synced = try await lifecycle.activeLibrary().library
+    _ = try await synced.perform(
+      .add(
+        content: "added while synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+        attachmentURLs: [], requestID: UUID(), now: Date()
+      ),
+      sortedBy: .manual
+    )
+    try Data("broken".utf8).write(
+      to: syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
+    )
+    let relaunched = try relaunchedLifecycle(source: source, server: server)
+
+    let result = try await relaunched.synchronize()
+
+    XCTAssertEqual(result, .syncScheduled, "Sync must open the collection again")
+    XCTAssertNotNil(
+      SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot),
+      "Sync stays on"
+    )
+    let kept = try await relaunched.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(Set(kept.snips.map(\.content)), ["stay local", "added while synced"])
   }
 
   func testTurningOffICloudSyncFailsWhileThePendingEnableMarkerCannotBeRemoved() async throws {
@@ -925,11 +955,13 @@ private actor PendingMarkerProbe: ICloudAccountStateSource {
   }
 }
 
-/// Breaks the collection's saved local state at every control fetch. Setup rewrites it from
-/// memory until the last fetch, right before the switch, so only the collection opened after
-/// the switch reads the broken file.
-/// Corrupts the collection state while setup runs, so the store switch commits and opening the
-/// collection fails. It can fail the first setup before the switch instead.
+/// A collection state in a format this build refuses to open or replace.
+private let newerBuildsCollectionState = Data(
+  #"{"cleanupZones":[],"hasSyncedBefore":false,"version":2}"#.utf8
+)
+
+/// Writes a newer build's collection state at every control fetch, so the store switch commits and
+/// opening the collection fails. It can fail the first setup before the switch instead.
 private actor CollectionStateBreakingControlTransport: CloudCollectionControlTransport {
   struct Failure: Error {}
 
@@ -948,7 +980,7 @@ private actor CollectionStateBreakingControlTransport: CloudCollectionControlTra
       failsNextFetch = false
       throw Failure()
     }
-    try Data("broken".utf8).write(to: state)
+    try newerBuildsCollectionState.write(to: state)
     return await base.fetchControl()
   }
 
