@@ -119,17 +119,23 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   private func resumePendingEnable() async throws -> SyncedContentEnableOutcome {
-    let wasICloudActive = isICloudActive
+    let wasICloudActive = SyncModeActivationManifestReader.activeCloudNamespace(
+      atSyncModeRootURL: rootURL
+    ) != nil
     let outcome: SyncedContentEnableOutcome
     do {
-      outcome = try await finishPendingEnable()
-    } catch where !wasICloudActive && isICloudActive {
-      // This attempt already switched to the iCloud store, which a relaunch treats as enabled,
-      // so the caller must reload into it. The marker stays, and the next sync finishes the rest.
-      AppDiagnosticRecorder.live.record(
-        .failure(operation: "sync.enable", error: error, visibility: .background)
-      )
-      return .enabled
+      do {
+        outcome = try await finishPendingEnable()
+      } catch where !wasICloudActive {
+        guard (try? await persistence?.snapshot())?.activeStore.namespace != nil else { throw error }
+        // This attempt already switched to the iCloud store, which a relaunch treats as enabled,
+        // so the caller must reload into it. The enable stays pending until a sync finishes it.
+        AppDiagnosticRecorder.live.record(
+          .failure(operation: "sync.enable", error: error, visibility: .background)
+        )
+        try? PendingICloudSyncEnable.mark(at: rootURL)
+        return .enabled
+      }
     } catch let reset as CloudSyncIssueError where reset.issue == .iCloudDataReset {
       throw reset
     } catch where Self.isRetryableSetupError(error) {
@@ -160,10 +166,6 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       break
     }
     return outcome
-  }
-
-  private var isICloudActive: Bool {
-    SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: rootURL) != nil
   }
 
   @discardableResult

@@ -121,7 +121,9 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       disableAction: { choice in try await lifecycle.disableICloudSync(choice) },
       diagnostics: AppDiagnosticRecorder(record: { _ in })
     )
-    model.setEnableCompletionAction { reload.ran = true }
+    model.setEnableCompletionAction {
+      reload.ran = try await lifecycle.activeLibrary().recoveryScope != nil
+    }
 
     await model.enableICloudSync()
 
@@ -129,10 +131,32 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot),
       "Setup failed after the switch, so the iCloud store is active"
     )
-    XCTAssertTrue(reload.ran, "The app must reload into the store it is on")
+    XCTAssertTrue(reload.ran, "The app must reload into the iCloud library")
     XCTAssertEqual(model.mode, .iCloudSync)
     XCTAssertEqual(model.mode, startupSettings().mode, "A relaunch must find the same mode")
-    XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "Sync finishes the rest")
+    XCTAssertEqual(try Data(contentsOf: marker), Data("pending".utf8))
+    do {
+      _ = try await lifecycle.synchronize()
+      XCTFail("The next sync must report what failed")
+    } catch {}
+  }
+
+  func testRetryThatFailsAfterTheSwitchLeavesTheEnablePending() async throws {
+    let server = FakeCloudServer()
+    let control = CollectionStateBreakingControlTransport(
+      server: server, syncRoot: syncRoot, failsFirstFetch: true
+    )
+    let lifecycle = try await makeLifecycle(server: server, control: control)
+    do {
+      _ = try await lifecycle.enableICloudSync()
+      XCTFail("Expected setup to fail")
+    } catch {}
+    XCTAssertTrue(PendingICloudSyncEnable.needsAttention(at: syncRoot))
+
+    let result = try await lifecycle.retrySynchronization()
+
+    XCTAssertEqual(result, .iCloudSyncEnabled)
+    XCTAssertEqual(try Data(contentsOf: marker), Data("pending".utf8), "A sync must finish the enable")
   }
 
   func testTurningOffICloudSyncClearsAPendingEnable() async throws {
@@ -263,13 +287,14 @@ final class CloudPendingICloudEnableTests: XCTestCase {
       server: server,
       syncModeStore: SnipSyncModeStore(crashing)
     )
-    _ = try await lifecycle.enableICloudSync()
+    let outcome = try await lifecycle.enableICloudSync()
+    XCTAssertEqual(outcome, .enabled)
     let crashed = try await crashing.snapshot()
     XCTAssertEqual(crashed.transition?.phase, .swapped, "Expected the injected crash")
     XCTAssertNotNil(SyncModeActivationManifestReader.activeCloudNamespace(
       atSyncModeRootURL: syncRoot
     ))
-    try writeMarker("pending")
+    XCTAssertEqual(try Data(contentsOf: marker), Data("pending".utf8))
     let relaunched = try relaunchedLifecycle(source: source, server: server)
 
     let result = try await relaunched.synchronize()
@@ -677,16 +702,26 @@ private actor PendingMarkerProbe: ICloudAccountStateSource {
 /// Breaks the collection's saved local state at every control fetch. Setup rewrites it from
 /// memory until the last fetch, right before the switch, so only the collection opened after
 /// the switch reads the broken file.
+/// Corrupts the collection state while setup runs, so the store switch commits and opening the
+/// collection fails. It can fail the first setup before the switch instead.
 private actor CollectionStateBreakingControlTransport: CloudCollectionControlTransport {
+  struct Failure: Error {}
+
   private let base: FakeCloudControlTransport
   private let state: URL
+  private var failsNextFetch: Bool
 
-  init(server: FakeCloudServer, syncRoot: URL) {
+  init(server: FakeCloudServer, syncRoot: URL, failsFirstFetch: Bool = false) {
     base = FakeCloudControlTransport(server: server)
     state = syncRoot.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
+    failsNextFetch = failsFirstFetch
   }
 
   func fetchControl() async throws -> CloudCollectionControlRecord? {
+    if failsNextFetch {
+      failsNextFetch = false
+      throw Failure()
+    }
     try Data("broken".utf8).write(to: state)
     return await base.fetchControl()
   }
