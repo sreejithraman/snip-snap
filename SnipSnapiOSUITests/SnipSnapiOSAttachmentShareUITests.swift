@@ -592,7 +592,8 @@ extension SnipSnapiOSUITests {
         let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             file.exists || tabletLocalStorage.exists || phoneLocalStorage.exists || browse.exists
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 5), .completed, "The Files picker did not open.")
+        // A cold Files picker takes about 6 s to present; 10 s matches the suite's other Files picker opens.
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 10), .completed, "The Files picker did not open.")
         if !file.exists {
             if tabletLocalStorage.exists {
                 tabletLocalStorage.tap()
