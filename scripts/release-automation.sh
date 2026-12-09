@@ -78,6 +78,43 @@ release_automation_remove_working_tap() {
     "$brew_tool" untap --force "$working_tap_name" >/dev/null 2>&1
 }
 
+# Pushes a checkout's publish commit to main. A merge can land while a release publishes, so a
+# rejected push fetches main and replays the commit on it, at most three pushes in all. It stops
+# instead when main's published paths no longer match what this commit was built on, so a change
+# someone else made to them is never overwritten. The replay must keep the commit's exact changes.
+release_automation_push_publish_commit() {
+    local checkout="$1"
+    shift
+    local publish
+    local base
+    local attempt
+
+    publish="$(git -C "$checkout" rev-parse HEAD)" || return 1
+    base="$(git -C "$checkout" rev-parse HEAD~1)" || return 1
+    for attempt in 1 2 3; do
+        git -C "$checkout" push --quiet origin HEAD:main && return 0
+        git -C "$checkout" fetch --quiet origin main || {
+            release_automation_fail "could not read main to confirm whether the publish commit reached it"
+            return 1
+        }
+        # A push the remote accepted can still report an error, such as a dropped connection.
+        git -C "$checkout" merge-base --is-ancestor HEAD FETCH_HEAD && return 0
+        (( attempt < 3 )) || break
+        git -C "$checkout" diff --quiet "$base" FETCH_HEAD -- "$@" || {
+            release_automation_fail "main changed ${(j:, :)@} while this release was publishing"
+            return 1
+        }
+        # Without --reapply-cherry-picks, an equal change that main later reverted drops the commit.
+        git -C "$checkout" rebase --quiet --reapply-cherry-picks FETCH_HEAD || return 1
+        git -C "$checkout" diff --quiet "$publish" HEAD -- "$@" || {
+            release_automation_fail "replaying the publish commit on main changed ${(j:, :)@}"
+            return 1
+        }
+        base="$(git -C "$checkout" rev-parse FETCH_HEAD)" || return 1
+    done
+    release_automation_fail "could not push the publish commit to main after 3 tries"
+}
+
 release_automation_build_number() {
     local run_number="$1"
     local offset="${2:-6}"
