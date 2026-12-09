@@ -282,6 +282,8 @@
 		CFA100000000000000000006 /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000002 /* Fonts */; };
 		CFA100000000000000000007 /* AppTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000003 /* AppTypographyTests.swift */; };
 		CFA100000000000000000008 /* AppTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000003 /* AppTypographyTests.swift */; };
+		CFA100000000000000000009 /* GlassMenuTransitionProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000004 /* GlassMenuTransitionProbe.swift */; };
+		CFA10000000000000000000A /* GlassMenuTransitionProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000004 /* GlassMenuTransitionProbe.swift */; };
 		4D9600000000000000000001 /* SavedSnipsCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D9600000000000000000003 /* SavedSnipsCommands.swift */; };
 		4D9600000000000000000002 /* SavedSnipsCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D9600000000000000000003 /* SavedSnipsCommands.swift */; };
 		4D9600000000000000000004 /* SnipSnapTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = 4D9600000000000000000006 /* SnipSnapTestSupport */; };
@@ -581,6 +583,7 @@
 		CFA200000000000000000001 /* AppTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTypography.swift; sourceTree = "<group>"; };
 		CFA200000000000000000002 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = "<group>"; };
 		CFA200000000000000000003 /* AppTypographyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTypographyTests.swift; sourceTree = SOURCE_ROOT; };
+		CFA200000000000000000004 /* GlassMenuTransitionProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/GlassMenuTransitionProbe.swift; sourceTree = SOURCE_ROOT; };
 		4D9600000000000000000003 /* SavedSnipsCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedSnipsCommands.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -652,6 +655,7 @@
 				D70000000000000000000006 /* Shared */,
 				CFA200000000000000000005 /* ClipboardSyncFixtures.swift */,
 				CFA200000000000000000003 /* AppTypographyTests.swift */,
+				CFA200000000000000000004 /* GlassMenuTransitionProbe.swift */,
 				700000000000000000000002 /* SnipSnap */,
 				700000000000000000000003 /* SnipSnapTests */,
 				E70000000000000000000001 /* SnipSnapiOS */,
@@ -1324,6 +1328,7 @@
 			files = (
 				10000000000000000000001F /* TestSupport.swift in Sources */,
 				CFA100000000000000000007 /* AppTypographyTests.swift in Sources */,
+				CFA100000000000000000009 /* GlassMenuTransitionProbe.swift in Sources */,
 				100000000000000000000021 /* AppModelTests.swift in Sources */,
 				025CBF72CA26443089444C2D /* AppModelLibraryScopeTests.swift in Sources */,
 				F5F8B47E5C9BC78F57B37535 /* AppModelDiagnosticsTests.swift in Sources */,
@@ -1455,6 +1460,7 @@
 			files = (
 				E1000000000000000000000B /* IOSAppModelTests.swift in Sources */,
 				CFA100000000000000000008 /* AppTypographyTests.swift in Sources */,
+				CFA10000000000000000000A /* GlassMenuTransitionProbe.swift in Sources */,
 				C2610B260000000000000201 /* IOSAttachmentTestSupport.swift in Sources */,
 				C2610B260000000000000200 /* IOSCloudTestSupport.swift in Sources */,
 				C2610B260000000000000010 /* IOSModelTestSupport.swift in Sources */,
