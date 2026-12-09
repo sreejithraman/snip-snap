@@ -214,9 +214,9 @@ public final class SyncedContentSettingsModel {
   private let diagnostics: AppDiagnosticRecorder
   private var enableCompletionAction: CompletionAction?
   private var disableCompletionAction: CompletionAction?
-  /// Library reloads for enables that already switched to the iCloud store. Sync runs on that
-  /// store during them, before Settings shows iCloud, so its latest issue waits here.
-  @ObservationIgnored private var switchReloads = 0
+  /// Set once an enable has switched to the iCloud store while Settings still shows local mode.
+  /// Sync already runs on that store, so its latest issue waits for the completion that shows it.
+  @ObservationIgnored private var hasUnshownSwitch = false
   @ObservationIgnored private var switchSyncIssue: SyncedContentSyncIssue?
 
   public init(
@@ -429,7 +429,7 @@ public final class SyncedContentSettingsModel {
 
   /// Records that the sync engine reports no work or failures remain.
   public func recordOutstandingSyncRecovered() {
-    if switchReloads > 0 { switchSyncIssue = nil }
+    if hasUnshownSwitch { switchSyncIssue = nil }
     guard mode == .iCloudSync else { return }
     switch state {
     case .syncing, .failed:
@@ -440,13 +440,10 @@ public final class SyncedContentSettingsModel {
   }
 
   public func recordSyncFailure(_ issue: SyncedContentSyncIssue) {
-    if switchReloads > 0 {
-      let isNew = switchSyncIssue != issue
+    if hasUnshownSwitch {
+      if issue != switchSyncIssue { record(issue, operation: "sync.run") }
       switchSyncIssue = issue
-      if mode == .localOnly {
-        if isNew { record(issue, operation: "sync.run") }
-        return
-      }
+      return
     }
     switch (mode, state) {
     case (.iCloudSync, .failed(let existing)) where existing == issue:
@@ -472,6 +469,7 @@ public final class SyncedContentSettingsModel {
 
   public func recordSyncStopped(_ issue: SyncedContentSyncIssue) {
     statusSession = UUID()
+    forgetUnshownSwitch()
     if mode == .localOnly, state == .failed(issue) { return }
     record(issue, operation: "sync.stop")
     status = Status(mode: .localOnly, state: .failed(issue))
@@ -506,6 +504,9 @@ public final class SyncedContentSettingsModel {
   }
 
   public func recordEnableCompleted() {
+    defer { forgetUnshownSwitch() }
+    // A failure already shown for the iCloud store stays until sync reports settled work.
+    if mode == .iCloudSync, case .failed = state { return }
     status = Status(mode: .iCloudSync, state: switchSyncIssue.map { .failed($0) } ?? .ready)
   }
 
@@ -514,15 +515,21 @@ public final class SyncedContentSettingsModel {
     reload: @MainActor () async throws -> Void,
     accepts: () -> Bool
   ) async throws -> Bool {
-    switchReloads += 1
-    defer {
-      switchReloads -= 1
-      if switchReloads == 0 { switchSyncIssue = nil }
+    if mode == .localOnly { hasUnshownSwitch = true }
+    do {
+      try await reload()
+    } catch {
+      if accepts() { forgetUnshownSwitch() }
+      throw error
     }
-    try await reload()
     guard accepts() else { return false }
     recordEnableCompleted()
     return true
+  }
+
+  private func forgetUnshownSwitch() {
+    hasUnshownSwitch = false
+    switchSyncIssue = nil
   }
 
   private func record(_ issue: SyncedContentSyncIssue, operation: StaticString) {

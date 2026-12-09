@@ -393,6 +393,60 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testCancelDuringEnableReloadStillShowsTheSwitchedStoresSyncFailure() async {
+    let reloadGate = SyncedContentActionGate()
+    let cancelGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: { .enabled },
+      cancelEnableAction: {
+        await cancelGate.wait()
+        return .switched
+      }
+    )
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      if reloads == 1 { await reloadGate.wait() }
+    }
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    let cancel = Task { @MainActor in await model.cancelICloudSyncSetup() }
+    await cancelGate.waitUntilSuspended()
+    model.recordSyncFailure(.appDataIssue)
+    reloadGate.open()
+    await enable.value
+    cancelGate.open()
+    await cancel.value
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testSyncFailureBeforeAStopDoesNotFollowALaterEnable() async {
+    let reloadGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      if reloads == 1 { await reloadGate.wait() }
+    }
+
+    let first = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    model.recordSyncFailure(.appDataIssue)
+    model.recordSyncStopped(.iCloudAccountChanged)
+    await model.enableICloudSync()
+    reloadGate.open()
+    await first.value
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .ready, "The new enable's sync never failed")
+  }
+
+  @MainActor
   func testSyncStopDuringEnableKeepsTheStopAndStillReplacesTheLibrary() async {
     let calls = DeleteEventRecorder()
     let gate = SyncedContentActionGate()
