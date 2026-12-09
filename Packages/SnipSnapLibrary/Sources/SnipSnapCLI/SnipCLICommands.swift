@@ -256,6 +256,12 @@ enum SnipCLIService {
     }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
+      // A transition's result stays hidden until the app shows the library it belongs to.
+      if request.action.allowsScopeTransition, receipt.matches(request),
+        receipt.visibleScopeToken != receipt.scopeToken,
+        try await store.activeScopeToken() != receipt.visibleScopeToken {
+        throw SnipSnapCLIError.resultPending(request.requestID)
+      }
       return try await matchingCompletion(receipt, request: request, store: store)
     }
     if case .uncertain = final { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }

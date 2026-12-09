@@ -161,7 +161,8 @@ public actor SnipCLIRequestStore {
         return .completed(receipt)
       case .processing(let processing, let processingURL):
         guard processing.scopeToken == scopeToken
-          || isAwaitedTransition(processing, request: request) else { return .missing }
+          || isAwaitedTransition(processing.requestID, processing.fingerprint,
+                                 processing.scopeToken, request: request) else { return .missing }
         return processingState(processing, at: processingURL)
       case .pending(let pending, let pendingURL):
         guard pending.scopeToken == scopeToken else { return .missing }
@@ -175,7 +176,9 @@ public actor SnipCLIRequestStore {
     }
   }
 
-  /// Prevents a command that was never claimed by the app from running later.
+  /// Prevents a command that was never claimed by the app from running later. The waiting
+  /// caller also gets its own transition's receipt when the transition moved its result to a
+  /// library the app hasn't published yet, so it can report that the command ran.
   public func cancelPending(
     _ requestID: UUID, waitingFor request: SnipCLIRequest? = nil
   ) throws -> SnipCLIRequestState {
@@ -183,13 +186,19 @@ public actor SnipCLIRequestStore {
       let scopeToken = try readScopeToken()
       switch try storedRequest(
         requestID, readingReceipt: { try readReceipt($0) },
-        shows: { $0.visibleScopeToken == scopeToken }
+        shows: { receipt in
+          receipt.visibleScopeToken == scopeToken
+            || (receipt.visibleScopeToken != receipt.scopeToken
+              && isAwaitedTransition(receipt.requestID, receipt.requestFingerprint,
+                                     receipt.scopeToken, request: request))
+        }
       ) {
       case .completed(let receipt):
         return .completed(receipt)
       case .processing(let processing, let processingURL):
         guard processing.scopeToken == scopeToken
-          || isAwaitedTransition(processing, request: request) else { return .missing }
+          || isAwaitedTransition(processing.requestID, processing.fingerprint,
+                                 processing.scopeToken, request: request) else { return .missing }
         return processingState(processing, at: processingURL)
       case .pending(let queued, let pendingURL):
         guard queued.scopeToken == scopeToken
@@ -374,13 +383,13 @@ public actor SnipCLIRequestStore {
   }
 
   /// The original caller may follow its claimed transition while the active scope is
-  /// suspended or replaced. Status by UUID alone still hides another scope's marker.
+  /// suspended or replaced. Status by UUID alone still hides another scope's files.
   private func isAwaitedTransition(
-    _ marker: ProcessingMarker, request: SnipCLIRequest?
+    _ requestID: UUID, _ fingerprint: String, _ scopeToken: String?, request: SnipCLIRequest?
   ) -> Bool {
     guard let request, request.action.allowsScopeTransition else { return false }
-    return marker.requestID == request.requestID
-      && marker.fingerprint == request.fingerprint && marker.scopeToken == request.scopeToken
+    return requestID == request.requestID
+      && fingerprint == request.fingerprint && scopeToken == request.scopeToken
   }
 
   private func storedRequest(

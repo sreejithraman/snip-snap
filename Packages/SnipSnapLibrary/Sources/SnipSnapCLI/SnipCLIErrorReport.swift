@@ -31,6 +31,8 @@ struct SnipCLIErrorReport: Encodable {
       code = "app_unavailable"
     case SnipSnapCLIError.commandInProgress(let id):
       code = "in_progress"; causeRequestID = id
+    case SnipSnapCLIError.resultPending(let id):
+      code = "result_pending"; causeRequestID = id
     case SnipSnapCLIError.outcomeUnknown(let id):
       code = "outcome_unknown"; causeRequestID = id
     case SnipSnapCLIError.requestNotFound:
