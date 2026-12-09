@@ -269,6 +269,68 @@ final class CloudCollectionCoordinatorTests: XCTestCase {
     }
   }
 
+  func testDamagedCollectionStateStartsFresh() async throws {
+    let fresh = #"{"cleanupZones":[],"hasSyncedBefore":false,"version":1}"#
+    let damaged = [
+      "broken",
+      #"{"cleanupZones":[{"name":"staged","ownerName":"owner"}],"version":1}"#,
+      #"{"cleanupZones":"staged","hasSyncedBefore":true,"version":1}"#,
+      #"{"cleanupZones":[],"hasSyncedBefore":false}"#,
+    ]
+    for contents in damaged {
+      let root = temporaryRoot("CloudCollectionStateDamaged")
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      try Data(contents.utf8).write(to: collectionStateURL(at: root))
+
+      let local = try SwiftDataCloudCollectionLocalStore(rootURL: root)
+
+      let opened = try await local.state()
+      XCTAssertEqual(opened.cleanupZones, [], contents)
+      XCTAssertEqual(try String(contentsOf: collectionStateURL(at: root), encoding: .utf8), fresh, contents)
+    }
+  }
+
+  func testCollectionStateFromANewerBuildIsLeftAlone() throws {
+    let root = temporaryRoot("CloudCollectionStateNewer")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let newer = Data(#"{"cleanupZones":"a newer shape","version":2}"#.utf8)
+    try newer.write(to: collectionStateURL(at: root))
+
+    XCTAssertThrowsError(try SwiftDataCloudCollectionLocalStore(rootURL: root)) {
+      XCTAssertEqual($0 as? CloudCollectionLocalStoreError, .invalidState)
+    }
+    XCTAssertEqual(try Data(contentsOf: collectionStateURL(at: root)), newer)
+  }
+
+  func testCollectionStateThatIsNotARegularFileIsLeftAlone() throws {
+    let directoryRoot = temporaryRoot("CloudCollectionStateDirectory")
+    try FileManager.default.createDirectory(
+      at: collectionStateURL(at: directoryRoot), withIntermediateDirectories: true
+    )
+    XCTAssertThrowsError(try SwiftDataCloudCollectionLocalStore(rootURL: directoryRoot)) {
+      XCTAssertEqual($0 as? CloudCollectionLocalStoreError, .invalidState)
+    }
+    var isDirectory: ObjCBool = false
+    XCTAssertTrue(FileManager.default.fileExists(
+      atPath: collectionStateURL(at: directoryRoot).path, isDirectory: &isDirectory
+    ))
+    XCTAssertTrue(isDirectory.boolValue)
+
+    let linkRoot = temporaryRoot("CloudCollectionStateLink")
+    try FileManager.default.createDirectory(at: linkRoot, withIntermediateDirectories: true)
+    let target = linkRoot.appendingPathComponent("elsewhere.json")
+    try Data("broken".utf8).write(to: target)
+    try FileManager.default.createSymbolicLink(at: collectionStateURL(at: linkRoot), withDestinationURL: target)
+    XCTAssertThrowsError(try SwiftDataCloudCollectionLocalStore(rootURL: linkRoot)) {
+      XCTAssertEqual($0 as? CloudCollectionLocalStoreError, .invalidState)
+    }
+    XCTAssertEqual(try Data(contentsOf: target), Data("broken".utf8))
+    XCTAssertEqual(
+      try FileManager.default.destinationOfSymbolicLink(atPath: collectionStateURL(at: linkRoot).path),
+      target.path
+    )
+  }
+
   /// A fresh temporary folder named after `prefix`, removed when the test ends.
   func temporaryRoot(_ prefix: String) -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")

@@ -12,6 +12,10 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
     var cleanupZones: Set<CloudZoneID> = []
   }
 
+  private struct StoredVersion: Decodable {
+    var version: Int
+  }
+
   private let persistence: SwiftDataSyncModePersistence
   private let stateURL: URL
   private var stored: StoredState
@@ -23,6 +27,7 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
     self.persistence = try persistence ?? SwiftDataSyncModePersistence(rootURL: rootURL)
     stateURL = rootURL.appendingPathComponent("cloud-collection-state.json", isDirectory: false)
     if FileManager.default.fileExists(atPath: stateURL.path) {
+      let data: Data
       do {
         let values = try stateURL.resourceValues(forKeys: [
           .isRegularFileKey, .isSymbolicLinkKey,
@@ -30,14 +35,25 @@ package actor SwiftDataCloudCollectionLocalStore: CloudCollectionLocalStore {
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
           throw CloudCollectionLocalStoreError.invalidState
         }
-        let value = try JSONDecoder().decode(
-          StoredState.self,
-          from: Data(contentsOf: stateURL)
-        )
-        guard value.version == 1 else { throw CloudCollectionLocalStoreError.invalidState }
-        stored = value
+        data = try Data(contentsOf: stateURL)
       } catch {
         throw CloudCollectionLocalStoreError.invalidState
+      }
+      // A newer build's format is kept for that build.
+      if let version = try? JSONDecoder().decode(StoredVersion.self, from: data).version, version != 1 {
+        throw CloudCollectionLocalStoreError.invalidState
+      }
+      if let value = try? JSONDecoder().decode(StoredState.self, from: data) {
+        stored = value
+      } else {
+        // Damaged contents. Starting fresh lets sync open the collection again, and `state()`
+        // still derives `hasSyncedBefore` from the active store. Zones staged for deletion are
+        // forgotten and stay in iCloud unused.
+        AppDiagnosticRecorder.live.record(.failure(
+          operation: "sync.run", error: CloudCollectionLocalStoreError.invalidState, visibility: .background
+        ))
+        stored = StoredState()
+        try Self.write(stored, to: stateURL)
       }
     } else {
       stored = StoredState()
