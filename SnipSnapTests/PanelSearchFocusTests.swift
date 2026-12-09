@@ -1,0 +1,419 @@
+import XCTest
+import SnipSnapCore
+import AppKit
+import SwiftUI
+@testable import SnipSnap
+@testable import SnipSnapPersistence
+
+extension PanelTests {
+    @MainActor
+    func testGlobalSearchUsesOneScrollViewForSavedAndClipboardResults() async throws {
+        let clipboardEntry = ClipboardEntry(
+            sourceApplication: "Tests",
+            items: [
+                ClipboardPayloadItem(
+                    representations: [
+                        ClipboardRepresentation(
+                            type: NSPasteboard.PasteboardType.string.rawValue,
+                            data: Data("shared search term".utf8)
+                        )
+                    ]
+                )
+            ]
+        )
+        let clipboardURL = try storeURL()
+            .deletingLastPathComponent()
+            .appendingPathComponent("clipboard.json")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode([clipboardEntry]).write(to: clipboardURL, options: .atomic)
+
+        let pasteboard = NSPasteboard(
+            name: .init("world.sree.snipsnap.panel-search-tests.\(UUID().uuidString)")
+        )
+        let defaultsName = "Snip SnapPanelSearchTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let history = ClipboardHistory(
+            pasteboard: pasteboard,
+            defaults: defaults,
+            storeURL: clipboardURL
+        )
+        await history.waitForInitialLoad()
+
+        let model = AppModel(
+            library: try JSONSnipLibrary(fileURL: try storeURL()),
+            defaults: defaults,
+            clipboardHistory: history
+        )
+        _ = await model.add(content: "shared search term", origin: .quickEntry)
+        model.query = "shared search term"
+        let settings = ShortcutSettings(defaults: defaults)
+        let rootView = ContentView(
+            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            fileDropController: PanelFileDropController(),
+            dragSessionController: PanelDragSessionController()
+        )
+        .environmentObject(model)
+        .environmentObject(settings)
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 760, height: 760)
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = hostingView
+
+        hostingView.layoutSubtreeIfNeeded()
+        hostingView.displayIfNeeded()
+        await Task.yield()
+        hostingView.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(scrollViews(in: hostingView).count, 1)
+        processLifetimePanelSearchWindows.append(window)
+    }
+
+    @MainActor
+    func testGlobalSearchRefreshesWhenClipboardHistoryChanges() async throws {
+        let defaultsName = "Snip SnapLiveClipboardSearchTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        let pasteboard = NSPasteboard(
+            name: .init("world.sree.snipsnap.live-clipboard-search-tests.\(UUID().uuidString)")
+        )
+        let history = ClipboardHistory(
+            pasteboard: pasteboard,
+            defaults: defaults,
+            storeURL: try storeURL().deletingLastPathComponent().appendingPathComponent("clipboard.json")
+        )
+        await history.waitForInitialLoad()
+        let model = AppModel(
+            library: try JSONSnipLibrary(fileURL: storeURL()),
+            defaults: defaults,
+            clipboardHistory: history
+        )
+        model.enterSearch()
+        model.query = "live clipboard match"
+        let settings = ShortcutSettings(defaults: defaults)
+        let rootView = ContentView(
+            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            fileDropController: PanelFileDropController(),
+            dragSessionController: PanelDragSessionController()
+        )
+        .environmentObject(model)
+        .environmentObject(settings)
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 760, height: 760)
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: [], backing: .buffered, defer: false)
+        window.contentView = hostingView
+        defer {
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: defaultsName)
+            processLifetimePanelSearchWindows.append(window)
+        }
+
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(scrollViews(in: hostingView).count, 0)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("live clipboard match", forType: .string))
+        history.captureNow(from: pasteboard)
+        await history.waitForPendingCapture()
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(model.clipboardSearchMatches.count, 1)
+        XCTAssertEqual(scrollViews(in: hostingView).count, 1)
+
+        let entry = try XCTUnwrap(history.entries.first)
+        history.delete(id: entry.id)
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(model.clipboardSearchMatches.isEmpty)
+        XCTAssertEqual(scrollViews(in: hostingView).count, 0)
+    }
+
+    @MainActor
+    func testSearchKeepsFocusAfterSaveLeavesNoResults() async throws {
+        let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
+        defer { fixture.close() }
+
+        let editor = try await openEditor(for: snip, in: fixture)
+        replaceText(in: editor, with: "Plan the beach trip")
+        try pressEditorShortcut(.save, in: fixture)
+        try await waitForEditorToClose(in: fixture)
+
+        XCTAssertEqual(fixture.model.snips.map(\.content), ["Plan the beach trip"])
+        XCTAssertTrue(fixture.model.isSearchExpanded)
+        XCTAssertTrue(fixture.model.filteredSnips.isEmpty && fixture.model.clipboardSearchMatches.isEmpty)
+        let searchField = try XCTUnwrap(findTextField(in: fixture.hostingView, placeholder: "Search"))
+        let searchFieldEditor = try XCTUnwrap(
+            fixture.panel.firstResponder as? NSTextView,
+            "Focus must stay in search when a save leaves no results."
+        )
+        XCTAssertTrue((searchFieldEditor.delegate as AnyObject?) === searchField)
+        searchFieldEditor.insertText(
+            "s",
+            replacementRange: NSRange(location: searchFieldEditor.string.utf16.count, length: 0)
+        )
+        XCTAssertEqual(fixture.model.query, "quokkawords")
+    }
+
+    @MainActor
+    func testCancelInSearchWithResultsReturnsFocusToTheList() async throws {
+        let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
+        defer { fixture.close() }
+
+        _ = try await openEditor(for: snip, in: fixture)
+        try pressEditorShortcut(.cancel, in: fixture)
+        try await waitForEditorToClose(in: fixture)
+
+        XCTAssertTrue(fixture.model.isSearchExpanded)
+        XCTAssertEqual(fixture.model.filteredSnips.map(\.id), [snip.id])
+        try await assertListHasFocus(in: fixture, listing: snip)
+    }
+
+    @MainActor
+    func testSaveWithSearchClosedReturnsFocusToTheList() async throws {
+        let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
+        defer { fixture.close() }
+
+        let editor = try await openEditor(for: snip, in: fixture)
+        replaceText(in: editor, with: "Plan the beach trip")
+        try pressEditorShortcut(.save, in: fixture)
+        try await waitForEditorToClose(in: fixture)
+
+        XCTAssertEqual(fixture.model.snips.map(\.content), ["Plan the beach trip"])
+        XCTAssertFalse(fixture.model.isSearchExpanded)
+        try await assertListHasFocus(in: fixture, listing: snip)
+    }
+
+    @MainActor
+    func testSaveInSearchWithResultsLeftReturnsFocusToTheList() async throws {
+        let snip = Snip(content: "Plan the quokkaword trip", origin: .quickEntry, listID: SnipList.inboxID)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: "quokkaword")
+        defer { fixture.close() }
+
+        let editor = try await openEditor(for: snip, in: fixture)
+        replaceText(in: editor, with: "Plan the quokkaword beach trip")
+        try pressEditorShortcut(.save, in: fixture)
+        try await waitForEditorToClose(in: fixture)
+
+        XCTAssertEqual(fixture.model.snips.map(\.content), ["Plan the quokkaword beach trip"])
+        XCTAssertTrue(fixture.model.isSearchExpanded)
+        XCTAssertEqual(fixture.model.filteredSnips.map(\.id), [snip.id])
+        try await assertListHasFocus(in: fixture, listing: snip)
+    }
+
+    @MainActor
+    func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
+        let snips = [3.0, 2.0, 1.0].map { time in
+            Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)
+        }
+        let fixture = try await makeHostedPanel(snips: snips, searchQuery: nil)
+        defer { fixture.close() }
+
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [snips[0].id])
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function, .shift], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [snips[0].id, snips[1].id])
+
+        let commandDown = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.command, .numericPad, .function], in: fixture)
+        let optionDown = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.option, .numericPad, .function], in: fixture)
+        let commandOptionA = try panelKeyEvent("a", keyCode: 0, modifiers: [.command, .option], in: fixture)
+        XCTAssertFalse(fixture.panel.performKeyEquivalent(with: commandDown))
+        XCTAssertFalse(fixture.panel.performKeyEquivalent(with: commandOptionA))
+        fixture.panel.sendEvent(optionDown)
+        XCTAssertEqual(fixture.model.selection, [snips[0].id, snips[1].id])
+
+        let selectAll = try panelKeyEvent("a", keyCode: 0, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: selectAll))
+        XCTAssertEqual(fixture.model.selection, Set(snips.map(\.id)))
+
+        fixture.model.selection = []
+        fixture.panel.sendEvent(selectAll)
+        XCTAssertEqual(fixture.model.selection, Set(snips.map(\.id)))
+    }
+
+    @MainActor
+    private func makeHostedPanel(snips: [Snip], searchQuery: String?) async throws -> HostedPanelFixture {
+        let defaultsName = "SnipSnapHostedPanelFocus-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let pasteboard = NSPasteboard(
+            name: .init("world.sree.snipsnap.hosted-panel-focus-tests.\(UUID().uuidString)")
+        )
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        let history = ClipboardHistory(
+            pasteboard: pasteboard,
+            defaults: defaults,
+            storeURL: try storeURL().deletingLastPathComponent().appendingPathComponent("clipboard.json")
+        )
+        await history.waitForInitialLoad()
+        let model = AppModel(
+            library: InMemorySnipLibrary(snips: snips),
+            defaults: defaults,
+            clipboardHistory: history
+        )
+        await model.waitForInitialLoad()
+        if let searchQuery {
+            model.enterSearch()
+            model.query = searchQuery
+        }
+        let settings = ShortcutSettings(defaults: defaults)
+        let coordinator = AppCoordinator(
+            model: model,
+            shortcutSettings: settings,
+            isAccessibilityTrusted: { true }
+        )
+        let fileDropController = PanelFileDropController()
+        let dragSessionController = PanelDragSessionController()
+        let rootView = ContentView(
+            coordinator: coordinator,
+            fileDropController: fileDropController,
+            dragSessionController: dragSessionController
+        )
+        .environmentObject(model)
+        .environmentObject(settings)
+        let hostingView = PanelFileDropHostingView(
+            rootView: rootView,
+            controller: fileDropController,
+            dragSessionController: dragSessionController
+        )
+        let contentViewController = NSViewController()
+        contentViewController.view = hostingView
+        let panel = SnipSnapPanel.make(
+            contentViewController: contentViewController,
+            frameAutosaveName: nil
+        )
+        coordinator.attachPanelWindow(panel)
+        panel.makeKeyAndOrderFront(nil)
+        let fixture = HostedPanelFixture(model: model, panel: panel, hostingView: hostingView)
+        try await Task.sleep(for: .milliseconds(100))
+        return fixture
+    }
+
+    @MainActor
+    private func openEditor(for snip: Snip, in fixture: HostedPanelFixture) async throws -> NSTextView {
+        let opened = await fixture.model.beginEditing(snip.id)
+        XCTAssertTrue(opened)
+        let editor = try XCTUnwrap(waitForTextField(in: fixture.hostingView, placeholder: "Snip text"))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(editor))
+        return try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+    }
+
+    @MainActor
+    private func replaceText(in fieldEditor: NSTextView, with text: String) {
+        fieldEditor.insertText(
+            text,
+            replacementRange: NSRange(location: 0, length: fieldEditor.string.utf16.count)
+        )
+    }
+
+    private enum EditorShortcut {
+        case save
+        case cancel
+    }
+
+    @MainActor
+    private func pressEditorShortcut(_ shortcut: EditorShortcut, in fixture: HostedPanelFixture) throws {
+        let characters: String
+        let modifiers: NSEvent.ModifierFlags
+        let keyCode: UInt16
+        switch shortcut {
+        case .save:
+            characters = "s"
+            modifiers = .command
+            keyCode = 1
+        case .cancel:
+            characters = String(KeyEquivalent.escape.character)
+            modifiers = []
+            keyCode = 53
+        }
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: fixture.panel.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+        ))
+        XCTAssertTrue(fixture.hostingView.performKeyEquivalent(with: event))
+    }
+
+    @MainActor
+    private func waitForEditorToClose(in fixture: HostedPanelFixture) async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while fixture.model.editingID != nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(fixture.model.editingID, "The shortcut must close the editor.")
+        for _ in 0..<3 {
+            try await Task.sleep(for: .milliseconds(50))
+            fixture.hostingView.layoutSubtreeIfNeeded()
+        }
+    }
+
+    /// The list's focus target is a SwiftUI `.focusable()` view with no AppKit
+    /// view of its own, so the AppKit first responder is the hosting view (or a
+    /// private view inside it). Down Arrow, which only the list handles, tells
+    /// list focus apart from no focus.
+    @MainActor
+    private func assertListHasFocus(
+        in fixture: HostedPanelFixture,
+        listing snip: Snip,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let responder = try XCTUnwrap(
+            fixture.panel.firstResponder as? NSView,
+            "Focus must land on a view in the panel.",
+            file: file, line: line
+        )
+        XCTAssertFalse(
+            responder is NSTextView,
+            "Focus must leave the editor and search fields for the list.",
+            file: file, line: line
+        )
+        XCTAssertTrue(responder.isDescendant(of: fixture.hostingView), file: file, line: line)
+
+        fixture.model.selection = []
+        let event = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture)
+        fixture.panel.sendEvent(event)
+        let deadline = Date().addingTimeInterval(1)
+        while fixture.model.selection != [snip.id], Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(
+            fixture.model.selection, [snip.id],
+            "Down Arrow must move the list selection when the list has focus.",
+            file: file, line: line
+        )
+    }
+
+    @MainActor
+    private func panelKeyEvent(
+        _ key: KeyEquivalent,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        in fixture: HostedPanelFixture
+    ) throws -> NSEvent {
+        let characters = String(key.character)
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: fixture.panel.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+        ))
+    }
+
+    @MainActor
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        let current = (view as? NSScrollView).map { [$0] } ?? []
+        return current + view.subviews.flatMap(scrollViews)
+    }
+}
+
+@MainActor
+private struct HostedPanelFixture {
+    let model: AppModel
+    let panel: SnipSnapPanel
+    let hostingView: NSView
+
+    func close() {
+        panel.makeFirstResponder(nil)
+        panel.orderOut(nil)
+        processLifetimePanelSearchWindows.append(panel)
+    }
+}

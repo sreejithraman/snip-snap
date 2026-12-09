@@ -40,6 +40,17 @@
 		100000000000000000000015 /* GlobalHotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001D /* GlobalHotKeyManager.swift */; };
 		100000000000000000000017 /* SelectionCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001F /* SelectionCaptureTests.swift */; };
 		100000000000000000000018 /* PanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* PanelTests.swift */; };
+		BDF34D0B98A6D263122CEE83 /* PanelAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E863945D7842E9CEBA71FB66 /* PanelAppearanceTests.swift */; };
+		092BF68FEFCC417E1337442C /* PanelCardInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7554D3894646CCA5D675FDD5 /* PanelCardInteractionTests.swift */; };
+		CEA338CB84F1D995080FD093 /* PanelClipboardPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79ED9D0E568DE9D01E149DEC /* PanelClipboardPreviewTests.swift */; };
+		92065179FB18A93215766932 /* PanelComposerLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FF6021070511B298A94C347 /* PanelComposerLayoutTests.swift */; };
+		798AB140742425033F35D757 /* PanelDragRegionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7CC4B1F88894D025D2988B8 /* PanelDragRegionTests.swift */; };
+		2E58CD419817D97D42113F7D /* PanelEditorRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EB0CE946EE46F9007071191 /* PanelEditorRefreshTests.swift */; };
+		665CD9A8E396DB2D69CB71E0 /* PanelLargeTextLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A8106CCE3DBE5A099BF4120 /* PanelLargeTextLayoutTests.swift */; };
+		13C53A71DA7D388B70AC544D /* PanelSearchFocusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3EC4E471987CB63875FFF01 /* PanelSearchFocusTests.swift */; };
+		DAA2BC0ED1AF0CC880FD320F /* PanelTabNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB4172353F3FA60810BD3FE0 /* PanelTabNavigationTests.swift */; };
+		44DD39ED89EC7D15DA26252A /* PanelTextInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4019B48C6413B538CF871B67 /* PanelTextInputTests.swift */; };
+		FA6E78E9CB0424106AFD2BFF /* PanelWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48A4AE3A10F170FC4F4A04BE /* PanelWindowTests.swift */; };
 		100000000000000000000019 /* SelectionCaptureAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021 /* SelectionCaptureAccess.swift */; };
 		10000000000000000000001A /* SelectionCaptureSnapshotReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022 /* SelectionCaptureSnapshotReader.swift */; };
 		10000000000000000000001B /* SnipCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000023 /* SnipCommand.swift */; };
@@ -326,6 +337,17 @@
 		20000000000000000000001D /* GlobalHotKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalHotKeyManager.swift; sourceTree = "<group>"; };
 		20000000000000000000001F /* SelectionCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionCaptureTests.swift; sourceTree = "<group>"; };
 		200000000000000000000020 /* PanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTests.swift; sourceTree = "<group>"; };
+		E863945D7842E9CEBA71FB66 /* PanelAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelAppearanceTests.swift; sourceTree = "<group>"; };
+		7554D3894646CCA5D675FDD5 /* PanelCardInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelCardInteractionTests.swift; sourceTree = "<group>"; };
+		79ED9D0E568DE9D01E149DEC /* PanelClipboardPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelClipboardPreviewTests.swift; sourceTree = "<group>"; };
+		7FF6021070511B298A94C347 /* PanelComposerLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelComposerLayoutTests.swift; sourceTree = "<group>"; };
+		A7CC4B1F88894D025D2988B8 /* PanelDragRegionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelDragRegionTests.swift; sourceTree = "<group>"; };
+		0EB0CE946EE46F9007071191 /* PanelEditorRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelEditorRefreshTests.swift; sourceTree = "<group>"; };
+		3A8106CCE3DBE5A099BF4120 /* PanelLargeTextLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelLargeTextLayoutTests.swift; sourceTree = "<group>"; };
+		B3EC4E471987CB63875FFF01 /* PanelSearchFocusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelSearchFocusTests.swift; sourceTree = "<group>"; };
+		AB4172353F3FA60810BD3FE0 /* PanelTabNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTabNavigationTests.swift; sourceTree = "<group>"; };
+		4019B48C6413B538CF871B67 /* PanelTextInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTextInputTests.swift; sourceTree = "<group>"; };
+		48A4AE3A10F170FC4F4A04BE /* PanelWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelWindowTests.swift; sourceTree = "<group>"; };
 		200000000000000000000021 /* SelectionCaptureAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionCaptureAccess.swift; sourceTree = "<group>"; };
 		200000000000000000000022 /* SelectionCaptureSnapshotReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionCaptureSnapshotReader.swift; sourceTree = "<group>"; };
 		200000000000000000000023 /* SnipCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipCommand.swift; sourceTree = "<group>"; };
@@ -687,6 +709,17 @@
 				20000000000000000000002E /* SelectionCaptureTestSupport.swift */,
 				20000000000000000000001F /* SelectionCaptureTests.swift */,
 				200000000000000000000020 /* PanelTests.swift */,
+				E863945D7842E9CEBA71FB66 /* PanelAppearanceTests.swift */,
+				7554D3894646CCA5D675FDD5 /* PanelCardInteractionTests.swift */,
+				79ED9D0E568DE9D01E149DEC /* PanelClipboardPreviewTests.swift */,
+				7FF6021070511B298A94C347 /* PanelComposerLayoutTests.swift */,
+				A7CC4B1F88894D025D2988B8 /* PanelDragRegionTests.swift */,
+				0EB0CE946EE46F9007071191 /* PanelEditorRefreshTests.swift */,
+				3A8106CCE3DBE5A099BF4120 /* PanelLargeTextLayoutTests.swift */,
+				B3EC4E471987CB63875FFF01 /* PanelSearchFocusTests.swift */,
+				AB4172353F3FA60810BD3FE0 /* PanelTabNavigationTests.swift */,
+				4019B48C6413B538CF871B67 /* PanelTextInputTests.swift */,
+				48A4AE3A10F170FC4F4A04BE /* PanelWindowTests.swift */,
 				200000000000000000000032 /* ClipboardHistoryTests.swift */,
 				B20000000000000000000004 /* ClipboardEntryDragExportTests.swift */,
 				CA2000000000000000000003 /* CommandNumberPickerTests.swift */,
@@ -1233,6 +1266,17 @@
 				100000000000000000000026 /* SelectionCaptureTestSupport.swift in Sources */,
 				100000000000000000000017 /* SelectionCaptureTests.swift in Sources */,
 				100000000000000000000018 /* PanelTests.swift in Sources */,
+				BDF34D0B98A6D263122CEE83 /* PanelAppearanceTests.swift in Sources */,
+				092BF68FEFCC417E1337442C /* PanelCardInteractionTests.swift in Sources */,
+				CEA338CB84F1D995080FD093 /* PanelClipboardPreviewTests.swift in Sources */,
+				92065179FB18A93215766932 /* PanelComposerLayoutTests.swift in Sources */,
+				798AB140742425033F35D757 /* PanelDragRegionTests.swift in Sources */,
+				2E58CD419817D97D42113F7D /* PanelEditorRefreshTests.swift in Sources */,
+				665CD9A8E396DB2D69CB71E0 /* PanelLargeTextLayoutTests.swift in Sources */,
+				13C53A71DA7D388B70AC544D /* PanelSearchFocusTests.swift in Sources */,
+				DAA2BC0ED1AF0CC880FD320F /* PanelTabNavigationTests.swift in Sources */,
+				44DD39ED89EC7D15DA26252A /* PanelTextInputTests.swift in Sources */,
+				FA6E78E9CB0424106AFD2BFF /* PanelWindowTests.swift in Sources */,
 				100000000000000000000029 /* ClipboardHistoryTests.swift in Sources */,
 				B10000000000000000000004 /* ClipboardEntryDragExportTests.swift in Sources */,
 				CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */,
