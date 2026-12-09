@@ -24,8 +24,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # Prepare needs no Xcode, so it skips the macOS runner queue.
-    runs-on: ubuntu-latest
+    # Prepare needs no Xcode, so it skips the macOS runner queue. The image is pinned so a move of
+    # ubuntu-latest can't change the release path without a reviewed change.
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       LANG: C.UTF-8
@@ -262,8 +263,8 @@ jobs:
   ios-notes:
     name: Publish iOS beta notes
     needs: [prepare, ios-upload]
-    # Notes only call the App Store Connect API, so they skip the macOS runner queue.
-    runs-on: ubuntu-latest
+    # Notes only call the App Store Connect API, so they skip the macOS runner queue. Pinned like prepare.
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     environment: apple-release
     env:
