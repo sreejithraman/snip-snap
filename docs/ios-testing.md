@@ -95,6 +95,36 @@ Xcode's default set. Pass that set to the runner. The runner reads
 `ios-simulator` and `--ios-simulator`. A custom set needs Xcode 27 or later.
 Without a set, the runner uses the default set as before.
 
+### Run the iOS test gate on a lease
+
+When `simlock` is on `PATH`, a local `scripts/test.sh` run that includes iOS
+tests (`--ios-only`, `--without-mac-app-tests`, or no option) needs an explicit
+`SNIP_SNAP_IOS_TEST_DESTINATION`. It doesn't fall back to booting the default
+iPhone 18 Pro by name, which would collide with other agents' leases. Without a
+destination, it stops with exit status 2 before building. For `./scripts/test.sh --ios-only`, it
+prints:
+
+```text
+SimLock is installed, so run the iOS tests on a simulator you lease from it:
+  SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=<UDID>' SIMLOCK_IOS_DEVICE_SET='<device set>' ./scripts/test.sh --ios-only
+```
+
+On a shared Mac, pass a leased Simulator's destination and device set. Lease a
+Simulator and read its UDID and set as in
+[Launch the Dev app on a leased Duo](#launch-the-dev-app-on-a-leased-duo), then
+run the gate on it:
+
+```sh
+SNIP_SNAP_IOS_TEST_DESTINATION="platform=iOS Simulator,id=$UDID" \
+SIMLOCK_IOS_DEVICE_SET="$SET" ./scripts/test.sh --ios-only
+```
+
+Both iOS `xcodebuild` phases then use the lease's device set. A destination
+without `SIMLOCK_IOS_DEVICE_SET` uses Xcode's default set. `scripts/release.sh`
+and `scripts/testflight.sh archive` run `scripts/test.sh` after their signing
+preflight and before archiving, so give them the same two variables.
+`--mac-only`, CI, and Macs without SimLock behave as before.
+
 ### Launch the Dev app on a leased Duo
 
 The iPhone Duo needs Xcode 27.1 or later and the iOS 27.1 runtime. In T3, call
