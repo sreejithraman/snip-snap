@@ -133,18 +133,13 @@ need. Without `photos`, the Photos picker never finishes loading. Without
 because T3's `device_open` can't change the mode:
 
 ```sh
-simlock lease --platform ios --device "iPhone 17" --mode slim \
-  --except photos,search > lease.json &
-lease_pid=$!
-until [ -s lease.json ] || ! kill -0 "$lease_pid" 2>/dev/null; do sleep 2; done
-lease() { ruby -rjson -e 'puts JSON.parse(File.foreach(ARGV[0]).first).dig(*ARGV[1..])' lease.json "$@"; }
-SIMULATOR_ID="$(lease device driverDeviceId)"
-SIMLOCK_IOS_DEVICE_SET="$(lease environment SIMLOCK_IOS_DEVICE_SET)"
+simlock lease --platform ios --device "iPhone 17" --mode slim --except photos,search
 ```
 
-The lease prints one JSON line and renews itself until `kill "$lease_pid"`
-releases it. Pass `--simulator-set "$SIMLOCK_IOS_DEVICE_SET"` to the runner. The
-Photos-picker tests, `testInlineEditorFilesPickerOpensAndCancels`, and
+It prints one JSON line and renews the lease until you stop it. Pass its
+`device.driverDeviceId` as `--simulator-id` and its
+`environment.SIMLOCK_IOS_DEVICE_SET` as `--simulator-set`. The Photos-picker
+tests, `testInlineEditorFilesPickerOpensAndCancels`, and
 `testNativePickerAddReplacePreviewAndSaveWhenFixturesAreSeeded` fail on a lease
 without these services.
 
@@ -462,21 +457,11 @@ Existing conditional tests have these preconditions:
   environment `SNIP_SNAP_UI_TEST_PICKER_FIXTURES=1`. It declares a skip unless
   explicitly enabled. The files must be reachable through the native picker.
   Seed them in On My iPhone on a
-  [picker lease](#lease-a-simulator-for-the-system-pickers):
-
-  ```sh
-  (
-    group="$(xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container \
-      "$SIMULATOR_ID" com.apple.DocumentsApp groups |
-      awk -F'\t' '/group.com.apple.FileProvider.LocalStorage/ { print $2 }')"
-    storage="${group:?No Files storage on $SIMULATOR_ID}/File Provider Storage"
-    mkdir -p "$storage"
-    printf 'one\n' > "$storage/attachment-one.txt"
-    printf 'two\n' > "$storage/attachment-two.txt"
-  )
-  ```
-
-  Then forward the opt-in to the test runner:
+  [picker lease](#lease-a-simulator-for-the-system-pickers): put them in the
+  `File Provider Storage` folder of the
+  `group.com.apple.FileProvider.LocalStorage` container that
+  `xcrun simctl --set "$SIMLOCK_IOS_DEVICE_SET" get_app_container "$SIMULATOR_ID" com.apple.DocumentsApp groups`
+  lists. Then forward the opt-in to the test runner:
 
   ```sh
   TEST_RUNNER_SNIP_SNAP_UI_TEST_PICKER_FIXTURES=1 ./scripts/run.sh \
