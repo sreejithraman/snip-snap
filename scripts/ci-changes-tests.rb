@@ -872,9 +872,13 @@ class CIChangesTest < Minitest::Test
   end
 
   def test_package_test_targets_are_the_manifests
-    output, status = Open3.capture2e('swift', 'package', '--package-path',
-                                     File.join(PROJECT, 'Packages/SnipSnapLibrary'), 'dump-package')
-    assert status.success?, output
+    # The package tests run beside the policy checks and hold the package's .build lock, so read the
+    # manifest from a scratch folder of its own, and parse only standard output.
+    output, errors, status = Dir.mktmpdir('snip-snap-manifest-') do |scratch|
+      Open3.capture3('swift', 'package', '--package-path', File.join(PROJECT, 'Packages/SnipSnapLibrary'),
+                     '--scratch-path', scratch, 'dump-package')
+    end
+    assert status.success?, errors
     folder = lambda do |path|
       clean = Pathname.new("Packages/SnipSnapLibrary/#{path}").cleanpath.to_s
       clean.end_with?('/') ? clean : "#{clean}/"
