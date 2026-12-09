@@ -160,19 +160,7 @@ extension AppCoordinatorTests {
 
     @MainActor
     func testQueuedDialogRetriesWhenAppKitMakesParentUsable() async throws {
-        // Built inline: with the coordinator from untrustedCoordinator(), Xcode 27.1 rejects
-        // capturing `parent` in the key-notification handler below.
-        let defaultsName = "Snip SnapUsabilityDialogTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let coordinator = AppCoordinator(
-            model: AppModel(
-                library: try JSONSnipLibrary(fileURL: storeURL()),
-                defaults: defaults
-            ),
-            shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { false }
-        )
+        let coordinator = try untrustedCoordinator().coordinator
         // Receive native key notifications even when the XCTest host is inactive.
         let parent = SnipSnapPanel(
             contentRect: NSRect(origin: .zero, size: AppWindowDefaults.defaultSize),
@@ -188,13 +176,15 @@ extension AppCoordinatorTests {
 
         XCTAssertFalse(parent.isVisible)
         XCTAssertNil(parent.childWindows?.first)
+        // Compare identities: Xcode 27.1 rejects the @Sendable handler capturing the panel itself.
+        let parentID = ObjectIdentifier(parent)
         let dialogBecameKey = expectation(
             forNotification: NSWindow.didBecomeKeyNotification,
             object: nil
         ) { notification in
             let window = notification.object as? NSWindow
             return MainActor.assumeIsolated {
-                window?.parent === parent
+                window?.parent.map(ObjectIdentifier.init) == parentID
             }
         }
 
