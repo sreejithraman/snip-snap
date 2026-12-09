@@ -473,16 +473,29 @@ class CIChangesTest < Minitest::Test
     assert_includes steps.fetch(check).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"'
   end
 
+  # A burst of merges queues one candidate per push; a stale one must stop before asking for a Mac.
+  def test_stale_candidate_stops_on_linux_before_requesting_a_mac
+    jobs = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).fetch('jobs')
+    assert_match(/\Aubuntu-/, jobs.fetch('current').fetch('runs-on'))
+    assert_equal 'current', jobs.fetch('test').fetch('needs')
+    assert_equal 0, jobs.fetch('current').fetch('steps').first.fetch('with').fetch('fetch-depth')
+  end
+
   # Without cancellation, the newest head survives whichever candidate starts first,
-  # because each candidate's own decision does not depend on the other.
+  # because each candidate's own decision does not depend on the other. The Linux pre-check and
+  # the Mac job's own check decide the same way.
   def test_older_candidate_stops_and_newer_proceeds_whichever_starts_first
-    steps = candidate_fixture.fetch('steps')
-    check = steps.find { |entry| entry['name'] == 'Check current source' }
+    candidate_fixture
+    jobs = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).fetch('jobs')
+    checks = %w[current test].map do |job|
+      jobs.fetch(job).fetch('steps').find { |entry| entry['name'] == 'Check current source' }
+    end
+    assert_equal 1, checks.map { |check| check.fetch('run') }.uniq.length
     older = git('rev-parse', 'HEAD')
     newer = push_to_main('SnipSnap/Panel.swift')
     git('fetch', '-q', 'origin', 'main')
     summary = File.join(@repo, 'step-summary')
-    [[newer, older], [older, newer]].each do |order|
+    checks.product([[newer, older], [older, newer]]).each do |check, order|
       order.each do |source|
         git('checkout', '-q', '--detach', source)
         output, status = run_step(check, candidate_env(source, summary))

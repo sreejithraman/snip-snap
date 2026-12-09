@@ -28,8 +28,26 @@ permissions:
   contents: read
 
 jobs:
+  current:
+    name: Check current source
+    # A burst of merges queues one candidate per push. The older ones stop here, on Linux, instead of
+    # holding a macOS runner just to find they are stale.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      LANG: C.UTF-8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check current source
+        run: /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"
+
   test:
     name: Test beta candidate
+    needs: current
     # No concurrency group: GitHub may admit back-to-back pushes in either order, so no candidate
     # cancels another. An older candidate, or a rerun of one, stops itself once a newer commit replaces it.
     runs-on: xcode-27
