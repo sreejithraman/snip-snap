@@ -622,6 +622,7 @@
 			children = (
 				D00000000000000000000005 /* Config */,
 				D70000000000000000000006 /* Shared */,
+				CFA200000000000000000005 /* ClipboardSyncFixtures.swift */,
 				CFA200000000000000000003 /* AppTypographyTests.swift */,
 				700000000000000000000002 /* SnipSnap */,
 				700000000000000000000003 /* SnipSnapTests */,
@@ -758,7 +759,6 @@
 				4019B48C6413B538CF871B67 /* PanelTextInputTests.swift */,
 				48A4AE3A10F170FC4F4A04BE /* PanelWindowTests.swift */,
 				200000000000000000000032 /* ClipboardHistoryTests.swift */,
-				CFA200000000000000000005 /* ClipboardSyncFixtures.swift */,
 				BDA25AC507EF265FA2F58696 /* ClipboardCaptureTests.swift */,
 				F852B87AA36ACF0BBAAE3247 /* ClipboardSyncTests.swift */,
 				497F0C91B204C0DB203D7878 /* ClipboardAccountResetTests.swift */,
