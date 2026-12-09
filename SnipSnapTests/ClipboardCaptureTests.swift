@@ -1,0 +1,508 @@
+import AppKit
+import SnipSnapCore
+import XCTest
+@testable import SnipSnap
+
+extension ClipboardHistoryTests {
+    func testCapturesAndRestoresEveryPasteboardItem() throws {
+        let context = try makeContext()
+        let firstURL = URL(fileURLWithPath: "/tmp/first.md")
+        let secondURL = URL(fileURLWithPath: "/tmp/second.md")
+        writeFileURLs([firstURL, secondURL], to: context.pasteboard)
+
+        context.history.poll()
+
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.items.count, 2)
+        XCTAssertEqual(entry.fileURLs, [firstURL, secondURL])
+
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.setString("replacement", forType: .string))
+        XCTAssertTrue(context.history.restore(entry))
+        XCTAssertEqual(context.pasteboard.pasteboardItems?.count, 2)
+        XCTAssertEqual(
+            context.pasteboard.pasteboardItems?.compactMap { $0.string(forType: .fileURL) },
+            [firstURL.absoluteString, secondURL.absoluteString]
+        )
+    }
+
+    func testCaptureRestoresSourceSpecificPasteboardForms() throws {
+        let context = try makeContext()
+        let customType = NSPasteboard.PasteboardType.rtf
+        let item = NSPasteboardItem()
+        item.setString("Visible text", forType: .string)
+        item.setData(Data([0x01, 0x02, 0x03]), forType: customType)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        context.pasteboard.clearContents()
+
+        XCTAssertTrue(context.history.restore(entry))
+        XCTAssertEqual(
+            context.pasteboard.data(forType: customType),
+            Data([0x01, 0x02, 0x03])
+        )
+    }
+
+    func testRestoreDoesNotReplaceStoredRTFWhenFilesArePresent() throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("formatted-history.txt")
+        try Data("Attachment".utf8).write(to: source)
+        let font = NSFont.boldSystemFont(ofSize: 18)
+        let attributed = NSAttributedString(
+            string: "Bold text",
+            attributes: [.font: font]
+        )
+        let rtf = try attributed.data(
+            from: NSRange(location: 0, length: attributed.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        let primary = NSPasteboardItem()
+        primary.setString("Bold text", forType: .string)
+        primary.setData(rtf, forType: .rtf)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([primary, source as NSURL]))
+
+        context.history.poll()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertTrue(context.history.restore(entry))
+        XCTAssertEqual(context.pasteboard.data(forType: .rtf), rtf)
+        XCTAssertNotNil(context.pasteboard.data(forType: .rtfd))
+
+        let target = pastedRichText(from: context.pasteboard)
+        let restoredFont = try XCTUnwrap(target.textStorage?.attribute(
+            .font,
+            at: 0,
+            effectiveRange: nil
+        ) as? NSFont)
+        XCTAssertTrue(NSFontManager.shared.traits(of: restoredFont).contains(.boldFontMask))
+    }
+
+    func testCaptureRestoresMixedSnipRichText() async throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("mixed-history.txt")
+        try Data("Attachment".utf8).write(to: source)
+        let writers = SnipPasteboardExport(
+            text: "Keep this text",
+            attachmentURLs: [source]
+        ).pasteboardWriters()
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects(writers))
+
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.plainText, "Keep this text")
+        XCTAssertTrue(context.history.restore(entry))
+
+        let target = pastedRichText(from: context.pasteboard)
+        XCTAssertTrue(target.string.contains("Keep this text"))
+        XCTAssertEqual(attachmentCount(in: target), 1)
+    }
+
+    func testRestoreRebuildsMixedRichTextDroppedByTheHistoryLimit() async throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("large-mixed-history.bin")
+        try Data(
+            repeating: 7,
+            count: ClipboardHistoryState.representationByteLimit + 1
+        ).write(to: source)
+        let writers = SnipPasteboardExport(
+            text: "Keep this large text",
+            attachmentURLs: [source]
+        ).pasteboardWriters()
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects(writers))
+
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertFalse(entry.items.flatMap(\.representations).contains {
+            $0.type == NSPasteboard.PasteboardType.rtfd.rawValue
+        })
+        XCTAssertTrue(context.history.restore(entry))
+
+        let target = pastedRichText(from: context.pasteboard)
+        XCTAssertTrue(target.string.contains("Keep this large text"))
+        XCTAssertEqual(attachmentCount(in: target), 1)
+    }
+
+    func testRestoreRebuildsMixedRichTextFromTheReadableFiles() throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let readable = directory.appendingPathComponent("readable-history.txt")
+        let missing = directory.appendingPathComponent("missing-history.txt")
+        try Data("Attachment".utf8).write(to: readable)
+        let primary = NSPasteboardItem()
+        primary.setString("Keep partial text", forType: .string)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([
+            primary,
+            readable as NSURL,
+            missing as NSURL
+        ]))
+
+        context.history.poll()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.fileURLs, [readable, missing])
+        XCTAssertTrue(context.history.restore(entry))
+
+        let target = pastedRichText(from: context.pasteboard)
+        XCTAssertTrue(target.string.contains("Keep partial text"))
+        XCTAssertEqual(attachmentCount(in: target), 1)
+    }
+
+    func testRestoreDoesNotRepeatOtherTextItemsInRebuiltRichText() throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("multi-text-history.txt")
+        try Data("Attachment".utf8).write(to: source)
+        let first = NSPasteboardItem()
+        first.setString("First", forType: .string)
+        let second = NSPasteboardItem()
+        second.setString("Second", forType: .string)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([first, second, source as NSURL]))
+
+        context.history.poll()
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertTrue(context.history.restore(entry))
+
+        let restored = try XCTUnwrap(context.pasteboard.pasteboardItems)
+        XCTAssertEqual(restored.compactMap { $0.string(forType: .string) }, ["First", "Second"])
+        let data = try XCTUnwrap(restored[0].data(forType: .rtfd))
+        let richText = try NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.rtfd],
+            documentAttributes: nil
+        )
+        XCTAssertFalse(richText.string.contains("Second"))
+    }
+
+    func testRestoreRebuildsRTFDFromStoredRTFOrHTMLText() throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("formatted-only-history.txt")
+        try Data("Attachment".utf8).write(to: source)
+        let attributed = NSAttributedString(string: "Formatted only")
+
+        for (pasteboardType, documentType) in [
+            (NSPasteboard.PasteboardType.rtf, NSAttributedString.DocumentType.rtf),
+            (.html, .html)
+        ] {
+            let data = try attributed.data(
+                from: NSRange(location: 0, length: attributed.length),
+                documentAttributes: [.documentType: documentType]
+            )
+            let item = NSPasteboardItem()
+            item.setData(data, forType: pasteboardType)
+            context.pasteboard.clearContents()
+            XCTAssertTrue(context.pasteboard.writeObjects([item, source as NSURL]))
+
+            context.history.poll()
+            let entry = try XCTUnwrap(context.history.entries.first)
+            XCTAssertTrue(context.history.restore(entry))
+            XCTAssertEqual(context.pasteboard.data(forType: pasteboardType), data)
+            let rtfd = try XCTUnwrap(context.pasteboard.data(forType: .rtfd))
+            let rebuilt = try NSAttributedString(
+                data: rtfd,
+                options: [.documentType: NSAttributedString.DocumentType.rtfd],
+                documentAttributes: nil
+            )
+            XCTAssertTrue(rebuilt.string.contains("Formatted only"))
+        }
+    }
+
+    func testCaptureExtractsTextFromAnRTFDOnlyItem() async throws {
+        let (context, directory) = try makeContextWithStoreDirectory()
+        let source = directory.appendingPathComponent("rtfd-only.txt")
+        try Data("Attachment".utf8).write(to: source)
+        let exportItem = try XCTUnwrap(
+            SnipPasteboardExport(
+                text: "Searchable text",
+                attachmentURLs: [source]
+            ).pasteboardWriters().first as? NSPasteboardItem
+        )
+        let richData = try XCTUnwrap(exportItem.data(forType: .rtfd))
+        let richItem = NSPasteboardItem()
+        richItem.setData(richData, forType: .rtfd)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([richItem]))
+
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+
+        XCTAssertEqual(context.history.entries.first?.plainText, "Searchable text\n")
+        XCTAssertTrue(context.history.entries.first?.searchText.contains("Searchable text") == true)
+    }
+
+    func testRTFDTextExtractionKeepsLineBreakBeforeAnInterleavedAttachment() async throws {
+        let context = try makeContext()
+        let richText = NSMutableAttributedString(string: "before\n")
+        let attachment = NSTextAttachment(data: Data([1]), ofType: "public.data")
+        richText.append(NSAttributedString(attachment: attachment))
+        richText.append(NSAttributedString(string: "after"))
+        let data = try richText.data(
+            from: NSRange(location: 0, length: richText.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        )
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .rtfd)
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+
+        XCTAssertEqual(context.history.entries.first?.plainText, "before\nafter")
+    }
+
+    func testCaptureSkipsUnsupportedAndOversizedRepresentations() throws {
+        let context = try makeContext()
+        let item = NSPasteboardItem()
+        item.setString("Visible text", forType: .string)
+        item.setData(
+            Data(repeating: 7, count: ClipboardHistoryState.representationByteLimit + 1),
+            forType: .png
+        )
+        item.setData(Data([1, 2, 3]), forType: .init("world.sree.snipsnap.tests.unsupported"))
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.items.flatMap(\.representations).map(\.type), [NSPasteboard.PasteboardType.string.rawValue])
+    }
+
+    func testLargeCaptureFinishesThroughTheBackgroundProcessingPath() async throws {
+        let context = try makeContext()
+        let item = NSPasteboardItem()
+        item.setString("Large image", forType: .string)
+        item.setData(
+            Data(repeating: 7, count: ClipboardHistory.backgroundProcessingThreshold),
+            forType: .png
+        )
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.text, "Large image")
+        XCTAssertEqual(entry.imageRepresentations.first?.data.count, ClipboardHistory.backgroundProcessingThreshold)
+    }
+
+    func testCaptureNowRecordsTheCurrentPasteboard() throws {
+        let context = try makeContext()
+        writeText("Initial", to: context.pasteboard)
+        context.history.poll()
+        writeText("App copy", to: context.pasteboard)
+        context.history.captureNow(from: context.pasteboard)
+
+        XCTAssertEqual(context.history.entries.map(\.text), ["App copy", "Initial"])
+    }
+
+    func testRestoreMovesTheEntryToTheTop() throws {
+        let context = try makeContext()
+        writeText("Older", to: context.pasteboard)
+        context.history.poll()
+        writeText("Newer", to: context.pasteboard)
+        context.history.poll()
+        let older = try XCTUnwrap(context.history.entries.last)
+
+        XCTAssertTrue(context.history.restore(older))
+        XCTAssertEqual(context.history.entries.map(\.text), ["Older", "Newer"])
+        XCTAssertEqual(context.history.entries.first?.id, older.id)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "Older")
+    }
+
+    /// Pastes `pasteboard` into a rich text view that accepts attachments.
+    private func pastedRichText(
+        from pasteboard: NSPasteboard, file: StaticString = #filePath, line: UInt = #line
+    ) -> NSTextView {
+        let target = NSTextView()
+        target.isRichText = true
+        target.importsGraphics = true
+        XCTAssertTrue(target.readSelection(from: pasteboard), file: file, line: line)
+        return target
+    }
+
+    private func attachmentCount(in textView: NSTextView) -> Int {
+        var attachmentCount = 0
+        textView.textStorage?.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+        ) { value, _, _ in
+            if value != nil {
+                attachmentCount += 1
+            }
+        }
+        return attachmentCount
+    }
+
+    func testPauseAndScopedSuppressionSkipChanges() throws {
+        let context = try makeContext()
+        writeText("Initial", to: context.pasteboard)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        context.history.setPaused(true)
+        writeText("While paused", to: context.pasteboard)
+        context.history.poll()
+        context.history.setPaused(false)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        let token = context.history.beginSuppression()
+        writeText("Temporary copy", to: context.pasteboard)
+        context.history.poll()
+        context.history.endSuppression(token)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        writeText("User copy", to: context.pasteboard)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["User copy", "Initial"])
+    }
+
+    func testPausingDuringGeneralBoardConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: gate.convert))
+        writeText("Copied before pause", to: context.pasteboard)
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        context.history.setPaused(true)
+        gate.release()
+        await context.history.flushPersistence()
+
+        context.history.setPaused(false)
+        writeText("Copied after resume", to: context.pasteboard)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied after resume"])
+    }
+
+    func testSuppressingDuringGeneralBoardConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: gate.convert))
+        writeText("Copied before suppression", to: context.pasteboard)
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        let token = context.history.beginSuppression()
+        gate.release()
+        await context.history.flushPersistence()
+
+        context.history.endSuppression(token)
+        writeText("Copied after suppression", to: context.pasteboard)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied after suppression"])
+    }
+
+    func testPausingOrSuppressingBeforeTheGeneralBoardReadAdmitsNothing() async throws {
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: { build in build() }))
+        writeText("Copied before pause", to: context.pasteboard)
+        context.history.poll()
+        context.history.setPaused(true)
+        await context.history.flushPersistence()
+        context.history.setPaused(false)
+
+        writeText("Copied before suppression", to: context.pasteboard)
+        context.history.poll()
+        let token = context.history.beginSuppression()
+        await context.history.flushPersistence()
+        context.history.endSuppression(token)
+
+        XCTAssertTrue(context.history.entries.isEmpty)
+    }
+
+    func testClearingBeforeTheGeneralBoardReadKeepsTheCopyForTheNextPoll() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(
+            persistedEntries: [clipboardEntry("Earlier")],
+            capture: (generalPasteboard: true, conversion: gate.convert)
+        )
+        await context.history.flushPersistence()
+        writeText("Copied during clear", to: context.pasteboard)
+
+        context.history.poll()
+        context.history.clear()
+        context.history.poll()
+        try await waitUntil { gate.isHolding && context.history.entries.isEmpty }
+        gate.release()
+        await context.history.flushPersistence()
+
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied during clear"])
+    }
+
+    func testPausingDuringLargeCaptureConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: false, conversion: gate.convert))
+        let item = NSPasteboardItem()
+        item.setString("Large private image", forType: .string)
+        item.setData(
+            Data(repeating: 7, count: ClipboardHistory.backgroundProcessingThreshold),
+            forType: .png
+        )
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        context.history.setPaused(true)
+        gate.release()
+        await context.history.flushPersistence()
+
+        XCTAssertTrue(context.history.entries.isEmpty)
+    }
+
+    func testPauseSurvivesRelaunch() throws {
+        let context = try makeContext()
+        context.history.setPaused(true)
+
+        let reopened = ClipboardHistory(
+            pasteboard: context.pasteboard,
+            defaults: context.defaults,
+            storeURL: context.storeURL
+        )
+
+        XCTAssertTrue(reopened.isPaused)
+        writeText("Ignored after relaunch", to: context.pasteboard)
+        reopened.poll()
+        XCTAssertTrue(reopened.entries.isEmpty)
+    }
+}
+
+private final class ClipboardConversionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var holdsNextConversion = true
+    private var heldConversion: CheckedContinuation<Void, Never>?
+
+    var isHolding: Bool {
+        lock.withLock { heldConversion != nil }
+    }
+
+    func convert(_ build: @escaping @Sendable () -> ClipboardEntry) async -> ClipboardEntry {
+        await withCheckedContinuation { continuation in
+            let holds = lock.withLock {
+                guard holdsNextConversion else { return false }
+                holdsNextConversion = false
+                heldConversion = continuation
+                return true
+            }
+            if !holds { continuation.resume() }
+        }
+        return build()
+    }
+
+    func release() {
+        let continuation = lock.withLock {
+            defer { heldConversion = nil }
+            return heldConversion
+        }
+        continuation?.resume()
+    }
+}
