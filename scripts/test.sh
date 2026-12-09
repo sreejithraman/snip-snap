@@ -28,50 +28,33 @@ source "$script_dir/test-failure-evidence.sh"
 snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
-run_policy_tests() {
-    "$script_dir/release-policy-tests.sh"
-    "$script_dir/release-automation-tests.sh"
-    "$script_dir/signing-policy-tests.sh"
-    "$script_dir/mac-test-signing-tests.sh"
-    "$script_dir/setup-local-signing-tests.sh"
-    "$script_dir/testflight-policy-tests.sh"
-    "$script_dir/testflight-tests.sh"
-    "$script_dir/tracked-input-policy-tests.sh"
-    if [[ "${CI:-}" == true ]]; then
-        "$script_dir/tracked-input-policy.sh"
-    else
-        "$script_dir/tracked-input-policy.sh" --include-untracked
-    fi
-    "$script_dir/showroom-delivery-tests.sh"
-    "$script_dir/dev-slot-tests.sh"
-    "$script_dir/build-tests.sh"
-    "$script_dir/derived-data-tests.sh"
-    "$script_dir/build-matrix-tests.sh"
-    "$script_dir/test-runner-tests.sh"
-    "$script_dir/test-diagnostic-tests.sh"
-    python3 "$script_dir/share-fixture-tests.py"
-    "$script_dir/release-matrix-tests-tests.sh"
-    "$script_dir/cloud-dev-transport-contract-tests.sh"
-    /usr/bin/ruby "$script_dir/cloudkit-schema-tests.rb"
-    "$script_dir/cloud-dev-tests.sh"
-    "$script_dir/cloud-dev-run-tests.sh"
-    "$script_dir/ios-target-policy-tests.sh"
-    "$script_dir/localization-policy-tests.sh"
-    "$script_dir/ios-test-selection-tests.sh"
-    "$script_dir/ios-simulator-policy-tests.sh"
-    "$script_dir/ci-boot-ios-simulator-tests.sh"
-    "$script_dir/ci-simulator-crash-reports-tests.sh"
-}
-
 if [[ "$run_common_tests" == YES ]]; then
     # The policy checks run beside the package tests: they share no files, so neither has to wait
     # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
-    { run_policy_tests 2>&1 | /usr/bin/sed -l 's/^/policy: /' } &
+    # owned-command.rb gives the lane its own process group, so a cancelled run stops all of it
+    # instead of leaving it to hold CI's `| tee` pipe open.
+    stop_policy_lane() {
+        [[ -n "${policy_pid:-}" ]] || return 0
+        kill -TERM "$policy_pid" 2>/dev/null || true
+        wait "$policy_pid" 2>/dev/null || true
+        policy_pid=
+        /bin/rm -f "$policy_marker"
+    }
+    trap 'stop_policy_lane; snip_snap_cleanup_derived_data' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    # zsh would otherwise lower a background job's priority, giving the checks less CPU than before.
+    unsetopt bg_nice
+    policy_marker="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/snip-snap-policy-lane.XXXXXX")"
+    /usr/bin/ruby "$script_dir/owned-command.rb" 0 "$policy_marker" /bin/zsh -o pipefail -c \
+        '"$1" 2>&1 | /usr/bin/sed -l "s/^/policy: /"' policy-lane "$script_dir/policy-checks.sh" &
     policy_pid=$!
     package_status=0
     swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" || package_status=$?
     policy_status=0
     wait "$policy_pid" || policy_status=$?
+    policy_pid=
+    trap - INT TERM
     if (( policy_status != 0 )); then
         print -u2 "Policy checks failed (status $policy_status)."
         exit "$policy_status"

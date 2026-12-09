@@ -6,24 +6,41 @@ test_root="$(/usr/bin/mktemp -d)"
 trap '/bin/rm -rf "$test_root"' EXIT
 fixture="$test_root/repo"
 /bin/mkdir -p "$fixture/scripts" "$test_root/bin"
-/bin/cp "$script_dir/test.sh" "$script_dir/derived-data.sh" \
-    "$script_dir/ios-bundle-check.sh" "$script_dir/test-failure-evidence.sh" "$fixture/scripts/"
+/bin/cp "$script_dir/test.sh" "$script_dir/derived-data.sh" "$script_dir/policy-checks.sh" \
+    "$script_dir/owned-command.rb" "$script_dir/ios-bundle-check.sh" "$script_dir/test-failure-evidence.sh" \
+    "$fixture/scripts/"
 
 # Stub policy checks so this exercises the real runner without recursive tests.
 for policy in "$script_dir"/*-tests.sh "$script_dir/tracked-input-policy.sh"; do
     print -r -- '#!/bin/zsh
-# With SNIP_SNAP_TEST_LANES set, the first policy check runs only once the package tests have started,
-# and the last one finishes late; the package tests finish late too. The runner must overlap the two and wait for both.
-if [[ -n "${SNIP_SNAP_TEST_LANES:-}" && "${0:t}" == release-policy-tests.sh ]]; then
+# With SNIP_SNAP_TEST_LANES set, the first policy check and the package tests each wait for the other
+# to start, so the runner must overlap the two lanes. SNIP_SNAP_TEST_LATE_LANE picks which lane ends last.
+lanes="${SNIP_SNAP_TEST_LANES:-}"
+await() {
     for attempt in {1..100}; do
-        [[ -e "$SNIP_SNAP_TEST_LANES/package-started" ]] && break
+        [[ -e "$lanes/$1" ]] && return 0
         /bin/sleep 0.05
     done
-    [[ -e "$SNIP_SNAP_TEST_LANES/package-started" ]] || exit 88
-fi
-[[ -n "${SNIP_SNAP_TEST_LANES:-}" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]] && /bin/sleep 0.5
+    exit 88
+}
 print -r -- "policy-output:${0:t}"
+print -u2 -r -- "policy-error:${0:t}"
+if [[ -n "$lanes" && "${0:t}" == release-policy-tests.sh ]]; then
+    /usr/bin/touch "$lanes/policy-started"
+    await package-started
+fi
+if [[ -n "$lanes" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]]; then
+    if [[ "${SNIP_SNAP_TEST_LATE_LANE:-}" == policy ]]; then
+        await package-finished
+        /bin/sleep 0.3
+    fi
+    if [[ "${SNIP_SNAP_TEST_HANG:-}" == YES ]]; then
+        print -r -- $$ > "$lanes/hung-policy-pid"
+        /bin/sleep 60
+    fi
+fi
 print -r -- "policy:${0:t}" >> "$SNIP_SNAP_TEST_CALLS"
+[[ -z "$lanes" || "${0:t}" != ci-simulator-crash-reports-tests.sh ]] || /usr/bin/touch "$lanes/policy-finished"
 print -r -- "policyargs:${0:t}:$*" >> "$SNIP_SNAP_TEST_CALLS"' > "$fixture/scripts/${policy:t}"
     /bin/chmod +x "$fixture/scripts/${policy:t}"
 done
@@ -42,10 +59,27 @@ PYTHON
 cat > "$test_root/bin/swift" <<'SWIFT'
 #!/bin/zsh
 print -r -- "swift:$*" >> "$SNIP_SNAP_TEST_CALLS"
-if [[ -n "${SNIP_SNAP_TEST_LANES:-}" ]]; then
-    /usr/bin/touch "$SNIP_SNAP_TEST_LANES/package-started"
-    /bin/sleep 0.5
-    print -r -- "package-finished" >> "$SNIP_SNAP_TEST_CALLS"
+lanes="${SNIP_SNAP_TEST_LANES:-}"
+if [[ -n "$lanes" ]]; then
+    await() {
+        for attempt in {1..100}; do
+            eval "$1" && return 0
+            /bin/sleep 0.05
+        done
+        exit 89
+    }
+    await '[[ -e "$lanes/policy-started" ]]'
+    # The policy lane's lines reach the run's output, prefixed, while that lane is still running.
+    # -q matters: this stub's stdout is that same output file.
+    await '/usr/bin/grep -qFx "policy: policy-output:release-policy-tests.sh" "$SNIP_SNAP_TEST_OUTPUT" &&
+        /usr/bin/grep -qFx "policy: policy-error:release-policy-tests.sh" "$SNIP_SNAP_TEST_OUTPUT"'
+    /usr/bin/touch "$lanes/package-started"
+    if [[ "${SNIP_SNAP_TEST_LATE_LANE:-}" == package ]]; then
+        await '[[ -e "$lanes/policy-finished" ]]'
+        /bin/sleep 0.3
+    fi
+    print -r -- package-finished >> "$SNIP_SNAP_TEST_CALLS"
+    /usr/bin/touch "$lanes/package-finished"
 fi
 [[ "${SNIP_SNAP_TEST_FAILURE:-}" != package ]] || exit 42
 SWIFT
@@ -118,13 +152,14 @@ print -r -- "crash-reports:$*" >> "$SNIP_SNAP_TEST_CALLS"' > "$fixture/scripts/c
 /bin/chmod +x "$fixture/scripts/ci-simulator-crash-reports.sh"
 
 export SNIP_SNAP_TEST_CALLS="$test_root/calls"
+export SNIP_SNAP_TEST_OUTPUT="$test_root/output"
 export PATH="$test_root/bin:$PATH"
 unset SNIP_SNAP_DERIVED_DATA SNIP_SNAP_IOS_TEST_DESTINATION
 unset SNIP_SNAP_TEST_FAILURE SNIP_SNAP_TEST_MISSING_FILE
 
 run_tests() {
     : > "$SNIP_SNAP_TEST_CALLS"
-    "$fixture/scripts/test.sh" "$@" > "$test_root/output" 2>&1
+    "$fixture/scripts/test.sh" "$@" > "$SNIP_SNAP_TEST_OUTPUT" 2>&1
 }
 
 assert_groups() {
@@ -170,27 +205,27 @@ run_lanes() {
     /bin/mkdir -p "$test_root/lanes"
     SNIP_SNAP_TEST_LANES="$test_root/lanes" run_tests "$@"
 }
-if ! run_lanes --mac-only; then
-    /bin/cat "$test_root/output" >&2
-    print -u2 'The policy checks did not run beside the package tests.'
-    exit 1
-fi
-assert_groups 1 1 0
-/usr/bin/grep -F 'policy-output:ci-simulator-crash-reports-tests.sh' "$test_root/output" >/dev/null || {
-    print -u2 'The policy checks lost their output.'
-    exit 1
-}
-/usr/bin/ruby -e '
-  calls = File.readlines(ARGV.fetch(0), chomp: true)
-  mac_app = calls.index { |line| line.include?("-scheme SnipSnap ") }
-  last_lane = calls.rindex { |line| line.start_with?("policy:", "swift:") }
-  abort "Mac app tests started before both lanes passed: #{calls.inspect}" unless mac_app && mac_app > last_lane
-' "$SNIP_SNAP_TEST_CALLS"
+for late_lane in policy package; do
+    if ! SNIP_SNAP_TEST_LATE_LANE="$late_lane" run_lanes --mac-only; then
+        /bin/cat "$SNIP_SNAP_TEST_OUTPUT" >&2
+        print -u2 "The policy checks did not run beside the package tests (the $late_lane lane ending last)."
+        exit 1
+    fi
+    assert_groups 1 1 0
+    /usr/bin/ruby -e '
+      calls = File.readlines(ARGV.fetch(0), chomp: true)
+      mac_app = calls.index { |line| line.include?("-scheme SnipSnap ") }
+      lane_ends = ["package-finished", "policy:ci-simulator-crash-reports-tests.sh"].map { |line| calls.index(line) }
+      abort "Mac app tests started before both lanes ended: #{calls.inspect}" unless
+        mac_app && lane_ends.all? { |index| index && index < mac_app }
+    ' "$SNIP_SNAP_TEST_CALLS"
+done
 # A failure in either lane keeps its status, waits for the other lane, and skips the Mac app tests.
-for failure in cloudkit-schema:41:package-finished package:42:policy:ci-simulator-crash-reports-tests.sh; do
-    other_lane_end="${failure#*:*:}"
-    failure="${failure%:$other_lane_end}"
-    if SNIP_SNAP_TEST_FAILURE="${failure%:*}" run_lanes --mac-only; then
+for failure late_lane other_lane_end in \
+    cloudkit-schema:41 '' package-finished \
+    package:42 policy policy:ci-simulator-crash-reports-tests.sh
+do
+    if SNIP_SNAP_TEST_FAILURE="${failure%:*}" SNIP_SNAP_TEST_LATE_LANE="$late_lane" run_lanes --mac-only; then
         print -u2 "Test runner hid a ${failure%:*} failure beside the other lane."
         exit 1
     else
@@ -209,6 +244,39 @@ for failure in cloudkit-schema:41:package-finished package:42:policy:ci-simulato
         exit 1
     fi
 done
+# A cancelled run stops the whole policy lane: Ctrl-C reaches the run's process group, and a
+# CI cancel can signal the runner alone.
+for cancel in group:INT:130 runner:TERM:143; do
+    /bin/rm -rf "$test_root/lanes"
+    /bin/mkdir -p "$test_root/lanes"
+    : > "$SNIP_SNAP_TEST_CALLS"
+    cancel_status="$(SNIP_SNAP_TEST_LANES="$test_root/lanes" SNIP_SNAP_TEST_HANG=YES /usr/bin/ruby -e '
+      target, signal = ARGV.shift(2)
+      pid = Process.spawn(*ARGV, pgroup: true, out: ENV.fetch("SNIP_SNAP_TEST_OUTPUT"), err: [:child, :out])
+      hung = File.join(ENV.fetch("SNIP_SNAP_TEST_LANES"), "hung-policy-pid")
+      200.times { break if File.size?(hung); sleep 0.05 }
+      abort "the policy lane never hung" unless File.size?(hung)
+      Process.kill(signal, target == "group" ? -pid : pid)
+      _, status = Process.wait2(pid)
+      print status.exitstatus || 128 + status.termsig
+    ' "${cancel%%:*}" "${${cancel#*:}%:*}" "$fixture/scripts/test.sh" --mac-only)"
+    [[ "$cancel_status" == "${cancel##*:}" ]] || {
+        print -u2 "A ${cancel%:*} cancel exited $cancel_status, not ${cancel##*:}."
+        exit 1
+    }
+    hung_pid="$(<"$test_root/lanes/hung-policy-pid")"
+    if /bin/kill -0 "$hung_pid" 2>/dev/null; then
+        /bin/kill -KILL "$hung_pid"
+        print -u2 "A ${cancel%:*} cancel left the policy lane running."
+        exit 1
+    fi
+    if /usr/bin/grep -q -- '-scheme SnipSnap ' "$SNIP_SNAP_TEST_CALLS"; then
+        print -u2 "Mac app tests ran after a ${cancel%:*} cancel."
+        exit 1
+    fi
+done
+unset SNIP_SNAP_TEST_LATE_LANE
+
 run_tests --ios-only
 assert_groups 0 0 1
 /usr/bin/grep -F -- '-only-testing:SnipSnapiOSTests test-without-building' "$SNIP_SNAP_TEST_CALLS" >/dev/null
