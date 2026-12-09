@@ -100,15 +100,17 @@ Without a set, the runner uses the default set as before.
 When `simlock` is on `PATH`, `scripts/test.sh` doesn't boot a Simulator from
 Xcode's default set, where it would collide with other agents' leases. A local
 run that includes iOS tests (`--ios-only`, `--without-mac-app-tests`, or no
-option) needs a leased destination. Without one, it stops with exit status 2
-before building and prints:
+option) needs an explicit `SNIP_SNAP_IOS_TEST_DESTINATION`. Without one, it
+stops with exit status 2 before building. For `./scripts/test.sh --ios-only`, it
+prints:
 
 ```text
 SimLock is installed, so run the iOS tests on a simulator you lease from it:
   SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=<UDID>' SIMLOCK_IOS_DEVICE_SET='<device set>' ./scripts/test.sh --ios-only
 ```
 
-Lease a Simulator and read its UDID and set as in
+On a shared Mac, pass a leased Simulator's destination and device set. Lease a
+Simulator and read its UDID and set as in
 [Launch the Dev app on a leased Duo](#launch-the-dev-app-on-a-leased-duo), then
 run the gate on it:
 
@@ -119,9 +121,9 @@ SIMLOCK_IOS_DEVICE_SET="$SET" ./scripts/test.sh --ios-only
 
 Both iOS `xcodebuild` phases then use the lease's device set. A destination
 without `SIMLOCK_IOS_DEVICE_SET` uses Xcode's default set. `scripts/release.sh`
-and `scripts/testflight.sh archive` run `scripts/test.sh` first, so give them
-the same two variables. `--mac-only`, CI, and Macs without SimLock behave as
-before.
+and `scripts/testflight.sh archive` run `scripts/test.sh` after their signing
+preflight and before archiving, so give them the same two variables.
+`--mac-only`, CI, and Macs without SimLock behave as before.
 
 ### Launch the Dev app on a leased Duo
 
