@@ -179,7 +179,8 @@ public enum SyncedContentDisableChoice: Equatable, Sendable {
   case useCurrentCache
 }
 
-/// The Settings session in which a sync request started. A sync stop starts a new session.
+/// The Settings session in which a sync request started. A sync stop, an enable, a cancel and
+/// a disable each start a new session.
 public struct SyncedContentSyncStart: Sendable {
   fileprivate let session: UUID
 }
@@ -202,8 +203,8 @@ public final class SyncedContentSettingsModel {
   private var status: Status
   public var mode: SyncedContentMode { status.mode }
   public var state: SyncedContentSettingsState { status.state }
-  /// A sync stop starts a new session. A user operation started in an earlier session
-  /// still finishes its work, but its late result can't replace the stop.
+  /// A sync stop, an enable, a cancel and a disable each start a new session. An operation
+  /// started in an earlier session still finishes its work, but its late result can't show.
   @ObservationIgnored private var statusSession = UUID()
   private var isPerformingExplicitSync = false
   private let enableAction: EnableAction?
@@ -218,6 +219,8 @@ public final class SyncedContentSettingsModel {
   /// Sync already runs on that store, so its latest issue waits for the completion that shows it.
   @ObservationIgnored private var hasUnshownSwitch = false
   @ObservationIgnored private var switchSyncIssue: SyncedContentSyncIssue?
+  /// Switch reloads still running. After a reload fails, only one of them can show the held issue.
+  @ObservationIgnored private var switchReloads = 0
 
   public init(
     mode: SyncedContentMode,
@@ -493,8 +496,7 @@ public final class SyncedContentSettingsModel {
 
   /// Reloads the library for an enable that switched to the iCloud store, then shows iCloud.
   /// Returns false when `started` belongs to an earlier session, a disable is running, or the
-  /// reload fails. A failed reload shows as this sync's failure and leaves the held sync issue
-  /// for another reload of the same switch.
+  /// reload fails. A failed reload shows as this sync's failure.
   package func completeEnable(
     started: SyncedContentSyncStart,
     reload: @MainActor () async throws -> Void
@@ -522,7 +524,16 @@ public final class SyncedContentSettingsModel {
     accepts: () -> Bool
   ) async throws -> Bool {
     if mode == .localOnly, accepts() { hasUnshownSwitch = true }
-    try await reload()
+    switchReloads += 1
+    do {
+      try await reload()
+      switchReloads -= 1
+    } catch {
+      switchReloads -= 1
+      // This failure shows instead. Another running reload of the switch still shows the held issue.
+      if accepts(), switchReloads == 0 { forgetUnshownSwitch() }
+      throw error
+    }
     guard accepts() else { return false }
     recordEnableCompleted()
     return true

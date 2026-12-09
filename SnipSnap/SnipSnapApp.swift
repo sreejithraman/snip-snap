@@ -347,7 +347,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                     cloudServices.syncedContentSettings.recordSyncFailure(issue)
                     return
                 case .iCloudSyncSettingUp, .iCloudSyncEnabled:
-                    guard try await result.applyEnableProgress(to: cloudServices.syncedContentSettings,
+                    guard await result.applyEnableProgress(to: cloudServices.syncedContentSettings,
                         started: syncStart, reload: reloadActiveLibrary) else { return }
                 }
                 cloudServices.syncedContentSettings.recordSyncCompleted()

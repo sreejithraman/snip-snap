@@ -15,7 +15,7 @@ extension SnipSnapCloudSyncResult {
   public func applyEnableProgress(
     to settings: SyncedContentSettingsModel, started: SyncedContentSyncStart,
     reload: @MainActor () async throws -> Void
-  ) async throws -> Bool {
+  ) async -> Bool {
     switch self {
     case .iCloudSyncSettingUp(let issue):
       guard settings.acceptsEnableCompletion(started: started) else { return false }
