@@ -28,7 +28,7 @@ source "$script_dir/test-failure-evidence.sh"
 snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
-if [[ "$run_common_tests" == YES ]]; then
+run_policy_tests() {
     "$script_dir/release-policy-tests.sh"
     "$script_dir/release-automation-tests.sh"
     "$script_dir/signing-policy-tests.sh"
@@ -61,8 +61,22 @@ if [[ "$run_common_tests" == YES ]]; then
     "$script_dir/ios-simulator-policy-tests.sh"
     "$script_dir/ci-boot-ios-simulator-tests.sh"
     "$script_dir/ci-simulator-crash-reports-tests.sh"
+}
 
-    swift test --package-path "$repo_dir/Packages/SnipSnapLibrary"
+if [[ "$run_common_tests" == YES ]]; then
+    # The policy checks run beside the package tests: they share no files, so neither has to wait
+    # for the other. Their lines carry a prefix and stream live, so a hang keeps its log.
+    { run_policy_tests 2>&1 | /usr/bin/sed -l 's/^/policy: /' } &
+    policy_pid=$!
+    package_status=0
+    swift test --package-path "$repo_dir/Packages/SnipSnapLibrary" || package_status=$?
+    policy_status=0
+    wait "$policy_pid" || policy_status=$?
+    if (( policy_status != 0 )); then
+        print -u2 "Policy checks failed (status $policy_status)."
+        exit "$policy_status"
+    fi
+    (( package_status == 0 )) || exit "$package_status"
 fi
 
 if [[ "$run_mac_app_tests" == YES ]]; then

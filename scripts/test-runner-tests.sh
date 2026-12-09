@@ -12,6 +12,17 @@ fixture="$test_root/repo"
 # Stub policy checks so this exercises the real runner without recursive tests.
 for policy in "$script_dir"/*-tests.sh "$script_dir/tracked-input-policy.sh"; do
     print -r -- '#!/bin/zsh
+# With SNIP_SNAP_TEST_LANES set, the first policy check runs only once the package tests have started,
+# and the last one finishes late; the package tests finish late too. The runner must overlap the two and wait for both.
+if [[ -n "${SNIP_SNAP_TEST_LANES:-}" && "${0:t}" == release-policy-tests.sh ]]; then
+    for attempt in {1..100}; do
+        [[ -e "$SNIP_SNAP_TEST_LANES/package-started" ]] && break
+        /bin/sleep 0.05
+    done
+    [[ -e "$SNIP_SNAP_TEST_LANES/package-started" ]] || exit 88
+fi
+[[ -n "${SNIP_SNAP_TEST_LANES:-}" && "${0:t}" == ci-simulator-crash-reports-tests.sh ]] && /bin/sleep 0.5
+print -r -- "policy-output:${0:t}"
 print -r -- "policy:${0:t}" >> "$SNIP_SNAP_TEST_CALLS"
 print -r -- "policyargs:${0:t}:$*" >> "$SNIP_SNAP_TEST_CALLS"' > "$fixture/scripts/${policy:t}"
     /bin/chmod +x "$fixture/scripts/${policy:t}"
@@ -19,7 +30,7 @@ done
 
 cat > "$fixture/scripts/cloudkit-schema-tests.rb" <<'RUBY'
 File.open(ENV.fetch('SNIP_SNAP_TEST_CALLS'), 'a') { |file| file.puts('policy:cloudkit-schema-tests.rb') }
-exit 1 if ENV['SNIP_SNAP_TEST_FAILURE'] == 'cloudkit-schema'
+exit 41 if ENV['SNIP_SNAP_TEST_FAILURE'] == 'cloudkit-schema'
 RUBY
 
 cat > "$fixture/scripts/share-fixture-tests.py" <<'PYTHON'
@@ -31,7 +42,12 @@ PYTHON
 cat > "$test_root/bin/swift" <<'SWIFT'
 #!/bin/zsh
 print -r -- "swift:$*" >> "$SNIP_SNAP_TEST_CALLS"
-[[ "${SNIP_SNAP_TEST_FAILURE:-}" != package ]]
+if [[ -n "${SNIP_SNAP_TEST_LANES:-}" ]]; then
+    /usr/bin/touch "$SNIP_SNAP_TEST_LANES/package-started"
+    /bin/sleep 0.5
+    print -r -- "package-finished" >> "$SNIP_SNAP_TEST_CALLS"
+fi
+[[ "${SNIP_SNAP_TEST_FAILURE:-}" != package ]] || exit 42
 SWIFT
 
 cat > "$test_root/bin/xcodebuild" <<'XCODEBUILD'
@@ -147,6 +163,52 @@ CI=false run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:--include-untracked' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 CI=true run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+
+# The policy checks run beside the package tests, and the Mac app tests start only after both pass.
+run_lanes() {
+    /bin/rm -rf "$test_root/lanes"
+    /bin/mkdir -p "$test_root/lanes"
+    SNIP_SNAP_TEST_LANES="$test_root/lanes" run_tests "$@"
+}
+if ! run_lanes --mac-only; then
+    /bin/cat "$test_root/output" >&2
+    print -u2 'The policy checks did not run beside the package tests.'
+    exit 1
+fi
+assert_groups 1 1 0
+/usr/bin/grep -F 'policy-output:ci-simulator-crash-reports-tests.sh' "$test_root/output" >/dev/null || {
+    print -u2 'The policy checks lost their output.'
+    exit 1
+}
+/usr/bin/ruby -e '
+  calls = File.readlines(ARGV.fetch(0), chomp: true)
+  mac_app = calls.index { |line| line.include?("-scheme SnipSnap ") }
+  last_lane = calls.rindex { |line| line.start_with?("policy:", "swift:") }
+  abort "Mac app tests started before both lanes passed: #{calls.inspect}" unless mac_app && mac_app > last_lane
+' "$SNIP_SNAP_TEST_CALLS"
+# A failure in either lane keeps its status, waits for the other lane, and skips the Mac app tests.
+for failure in cloudkit-schema:41:package-finished package:42:policy:ci-simulator-crash-reports-tests.sh; do
+    other_lane_end="${failure#*:*:}"
+    failure="${failure%:$other_lane_end}"
+    if SNIP_SNAP_TEST_FAILURE="${failure%:*}" run_lanes --mac-only; then
+        print -u2 "Test runner hid a ${failure%:*} failure beside the other lane."
+        exit 1
+    else
+        lane_status=$?
+    fi
+    [[ "$lane_status" == "${failure#*:}" ]] || {
+        print -u2 "A ${failure%:*} failure exited $lane_status, not ${failure#*:}."
+        exit 1
+    }
+    /usr/bin/grep -Fx -- "$other_lane_end" "$SNIP_SNAP_TEST_CALLS" >/dev/null || {
+        print -u2 "The runner exited on a ${failure%:*} failure before the other lane finished."
+        exit 1
+    }
+    if /usr/bin/grep -q -- '-scheme SnipSnap ' "$SNIP_SNAP_TEST_CALLS"; then
+        print -u2 "Mac app tests ran after a ${failure%:*} failure."
+        exit 1
+    fi
+done
 run_tests --ios-only
 assert_groups 0 0 1
 /usr/bin/grep -F -- '-only-testing:SnipSnapiOSTests test-without-building' "$SNIP_SNAP_TEST_CALLS" >/dev/null
