@@ -83,28 +83,8 @@ class CIChangesTest < Minitest::Test
   end
 
   def test_ios_target_members_inside_mac_directories_run_both_groups
-    project = File.expand_path('../SnipSnap.xcodeproj/project.pbxproj', __dir__)
-    output, status = Open3.capture2e('/usr/bin/plutil', '-convert', 'json', '-o', '-', project)
-    assert status.success?, output
-    data = JSON.parse(output)
-    objects = data.fetch('objects')
-    root = objects.fetch(data.fetch('rootObject'))
-    paths = {}
-    visit = lambda do |id, parent|
-      node = objects.fetch(id)
-      paths[id] = [parent, node['path']].compact.reject(&:empty?).join('/')
-      node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id)) }
-    end
-    visit.call(root.fetch('mainGroup'), '')
-    shared_paths = root.fetch('targets').flat_map do |id|
-      target = objects.fetch(id)
-      next [] unless target.fetch('name').match?(/iOS|ShareExtension/)
-      target.fetch('buildPhases').flat_map do |phase|
-        objects.fetch(phase).fetch('files', []).map do |file|
-          paths[objects.fetch(file)['fileRef']]
-        end
-      end
-    end.compact.uniq.select { |path| path.start_with?('SnipSnap/', 'SnipSnapTests/') }
+    shared_paths = project_targets.select { |name, _| ios_target?(name) }.values.flat_map { |target| target[:paths] }
+                                  .uniq.select { |path| path.start_with?('SnipSnap/', 'SnipSnapTests/') }
     refute_empty shared_paths
     shared_paths.each do |path|
       commit(path)
@@ -847,10 +827,11 @@ class CIChangesTest < Minitest::Test
       required = text.scan(/require_relative\s*\(?\s*['"]([^'"]+)['"]/).flatten.map do |name|
         File.join(directory, name.end_with?('.rb') ? name : "#{name}.rb")
       end
-      paths + required + names.select { |_, pattern| text.match?(pattern) }.map(&:first)
+      # A bare file name refers to a file beside the one naming it.
+      paths + required + names.select { |path, pattern| File.dirname(path) == directory && text.match?(pattern) }.map(&:first)
     end
     jobs = YAML.load_file(File.join(PROJECT, '.github/workflows/ci.yml')).fetch('jobs')
-    pending = %w[mac ios].flat_map { |job| references.call(jobs.fetch(job).to_yaml, '.') }
+    pending = %w[mac ios].flat_map { |job| references.call(jobs.fetch(job).to_yaml, 'scripts') }
     seen = []
     until pending.empty?
       path = pending.shift
@@ -949,20 +930,46 @@ class CIChangesTest < Minitest::Test
     seen
   end
 
-  # KEY = VALUE lines of an xcconfig, conditions dropped.
-  def xcconfig_settings(path)
-    File.read(File.join(PROJECT, path)).lines.map { |line| line.sub(%r{//.*}, '') }
-        .map { |line| line.match(/\A\s*([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])*\s*=(.*)\z/m) }
-        .compact.map { |match| [match[1], match[2].strip] }
+  # An xcconfig's assignments in Xcode's order, each tracked include inline where it appears:
+  # [name, conditional?, value].
+  def xcconfig_assignments(path, seen = [])
+    path = clean(path)
+    return [] if seen.include?(path)
+    seen << path
+    File.read(File.join(PROJECT, path)).lines.flat_map do |line|
+      line = line.sub(%r{//.*}, '')
+      if (include = line.match(/\A\s*#include\??\s+"([^"]+)"/))
+        included = clean(File.join(File.dirname(path), include[1]))
+        tracked?(included) ? xcconfig_assignments(included, seen) : []
+      elsif (setting = line.match(/\A\s*([A-Za-z_][A-Za-z0-9_]*)((?:\[[^\]]*\])*)\s*=(.*)\z/m))
+        [[setting[1], !setting[2].empty?, setting[3].strip]]
+      else
+        []
+      end
+    end
   end
 
-  # Paths named in a configuration's build settings. Each variable expands to every value any
-  # definition gives it, whatever its condition or order, so every path a build might use is
-  # checked. Xcode resolves them from the project folder. A path whose location depends on a
-  # variable this can't expand fails, so the guard never passes a path it couldn't place.
-  def setting_paths(settings, target_name)
+  def build_setting_assignments(settings)
+    settings.map do |key, value|
+      name, condition = key.match(/\A([^\[]*)(.*)\z/).captures
+      [name, !condition.empty?, [value].flatten.join(' ')]
+    end
+  end
+
+  # Paths named in a configuration's build settings, from its assignments in Xcode's order. A
+  # later plain assignment replaces earlier plain ones; a conditional one, or one using
+  # $(inherited), adds a value. Each variable expands to every value it may hold, so every path
+  # a build might use is checked. Xcode resolves them from the project folder. A path whose
+  # location depends on a variable this can't expand fails, so the guard never passes a path it
+  # couldn't place.
+  def setting_paths(assignments, target_name)
     candidates = {}
-    settings.each { |key, value| (candidates[key.sub(/\[.*\z/, '')] ||= []) << [value].flatten.join(' ') }
+    assignments.each do |name, conditional, value|
+      values = (candidates[name] ||= [])
+      values.reject! { |_, earlier_conditional| !earlier_conditional } unless conditional || value.match?(/\$[({]inherited[)}]/)
+      values << [value, conditional]
+    end
+    candidates = candidates.transform_values { |values| values.map(&:first) }
     fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
               'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
     # Build output and toolchain locations lie outside the repository.
@@ -970,7 +977,7 @@ class CIChangesTest < Minitest::Test
        DEVELOPER_DIR].each { |name| fixed[name] = "/#{name}" }
     fixed.each { |name, value| candidates[name] = [value] }
     reference = /\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]/
-    values = settings.flat_map { |_, value| [value].flatten.map(&:to_s) }.uniq
+    values = candidates.reject { |name, _| fixed.key?(name) }.values.flatten.uniq
     20.times do
       expanded = values.flat_map do |value|
         offset = 0
@@ -1018,9 +1025,12 @@ class CIChangesTest < Minitest::Test
         project_config = objects.fetch(root.fetch('buildConfigurationList')).fetch('buildConfigurations')
                                 .map { |item| objects.fetch(item) }.find { |item| item['name'] == name } || {}
         chains = [project_config, config].map { |item| xcconfig_chain(paths[item['baseConfigurationReference']]) }
-        settings = chains[0].flat_map { |file| xcconfig_settings(file) } + project_config.fetch('buildSettings', {}).to_a +
-                   chains[1].flat_map { |file| xcconfig_settings(file) } + config.fetch('buildSettings').to_a
-        chains.flatten + setting_paths(settings, target_name)
+        # Xcode's order: the project's xcconfig and settings, then the target's.
+        assignments = [project_config, config].flat_map do |item|
+          base = paths[item['baseConfigurationReference']]
+          (base ? xcconfig_assignments(base) : []) + build_setting_assignments(item.fetch('buildSettings', {}))
+        end
+        chains.flatten + setting_paths(assignments, target_name)
       end
     end
     root.fetch('targets').map do |id|
@@ -1072,8 +1082,25 @@ class CIChangesTest < Minitest::Test
     end
   end
 
+  def ios_target?(name)
+    name.match?(/iOS|ShareExtension/)
+  end
+
+  # Every file and path a target builds from, changed alone, runs that target's tests: iOS
+  # sources, package test targets and skippable tooling never feed a Mac target, and Mac-only
+  # paths, package test targets and skippable tooling never feed an iOS target.
+  def test_every_project_input_runs_its_targets_tests
+    targets = project_targets
+    assert_equal 4, targets.keys.count { |name| ios_target?(name) }
+    targets.each do |name, target|
+      group = ios_target?(name) ? 'ios' : 'mac_tests'
+      skipped = target[:paths].reject { |path| CIChanges.selection([path]).fetch(group) }
+      assert_empty skipped, "#{name} builds from paths that skip its tests"
+    end
+  end
+
   def test_no_mac_target_builds_from_an_ios_only_path
-    mac_targets = project_targets.reject { |name, _| name.match?(/iOS|ShareExtension/) }
+    mac_targets = project_targets.reject { |name, _| ios_target?(name) }
     assert_includes mac_targets.keys, 'SnipSnap'
     assert_includes mac_targets.keys, 'SnipSnapTests'
     mac_targets.each do |name, target|

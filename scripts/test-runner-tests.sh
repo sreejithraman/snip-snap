@@ -551,18 +551,21 @@ Dir.mktmpdir('snipsnap-ci-pr-select') do |root|
   git.call('add', '.')
   git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'head')
   head = `git -C #{root} rev-parse HEAD`.strip
-  # The checkout differs from the event's head, so the selection must use the SHAs it is given.
-  git.call('checkout', '-q', base)
-  output = File.join(root, 'output')
-  environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }
-  select_step.fetch('env').each do |name, expression|
-    environment[name] = { '${{ github.event.pull_request.base.sha }}' => base,
-                          '${{ github.event.pull_request.head.sha }}' => head }.fetch(expression)
+  # With the base and then the head checked out, the selection must use the SHAs it is given.
+  [base, head].each do |checkout|
+    git.call('checkout', '-q', checkout)
+    output = File.join(root, 'output')
+    File.write(output, '')
+    environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }
+    select_step.fetch('env').each do |name, expression|
+      environment[name] = { '${{ github.event.pull_request.base.sha }}' => base,
+                            '${{ github.event.pull_request.head.sha }}' => head }.fetch(expression)
+    end
+    system(environment, '/bin/bash', '--noprofile', '--norc', '-e', '-c', select_step.fetch('run'),
+           chdir: root, out: File::NULL, err: File::NULL) or abort 'PR selection failed'
+    abort 'A Mac-only PR must run the Mac tests and skip iOS' unless
+      File.read(output).lines.map(&:chomp) == %w[mac=true mac_tests=true ios=false]
   end
-  system(environment, '/bin/bash', '--noprofile', '--norc', '-e', '-c', select_step.fetch('run'),
-         chdir: root, out: File::NULL, err: File::NULL) or abort 'PR selection failed'
-  abort 'A Mac-only PR must run the Mac tests and skip iOS' unless
-    File.read(output).lines.map(&:chomp) == %w[mac=true mac_tests=true ios=false]
 end
 Dir.mktmpdir('snipsnap-ci-select') do |root|
   output = File.join(root, 'output')
@@ -629,7 +632,6 @@ abort 'The required check must read both job results' unless step.fetch('env') =
   'IOS_RESULT' => '${{ needs.ios.result }}'
 }
 ['true', 'false', ''].repeated_permutation(3) do |mac_required, mac_tests_required, ios_required|
-  next if mac_required.empty? || ios_required.empty?
   %w[success failure cancelled skipped].repeated_permutation(3) do |changes, mac, ios|
     passed = system(
       { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'MAC_TESTS_REQUIRED' => mac_tests_required,
@@ -640,6 +642,7 @@ abort 'The required check must read both job results' unless step.fetch('env') =
     # Only a docs-only change skips the Mac job, and a missing selection fails.
     consistent = mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false' && ios_required == 'false'
     expected = changes == 'success' && consistent &&
+      [mac_required, mac_tests_required, ios_required].none?(&:empty?) &&
       mac == (mac_required == 'true' ? 'success' : 'skipped') &&
       ios == (ios_required == 'true' ? 'success' : 'skipped')
     abort "Wrong required check: #{[changes, mac_required, mac_tests_required, mac, ios_required, ios]}" unless passed == expected

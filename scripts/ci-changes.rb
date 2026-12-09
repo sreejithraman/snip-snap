@@ -95,7 +95,11 @@ module CIChanges
   # mac: the Mac job runs, with the policy checks. mac_tests: it also runs the package and Mac
   # app tests. ios: the iOS job runs.
   def self.pr_checks(base, head)
-    changed = paths(base, head).reject { |path| documentation?(path) }
+    selection(paths(base, head))
+  end
+
+  def self.selection(changed)
+    changed = changed.reject { |path| documentation?(path) }
     {
       'mac' => !changed.empty?,
       'mac_tests' => changed.any? { |path| !path.start_with?(*IOS_ONLY_PREFIXES) && !tooling_only?(path) },
