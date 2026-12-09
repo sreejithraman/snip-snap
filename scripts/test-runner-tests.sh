@@ -545,11 +545,11 @@ Dir.mktmpdir('snipsnap-ci-pr-select') do |root|
   FileUtils.cp(File.join(File.dirname(ARGV.fetch(0)), '../../scripts/ci-changes.rb'), File.join(root, 'scripts'))
   File.write(File.join(root, 'README.md'), "base\n")
   git.call('add', '.')
-  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit', '-qm', 'base')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base')
   base = `git -C #{root} rev-parse HEAD`.strip
   File.write(File.join(root, 'SnipSnap/Panel.swift'), "// change\n")
   git.call('add', '.')
-  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit', '-qm', 'head')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'head')
   head = `git -C #{root} rev-parse HEAD`.strip
   output = File.join(root, 'output')
   environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }

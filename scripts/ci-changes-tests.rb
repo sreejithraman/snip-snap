@@ -884,6 +884,9 @@ class CIChangesTest < Minitest::Test
       clean.end_with?('/') ? clean : "#{clean}/"
     end
     targets = JSON.parse(output).fetch('targets')
+    # A plugin can read any file, so the guard can't place a plugin's inputs.
+    assert_empty targets.map { |target| target['type'] }.uniq - %w[regular executable test]
+    assert_empty targets.flat_map { |target| target['pluginUsages'] || [] }
     tests, others = targets.partition { |target| target['type'] == 'test' }
     assert_equal tests.map { |target| folder.call(target['path'] || "Tests/#{target['name']}") }.sort,
                  CIChanges::PACKAGE_TEST_TARGETS.sort
@@ -1005,7 +1008,7 @@ class CIChangesTest < Minitest::Test
       node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id) || '') }
     end
     visit.call(root.fetch('mainGroup'), '')
-    configuration_paths = lambda do |list, target_name, script_values|
+    configuration_paths = lambda do |list, target_name|
       objects.fetch(list).fetch('buildConfigurations').flat_map do |id|
         config = objects.fetch(id)
         name = config.fetch('name')
@@ -1014,25 +1017,47 @@ class CIChangesTest < Minitest::Test
         chains = [project_config, config].map { |item| xcconfig_chain(paths[item['baseConfigurationReference']]) }
         settings = chains[0].flat_map { |file| xcconfig_settings(file) } + project_config.fetch('buildSettings', {}).to_a +
                    chains[1].flat_map { |file| xcconfig_settings(file) } + config.fetch('buildSettings').to_a
-        named = setting_paths(settings + script_values, target_name)
-        # A Run Script phase's input file lists name more inputs, one per line.
-        lists = named.select { |path| path.end_with?('.xcfilelist') && tracked?(path) }
-        listed = lists.flat_map { |path| File.read(File.join(PROJECT, path)).lines.map { |line| ['SCRIPT_INPUT', line.strip] } }
-        chains.flatten + named + (listed.empty? ? [] : setting_paths(settings + listed, target_name))
+        chains.flatten + setting_paths(settings, target_name)
       end
     end
     root.fetch('targets').map do |id|
       target = objects.fetch(id)
-      phases = target.fetch('buildPhases').map { |phase| objects.fetch(phase) }
-      sources = phases.flat_map { |phase| phase.fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] } }
-      # A Run Script phase's declared inputs and script, expanded like build settings.
-      script_values = phases.flat_map do |phase|
-        %w[inputPaths inputFileListPaths].flat_map { |key| phase.fetch(key, []) } + [phase['shellScript']].compact
-      end.map { |value| ['SCRIPT_INPUT', value] }
-      files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'),
-                                                  script_values)).compact.uniq
+      sources = target.fetch('buildPhases').flat_map do |phase|
+        objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
+      end
+      files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'))).compact.uniq
       [target.fetch('name'), { id: id, paths: files }]
     end.to_h
+  end
+
+  # The guards below place inputs only for what the project uses today: files in Sources,
+  # Frameworks, Resources and Copy Files phases, and build settings. A Run Script phase, build
+  # rule, synchronized folder, scheme pre- or post-action or package plugin can read any file,
+  # including skippable tooling, so each fails here until the guards learn to place its inputs.
+  KNOWN_PROJECT_OBJECTS = %w[
+    PBXBuildFile PBXContainerItemProxy PBXCopyFilesBuildPhase PBXFileReference PBXFrameworksBuildPhase
+    PBXGroup PBXNativeTarget PBXProject PBXResourcesBuildPhase PBXSourcesBuildPhase PBXTargetDependency
+    XCBuildConfiguration XCConfigurationList XCLocalSwiftPackageReference XCRemoteSwiftPackageReference
+    XCSwiftPackageProductDependency
+  ].freeze
+  KNOWN_TARGET_KEYS = %w[
+    buildConfigurationList buildPhases buildRules dependencies isa name packageProductDependencies
+    productName productReference productType
+  ].freeze
+
+  def test_project_uses_only_inputs_the_guards_can_place
+    objects = project.fetch('objects').values
+    assert_empty objects.map { |object| object['isa'] }.uniq - KNOWN_PROJECT_OBJECTS
+    objects.select { |object| object['isa'] == 'PBXNativeTarget' }.each do |target|
+      assert_empty target.keys - KNOWN_TARGET_KEYS, target['name']
+      assert_empty target.fetch('buildRules'), target['name']
+    end
+    schemes = Dir[File.join(PROJECT, 'SnipSnap.xcodeproj/xcshareddata/xcschemes/*.xcscheme')]
+    refute_empty schemes
+    schemes.each do |scheme|
+      actions = REXML::XPath.match(REXML::Document.new(File.read(scheme)), '//PreActions | //PostActions')
+      assert_empty actions, "#{File.basename(scheme)} runs scheme actions"
+    end
   end
 
   def test_no_mac_target_builds_from_an_ios_only_path
