@@ -41,7 +41,15 @@ private final class GlassMenuTransitionProbe: ObservableObject {
         }
     }
 
-    func recordUnmount() { unmounts += 1 }
+    /// Without animation a menu closes in one update, so it unmounts without first turning
+    /// non-interactive. That unmount is where its close starts.
+    func recordUnmount() {
+        unmounts += 1
+        if reopensWhenClosingStarts {
+            reopensWhenClosingStarts = false
+            isPresented = true
+        }
+    }
 
     func recordInteractive(_ interactive: Bool) {
         let wasInteractive = interactiveValues.last == true
@@ -63,6 +71,7 @@ private final class GlassMenuTransitionProbe: ObservableObject {
 
 private struct GlassMenuTransitionView: View {
     @ObservedObject var probe: GlassMenuTransitionProbe
+    var reducesMotion = false
 
     var body: some View {
         VStack {
@@ -81,9 +90,8 @@ private struct GlassMenuTransitionView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .glassMenuHost()
-        // CI runners may have Reduce Motion on, which turns these transitions into
-        // unanimated writes whose completions race a reopen. Pin the animated path.
-        .environment(\._accessibilityReduceMotion, false)
+        // CI runners may have Reduce Motion on. Each test chooses its transition path.
+        .environment(\._accessibilityReduceMotion, reducesMotion)
     }
 }
 
@@ -312,6 +320,24 @@ final class SharedTransitionHostTests: XCTestCase {
         XCTAssertTrue(probe.isPresented)
         XCTAssertTrue(probe.isInteractive)
         XCTAssertEqual(probe.finishCount, 0, "The interrupted close must not finish the presentation.")
+    }
+
+    func testGlassMenuReopenedWhileClosingWithReduceMotionEndsOpenAndInteractive() async throws {
+        let probe = GlassMenuTransitionProbe()
+        let panel = try await mountTransitionPanel(GlassMenuTransitionView(probe: probe, reducesMotion: true))
+        defer { panel.orderOut(nil) }
+
+        probe.isPresented = true
+        let opened = await waitForTransition { probe.isInteractive }
+        XCTAssertTrue(opened)
+
+        probe.reopensWhenClosingStarts = true
+        probe.isPresented = false
+        let reopened = await waitForTransition { !probe.reopensWhenClosingStarts && probe.isInteractive }
+        XCTAssertTrue(reopened, "Without animation, a menu reopened while closing should still end open and interactive.")
+        try await Task.sleep(for: settleTime)
+        XCTAssertTrue(probe.isPresented)
+        XCTAssertTrue(probe.isInteractive, "A shown menu must stay clickable.")
     }
 
     func testGlassMenuRapidTogglesEndClosed() async throws {
