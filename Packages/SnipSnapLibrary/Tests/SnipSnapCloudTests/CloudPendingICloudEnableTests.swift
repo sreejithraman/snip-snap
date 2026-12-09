@@ -451,6 +451,31 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     XCTAssertEqual(settings.state, .ready)
   }
 
+  @MainActor
+  func testEnableWhoseReloadFailsAfterADisableKeepsSyncOff() async {
+    struct ReloadFailure: Error {}
+    let reload = CloudApplyGate()
+    let settings = SyncedContentSettingsModel(
+      mode: .localOnly, initialState: .enabling(), disableAction: { _ in }
+    )
+    let started = settings.recordSyncStarted()
+    let lateEnable = Task { @MainActor in
+      await SnipSnapCloudSyncResult.iCloudSyncEnabled.applyEnableProgress(to: settings, started: started) {
+        try await reload.pause()
+        throw ReloadFailure()
+      }
+    }
+    await reload.waitUntilPaused()
+    settings.recordEnableCompleted()
+    await settings.disableICloudSync(.useCurrentCache)
+    await reload.resume()
+    let applied = await lateEnable.value
+
+    XCTAssertFalse(applied)
+    XCTAssertEqual(settings.mode, .localOnly)
+    XCTAssertEqual(settings.state, .ready, "Sync was turned off after this enable started")
+  }
+
   // MARK: Stored marker format
 
   func testEveryStoredMarkerFormRestartsWithTodaysSettingsState() throws {

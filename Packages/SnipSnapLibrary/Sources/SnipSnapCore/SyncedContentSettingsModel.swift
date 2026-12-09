@@ -217,11 +217,9 @@ public final class SyncedContentSettingsModel {
   private var disableCompletionAction: CompletionAction?
   /// Set once an enable has switched to the iCloud store while Settings still shows local mode.
   /// Sync already runs on that store, so its latest issue waits for the completion that shows it.
+  /// Only an explicit retry may replace a failure Settings already shows meanwhile.
   @ObservationIgnored private var hasUnshownSwitch = false
   @ObservationIgnored private var switchSyncIssue: SyncedContentSyncIssue?
-  /// Running switch reloads, by the session that accepted them. A sync issue stays hidden only
-  /// while a reload in the current session can still show it.
-  @ObservationIgnored private var switchReloads: [UUID: Int] = [:]
 
   public init(
     mode: SyncedContentMode,
@@ -447,12 +445,13 @@ public final class SyncedContentSettingsModel {
 
   public func recordSyncFailure(_ issue: SyncedContentSyncIssue) {
     if hasUnshownSwitch {
-      let isNew = issue != switchSyncIssue
+      if issue != switchSyncIssue { record(issue, operation: "sync.run") }
       switchSyncIssue = issue
-      if switchReloads[statusSession] != nil {
-        if isNew { record(issue, operation: "sync.run") }
-        return
+      // A failure Settings already shows, such as a failed reload, gives way to a retry's new one.
+      if case .failed(let shown) = state, isPerformingExplicitSync, shown != issue {
+        status.state = .failed(issue)
       }
+      return
     }
     switch (mode, state) {
     case (.iCloudSync, .failed(let existing)) where existing == issue:
@@ -508,8 +507,8 @@ public final class SyncedContentSettingsModel {
     do {
       return try await completeSwitch(reload: reload) { acceptsEnableCompletion(started: started) }
     } catch {
-      guard acceptsEnableCompletion(started: started) else { return false }
       diagnostics.record(.failure(operation: "sync.enable", error: error, visibility: .user))
+      guard acceptsEnableCompletion(started: started) else { return false }
       status.state = .failed(issueMapper(error))
       return false
     }
@@ -527,16 +526,7 @@ public final class SyncedContentSettingsModel {
     reload: @MainActor () async throws -> Void,
     accepts: () -> Bool
   ) async throws -> Bool {
-    let session = accepts() ? statusSession : nil
-    if let session {
-      if mode == .localOnly { hasUnshownSwitch = true }
-      switchReloads[session, default: 0] += 1
-    }
-    defer {
-      if let session, let running = switchReloads[session] {
-        switchReloads[session] = running > 1 ? running - 1 : nil
-      }
-    }
+    if mode == .localOnly, accepts() { hasUnshownSwitch = true }
     try await reload()
     guard accepts() else { return false }
     recordEnableCompleted()

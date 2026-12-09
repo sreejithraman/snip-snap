@@ -415,6 +415,7 @@ final class SyncedContentSettingsModelTests: XCTestCase {
     let cancel = Task { @MainActor in await model.cancelICloudSyncSetup() }
     await cancelGate.waitUntilSuspended()
     model.recordSyncFailure(.appDataIssue)
+    XCTAssertEqual(model.state, .enabling(), "Settings keeps showing setup while the cancel finishes")
     reloadGate.open()
     await enable.value
     cancelGate.open()
@@ -427,16 +428,20 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   @MainActor
   func testTryAgainAfterACancelsFailedReloadShowsItsOwnFailure() async {
     struct ReloadFailure: Error {}
+    struct StaleReloadFailure: Error {}
     let reloadGate = SyncedContentActionGate()
     let model = SyncedContentSettingsModel(
       mode: .localOnly,
+      issueMapper: { $0 is StaleReloadFailure ? .iCloudStorageFull : .appDataIssue },
       enableAction: { .enabled },
       cancelEnableAction: { .switched }
     )
     var reloads = 0
     model.setEnableCompletionAction {
       reloads += 1
-      if reloads == 1 { await reloadGate.wait() } else { throw ReloadFailure() }
+      guard reloads == 1 else { throw ReloadFailure() }
+      await reloadGate.wait()
+      throw StaleReloadFailure()
     }
 
     let enable = Task { @MainActor in await model.enableICloudSync() }
@@ -445,6 +450,7 @@ final class SyncedContentSettingsModelTests: XCTestCase {
     XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed reload")
     reloadGate.open()
     await enable.value
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "The cancelled enable's reload is stale")
     await model.performExplicitSync {
       _ = model.recordSyncStarted()
       model.recordSyncFailure(.waitingForConnection)
