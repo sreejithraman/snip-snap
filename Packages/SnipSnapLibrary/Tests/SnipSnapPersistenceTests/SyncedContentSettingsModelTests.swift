@@ -355,6 +355,120 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testFirstSyncFailingWhileEnableReloadsShowsOnceSyncIsOn() async {
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    model.setEnableCompletionAction { model.recordSyncFailure(.appDataIssue) }
+
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testFirstSyncRecoveringWhileEnableReloadsShowsSyncOn() async {
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    model.setEnableCompletionAction {
+      model.recordSyncFailure(.appDataIssue)
+      model.recordOutstandingSyncRecovered()
+    }
+
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .ready)
+  }
+
+  @MainActor
+  func testFirstSyncFailingWhileCancelledSetupReloadsShowsOnceSyncIsOn() async {
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly, initialState: .enabling(), cancelEnableAction: { .switched }
+    )
+    model.setEnableCompletionAction { model.recordSyncFailure(.appDataIssue) }
+
+    await model.cancelICloudSyncSetup()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testCancelDuringEnableReloadStillShowsTheSwitchedStoresSyncFailure() async {
+    let reloadGate = SyncedContentActionGate()
+    let cancelGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: { .enabled },
+      cancelEnableAction: {
+        await cancelGate.wait()
+        return .switched
+      }
+    )
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      if reloads == 1 { await reloadGate.wait() }
+    }
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    let cancel = Task { @MainActor in await model.cancelICloudSyncSetup() }
+    await cancelGate.waitUntilSuspended()
+    model.recordSyncFailure(.appDataIssue)
+    reloadGate.open()
+    await enable.value
+    cancelGate.open()
+    await cancel.value
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
+  func testSyncFailureBeforeAStopDoesNotFollowALaterEnable() async {
+    let reloadGate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    var reloads = 0
+    model.setEnableCompletionAction {
+      reloads += 1
+      if reloads == 1 { await reloadGate.wait() }
+    }
+
+    let first = Task { @MainActor in await model.enableICloudSync() }
+    await reloadGate.waitUntilSuspended()
+    model.recordSyncFailure(.appDataIssue)
+    model.recordSyncStopped(.iCloudAccountChanged)
+    await model.enableICloudSync()
+    reloadGate.open()
+    await first.value
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .ready, "The new enable's sync never failed")
+  }
+
+  @MainActor
+  func testEnableFinishingAfterAStopLeavesLaterSetupFailuresVisible() async {
+    let gate = SyncedContentActionGate()
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: {
+        await gate.wait()
+        return .enabled
+      }
+    )
+
+    let enable = Task { @MainActor in await model.enableICloudSync() }
+    await gate.waitUntilSuspended()
+    model.recordSyncStopped(.iCloudAccountChanged)
+    gate.open()
+    await enable.value
+    model.recordEnableSettingUp(.waitingForConnection)
+    model.recordSyncFailure(.appDataIssue)
+
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the setup failure")
+  }
+
+  @MainActor
   func testSyncStopDuringEnableKeepsTheStopAndStillReplacesTheLibrary() async {
     let calls = DeleteEventRecorder()
     let gate = SyncedContentActionGate()
