@@ -1,0 +1,233 @@
+import AppKit
+import Foundation
+import SnipSnapCore
+
+@MainActor
+extension AppModel {
+    @discardableResult
+    func copySelection() -> Bool {
+        copySnipsAndMarkDone(selectedSnips)
+    }
+
+    @discardableResult
+    func copySnipsAndMarkDone(_ snips: [Snip]) -> Bool {
+        guard !snips.isEmpty else { return false }
+        Task { await copySnipsAndMarkDoneNow(snips) }
+        return true
+    }
+
+    @discardableResult
+    func copySnipsAndMarkDoneNow(
+        _ snips: [Snip],
+        to pasteboard: NSPasteboard = .general
+    ) async -> Bool {
+        let current = currentSnips(for: snips)
+        let versions = copiedSnipVersions(current)
+        return await copyBeforeCommandLock(
+            current,
+            to: pasteboard,
+            requiresMutation: !versions.isEmpty
+        ) {
+            await setDoneWithoutCopyUnlocked(
+                true,
+                ids: Set(versions.keys),
+                versions: versions,
+                copyToast: .copied(count: current.count)
+            )
+        }
+    }
+
+    private func currentSnips(for requested: [Snip]) -> [Snip] {
+        let currentByID = Dictionary(uniqueKeysWithValues: snips.map { ($0.id, $0) })
+        return requested.compactMap { currentByID[$0.id] }
+    }
+
+    func copiedSnipVersions(_ snips: [Snip]) -> [UUID: Date] {
+        Dictionary(uniqueKeysWithValues: snips.lazy.filter {
+            !$0.isPinned && !$0.isDone
+        }.map { ($0.id, $0.updatedAt) })
+    }
+
+    func copyBeforeCommandLock(
+        _ snips: [Snip],
+        to pasteboard: NSPasteboard,
+        requiresMutation: Bool = true,
+        mutation: @MainActor @Sendable () async -> Bool
+    ) async -> Bool {
+        guard !snips.isEmpty else { return false }
+        let (token, task) = startClipboardWrite(snips, feedback: .silent, to: pasteboard)
+        let copied = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard copied else { return false }
+        guard requiresMutation else {
+            if clipboardWrites.isCurrent(token) { snackbarAndErrors.showUnlessActionable(.copied(count: snips.count)) }
+            return true
+        }
+        return await withCommandLock {
+            guard clipboardWrites.isCurrent(token) else { return true }
+            let failureID = latestFailure?.id
+            let markedDone = await mutation()
+            if latestFailure?.id == failureID { snackbarAndErrors.showUnlessActionable(.copied(count: snips.count)) }
+            return markedDone
+        }
+    }
+
+    @discardableResult
+    func placeOnClipboard(
+        _ placement: ClipboardPlacement,
+        feedback: ClipboardPlacementFeedback = .notify,
+        to pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        switch placement {
+        case .snips(let snips):
+            guard !snips.isEmpty else { return false }
+            _ = startClipboardWrite(
+                snips,
+                feedback: feedback,
+                to: pasteboard
+            )
+            return true
+        case .clipboardEntry(let entry):
+            clipboardWrites.supersede()
+            return placeClipboardEntry(entry, feedback: feedback)
+        }
+    }
+
+    @discardableResult
+    func placeOnClipboardNow(
+        _ placement: ClipboardPlacement,
+        feedback: ClipboardPlacementFeedback = .notify,
+        to pasteboard: NSPasteboard = .general
+    ) async -> Bool {
+        switch placement {
+        case .snips(let snips):
+            guard !snips.isEmpty else { return false }
+            let task = startClipboardWrite(
+                snips,
+                feedback: feedback,
+                to: pasteboard
+            ).task
+            return await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        case .clipboardEntry(let entry):
+            clipboardWrites.supersede()
+            return placeClipboardEntry(entry, feedback: feedback)
+        }
+    }
+
+    @discardableResult
+    func placeClipboardEntry(
+        _ entry: ClipboardEntry,
+        feedback: ClipboardPlacementFeedback = .notify
+    ) -> Bool {
+        let failureID = latestFailure?.id
+        guard clipboardHistory.restore(entry) else {
+            presentError(
+                String(localized: "Couldn’t set the clipboard. Try again."),
+                operation: "clipboard.write", diagnosticCode: "pasteboard.writeFailed"
+            )
+            return false
+        }
+        dismissCopyFailure(matching: failureID)
+        if feedback == .notify {
+            clipboardCopyPulse = ClipboardCopyPulse(entryID: entry.id)
+        }
+        return true
+    }
+
+    private func startClipboardWrite(
+        _ snips: [Snip],
+        feedback: ClipboardPlacementFeedback,
+        to pasteboard: NSPasteboard
+    ) -> (token: ClipboardWriteSequence.Token, task: Task<Bool, Never>) {
+        let changeCount = pasteboard.changeCount
+        return clipboardWrites.begin { token in
+            let write = SnipClipboardWrite(
+                token: token,
+                pasteboard: pasteboard,
+                expectedChangeCount: changeCount
+            )
+            let failureID = latestFailure?.id
+            return Task {
+                defer { clipboardWrites.finish(token) }
+                let copied = await placeSnipsOnClipboard(snips, with: write)
+                guard copied, !Task.isCancelled, clipboardWrites.isCurrent(token) else { return copied }
+                dismissCopyFailure(matching: failureID)
+                if feedback == .notify { snackbarAndErrors.showUnlessActionable(.copied(count: snips.count)) }
+                return copied
+            }
+        }
+    }
+
+    private func placeSnipsOnClipboard(
+        _ snips: [Snip],
+        with write: SnipClipboardWrite
+    ) async -> Bool {
+        let pasteboard = write.pasteboard
+        guard !snips.isEmpty else { return false }
+        let attachments = attachmentPreparation.unique(snips.flatMap(\.attachments))
+        let prepared: [UUID: URL]
+        do {
+            prepared = try await prepareAttachments(attachments, for: .copy)
+        } catch is CancellationError {
+            return false
+        } catch {
+            if shouldPresentClipboardError(for: write) {
+                presentError(error, operation: "attachment.prepare")
+            }
+            return false
+        }
+        let export: SnipPasteboardExport
+        do {
+            let text = SnipFormatter.formatForClipboard(snips: snips)
+            guard clipboardWrites.isCurrent(write.token),
+                  write.leavesPasteboardUnchanged else { return false }
+            export = try await preparePasteboardExport(
+                text,
+                attachments.compactMap { prepared[$0.id] }
+            )
+        } catch is CancellationError {
+            return false
+        } catch {
+            if shouldPresentClipboardError(for: write) {
+                presentError(error, operation: "clipboard.export")
+            }
+            return false
+        }
+        guard !Task.isCancelled,
+              clipboardWrites.isCurrent(write.token),
+              write.leavesPasteboardUnchanged else { return false }
+        let objects = export.pasteboardWriters()
+        let writeChangeCount = pasteboard.clearContents()
+        let copied = pasteboard.writeObjects(objects)
+        if copied {
+            export.retainStagedResources(
+                untilPasteboardChanges: pasteboard,
+                from: writeChangeCount
+            )
+            clipboardHistory.captureNow(from: pasteboard)
+        } else {
+            presentError(
+                String(localized: "Couldn’t copy that content. Try again."),
+                operation: "clipboard.write", diagnosticCode: "pasteboard.writeFailed"
+            )
+        }
+        return copied
+    }
+
+    private func shouldPresentClipboardError(for write: SnipClipboardWrite) -> Bool {
+        !Task.isCancelled
+            && clipboardWrites.isCurrent(write.token)
+            && write.leavesPasteboardUnchanged
+    }
+
+    func waitForPendingClipboardWrite() async {
+        _ = await clipboardWrites.pendingTask?.value
+    }
+}

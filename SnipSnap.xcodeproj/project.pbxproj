@@ -33,6 +33,9 @@
 		10000000000000000000000E /* SnipCardRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000016 /* SnipCardRow.swift */; };
 		100000000000000000000011 /* SnipListModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019 /* SnipListModels.swift */; };
 		100000000000000000000012 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001A /* AppModel.swift */; };
+		C749E6C1B132AC1473667401 /* AppModel+Clipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25A9258296BE2D340CB19FE5 /* AppModel+Clipboard.swift */; };
+		33A7C4F2100A587E105BDB72 /* AppModel+ComposerDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6665A7F32C4C3A4914AD06A0 /* AppModel+ComposerDrafts.swift */; };
+		DA2105001093A4C43105330E /* AppModel+Errors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AB0E9C6801B494E5E13C641 /* AppModel+Errors.swift */; };
 		F20600000000000000000001 /* AppModel+CLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20600000000000000000002 /* AppModel+CLI.swift */; };
 		C10000000000000000000002 /* AttachmentPreparationCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* AttachmentPreparationCoordinator.swift */; };
 		100000000000000000000013 /* PasteboardSnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001B /* PasteboardSnapshotStore.swift */; };
@@ -343,6 +346,9 @@
 		200000000000000000000016 /* SnipCardRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipCardRow.swift; sourceTree = "<group>"; };
 		200000000000000000000019 /* SnipListModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListModels.swift; sourceTree = "<group>"; };
 		20000000000000000000001A /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		25A9258296BE2D340CB19FE5 /* AppModel+Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Clipboard.swift"; sourceTree = "<group>"; };
+		6665A7F32C4C3A4914AD06A0 /* AppModel+ComposerDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+ComposerDrafts.swift"; sourceTree = "<group>"; };
+		0AB0E9C6801B494E5E13C641 /* AppModel+Errors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Errors.swift"; sourceTree = "<group>"; };
 		F20600000000000000000002 /* AppModel+CLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+CLI.swift"; sourceTree = "<group>"; };
 		C20000000000000000000002 /* AttachmentPreparationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentPreparationCoordinator.swift; sourceTree = "<group>"; };
 		20000000000000000000001B /* PasteboardSnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteboardSnapshotStore.swift; sourceTree = "<group>"; };
@@ -640,6 +646,9 @@
 				200000000000000000000003 /* AppWindowDefaults.swift */,
 				200000000000000000000019 /* SnipListModels.swift */,
 				20000000000000000000001A /* AppModel.swift */,
+				25A9258296BE2D340CB19FE5 /* AppModel+Clipboard.swift */,
+				6665A7F32C4C3A4914AD06A0 /* AppModel+ComposerDrafts.swift */,
+				0AB0E9C6801B494E5E13C641 /* AppModel+Errors.swift */,
 				F20600000000000000000002 /* AppModel+CLI.swift */,
 				C55BAB9DA46E821CD8B96915 /* InteractiveScreenCapture.swift */,
 				85737BC6BCF049385441C07F /* SnipCLIApplicationSettings.swift */,
@@ -1195,6 +1204,9 @@
 				100000000000000000000003 /* AppWindowDefaults.swift in Sources */,
 				100000000000000000000011 /* SnipListModels.swift in Sources */,
 				100000000000000000000012 /* AppModel.swift in Sources */,
+				C749E6C1B132AC1473667401 /* AppModel+Clipboard.swift in Sources */,
+				33A7C4F2100A587E105BDB72 /* AppModel+ComposerDrafts.swift in Sources */,
+				DA2105001093A4C43105330E /* AppModel+Errors.swift in Sources */,
 				F20600000000000000000001 /* AppModel+CLI.swift in Sources */,
 				31B155B7091CF17782049D45 /* InteractiveScreenCapture.swift in Sources */,
 				C806CFDB2FEACD6D219D2963 /* SnipCLIApplicationSettings.swift in Sources */,
