@@ -47,9 +47,7 @@ extension ClipboardHistoryTests {
     }
 
     func testRestoreDoesNotReplaceStoredRTFWhenFilesArePresent() throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("formatted-history.txt")
         try Data("Attachment".utf8).write(to: source)
         let font = NSFont.boldSystemFont(ofSize: 18)
@@ -73,10 +71,7 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(context.pasteboard.data(forType: .rtf), rtf)
         XCTAssertNotNil(context.pasteboard.data(forType: .rtfd))
 
-        let target = NSTextView()
-        target.isRichText = true
-        target.importsGraphics = true
-        XCTAssertTrue(target.readSelection(from: context.pasteboard))
+        let target = pastedRichText(from: context.pasteboard)
         let restoredFont = try XCTUnwrap(target.textStorage?.attribute(
             .font,
             at: 0,
@@ -86,9 +81,7 @@ extension ClipboardHistoryTests {
     }
 
     func testCaptureRestoresMixedSnipRichText() async throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("mixed-history.txt")
         try Data("Attachment".utf8).write(to: source)
         let writers = SnipPasteboardExport(
@@ -104,27 +97,13 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(entry.plainText, "Keep this text")
         XCTAssertTrue(context.history.restore(entry))
 
-        let target = NSTextView()
-        target.isRichText = true
-        target.importsGraphics = true
-        XCTAssertTrue(target.readSelection(from: context.pasteboard))
+        let target = pastedRichText(from: context.pasteboard)
         XCTAssertTrue(target.string.contains("Keep this text"))
-        var attachmentCount = 0
-        target.textStorage?.enumerateAttribute(
-            .attachment,
-            in: NSRange(location: 0, length: target.textStorage?.length ?? 0)
-        ) { value, _, _ in
-            if value != nil {
-                attachmentCount += 1
-            }
-        }
-        XCTAssertEqual(attachmentCount, 1)
+        XCTAssertEqual(attachmentCount(in: target), 1)
     }
 
     func testRestoreRebuildsMixedRichTextDroppedByTheHistoryLimit() async throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("large-mixed-history.bin")
         try Data(
             repeating: 7,
@@ -145,27 +124,13 @@ extension ClipboardHistoryTests {
         })
         XCTAssertTrue(context.history.restore(entry))
 
-        let target = NSTextView()
-        target.isRichText = true
-        target.importsGraphics = true
-        XCTAssertTrue(target.readSelection(from: context.pasteboard))
+        let target = pastedRichText(from: context.pasteboard)
         XCTAssertTrue(target.string.contains("Keep this large text"))
-        var attachmentCount = 0
-        target.textStorage?.enumerateAttribute(
-            .attachment,
-            in: NSRange(location: 0, length: target.textStorage?.length ?? 0)
-        ) { value, _, _ in
-            if value != nil {
-                attachmentCount += 1
-            }
-        }
-        XCTAssertEqual(attachmentCount, 1)
+        XCTAssertEqual(attachmentCount(in: target), 1)
     }
 
     func testRestoreRebuildsMixedRichTextFromTheReadableFiles() throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let readable = directory.appendingPathComponent("readable-history.txt")
         let missing = directory.appendingPathComponent("missing-history.txt")
         try Data("Attachment".utf8).write(to: readable)
@@ -183,27 +148,13 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(entry.fileURLs, [readable, missing])
         XCTAssertTrue(context.history.restore(entry))
 
-        let target = NSTextView()
-        target.isRichText = true
-        target.importsGraphics = true
-        XCTAssertTrue(target.readSelection(from: context.pasteboard))
+        let target = pastedRichText(from: context.pasteboard)
         XCTAssertTrue(target.string.contains("Keep partial text"))
-        var attachmentCount = 0
-        target.textStorage?.enumerateAttribute(
-            .attachment,
-            in: NSRange(location: 0, length: target.textStorage?.length ?? 0)
-        ) { value, _, _ in
-            if value != nil {
-                attachmentCount += 1
-            }
-        }
-        XCTAssertEqual(attachmentCount, 1)
+        XCTAssertEqual(attachmentCount(in: target), 1)
     }
 
     func testRestoreDoesNotRepeatOtherTextItemsInRebuiltRichText() throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("multi-text-history.txt")
         try Data("Attachment".utf8).write(to: source)
         let first = NSPasteboardItem()
@@ -229,9 +180,7 @@ extension ClipboardHistoryTests {
     }
 
     func testRestoreRebuildsRTFDFromStoredRTFOrHTMLText() throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("formatted-only-history.txt")
         try Data("Attachment".utf8).write(to: source)
         let attributed = NSAttributedString(string: "Formatted only")
@@ -264,9 +213,7 @@ extension ClipboardHistoryTests {
     }
 
     func testCaptureExtractsTextFromAnRTFDOnlyItem() async throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("rtfd-only.txt")
         try Data("Attachment".utf8).write(to: source)
         let exportItem = try XCTUnwrap(
@@ -368,5 +315,194 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(context.history.entries.map(\.text), ["Older", "Newer"])
         XCTAssertEqual(context.history.entries.first?.id, older.id)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "Older")
+    }
+
+    /// Pastes `pasteboard` into a rich text view that accepts attachments.
+    private func pastedRichText(
+        from pasteboard: NSPasteboard, file: StaticString = #filePath, line: UInt = #line
+    ) -> NSTextView {
+        let target = NSTextView()
+        target.isRichText = true
+        target.importsGraphics = true
+        XCTAssertTrue(target.readSelection(from: pasteboard), file: file, line: line)
+        return target
+    }
+
+    private func attachmentCount(in textView: NSTextView) -> Int {
+        var attachmentCount = 0
+        textView.textStorage?.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: textView.textStorage?.length ?? 0)
+        ) { value, _, _ in
+            if value != nil {
+                attachmentCount += 1
+            }
+        }
+        return attachmentCount
+    }
+
+    func testPauseAndScopedSuppressionSkipChanges() throws {
+        let context = try makeContext()
+        writeText("Initial", to: context.pasteboard)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        context.history.setPaused(true)
+        writeText("While paused", to: context.pasteboard)
+        context.history.poll()
+        context.history.setPaused(false)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        let token = context.history.beginSuppression()
+        writeText("Temporary copy", to: context.pasteboard)
+        context.history.poll()
+        context.history.endSuppression(token)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Initial"])
+
+        writeText("User copy", to: context.pasteboard)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["User copy", "Initial"])
+    }
+
+    func testPausingDuringGeneralBoardConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: gate.convert))
+        writeText("Copied before pause", to: context.pasteboard)
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        context.history.setPaused(true)
+        gate.release()
+        await context.history.flushPersistence()
+
+        context.history.setPaused(false)
+        writeText("Copied after resume", to: context.pasteboard)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied after resume"])
+    }
+
+    func testSuppressingDuringGeneralBoardConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: gate.convert))
+        writeText("Copied before suppression", to: context.pasteboard)
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        let token = context.history.beginSuppression()
+        gate.release()
+        await context.history.flushPersistence()
+
+        context.history.endSuppression(token)
+        writeText("Copied after suppression", to: context.pasteboard)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied after suppression"])
+    }
+
+    func testPausingOrSuppressingBeforeTheGeneralBoardReadAdmitsNothing() async throws {
+        let context = try makeContext(capture: (generalPasteboard: true, conversion: { build in build() }))
+        writeText("Copied before pause", to: context.pasteboard)
+        context.history.poll()
+        context.history.setPaused(true)
+        await context.history.flushPersistence()
+        context.history.setPaused(false)
+
+        writeText("Copied before suppression", to: context.pasteboard)
+        context.history.poll()
+        let token = context.history.beginSuppression()
+        await context.history.flushPersistence()
+        context.history.endSuppression(token)
+
+        XCTAssertTrue(context.history.entries.isEmpty)
+    }
+
+    func testClearingBeforeTheGeneralBoardReadKeepsTheCopyForTheNextPoll() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(
+            persistedEntries: [clipboardEntry("Earlier")],
+            capture: (generalPasteboard: true, conversion: gate.convert)
+        )
+        await context.history.flushPersistence()
+        writeText("Copied during clear", to: context.pasteboard)
+
+        context.history.poll()
+        context.history.clear()
+        context.history.poll()
+        try await waitUntil { gate.isHolding && context.history.entries.isEmpty }
+        gate.release()
+        await context.history.flushPersistence()
+
+        XCTAssertEqual(context.history.entries.map(\.text), ["Copied during clear"])
+    }
+
+    func testPausingDuringLargeCaptureConversionAdmitsNothing() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(capture: (generalPasteboard: false, conversion: gate.convert))
+        let item = NSPasteboardItem()
+        item.setString("Large private image", forType: .string)
+        item.setData(
+            Data(repeating: 7, count: ClipboardHistory.backgroundProcessingThreshold),
+            forType: .png
+        )
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        context.history.setPaused(true)
+        gate.release()
+        await context.history.flushPersistence()
+
+        XCTAssertTrue(context.history.entries.isEmpty)
+    }
+
+    func testPauseSurvivesRelaunch() throws {
+        let context = try makeContext()
+        context.history.setPaused(true)
+
+        let reopened = ClipboardHistory(
+            pasteboard: context.pasteboard,
+            defaults: context.defaults,
+            storeURL: context.storeURL
+        )
+
+        XCTAssertTrue(reopened.isPaused)
+        writeText("Ignored after relaunch", to: context.pasteboard)
+        reopened.poll()
+        XCTAssertTrue(reopened.entries.isEmpty)
+    }
+}
+
+private final class ClipboardConversionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var holdsNextConversion = true
+    private var heldConversion: CheckedContinuation<Void, Never>?
+
+    var isHolding: Bool {
+        lock.withLock { heldConversion != nil }
+    }
+
+    func convert(_ build: @escaping @Sendable () -> ClipboardEntry) async -> ClipboardEntry {
+        await withCheckedContinuation { continuation in
+            let holds = lock.withLock {
+                guard holdsNextConversion else { return false }
+                holdsNextConversion = false
+                heldConversion = continuation
+                return true
+            }
+            if !holds { continuation.resume() }
+        }
+        return build()
+    }
+
+    func release() {
+        let continuation = lock.withLock {
+            defer { heldConversion = nil }
+            return heldConversion
+        }
+        continuation?.resume()
     }
 }

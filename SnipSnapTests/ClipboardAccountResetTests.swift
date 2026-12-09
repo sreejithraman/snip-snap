@@ -275,13 +275,8 @@ extension ClipboardHistoryTests {
             let gate = ClipboardBindingResetGate(
                 holding: .historyCleared, failingOnce: setAsideFails ? .historyCleared : nil
             )
-            let fixture = try await makeHistoryAdoptingANewSyncGeneration(
-                syncing: [older], resetStep: { try await gate.reach($0) }
-            )
+            let (fixture, run) = try await syncHeldAtHistoryCleared(syncing: [older], gate: gate)
             let history = fixture.history
-            let run = Task { await history.syncNow() }
-            let held = await gate.stepHeld()
-            XCTAssertTrue(held, "The set-aside never cleared the stored history")
 
             writeText(copiedText, to: fixture.pasteboard)
             history.poll()

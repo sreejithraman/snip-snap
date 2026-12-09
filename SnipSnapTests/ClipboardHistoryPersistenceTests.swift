@@ -94,9 +94,7 @@ extension ClipboardHistoryTests {
     }
 
     func testPinnedFileCopyUsesOwnedFileAfterSourceDeletionAndRelaunch() async throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("source.txt")
         let contents = Data("Keep these file bytes".utf8)
         try contents.write(to: source)
@@ -120,9 +118,7 @@ extension ClipboardHistoryTests {
     }
 
     func testPinningAMissingFileLeavesItUnpinnedAndSaysWhy() async throws {
-        let context = try makeContext()
-        let directory = context.storeURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (context, directory) = try makeContextWithStoreDirectory()
         let source = directory.appendingPathComponent("gone.txt")
         try Data("Short-lived bytes".utf8).write(to: source)
         writeFileURLs([source], to: context.pasteboard)

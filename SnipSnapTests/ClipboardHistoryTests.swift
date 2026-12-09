@@ -210,6 +210,17 @@ final class ClipboardHistoryTests: XCTestCase {
         )
     }
 
+    /// A context whose store folder exists, for tests that write source files beside the store.
+    func makeContextWithStoreDirectory() throws -> (
+        context: (history: ClipboardHistory, pasteboard: NSPasteboard, storeURL: URL, defaults: UserDefaults),
+        directory: URL
+    ) {
+        let context = try makeContext()
+        let directory = context.storeURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (context, directory)
+    }
+
     func clipboardEntry(_ text: String) -> ClipboardEntry {
         ClipboardEntry(
             sourceApplication: "Tests",
@@ -245,6 +256,24 @@ final class ClipboardHistoryTests: XCTestCase {
                 )
             ]
         )
+    }
+
+    /// Starts a sync that adopts a new generation over `entries` and waits until `gate` holds it
+    /// after the stored history is cleared.
+    func syncHeldAtHistoryCleared(
+        syncing entries: [ClipboardEntry],
+        gate: ClipboardBindingResetGate,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> (fixture: ClipboardGenerationFixture, run: Task<Void, Never>) {
+        let fixture = try await makeHistoryAdoptingANewSyncGeneration(
+            syncing: entries, resetStep: { try await gate.reach($0) }
+        )
+        let history = fixture.history
+        let run = Task { await history.syncNow() }
+        let held = await gate.stepHeld()
+        XCTAssertTrue(held, "The set-aside never cleared the stored history", file: file, line: line)
+        return (fixture, run)
     }
 
     /// Syncs `older` under a first sync generation, then has the app report a second one.
