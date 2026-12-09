@@ -355,6 +355,17 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testFirstSyncFailingWhileEnableReloadsTheLibraryStaysShown() async {
+    let model = SyncedContentSettingsModel(mode: .localOnly, enableAction: { .enabled })
+    model.setEnableCompletionAction { model.recordSyncFailure(.appDataIssue) }
+
+    await model.enableICloudSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue), "Settings must name the failed sync")
+  }
+
+  @MainActor
   func testSyncStopDuringEnableKeepsTheStopAndStillReplacesTheLibrary() async {
     let calls = DeleteEventRecorder()
     let gate = SyncedContentActionGate()

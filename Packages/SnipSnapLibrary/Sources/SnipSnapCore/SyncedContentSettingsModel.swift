@@ -340,7 +340,12 @@ public final class SyncedContentSettingsModel {
       case .enabled:
         try await enableCompletionAction?()
         guard session == statusSession else { return }
-        status = Status(mode: .iCloudSync, state: .ready)
+        // The first sync starts with the switch and can fail while the library reloads.
+        let syncIssue: SyncedContentSyncIssue? = switch status.state {
+        case .failed(let issue), .enabling(let issue?): issue
+        default: nil
+        }
+        status = Status(mode: .iCloudSync, state: syncIssue.map { .failed($0) } ?? .ready)
       case .settingUp(let issue):
         guard session == statusSession else { return }
         if let issue { record(issue, operation: "sync.setup") }

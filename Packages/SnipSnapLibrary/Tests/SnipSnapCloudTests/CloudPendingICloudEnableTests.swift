@@ -138,7 +138,8 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     do {
       _ = try await lifecycle.synchronize()
       XCTFail("The next sync must report what failed")
-    } catch {}
+    } catch CloudCollectionLocalStoreError.invalidState {}
+    XCTAssertEqual(try Data(contentsOf: marker), Data("pending".utf8))
   }
 
   func testRetryThatFailsAfterTheSwitchLeavesTheEnablePending() async throws {
