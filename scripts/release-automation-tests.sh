@@ -580,7 +580,7 @@ for publish_script in publish-beta.sh promote-release.sh; do
         "$script_dir/$publish_script" >/dev/null || fail_test "$publish_script pushes main without the retry"
     /usr/bin/grep -F 'release_automation_push_publish_commit "$tap_checkout"' \
         "$script_dir/$publish_script" >/dev/null || fail_test "$publish_script pushes the tap without the retry"
-    /usr/bin/grep -E '^[^#]*git( [^#]*)? push( |$)' "$script_dir/$publish_script" >/dev/null && \
+    /usr/bin/grep -E '^[^#]*git( [^#]*)? push([^[:alnum:]_-]|$)' "$script_dir/$publish_script" >/dev/null && \
         fail_test "$publish_script pushes without the retry"
 done
 /usr/bin/grep -E 'push .*(--force|-f\b|\+[A-Za-z])' "$script_dir/publish-beta.sh" "$script_dir/promote-release.sh" \
