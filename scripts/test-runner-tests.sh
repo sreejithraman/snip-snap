@@ -513,13 +513,55 @@ do
     /usr/bin/grep -F 'iOS bundle check:' "$test_root/output" >/dev/null
 done
 
-/usr/bin/ruby -ryaml -rtmpdir - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'
+/usr/bin/ruby -ryaml -rtmpdir -rfileutils - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'
 jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
 # Each selection reaches the jobs under its own name, and a run that isn't a PR selects everything.
 selection = %w[mac mac_tests ios]
 abort 'Selection outputs must map one to one' unless
   jobs.fetch('changes').fetch('outputs') == selection.map { |name| [name, "${{ steps.select.outputs.#{name} }}"] }.to_h
 select_step = jobs.fetch('changes').fetch('steps').find { |step| step['id'] == 'select' }
+abort 'Selection must compare the PR base with its head' unless select_step['env'] == {
+  'BASE_SHA' => '${{ github.event.pull_request.base.sha }}', 'HEAD_SHA' => '${{ github.event.pull_request.head.sha }}'
+}
+# No selection, test or gate step may ignore a failure or skip itself.
+%w[changes mac ios test].each do |name|
+  job = jobs.fetch(name)
+  abort "#{name} must not ignore failures" if job.key?('continue-on-error') ||
+    job.fetch('steps').any? { |step| step.key?('continue-on-error') }
+  allowed_ifs = [nil, 'always()', 'failure() || cancelled()']
+  abort "#{name} steps must not skip themselves" unless job.fetch('steps').all? { |step| allowed_ifs.include?(step['if']) }
+  job.fetch('steps').each do |step|
+    next unless step['if']
+    abort "#{name} may run only reporting steps conditionally" unless step['uses'].to_s.start_with?('actions/upload-artifact@') ||
+      step['run'] == './scripts/ci-simulator-crash-reports.sh after-tests'
+  end
+end
+# A PR's selection runs ci-changes.rb on its base and head: a Mac-only change runs the Mac tests and skips iOS.
+Dir.mktmpdir('snipsnap-ci-pr-select') do |root|
+  git = ->(*args) { system('git', '-C', root, *args, out: File::NULL, err: File::NULL) or abort "git #{args.first} failed" }
+  git.call('init', '-q')
+  FileUtils.mkdir_p(File.join(root, 'scripts'))
+  FileUtils.mkdir_p(File.join(root, 'SnipSnap'))
+  FileUtils.cp(File.join(File.dirname(ARGV.fetch(0)), '../../scripts/ci-changes.rb'), File.join(root, 'scripts'))
+  File.write(File.join(root, 'README.md'), "base\n")
+  git.call('add', '.')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit', '-qm', 'base')
+  base = `git -C #{root} rev-parse HEAD`.strip
+  File.write(File.join(root, 'SnipSnap/Panel.swift'), "// change\n")
+  git.call('add', '.')
+  git.call('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', 'commit', '-qm', 'head')
+  head = `git -C #{root} rev-parse HEAD`.strip
+  output = File.join(root, 'output')
+  environment = { 'GITHUB_EVENT_NAME' => 'pull_request', 'GITHUB_OUTPUT' => output }
+  select_step.fetch('env').each do |name, expression|
+    environment[name] = { '${{ github.event.pull_request.base.sha }}' => base,
+                          '${{ github.event.pull_request.head.sha }}' => head }.fetch(expression)
+  end
+  system(environment, '/bin/bash', '--noprofile', '--norc', '-e', '-c', select_step.fetch('run'),
+         chdir: root, out: File::NULL, err: File::NULL) or abort 'PR selection failed'
+  abort 'A Mac-only PR must run the Mac tests and skip iOS' unless
+    File.read(output).lines.map(&:chomp) == %w[mac=true mac_tests=true ios=false]
+end
 Dir.mktmpdir('snipsnap-ci-select') do |root|
   output = File.join(root, 'output')
   system({ 'GITHUB_EVENT_NAME' => 'workflow_dispatch', 'GITHUB_OUTPUT' => output }, '/bin/bash', '--noprofile',

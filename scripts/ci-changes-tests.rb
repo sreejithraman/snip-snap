@@ -950,31 +950,41 @@ class CIChangesTest < Minitest::Test
         .compact.map { |match| [match[1], match[2].strip] }
   end
 
-  # Paths named in a configuration's build settings, its own variables expanded. Xcode resolves
-  # them from the project folder. A path whose location depends on a variable this can't expand
-  # fails, so the guard never passes a path it couldn't place.
+  # Paths named in a configuration's build settings. Each variable expands to every value any
+  # definition gives it, whatever its condition or order, so every path a build might use is
+  # checked. Xcode resolves them from the project folder. A path whose location depends on a
+  # variable this can't expand fails, so the guard never passes a path it couldn't place.
   def setting_paths(settings, target_name)
-    variables = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
-                  'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
+    candidates = {}
+    settings.each { |key, value| (candidates[key.sub(/\[.*\z/, '')] ||= []) << [value].flatten.join(' ') }
+    fixed = { 'TARGET_NAME' => target_name, 'PROJECT_NAME' => 'SnipSnap', 'inherited' => '',
+              'SRCROOT' => '.', 'PROJECT_DIR' => '.', 'SOURCE_ROOT' => '.' }
     # Build output and toolchain locations lie outside the repository.
     %w[BUILT_PRODUCTS_DIR TARGET_BUILD_DIR CONFIGURATION_BUILD_DIR BUILD_DIR DERIVED_FILE_DIR SDKROOT
-       DEVELOPER_DIR].each { |name| variables[name] = "/#{name}" }
-    # Settings come latest first, so the first definition of each variable wins.
-    settings.each { |key, value| variables[key] = [value].flatten.join(' ') unless variables.key?(key) }
-    expand = lambda do |value|
-      10.times do
-        expanded = value.gsub(/\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]/) { variables.fetch(Regexp.last_match(1), Regexp.last_match(0)) }
-        break if expanded == value
-        value = expanded
-      end
-      value
+       DEVELOPER_DIR].each { |name| fixed[name] = "/#{name}" }
+    fixed.each { |name, value| candidates[name] = [value] }
+    reference = /\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]/
+    values = settings.flat_map { |_, value| [value].flatten.map(&:to_s) }.uniq
+    20.times do
+      expanded = values.flat_map do |value|
+        offset = 0
+        match = nil
+        while (found = reference.match(value, offset))
+          break match = found if candidates.key?(found[1])
+          offset = found.end(0)
+        end
+        match ? candidates.fetch(match[1]).map { |candidate| match.pre_match + candidate + match.post_match } : [value]
+      end.uniq
+      assert expanded.size <= 4096, "#{target_name} settings expand to too many values to check"
+      break if expanded == values
+      values = expanded
     end
-    settings.flat_map { |_, value| [value].flatten }.flat_map { |value| expand.call(value.to_s).split(/[\s"']+/) }
-            .select { |token| token.include?('/') && !token.start_with?('@', '/') }
-            .map do |token|
-              refute_match(/\$[({]/, token, "#{target_name} names a path through a setting this can't expand")
-              clean(token)
-            end
+    values.flat_map { |value| value.split(/[\s"']+/) }
+          .select { |token| token.include?('/') && !token.start_with?('@', '/') }
+          .map do |token|
+            refute_match(reference, token, "#{target_name} names a path through a setting this can't expand")
+            clean(token)
+          end.uniq
   end
 
   # Each target's ID, and every file it builds from: build phase files, and every path its
@@ -995,27 +1005,32 @@ class CIChangesTest < Minitest::Test
       node.fetch('children', []).each { |child| visit.call(child, paths.fetch(id) || '') }
     end
     visit.call(root.fetch('mainGroup'), '')
-    configuration_paths = lambda do |list, target_name|
+    configuration_paths = lambda do |list, target_name, script_values|
       objects.fetch(list).fetch('buildConfigurations').flat_map do |id|
         config = objects.fetch(id)
         name = config.fetch('name')
         project_config = objects.fetch(root.fetch('buildConfigurationList')).fetch('buildConfigurations')
                                 .map { |item| objects.fetch(item) }.find { |item| item['name'] == name } || {}
         chains = [project_config, config].map { |item| xcconfig_chain(paths[item['baseConfigurationReference']]) }
-        # Later definitions win, in Xcode's order: project xcconfig, project, target xcconfig, target.
-        settings = chains[0].reverse.flat_map { |file| xcconfig_settings(file) } +
-                   project_config.fetch('buildSettings', {}).to_a +
-                   chains[1].reverse.flat_map { |file| xcconfig_settings(file) } +
-                   config.fetch('buildSettings').to_a
-        chains.flatten + setting_paths(settings.reverse, target_name)
+        settings = chains[0].flat_map { |file| xcconfig_settings(file) } + project_config.fetch('buildSettings', {}).to_a +
+                   chains[1].flat_map { |file| xcconfig_settings(file) } + config.fetch('buildSettings').to_a
+        named = setting_paths(settings + script_values, target_name)
+        # A Run Script phase's input file lists name more inputs, one per line.
+        lists = named.select { |path| path.end_with?('.xcfilelist') && tracked?(path) }
+        listed = lists.flat_map { |path| File.read(File.join(PROJECT, path)).lines.map { |line| ['SCRIPT_INPUT', line.strip] } }
+        chains.flatten + named + (listed.empty? ? [] : setting_paths(settings + listed, target_name))
       end
     end
     root.fetch('targets').map do |id|
       target = objects.fetch(id)
-      sources = target.fetch('buildPhases').flat_map do |phase|
-        objects.fetch(phase).fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] }
-      end
-      files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'))).compact.uniq
+      phases = target.fetch('buildPhases').map { |phase| objects.fetch(phase) }
+      sources = phases.flat_map { |phase| phase.fetch('files', []).map { |file| paths[objects.fetch(file)['fileRef']] } }
+      # A Run Script phase's declared inputs and script, expanded like build settings.
+      script_values = phases.flat_map do |phase|
+        %w[inputPaths inputFileListPaths].flat_map { |key| phase.fetch(key, []) } + [phase['shellScript']].compact
+      end.map { |value| ['SCRIPT_INPUT', value] }
+      files = (sources + configuration_paths.call(target.fetch('buildConfigurationList'), target.fetch('name'),
+                                                  script_values)).compact.uniq
       [target.fetch('name'), { id: id, paths: files }]
     end.to_h
   end
