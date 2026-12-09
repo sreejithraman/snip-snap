@@ -134,6 +134,9 @@ private final class GlassMenuTransitionProbe: ObservableObject {
     @Published var isPresented = false
     var dismissesWhenMounted = false
     var reopensWhenClosingStarts = false
+    /// Without animation a menu closes in one update, so it unmounts without first turning
+    /// non-interactive. That unmount is where its close starts.
+    var closingStartsAtUnmount = false
     var dismissesWhenSourceLosesFocus = false
     private(set) var interactiveValues: [Bool] = []
     private(set) var mounts = 0
@@ -154,11 +157,9 @@ private final class GlassMenuTransitionProbe: ObservableObject {
         }
     }
 
-    /// Without animation a menu closes in one update, so it unmounts without first turning
-    /// non-interactive. That unmount is where its close starts.
     func recordUnmount() {
         unmounts += 1
-        if reopensWhenClosingStarts {
+        if closingStartsAtUnmount, reopensWhenClosingStarts {
             reopensWhenClosingStarts = false
             isPresented = true
         }
@@ -587,6 +588,7 @@ final class SharedTransitionHostTests: XCTestCase {
         let opened = await TestReadiness.wait { probe.isInteractive }
         XCTAssertTrue(opened)
 
+        probe.closingStartsAtUnmount = true
         probe.reopensWhenClosingStarts = true
         probe.isPresented = false
         let reopened = await TestReadiness.wait { !probe.reopensWhenClosingStarts && probe.isInteractive }
