@@ -177,6 +177,79 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(model.snips.count, 1)
     }
 
+    func testPuttingASnipBackTwiceAddsItOnce() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Once", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        storage.restore(failed, model: model)
+        storage.restore(failed, model: model)
+
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Once")
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+    }
+
+    func testPuttingASnipBackWaitsForAPasteStagingIntoItsList() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Unsaved", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        // A pasted-attachment staging rewrites the list's text from what it read before it started.
+        let (finish, finished) = AsyncStream<Void>.makeStream()
+        storage.stage(blocksTyping: true, pending: (SnipList.inboxID, PendingAttachments(count: 1))) {
+            for await _ in finish {}
+        }
+        XCTAssertFalse(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.requestID), [failed.requestID], "The snip waits")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "")
+
+        finished.finish()
+        await storage.stagingTask?.value
+        XCTAssertTrue(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Unsaved")
+    }
+
+    func testPasteAndSaveIsPastingOnlyWhileItReads() async throws {
+        let (storage, model) = try await makeComposer { _, _, _ in [] }
+        let (readFinish, readFinished) = AsyncStream<Void>.makeStream()
+        let pasting = Task {
+            await storage.pasteAndSave(to: SnipList.inboxID, model: model) { _ in
+                for await _ in readFinish {}
+                return ComposerPastedContent(text: "Once", files: [])
+            }
+        }
+        let reading = await TestReadiness.wait { storage.pendingSnips.isPasting }
+        XCTAssertTrue(reading, "A second tap during the read is turned away")
+
+        readFinished.finish()
+        await pasting.value
+        XCTAssertFalse(storage.pendingSnips.isPasting)
+        XCTAssertEqual(model.snips.map(\.content), ["Once"])
+    }
+
+    func testLaunchKeepsASnipWhoseRecordCantBeReadYet() async throws {
+        let directory = makePendingDirectory()
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("0"), withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: folder.appendingPathComponent("0/kept.txt"))
+        try Data("not yet readable".utf8).write(to: folder.appendingPathComponent("record.json"))
+
+        let (storage, model) = try await makeComposer(pendingDirectory: directory) { _, _, _ in [] }
+        await storage.resumePendingSnips(model: model)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("0/kept.txt").path))
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertTrue(model.snips.isEmpty)
+    }
+
     func testPendingSnipInADeletedListShowsAndSavesInInbox() async throws {
         let library = ModelTestLibrary()
         let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }

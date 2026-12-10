@@ -391,7 +391,8 @@ struct SnipCollectionView: View {
                     await composerStorage.pendingSnips.retry(pending.requestID, using: model)
                 }
             },
-            restore: { composerStorage.restore(pending, model: model) }
+            restore: { composerStorage.restore(pending, model: model) },
+            canRestore: composerStorage.canRestore(pending, model: model)
         )
         .disabled(isSelecting)
         .transition(.opacity)
@@ -449,8 +450,10 @@ struct SnipCollectionView: View {
               let snip = displayedSnips.first(where: { $0.id == id }) else { return }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, inlineEditDraft?.original.id == id else { return }
+        // The Done section's rows keep the snip's own identity.
+        let isInDoneSection = snip.isDone && model.doneSection(in: displayedListID) != nil
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-            proxy.scrollTo(rowID(for: snip))
+            proxy.scrollTo(isInDoneSection ? snip.id : rowID(for: snip))
         }
     }
 

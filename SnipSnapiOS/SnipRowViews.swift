@@ -351,6 +351,7 @@ struct PendingSnipRow: View {
     let appearance: SnipListAppearance
     let retry: () -> Void
     let restore: () -> Void
+    let canRestore: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A clipboard read is usually instant, so the row waits a moment before it says it's pasting.
     @State private var showsPasting = false
@@ -414,6 +415,7 @@ struct PendingSnipRow: View {
                     Button("Retry", action: retry)
                         .accessibilityIdentifier("pending-snip-retry")
                     Button("Move to Composer", action: restore)
+                        .disabled(!canRestore)
                         .accessibilityIdentifier("pending-snip-restore")
                 }
                 .buttonStyle(.bordered)

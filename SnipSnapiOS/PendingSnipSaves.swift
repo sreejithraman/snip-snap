@@ -61,6 +61,9 @@ final class PendingSnipSaves {
         return root.appending(path: "library", directoryHint: .isDirectory)
     }
 
+    /// A second Paste and Save during a read would save the same clipboard again.
+    var isPasting: Bool { snips.contains { $0.phase == .pasting } }
+
     /// Request IDs whose rows use the request ID as their identity: pending snips, and those saved this session.
     var handedOffRequestIDs: Set<UUID> {
         savedRequestIDs.union(snips.map(\.requestID))
@@ -110,10 +113,9 @@ final class PendingSnipSaves {
 
     func save(_ requestID: UUID, using model: IOSAppModel) async {
         guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .saving }) else { return }
-        let listID = model.lists.contains(where: { $0.id == snip.listID }) ? snip.listID : SnipList.inboxID
         let saved = await model.createSnip(
             content: snip.content,
-            in: listID,
+            in: snip.listID,
             attachmentURLs: snip.attachments,
             selectCreatedSnip: false,
             requestID: requestID
@@ -128,22 +130,29 @@ final class PendingSnipSaves {
         }
     }
 
+    /// A snip whose list is gone saves to Inbox, where it shows.
     func retry(_ requestID: UUID, using model: IOSAppModel) async {
         guard let index = index(of: requestID), snips[index].phase == .failed else { return }
+        if !model.lists.contains(where: { $0.id == snips[index].listID }) {
+            snips[index].listID = SnipList.inboxID
+        }
         snips[index].phase = .saving
         await save(requestID, using: model)
     }
 
-    /// Moves a failed snip's attachments into `stagingDirectory` and returns their new places. The snip
-    /// stays until `discard`, once a draft holds them.
-    func takeBack(_ snip: PendingSnip, into stagingDirectory: URL) throws -> [URL] {
+    /// Moves a failed snip's attachments into `stagingDirectory` and returns its text and their new places,
+    /// or nil once it's no longer failed. Its folder stays until `discard`, once a draft holds them.
+    func takeBack(_ requestID: UUID, into stagingDirectory: URL) throws -> (content: String, attachments: [URL])? {
+        guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .failed }) else { return nil }
         let destinations = snip.attachments.map { url in
             stagingDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 .appending(path: url.lastPathComponent, directoryHint: .notDirectory)
         }
         try Self.move(snip.attachments, to: destinations)
-        return destinations
+        // A second tap before the list redraws finds nothing to take back.
+        snips.removeAll { $0.requestID == requestID }
+        return (snip.content, destinations)
     }
 
     func discard(_ requestID: UUID) {
@@ -189,7 +198,7 @@ final class PendingSnipSaves {
         do {
             try Self.move(attachments, to: destinations)
         } catch {
-            try? FileManager.default.removeItem(at: folder)
+            Self.removeFolder(folder, ifBack: attachments)
             throw error
         }
         do {
@@ -200,7 +209,7 @@ final class PendingSnipSaves {
             try JSONEncoder().encode(record).write(to: folder.appending(path: Self.recordName), options: .atomic)
         } catch {
             try? Self.move(destinations, to: attachments)
-            try? FileManager.default.removeItem(at: folder)
+            Self.removeFolder(folder, ifBack: attachments)
             throw error
         }
         var persisted = snip
@@ -209,16 +218,19 @@ final class PendingSnipSaves {
     }
 
     /// A folder without a record is from a quit mid-handoff, which left the draft's text in the composer.
+    /// A record that can't be read yet, as before the first unlock, waits for a later launch.
     private func storedSnips() -> [PendingSnip] {
         let fileManager = FileManager.default
         let folders = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         var stored: [PendingSnip] = []
         for folder in folders {
-            guard let data = try? Data(contentsOf: folder.appending(path: Self.recordName)),
-                  let record = try? JSONDecoder().decode(Record.self, from: data) else {
+            let recordURL = folder.appending(path: Self.recordName)
+            guard fileManager.fileExists(atPath: recordURL.path) else {
                 try? fileManager.removeItem(at: folder)
                 continue
             }
+            guard let data = try? Data(contentsOf: recordURL),
+                  let record = try? JSONDecoder().decode(Record.self, from: data) else { continue }
             stored.append(PendingSnip(
                 requestID: record.requestID,
                 listID: record.listID,
@@ -229,6 +241,12 @@ final class PendingSnipSaves {
             ))
         }
         return stored.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// A folder still holding an attachment the draft points to stays, for the next launch to recover.
+    private static func removeFolder(_ folder: URL, ifBack attachments: [URL]) {
+        guard attachments.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Moves every file or none: a failed move puts the earlier ones back.

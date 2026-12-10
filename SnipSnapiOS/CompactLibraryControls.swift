@@ -338,7 +338,7 @@ struct CompactLibraryControls: View {
     private var isPasteDisabled: Bool {
         isClipboardSelected
             ? clipboard.isPasting
-            : !showsComposer
+            : !showsComposer || storage.pendingSnips.isPasting
     }
 
     private func paste() {
@@ -353,7 +353,7 @@ struct CompactLibraryControls: View {
 
     /// Starts reading the clipboard during the tap, so its row shows at once.
     private func pasteAndSave() {
-        guard showsComposer else { return }
+        guard showsComposer, !storage.pendingSnips.isPasting else { return }
         model.haptics.invalidatePendingFeedback()
         let listID = model.lastSelectedListID
         Task.immediate { @MainActor in await storage.pasteAndSave(to: listID, model: model) }
@@ -965,23 +965,35 @@ final class CompactComposerStorage {
         await pendingSnips.save(requestID, using: model)
     }
 
+    /// A pasted-attachment staging rewrites its list's text when it finishes, so putting a snip back into
+    /// that list waits for it.
+    func canRestore(_ snip: PendingSnip, model: IOSAppModel) -> Bool {
+        !(isStagingPaste && pendingImport?.listID == restoreListID(for: snip, model: model))
+    }
+
     /// Puts a failed snip back in the composer of the list that shows it, after that list's draft.
     func restore(_ snip: PendingSnip, model: IOSAppModel) {
-        let listID = model.lists.contains(where: { $0.id == snip.listID }) ? snip.listID : SnipList.inboxID
-        let attachments: [URL]
+        guard canRestore(snip, model: model) else { return }
+        let listID = restoreListID(for: snip, model: model)
+        let taken: (content: String, attachments: [URL])?
         do {
-            attachments = try pendingSnips.takeBack(snip, into: stagingDirectory)
+            taken = try pendingSnips.takeBack(snip.requestID, into: stagingDirectory)
         } catch {
             model.presentError(error, operation: "composer.restore_snip")
             return
         }
+        guard let taken else { return }
         let text = draftStore.draft(for: listID).text
-        if !snip.content.isEmpty {
-            draftStore.setText(text.isEmpty ? snip.content : text + "\n\n" + snip.content, for: listID)
+        if !taken.content.isEmpty {
+            draftStore.setText(text.isEmpty ? taken.content : text + "\n\n" + taken.content, for: listID)
         }
         draftStore.flushText()
-        addStagedAttachments(attachments, to: listID)
+        addStagedAttachments(taken.attachments, to: listID)
         pendingSnips.discard(snip.requestID)
+    }
+
+    private func restoreListID(for snip: PendingSnip, model: IOSAppModel) -> UUID {
+        model.lists.contains(where: { $0.id == snip.listID }) ? snip.listID : SnipList.inboxID
     }
 
     /// Saves what an earlier launch handed off, and removes what its composers staged.
