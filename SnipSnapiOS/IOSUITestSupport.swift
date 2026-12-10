@@ -61,7 +61,8 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
             var value: [String: CGFloat] = [
                 "navigationBarHeight": navigationController.navigationBar.bounds.height,
                 "toolbarItemCount": CGFloat(toolbarItems.count),
-                "hasVerticalBar": hasVerticalBar ? 1 : 0
+                "hasVerticalBar": hasVerticalBar ? 1 : 0,
+                "reduceMotion": UIAccessibility.isReduceMotionEnabled ? 1 : 0
             ]
             // The bar's controls, sampled whether or not this page shows: where each shows,
             // whether it shows, and which view draws it. A new view means UIKit rebuilt the
