@@ -19,7 +19,8 @@ struct PendingSnip: Identifiable, Equatable {
     var attachments: [URL]
     let createdAt: Date
     var phase: Phase
-    /// The share of its attachments' bytes the library has copied, or nil for a snip without attachments.
+    /// The share of its attachments' bytes the library has copied, or nil before the copy starts and for a
+    /// snip without attachments.
     var progress: Double?
 
     var id: UUID { requestID }
@@ -131,12 +132,14 @@ final class PendingSnipSaves {
             sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
         let copied = CopiedBytes()
-        show(total > 0 ? 0 : nil, for: requestID)
-        // Reads the copy's count about ten times a second while the library saves.
+        // Reads the copy's count about ten times a second while the library saves. The row spins until bytes
+        // arrive, since a send queued behind another waits before its copy starts.
         let meter = total > 0 ? Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
-                self?.show(min(Double(copied.value) / Double(total), 1), for: requestID)
+                let value = copied.value
+                guard value > 0 else { continue }
+                self?.show((min(Double(value) / Double(total), 1) * 100).rounded(.down) / 100, for: requestID)
             }
         } : nil
         let saved = await AttachmentCopyProgress.$report.withValue({ copied.add($0) }) {
@@ -160,8 +163,10 @@ final class PendingSnipSaves {
         }
     }
 
-    private func show(_ progress: Double?, for requestID: UUID) {
-        guard let index = index(of: requestID), snips[index].phase == .saving else { return }
+    /// Whole percents, so the list redraws only when the ring moves.
+    private func show(_ progress: Double, for requestID: UUID) {
+        guard let index = index(of: requestID), snips[index].phase == .saving,
+              snips[index].progress != progress else { return }
         snips[index].progress = progress
     }
 

@@ -128,11 +128,11 @@ final class IOSComposerTests: IOSModelTestCase {
         await library.suspendNextCommand()
         let sending = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model) }
         await library.waitUntilFirstCommandStarts()
-        XCTAssertEqual(storage.pendingSnips.snips.first?.progress, 0, "The ring starts empty")
+        XCTAssertNil(storage.pendingSnips.snips.first?.progress, "It spins until the copy starts")
 
-        // "tickets.txt" holds its own 11-byte name.
+        // "tickets.txt" holds its own 11-byte name; 4 of them is 36 whole percent.
         await library.reportCopied(4)
-        let showsPart = await TestReadiness.wait { storage.pendingSnips.snips.first?.progress == 4.0 / 11 }
+        let showsPart = await TestReadiness.wait { storage.pendingSnips.snips.first?.progress == 0.36 }
         XCTAssertTrue(showsPart)
         await library.reportCopied(7)
         let showsAll = await TestReadiness.wait { storage.pendingSnips.snips.first?.progress == 1 }

@@ -51,6 +51,37 @@ extension SnipLibraryBehaviorTests {
     }
   }
 
+  /// The iOS app saves through its session and the mode-managed library, so the reporter must reach the copy
+  /// through both.
+  func testAddThroughTheAppSessionAndManagedLibraryReportsTheCopy() async throws {
+    let root = temporaryDirectory().appendingPathComponent("Library", isDirectory: true)
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    let namespace = ICloudSyncNamespaceBinding(scope: "private", accountLineage: "test-account",
+      generation: UUID(), zones: [.init(name: "test-zone", ownerName: "test-owner")])
+    try await persistence.seedEmptyActiveStore(namespace: namespace)
+    let session = SavedSnipsSession(library: try await persistence.activeLibrary())
+    let source = root.deletingLastPathComponent().appendingPathComponent("photo.bin")
+    try Data((0 ..< 100_000).map { UInt8($0 % 13 + 1) }).write(to: source)
+    let reported = ReportedChunks()
+
+    _ = try await AttachmentCopyProgress.$report.withValue({ reported.append($0) }) {
+      try await session.performUserCommandWithResult(
+        .add(
+          content: "Photo",
+          origin: .quickEntry,
+          source: nil,
+          listID: SnipList.inboxID,
+          attachmentURLs: [source],
+          requestID: UUID(),
+          now: Date()
+        ),
+        sortedBy: .manual
+      )
+    }
+
+    XCTAssertEqual(reported.all.reduce(0, +), 100_000)
+  }
+
   func testCopyWithoutAReporterCopiesTheSameBytesAndReportsNothing() throws {
     let directory = temporaryDirectory()
     let source = directory.appendingPathComponent("source.bin")
