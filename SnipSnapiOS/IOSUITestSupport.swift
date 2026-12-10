@@ -103,13 +103,17 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 "cellSafeWidth": cell.safeAreaLayoutGuide.layoutFrame.width,
                 "contentOffsetY": list.contentOffset.y
             ]
-            // The page's title is its list's first row; count what draws on screen below the bar.
-            if let titleCell = list.cellForItem(at: title) {
+            // The page's title is its list's first row. Wherever that row is on screen below the
+            // bar, count how much of it draws: a missing, hidden or faded row counts as none.
+            if let row = list.layoutAttributesForItem(at: title) {
                 let shown = list.convert(list.bounds, to: window)
                     .inset(by: UIEdgeInsets(top: list.adjustedContentInset.top, left: 0, bottom: 0, right: 0))
                     .intersection(window.bounds)
-                let visible = titleCell.convert(titleCell.bounds, to: window).intersection(shown)
-                value["visibleTitleHeight"] = visible.isNull || !titleCell.contentView.isVisibleOnScreen ? 0 : visible.height
+                let area = list.convert(row.frame, to: window).intersection(shown)
+                if !area.isNull, !area.isEmpty {
+                    let drawn = list.cellForItem(at: title)?.isVisibleOnScreen ?? false
+                    value["visibleTitleHeight"] = drawn ? area.height : 0
+                }
             }
             return value
         }
