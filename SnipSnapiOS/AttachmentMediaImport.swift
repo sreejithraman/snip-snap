@@ -259,7 +259,7 @@ struct PendingAttachmentThumbnail: View {
             .fill(.quaternary)
             .overlay {
                 if let progress {
-                    PendingAttachmentProgressRing(progress: progress)
+                    ProgressRing(progress: progress)
                 } else {
                     ProgressView()
                 }
@@ -272,20 +272,22 @@ struct PendingAttachmentThumbnail: View {
 }
 
 /// iOS draws a circular `ProgressView` as a spinner even with a value, so known progress fills a ring.
-private struct PendingAttachmentProgressRing: View {
+struct ProgressRing: View {
     let progress: Double
+    var diameter: CGFloat = 26
+    var lineWidth: CGFloat = 3
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(.tertiary, lineWidth: 3)
+                .stroke(.tertiary, lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: progress)
-                .stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(.tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 26, height: 26)
+        .frame(width: diameter, height: diameter)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress)
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SnipSnapCore
+import Synchronization
 
 /// A snip the composer handed off before the library saved it. Its list shows it, but it can't be
 /// edited, moved, or synced until it saves.
@@ -18,8 +19,21 @@ struct PendingSnip: Identifiable, Equatable {
     var attachments: [URL]
     let createdAt: Date
     var phase: Phase
+    /// The share of its attachments' bytes the library has copied, or nil for a snip without attachments.
+    var progress: Double?
 
     var id: UUID { requestID }
+}
+
+/// Counts what the library's copy reports on its own thread, for the main actor to read.
+private final class CopiedBytes: Sendable {
+    private let count = Mutex<Int64>(0)
+
+    var value: Int64 { count.withLock { $0 } }
+
+    func add(_ bytes: Int64) {
+        count.withLock { $0 += bytes }
+    }
 }
 
 /// Keeps each handed-off snip's text and attachments in its own folder until the library saves the snip
@@ -113,13 +127,28 @@ final class PendingSnipSaves {
 
     func save(_ requestID: UUID, using model: IOSAppModel) async {
         guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .saving }) else { return }
-        let saved = await model.createSnip(
-            content: snip.content,
-            in: snip.listID,
-            attachmentURLs: snip.attachments,
-            selectCreatedSnip: false,
-            requestID: requestID
-        )
+        let total = snip.attachments.reduce(Int64(0)) { sum, url in
+            sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        let copied = CopiedBytes()
+        show(total > 0 ? 0 : nil, for: requestID)
+        // Reads the copy's count about ten times a second while the library saves.
+        let meter = total > 0 ? Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                self?.show(min(Double(copied.value) / Double(total), 1), for: requestID)
+            }
+        } : nil
+        let saved = await AttachmentCopyProgress.$report.withValue({ copied.add($0) }) {
+            await model.createSnip(
+                content: snip.content,
+                in: snip.listID,
+                attachmentURLs: snip.attachments,
+                selectCreatedSnip: false,
+                requestID: requestID
+            )
+        }
+        meter?.cancel()
         guard let index = index(of: requestID) else { return }
         if saved {
             snips.remove(at: index)
@@ -127,7 +156,13 @@ final class PendingSnipSaves {
             try? FileManager.default.removeItem(at: folder(for: requestID))
         } else {
             snips[index].phase = .failed
+            snips[index].progress = nil
         }
+    }
+
+    private func show(_ progress: Double?, for requestID: UUID) {
+        guard let index = index(of: requestID), snips[index].phase == .saving else { return }
+        snips[index].progress = progress
     }
 
     /// A snip whose list is gone saves to Inbox, where it shows.
