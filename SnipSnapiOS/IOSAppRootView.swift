@@ -62,10 +62,6 @@ struct IOSAppRootView: View {
 
     private var model: IOSAppModel { session.model }
 
-    private var collectionEditModeBinding: Binding<EditMode> {
-        Binding(get: { model.collectionEditMode }, set: { model.collectionEditMode = $0 })
-    }
-
     private var searchNavigation: some View {
         appNavigation
         .background { Color.clear.frame(width: 0, height: 0).modifier(ComposerAttachmentPresentations(model: model, storage: compactComposerStorage)) }
@@ -389,7 +385,6 @@ struct IOSAppRootView: View {
                     clipboardViewState: clipboardViewState,
                     copyShare: copyShare,
                     sheet: $sheet,
-                    editMode: collectionEditModeBinding,
                     motionState: listPageMotionState,
                     isComposerFocused: isCompactComposerFocused,
                     dismissComposerKeyboard: { isCompactComposerFocused = false },
@@ -557,7 +552,8 @@ struct IOSAppRootView: View {
         return await cancelNewList(id) {
             guard listPageMotion.beginNewListCancellation(
                 from: .list(id), to: model.newListCancellationPage, pages: model.pages,
-                reduceMotion: reduceMotion, at: Date()
+                // Read when it runs: a page keeps this action from its last render.
+                reduceMotion: UIAccessibility.isReduceMotionEnabled, at: Date()
             ), let settlement = listPageMotion.transition?.settlement else {
                 return true
             }
@@ -589,7 +585,6 @@ struct IOSAppRootView: View {
         LibraryActionsMenu(
             model: model,
             settings: { sheet = .settings },
-            editMode: collectionEditModeBinding,
             syncedContentSettings: session.syncedContentSettings,
             syncNow: { await session.retrySyncWhenPossible() },
             reviewRecoveredEdits: { sheet = .recoveryCenter },
@@ -610,7 +605,7 @@ struct IOSAppRootView: View {
             storage: compactComposerStorage,
             isComposerFocused: $isCompactComposerFocused,
             showsListTabs: showsListTabs,
-            isSelecting: model.collectionEditMode.isEditing,
+            isSelecting: model.isSelectingSnips,
             sheet: $sheet,
             motion: pageMotionBinding,
             pageFrame: pageFrame,

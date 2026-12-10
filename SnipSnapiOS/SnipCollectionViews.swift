@@ -41,8 +41,6 @@ struct SnipCollectionView: View {
     var listID: UUID? = nil
     var isActivePage = true
     let cancelNewList: (UUID) async -> Bool
-    /// Whether an edit on this page holds it in place.
-    var blocksPageSwipe: (Bool) -> Void = { _ in }
     var selectionDockFrameChanged: (CGRect) -> Void = { _ in }
     var dismissComposerKeyboard: () -> Void = {}
     /// For a page with its own bar. A shared bar's controls come from the page stack.
@@ -173,7 +171,7 @@ struct SnipCollectionView: View {
                 dismissComposerKeyboard()
             }
         }
-        .environment(\.editMode, Binding(get: { editMode }, set: { editMode = $0 }))
+        .environment(\.editMode, Bindable(model).collectionEditMode)
     }
 
     var body: some View {
@@ -184,16 +182,9 @@ struct SnipCollectionView: View {
                 cancelTransfers()
             }
         }
-        .onChange(of: model.holdsSnipEdit, initial: true) { _, blocked in
-            blocksPageSwipe(blocked)
-        }
-        .onAppear {
-            blocksPageSwipe(model.holdsSnipEdit)
-        }
         .onDisappear {
             previewTask?.cancel()
             previewTask = nil
-            blocksPageSwipe(false)
             cancelTransfers()
         }
         // A page shows its list once it's selected; a page without its own list follows the selection.
@@ -655,7 +646,6 @@ struct SnipCollectionView: View {
         transfers.cancelAll()
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
             model.endSelectingSnips()
-            editMode = .inactive
         }
     }
 

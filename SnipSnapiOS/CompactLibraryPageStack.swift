@@ -25,7 +25,6 @@ struct CompactLibraryPageStack: View {
     @Environment(\.glassMenuPresentation) private var glassMenuPresentation
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var visitedPages: Set<LibraryPage> = []
-    @State private var swipeBlockingPages: Set<LibraryPage> = []
     @State private var interactionState = PageInteractionState()
 
     private final class PageInteractionState {
@@ -38,7 +37,6 @@ struct CompactLibraryPageStack: View {
     let clipboardViewState: ClipboardViewState
     let copyShare: IOSCopyShareCoordinator
     @Binding var sheet: AppSheet?
-    @Binding var editMode: EditMode
     let motionState: ListPageMotionState
     let isComposerFocused: Bool
     let dismissComposerKeyboard: () -> Void
@@ -72,7 +70,7 @@ struct CompactLibraryPageStack: View {
                             let isActivePage = page == model.selectedPage
                             return MountedListPage(
                                 id: page,
-                                content: SettledPage(page: page, isActivePage: isActivePage) {
+                                content: SettledPage(isActivePage: isActivePage) {
                                     libraryPage(page, isActivePage: isActivePage)
                                 }
                                 .equatable()
@@ -127,7 +125,6 @@ struct CompactLibraryPageStack: View {
         }
         .onChange(of: model.pages) { _, pages in
             visitedPages.formIntersection(pages)
-            swipeBlockingPages.formIntersection(pages)
         }
     }
 
@@ -156,7 +153,6 @@ struct CompactLibraryPageStack: View {
                     listID: listID,
                     isActivePage: isActivePage,
                     cancelNewList: cancelNewList,
-                    blocksPageSwipe: { blocked in setSwipeBlocked(blocked, for: page) },
                     selectionDockFrameChanged: { interactionState.selectionDock = $0 },
                     dismissComposerKeyboard: dismissComposerKeyboard
                 )
@@ -167,7 +163,7 @@ struct CompactLibraryPageStack: View {
             if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_PAGE_LAYOUT"] == "1",
                case .list(let id) = page,
                let list = model.lists.first(where: { $0.id == id }) {
-                PageLayoutUITestProbe(name: list.name)
+                PageLayoutUITestProbe(name: list.name, listID: id)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)
@@ -184,7 +180,6 @@ struct CompactLibraryPageStack: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY + $0.safeAreaInsets.top } action: {
             contentTopChanged(page, $0)
         }
-        .modifier(OwnsPageList())
     }
 
     /// The selected page's controls. The stack owns them, so the bar keeps its buttons while
@@ -224,7 +219,7 @@ struct CompactLibraryPageStack: View {
             )
         case .list:
             // Selecting snips puts their actions in the dock instead.
-            if !editMode.isEditing {
+            if !model.isSelectingSnips {
                 libraryActions.disabled(model.isPerformingGatheredAction)
             }
         }
@@ -248,14 +243,6 @@ struct CompactLibraryPageStack: View {
                     .background { CompactLibrarySearchHost(model: model) }
                     .toolbar { DefaultToolbarItem(kind: .search, placement: .bottomBar) }
             }
-        }
-    }
-
-    private func setSwipeBlocked(_ blocked: Bool, for page: LibraryPage) {
-        if blocked {
-            swipeBlockingPages.insert(page)
-        } else {
-            swipeBlockingPages.remove(page)
         }
     }
 
@@ -352,12 +339,12 @@ struct CompactLibraryPageStack: View {
     private func canPanPage(direction: ListPagePanDirection) -> Bool {
         let isEditingVisiblePage = model.editingListID.map { $0 == model.selectedPage.listID } ?? false
         guard !(glassMenuPresentation?.isPresented ?? false), !model.isManagingLists, !model.isSearchPresented, sheet == nil,
-              (!editMode.isEditing || model.isSelectingSnips),
               !isComposerFocused,
               motion.transition?.settlement == nil,
               !motion.isCreatingFromEdge,
               !motion.isSelectorDragging,
-              !swipeBlockingPages.contains(model.selectedPage) else { return false }
+              // An edit with changes holds its list in place.
+              !(model.selectedPage.listID != nil && model.holdsSnipEdit) else { return false }
         if isEditingVisiblePage { return newListSwipeBackTarget(for: direction) != nil }
         return model.pages.count > 1 && model.pages.contains(model.selectedPage)
     }
@@ -388,19 +375,24 @@ private struct SharedBarTitle: ViewModifier {
     }
 }
 
-/// A mounted page. Selecting a page renders the stack again, but a page renders again only when
-/// it gains or loses the selection, or when what it reads changes. It builds its content in its
-/// own body, so it reads the models itself, and its actions write through bindings and state
-/// that outlive a render.
+/// A mounted page, which owns the handle on its list. Selecting a page renders the stack again,
+/// but a page renders again only when it gains or loses the selection, or when what it reads
+/// changes. It builds its content in its own body, so it reads the models itself.
+///
+/// A page keeps the content, and the actions in it, from its last render. Actions must reach
+/// state that outlives a render: models, bindings and view state. A value captured in a render,
+/// such as an environment value, is out of date by the time the action runs.
 private struct SettledPage<Content: View>: View, @MainActor Equatable {
-    let page: LibraryPage
     let isActivePage: Bool
     @ViewBuilder let content: () -> Content
+    @State private var list = PageListHandle()
 
-    var body: some View { content() }
+    var body: some View {
+        content().environment(\.pageList, list)
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.page == rhs.page && lhs.isActivePage == rhs.isActivePage
+        lhs.isActivePage == rhs.isActivePage
     }
 }
 
@@ -415,14 +407,6 @@ final class PageListHandle {
 
 extension EnvironmentValues {
     @Entry var pageList: PageListHandle?
-}
-
-private struct OwnsPageList: ViewModifier {
-    @State private var list = PageListHandle()
-
-    func body(content: Content) -> some View {
-        content.environment(\.pageList, list)
-    }
 }
 
 /// Reports the list it sits in to its page.

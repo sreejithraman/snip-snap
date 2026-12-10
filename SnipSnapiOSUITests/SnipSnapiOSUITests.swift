@@ -22,6 +22,12 @@ func pageTitle(named title: String, in app: XCUIApplication) -> XCUIElement {
 final class SnipSnapiOSUITests: XCTestCase {
     var shareAppName = ""
 
+    override func setUp() async throws {
+        try await super.setUp()
+        // A test that turns Reduce Motion on can't put it back if its runner is killed.
+        ReduceMotionSetting.reset()
+    }
+
     override func tearDown() async throws {
         await MainActor.run {
             if XCUIDevice.shared.orientation != .portrait {
@@ -872,5 +878,36 @@ final class SnipSnapiOSUITests: XCTestCase {
             app.buttons["BackButton"].tap()
         }
         XCTAssertTrue(app.buttons["new-list"].waitForExistence(timeout: 3))
+    }
+}
+
+/// Reduce Motion for the simulator the tests run on, through the accessibility setting UIKit
+/// reads. XCTest has no switch for it, so only simulator runs change it.
+enum ReduceMotionSetting {
+    private typealias Read = @convention(c) () -> UInt8
+    private typealias Write = @convention(c) (UInt8) -> Void
+
+    /// Turns Reduce Motion on until the test ends.
+    static func enable(for test: XCTestCase) throws {
+        #if targetEnvironment(simulator)
+        let previous = unsafeBitCast(try symbol("_AXSReduceMotionEnabled"), to: Read.self)()
+        let write = unsafeBitCast(try symbol("_AXSSetReduceMotionEnabled"), to: Write.self)
+        write(1)
+        test.addTeardownBlock { write(previous) }
+        #else
+        throw XCTSkip("Only a simulator's Reduce Motion setting is changed by tests.")
+        #endif
+    }
+
+    /// Turns Reduce Motion off, as the other tests expect.
+    static func reset() {
+        #if targetEnvironment(simulator)
+        guard let write = try? symbol("_AXSSetReduceMotionEnabled") else { return }
+        unsafeBitCast(write, to: Write.self)(0)
+        #endif
+    }
+
+    private static func symbol(_ name: String) throws -> UnsafeMutableRawPointer {
+        try XCTUnwrap(dlsym(dlopen(nil, RTLD_NOW), name), "No Reduce Motion setting")
     }
 }

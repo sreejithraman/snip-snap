@@ -5,7 +5,6 @@ struct LibraryActionsMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: IOSAppModel
     let settings: () -> Void
-    @Binding var editMode: EditMode
     let syncedContentSettings: SyncedContentSettingsModel
     let syncNow: @MainActor () async -> Void
     let reviewRecoveredEdits: () -> Void
@@ -27,24 +26,24 @@ struct LibraryActionsMenu: View {
     private var menuActions: some View {
         if let listID = model.selectedPage.listID {
             Button(
-                editMode.isEditing ? "Cancel" : "Select",
+                model.isSelectingSnips ? "Cancel" : "Select",
                 systemImage: "square.stack"
             ) {
                 guard model.yieldUnchangedSnipEdit() else { return }
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    let wasSelecting = editMode.isEditing
+                    let wasSelecting = model.isSelectingSnips
                     model.endSelectingSnips()
-                    editMode = wasSelecting ? .inactive : .active
+                    if !wasSelecting { model.beginSelectingSnips() }
                 }
             }
             .disabled(
                 model.holdsSnipEdit
-                    || (!editMode.isEditing && model.visibleSnips(in: listID).isEmpty)
+                    || (!model.isSelectingSnips && model.visibleSnips(in: listID).isEmpty)
             )
             .accessibilityIdentifier("select-snips")
             Divider()
             if listID != SnipList.inboxID {
-                Button("Edit List…", systemImage: "pencil") { model.editListInline(id: listID) }
+                Button("Edit List…", systemImage: "pencil") { model.editListInline(id: model.lastSelectedListID) }
                 Button("Delete List", systemImage: "trash", role: .destructive) {
                     model.haptics.invalidatePendingFeedback()
                     deletion.present(listID, in: model.lists)

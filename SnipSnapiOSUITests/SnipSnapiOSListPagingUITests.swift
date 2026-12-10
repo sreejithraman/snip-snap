@@ -314,7 +314,8 @@ extension SnipSnapiOSUITests {
     }
 
     /// Under Reduce Motion, pages fade in place instead of sliding, so they share one place on
-    /// screen. The shared bar still follows the selected page's own list for its scroll edge.
+    /// screen. The shared bar still follows the selected page's own list for its scroll edge, and
+    /// takes it back after Search covers it.
     func testBarFollowsSelectedListUnderReduceMotion() throws {
         try ReduceMotionSetting.enable(for: self)
         let app = launchApp(withGatheringFixtures: true, withPageLayoutProbe: true)
@@ -323,19 +324,18 @@ extension SnipSnapiOSUITests {
             $0[$1] = app.otherElements["page-layout-\($1)"]
         }
 
-        func assertBarFollows(_ selected: String) throws {
-            XCTAssertTrue(libraryPage(named: selected, in: app).waitForExistence(timeout: 3))
+        /// No selected page: the bar follows no list.
+        func assertBarFollows(_ selected: String?) throws {
+            if let selected { XCTAssertTrue(libraryPage(named: selected, in: app).waitForExistence(timeout: 3)) }
             let follows = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 probes.allSatisfy { page, probe in
                     guard probe.exists, let sample = try? self.pageLayoutSamples(from: probe).last else { return false }
                     return sample["reduceMotion"] == 1 && sample["barFollowsList"] == (page == selected ? 1 : 0)
                 }
             }, object: app)
+            let result = XCTWaiter.wait(for: [follows], timeout: 5)
             let samples = probes.mapValues { try? self.pageLayoutSamples(from: $0).last }
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [follows], timeout: 5), .completed,
-                "The bar must follow \(selected)'s list: \(samples)"
-            )
+            XCTAssertEqual(result, .completed, "The bar must follow \(selected ?? "no")'s list: \(samples)")
         }
         func swipe(from x: CGFloat, by distance: CGFloat, to page: String) throws {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.45))
@@ -348,6 +348,10 @@ extension SnipSnapiOSUITests {
         try swipe(from: 0.15, by: 240, to: "Inbox")
         try swipe(from: 0.85, by: -240, to: "Work")
         keepScreenshot(of: app, named: "Work under Reduce Motion")
+        _ = openSearch(in: app)
+        try assertBarFollows(nil)
+        closeSearch(in: app)
+        try assertBarFollows("Work")
     }
 
     func testPageSwipePreservesListPositionAndTitle() throws {
@@ -917,22 +921,5 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(occupiedRow.value as? String, "Not Done")
         try visibleTouchCenter(of: occupiedRow, in: app).press(forDuration: 1)
         XCTAssertTrue(app.buttons["delete-context-snip"].waitForExistence(timeout: 3))
-    }
-}
-
-/// Reduce Motion for the simulator the tests run on, through the accessibility setting UIKit
-/// reads. XCTest has no switch for it. The test puts the previous value back when it ends.
-private enum ReduceMotionSetting {
-    private typealias Read = @convention(c) () -> UInt8
-    private typealias Write = @convention(c) (UInt8) -> Void
-
-    static func enable(for test: XCTestCase) throws {
-        let process = dlopen(nil, RTLD_NOW)
-        let read = try XCTUnwrap(dlsym(process, "_AXSReduceMotionEnabled"), "No Reduce Motion setting")
-        let write = try XCTUnwrap(dlsym(process, "_AXSSetReduceMotionEnabled"), "No Reduce Motion setting")
-        let previous = unsafeBitCast(read, to: Read.self)()
-        let set = unsafeBitCast(write, to: Write.self)
-        set(1)
-        test.addTeardownBlock { set(previous) }
     }
 }

@@ -7,10 +7,12 @@ import UIKit
 /// Samples native page layout while XCTest's synchronous drag owns the test process.
 struct PageLayoutUITestProbe: UIViewControllerRepresentable {
     let name: String
+    let listID: UUID
 
-    func makeUIViewController(context: Context) -> Controller { Controller(name: name) }
+    func makeUIViewController(context: Context) -> Controller { Controller(name: name, listID: listID) }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.name = name
+        controller.listID = listID
         controller.pageList = context.environment.pageList
         controller.view.accessibilityIdentifier = "page-layout-\(name)"
     }
@@ -20,11 +22,13 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
 
     final class Controller: UIViewController {
         var name: String
+        var listID: UUID
         var displayLink: CADisplayLink?
         private var samples: [[String: CGFloat]] = []
 
-        init(name: String) {
+        init(name: String, listID: UUID) {
             self.name = name
+            self.listID = listID
             super.init(nibName: nil, bundle: nil)
         }
 
@@ -80,10 +84,11 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
             }
             if let list = pageList?.list, list.window === window {
                 value.merge(pageValues(of: list, in: window)) { $1 }
-                // Whether the shared bar follows this page's list for its scroll edge.
-                let barList = navigationController.topViewController?.contentScrollView(for: .top)
-                value["barFollowsList"] = barList === list ? 1 : 0
             }
+            // Whether the shared bar follows this page's list for its scroll edge, told by the
+            // list's own identifier rather than by the page's handle.
+            let barList = navigationController.topViewController?.contentScrollView(for: .top)
+            value["barFollowsList"] = barList?.accessibilityIdentifier == "snip-list-\(listID.uuidString)" ? 1 : 0
             if samples.last != value { samples.append(value) }
             if samples.count > 1000 { samples.removeFirst() }
         }

@@ -339,7 +339,8 @@ final class IOSAppModel {
 
     func endSelectingSnips() {
         haptics.invalidatePendingFeedback()
-        gathering = nil
+        // Every list reads the gathering; clearing an absent one would render them all again.
+        if gathering != nil { gathering = nil }
         newListMoveRequest = nil
     }
 
