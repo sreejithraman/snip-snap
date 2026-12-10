@@ -191,8 +191,8 @@ final class PendingSnipSaves {
         directory.appending(path: requestID.uuidString, directoryHint: .isDirectory)
     }
 
-    /// Writes the record last, so a folder without one never held a handed-off snip. On a failed handoff, a file
-    /// that couldn't move back stays in the folder until the next launch, as a draft's staged files do.
+    /// Writes the record last, so a folder without one never held a handed-off snip. On a failed handoff whose files
+    /// can't all move back, they stay in the folder until launch clears recordless folders.
     private func persisted(_ snip: PendingSnip, moving attachments: [URL]) throws -> PendingSnip {
         let folder = folder(for: snip.requestID)
         let paths = attachments.indices.map { "\($0)/\(attachments[$0].lastPathComponent)" }
