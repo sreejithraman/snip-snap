@@ -20,7 +20,7 @@ extension SnipSnapiOSUITests {
         } else {
             clipboard.tap()
         }
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(clipboard.isSelected)
         let search = openSearch(in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 3))
@@ -40,7 +40,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.staticTexts["Work"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["list-selector"].exists)
         closeSearch(in: app)
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)["list-selector"].exists)
         XCTAssertTrue(app.buttons["clipboard-tab"].isSelected)
     }
@@ -861,7 +861,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(stack.waitForExistence(timeout: 3), "Swiping the stack must not move selected items.")
         XCTAssertEqual(stack.value as? String, "2 items")
         XCTAssertEqual(stack.frame.minY, originalFrame.minY, accuracy: 1)
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         let inboxContents = selectedListContents(in: app)
         let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         proof.name = "Selected stack stays put after swipe"
@@ -885,7 +885,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(collectionRow(named: "Sketch a simpler selection flow", in: inboxContents).waitForNonExistence(timeout: 3))
         let work = listControl(named: "Work", in: app)
         if !work.isSelected { tapVisibleSelectorTab(work, in: app) }
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(work.isSelected)
         let workContents = selectedListContents(in: app)
         XCTAssertTrue(collectionRow(named: "Sketch a simpler selection flow", in: workContents).waitForExistence(timeout: 3))
@@ -1064,11 +1064,11 @@ extension SnipSnapiOSUITests {
         }
         XCTAssertTrue(collectionRow(named: "Sketch a simpler selection flow", in: app).waitForExistence(timeout: 10))
         tapVisibleSelectorTab(listControl(named: "Work", in: app), in: app)
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         createSnip("Work selection", in: app)
         returnToCollection(in: app)
         tapVisibleSelectorTab(listControl(named: "Inbox", in: app), in: app)
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         _ = try visibleTouchCenter(of: row(named: "Sketch a simpler selection flow", in: app), in: app)
         enterSelection(in: app)
         try visibleTouchCenter(of: selectableRow(named: "Sketch a simpler selection flow"), in: app).tap()
@@ -1077,7 +1077,7 @@ extension SnipSnapiOSUITests {
 
         let toWork = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.3))
         toWork.press(forDuration: 0.05, thenDragTo: toWork.withOffset(CGVector(dx: -180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(hasVisibleTouchTarget(app.buttons["collapse-gathered"], in: app))
         XCTAssertTrue(hasVisibleTouchTarget(app.buttons["Deselect: Sketch a simpler selection flow"], within: app.scrollViews["gathered-contents"], in: app))
         try visibleTouchCenter(of: selectableRow(named: "Work selection"), in: app).tap()
@@ -1089,14 +1089,14 @@ extension SnipSnapiOSUITests {
 
         let toInbox = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3))
         toInbox.press(forDuration: 0.05, thenDragTo: toInbox.withOffset(CGVector(dx: 180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(hasVisibleTouchTarget(app.buttons["collapse-gathered"], in: app))
         XCTAssertTrue(hasVisibleTouchTarget(app.buttons["Deselect: Work selection"], within: app.scrollViews["gathered-contents"], in: app))
         XCTAssertFalse(collectionRow(named: "Sketch a simpler selection flow", in: app).exists)
         try visibleTouchCenter(of: app.buttons["finish-selecting"], in: app).tap()
         XCTAssertTrue(collectionRow(named: "Sketch a simpler selection flow", in: app).waitForExistence(timeout: 3))
         tapVisibleSelectorTab(listControl(named: "Work", in: app), in: app)
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(collectionRow(named: "Work selection", in: app).waitForExistence(timeout: 3))
     }
 
@@ -1178,13 +1178,13 @@ extension SnipSnapiOSUITests {
         app.buttons["create-and-move"].tap()
         let firstList = listControl(named: "First list", in: app)
         XCTAssertTrue(firstList.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["First list"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "First list", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(firstList.isSelected)
         let firstListContents = selectedListContents(in: app)
         XCTAssertTrue(collectionRow(named: "Move into a new list", in: firstListContents).waitForExistence(timeout: 3))
         let inbox = listControl(named: "Inbox", in: app)
         inbox.tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(inbox.isSelected)
         let inboxContents = selectedListContents(in: app)
         let absentFromInbox = collectionRow(named: "Move into a new list", in: inboxContents)

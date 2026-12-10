@@ -45,7 +45,7 @@ private struct VerticalBarSideButtons: ViewModifier {
 }
 
 /// SwiftUI has no environment value for the vertical bar, so this reads the UIKit trait.
-private struct VerticalBarProbe: UIViewRepresentable {
+struct VerticalBarProbe: UIViewRepresentable {
     @Binding var hasVerticalBar: Bool
 
     static func hasVerticalBar(in traits: UITraitCollection?) -> Bool {

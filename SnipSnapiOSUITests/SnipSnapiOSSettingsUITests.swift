@@ -263,7 +263,7 @@ extension SnipSnapiOSUITests {
         add(proof)
         syncAction.tap()
         app.buttons["clipboard-tab"].tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         app.buttons["library-actions"].tap()
         XCTAssertTrue(syncAction.waitForExistence(timeout: 3))
         XCTAssertEqual(syncAction.label, "Sync")

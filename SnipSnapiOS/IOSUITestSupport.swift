@@ -50,15 +50,16 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
         }
 
         @objc private func sample() {
-            guard let navigationController, let window = view.window else { return }
-            func collection(in view: UIView) -> UICollectionView? {
-                (view as? UICollectionView) ?? view.subviews.lazy.compactMap { collection(in: $0) }.first
-            }
-            let contentLayer = navigationController.topViewController?.view.layer ?? navigationController.view.layer
-            let pageFrame = contentLayer.convert(contentLayer.bounds, to: window.layer)
-            guard pageFrame.intersection(window.bounds).width > 1,
-                  let list = collection(in: navigationController.view),
-                  let cell = list.visibleCells.min(by: { $0.frame.minY < $1.frame.minY }) else { return }
+            guard let navigationController, let window = view.window,
+                  let list = pageList.flatMap({ $0.window === window ? $0 : nil }) ?? view.enclosingPageList()
+            else { return }
+            pageList = list
+            let pageX = list.convert(list.bounds, to: window).minX
+            let title = IndexPath(item: 0, section: 0)
+            guard abs(pageX) < window.bounds.width,
+                  let cell = list.visibleCells
+                    .filter({ list.indexPath(for: $0) != title })
+                    .min(by: { $0.frame.minY < $1.frame.minY }) else { return }
             let toolbarItems = navigationController.topViewController?.navigationItem.trailingItemGroups
                 .flatMap(\.barButtonItems) ?? []
             var hasVerticalBar = false
@@ -66,7 +67,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 hasVerticalBar = scene.traitCollection.verticalBarEdge != .unspecified
             }
             var value: [String: CGFloat] = [
-                "pageX": pageFrame.minX,
+                "pageX": pageX,
                 "collectionWidth": list.bounds.width,
                 "viewportHeight": list.bounds.height,
                 "contentHeight": list.contentSize.height,
@@ -76,26 +77,52 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 "cellSafeWidth": cell.safeAreaLayoutGuide.layoutFrame.width,
                 "contentOffsetY": list.contentOffset.y,
                 "navigationBarHeight": navigationController.navigationBar.bounds.height,
-                "toolbarSlotCount": CGFloat(toolbarItems.count),
-                // Hidden controls keep their slots as empty views; shown ones are icons.
-                "toolbarIconCount": CGFloat(toolbarItems.count { $0.image != nil }),
+                "toolbarItemCount": CGFloat(toolbarItems.count),
                 "hasVerticalBar": hasVerticalBar ? 1 : 0
             ]
-            func titleHeights(in view: UIView, clippedTo clip: CGRect) -> [CGFloat] {
-                guard !view.isHidden, view.alpha > 0.01 else { return [] }
-                let frame = view.layer.convert(view.layer.bounds, to: window.layer)
-                let visibleClip = view.clipsToBounds ? clip.intersection(frame) : clip
-                let visible = frame.intersection(visibleClip)
-                let own = (view as? UILabel).flatMap {
-                    $0.text == name && !visible.isNull && !visible.isEmpty ? visible.height : nil
-                }
-                return (own.map { [$0] } ?? []) + view.subviews.flatMap { titleHeights(in: $0, clippedTo: visibleClip) }
+            // The page's title is its list's first row; count what shows below the bar.
+            if let titleCell = list.cellForItem(at: title) {
+                let shown = list.convert(list.bounds, to: window)
+                    .inset(by: UIEdgeInsets(top: list.adjustedContentInset.top, left: 0, bottom: 0, right: 0))
+                let visible = titleCell.convert(titleCell.bounds, to: window).intersection(shown)
+                value["visibleTitleHeight"] = visible.isNull ? 0 : visible.height
             }
-            if let height = titleHeights(in: navigationController.view, clippedTo: window.bounds).max() {
-                value["visibleTitleHeight"] = height
+            // The bar's controls: where each shows, whether it shows, and which view draws it.
+            // A new view means UIKit rebuilt the control, which blinks.
+            for (key, identifier) in [("options", "workflow-options"), ("actions", "library-actions")] {
+                guard let control = control(identifiedAs: identifier, items: toolbarItems, in: navigationController.view) else {
+                    value["\(key)Shown"] = 0
+                    continue
+                }
+                let frame = control.convert(control.bounds, to: window)
+                value["\(key)X"] = frame.midX
+                value["\(key)Y"] = frame.midY
+                value["\(key)Shown"] = control.isVisibleOnScreen ? 1 : 0
+                value["\(key)View"] = CGFloat(viewNumber(for: control))
             }
             if samples.last != value { samples.append(value) }
             if samples.count > 1000 { samples.removeFirst() }
+        }
+
+        private weak var pageList: UICollectionView?
+
+        /// A bar control's view: a SwiftUI control hosts its own view in the item; UIKit draws the
+        /// rest as buttons that carry the identifier. Searched again only once a view leaves the window.
+        private func control(identifiedAs identifier: String, items: [UIBarButtonItem], in root: UIView) -> UIView? {
+            if let hosted = items.first(where: { $0.accessibilityIdentifier == identifier })?.customView { return hosted }
+            if let cached = controlViews.last(where: { $0.accessibilityIdentifier == identifier }), cached.window != nil {
+                return cached
+            }
+            return root.firstDescendant(identifiedAs: identifier)
+        }
+
+        /// Held so a new control can't reuse a released one's address.
+        private var controlViews: [UIView] = []
+
+        private func viewNumber(for view: UIView) -> Int {
+            if let index = controlViews.firstIndex(where: { $0 === view }) { return index + 1 }
+            controlViews.append(view)
+            return controlViews.count
         }
     }
 
@@ -105,6 +132,24 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
             get { read?() }
             set {}
         }
+    }
+}
+
+private extension UIView {
+    func firstDescendant(identifiedAs identifier: String) -> UIView? {
+        if accessibilityIdentifier == identifier { return self }
+        return subviews.lazy.compactMap { $0.firstDescendant(identifiedAs: identifier) }.first
+    }
+
+    /// Whether the view draws on screen: in a window, unhidden and opaque up its ancestors, and inside the window.
+    var isVisibleOnScreen: Bool {
+        guard let window else { return false }
+        var view: UIView? = self
+        while let current = view {
+            if current.isHidden || current.alpha < 0.99 { return false }
+            view = current.superview
+        }
+        return window.bounds.intersects(convert(bounds, to: window))
     }
 }
 

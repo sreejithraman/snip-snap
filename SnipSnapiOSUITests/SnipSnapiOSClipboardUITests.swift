@@ -207,7 +207,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         waitForHittable(paste)
         XCTAssertEqual(paste.label, "Paste")
         XCTAssertEqual(paste.frame.midX, listPageFrame.midX, accuracy: 2)
@@ -282,7 +282,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         assertVerticalBarLayout()
         XCTAssertEqual(paste.label, "Paste")
         XCTAssertEqual(paste.frame.midY, inboxPasteFrame.midY, accuracy: 2)
@@ -330,7 +330,7 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Search'")).count, 1)
         XCTAssertFalse(app.searchFields["Search"].exists)
         app.buttons["clipboard-tab"].tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.searchFields["Search"].exists || app.buttons["Search"].exists)
         XCTAssertTrue(app.buttons["workflow-options"].exists)
         XCTAssertTrue(app.buttons["library-actions"].exists)
@@ -349,7 +349,7 @@ extension SnipSnapiOSUITests {
         search.typeText("Missing entry")
         XCTAssertTrue(app.staticTexts["No results"].waitForExistence(timeout: 3))
         closeSearch(in: app)
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.searchFields["Search"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["No pinned entries"].waitForExistence(timeout: 3))
         app.buttons["workflow-options"].tap()
@@ -379,7 +379,7 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         let clipboard = app.buttons["clipboard-tab"]
         clipboard.tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         clipboard.tap()
         let newList = app.buttons["list-management-new"]
         let deadline = ContinuousClock.now + .seconds(3)
@@ -390,7 +390,7 @@ extension SnipSnapiOSUITests {
         newList.tap()
         XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 4))
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["New List"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "New List", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(compactListTab(named: "New List", in: app).isSelected)
     }
 
@@ -404,7 +404,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(clipboard.isSelected)
 
         // The rail has no actions menu of its own, so this is the page's.

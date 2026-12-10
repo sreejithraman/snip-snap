@@ -11,6 +11,7 @@ module IOSTestSelection
   PAGE_LAYOUT_TESTS = %w[
     testPageLayoutStaysStableDuringSlowSwipes
     testLongListTitleStaysStableDuringSlowSwipes
+    testBarControlsStayInPlaceBetweenClipboardAndList
   ].freeze
 
   GROUPS = {
@@ -64,7 +65,7 @@ module IOSTestSelection
       ]
     },
     'paging-layout' => {
-      description: 'Native title, wrapping, and reserved toolbar space during slow canceled/completed swipes.',
+      description: 'Page titles, wrapping, reserved toolbar space, and still bar buttons during slow swipes.',
       tests: PAGE_LAYOUT_TESTS
     },
     'paging' => {
