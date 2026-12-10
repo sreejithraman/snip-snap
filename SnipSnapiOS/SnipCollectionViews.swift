@@ -106,9 +106,9 @@ struct SnipCollectionView: View {
         .modifier(CollectionScreenPresentation(
             title: isEditingList ? "" : displayedList.name,
             titleColor: displayedList.accent.color,
-            showsControls: layout == .compactStack || !model.isSearchPresented,
+            showsControls: !model.isSearchPresented,
             recedesControls: showsListEditor,
-            trailingControls: collectionToolbar,
+            trailingControls: ListViewOptionsMenu(model: model),
             libraryActions: showsLibraryActions
                 ? libraryActions.disabled(model.isPerformingGatheredAction) : nil
         ))
@@ -493,10 +493,6 @@ struct SnipCollectionView: View {
     }
 
     private var showsLibraryActions: Bool { !isSelecting }
-
-    private var collectionToolbar: some View {
-        ListViewOptionsMenu(model: model)
-    }
 
     private var emptySystemImage: String { "text.page" }
 

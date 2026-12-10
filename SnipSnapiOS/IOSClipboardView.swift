@@ -9,8 +9,6 @@ import UniformTypeIdentifiers
 final class ClipboardViewState {
     var onlyPinned = false
     var newestFirst = true
-    /// The bar's menu asks; the page confirms.
-    var confirmsClear = false
 }
 
 /// The Clipboard's view options, for whichever bar shows the Clipboard's controls.
@@ -38,16 +36,16 @@ struct ClipboardViewOptionsMenu: View {
 
 /// The Clipboard's library actions, for whichever bar shows the Clipboard's controls.
 struct ClipboardActionsMenu: View {
-    let viewState: ClipboardViewState
     let model: IOSClipboardModel
     let libraryModel: IOSAppModel
     let syncedContentSettings: SyncedContentSettingsModel
     let syncNow: @MainActor () async -> Void
     let settings: () -> Void
+    @State private var confirmsClear = false
 
     var body: some View {
         Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) {
-            Button("Clear unpinned history", systemImage: "trash", role: .destructive) { viewState.confirmsClear = true }
+            Button("Clear unpinned history", systemImage: "trash", role: .destructive) { confirmsClear = true }
                 .disabled(!model.entries.contains { !$0.isPinned })
             Divider()
             LibrarySyncAction(syncedContentSettings: syncedContentSettings, syncNow: syncNow)
@@ -60,6 +58,11 @@ struct ClipboardActionsMenu: View {
                 .accessibilityIdentifier("settings")
         }
         .accessibilityIdentifier("library-actions")
+        .confirmationDialog("Clear unpinned history?", isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button("Clear unpinned history", role: .destructive) { Task { await model.clear() } }
+        } message: {
+            Text(model.syncIsActive ? "This clears unpinned history across synced devices. Pinned items stay." : "This clears unpinned history on this device. Pinned items stay.")
+        }
     }
 }
 
@@ -73,11 +76,10 @@ struct IOSClipboardView: View {
     @Binding var sheet: AppSheet?
     var settings: () -> Void = {}
     var isActivePage = true
-    var presentsSearchInline = true
     @State var viewState = ClipboardViewState()
 
     private var isSearching: Bool { isActivePage && libraryModel.isSearchPresented }
-    private var showsInlineSearch: Bool { presentsSearchInline && isSearching }
+    private var showsInlineSearch: Bool { navigationBar == .own && isSearching }
 
     private var entries: [ClipboardEntry] {
         ClipboardViewOptions(
@@ -108,16 +110,13 @@ struct IOSClipboardView: View {
         }
         .modifier(CollectionScreenPresentation(
             title: String(localized: "Clipboard"),
-            showsControls: !presentsSearchInline || !libraryModel.isSearchPresented,
+            showsControls: !libraryModel.isSearchPresented,
             trailingControls: ClipboardViewOptionsMenu(viewState: viewState),
             libraryActions: ClipboardActionsMenu(
-                viewState: viewState, model: model, libraryModel: libraryModel,
+                model: model, libraryModel: libraryModel,
                 syncedContentSettings: syncedContentSettings, syncNow: syncNow, settings: settings
             )
         ))
-        .onChange(of: isActivePage) { _, active in
-            if !active { viewState.confirmsClear = false }
-        }
     }
 
     private var clipboardContent: some View {
@@ -177,11 +176,6 @@ struct IOSClipboardView: View {
                 )
                 .accessibilityIdentifier("empty-clipboard")
             }
-        }
-        .confirmationDialog("Clear unpinned history?", isPresented: $viewState.confirmsClear, titleVisibility: .visible) {
-            Button("Clear unpinned history", role: .destructive) { Task { await model.clear() } }
-        } message: {
-            Text(model.syncIsActive ? "This clears unpinned history across synced devices. Pinned items stay." : "This clears unpinned history on this device. Pinned items stay.")
         }
         .task { await model.load() }
         .refreshable { await model.synchronize() }

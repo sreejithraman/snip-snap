@@ -69,10 +69,11 @@ module IOSTestSelection
       tests: PAGE_LAYOUT_TESTS
     },
     'paging' => {
-      description: 'Layout during swipes, retained scroll and drafts, selector paging, and edge creation/cancellation.',
+      description: 'Layout during swipes, retained scroll and drafts, the Clipboard clear prompt, selector paging, and edge creation/cancellation.',
       tests: PAGE_LAYOUT_TESTS + %w[
         testPageSwipePreservesListPositionAndTitle
         testPageSwipeMovesBetweenInboxAndClipboard
+        testClipboardClearConfirmationStaysWithItsMenu
         testLeadingClipboardPasteCapturesCopiedText
         testClipboardAndSelectorPreserveNavigationAndDraft
         testSelectorSwipeReturnsToCompactWidth

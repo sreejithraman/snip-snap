@@ -172,26 +172,32 @@ extension SnipSnapiOSUITests {
         screenshot.name = "Page after slow swipe round trip"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        XCTAssertGreaterThan(measured.count, 10, "The check must sample the live drag, not only settlement.")
-        let positions = try measured.map { try XCTUnwrap($0["pageX"]) }
+        // Samples while any of the source page shows; the bar's are in every sample.
+        let pageSamples = measured.filter { $0["pageX"] != nil }
+        XCTAssertGreaterThan(pageSamples.count, 10, "The check must sample the live drag, not only settlement.")
+        let positions = pageSamples.compactMap { $0["pageX"] }
         XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150)
         XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarItemCount"]), 0, "The shared bar must show the page's controls before paging.")
-        for name in [
-            "collectionWidth", "snipWidth", "snipHeight", "trailingSafeArea",
-            "cellSafeWidth", "contentOffsetY", "navigationBarHeight", "toolbarItemCount"
-        ] {
+        for name in ["navigationBarHeight", "toolbarItemCount"] {
             let values = try measured.map { try XCTUnwrap($0[name]) }
+            XCTAssertEqual(Set(values), [try XCTUnwrap(baseline[name])], "\(name) changed while sliding")
+        }
+        for name in [
+            "collectionWidth", "snipWidth", "snipHeight", "trailingSafeArea", "cellSafeWidth", "contentOffsetY"
+        ] {
+            let values = try pageSamples.map { try XCTUnwrap($0[name]) }
             let expected = try XCTUnwrap(baseline[name])
-            let tolerance = name == "toolbarItemCount" ? 0.0 : 1.0
-            XCTAssertEqual(values.min() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
-            XCTAssertEqual(values.max() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
+            XCTAssertEqual(values.min() ?? 0, expected, accuracy: 1, "\(name) changed while sliding")
+            XCTAssertEqual(values.max() ?? 0, expected, accuracy: 1, "\(name) changed while sliding")
         }
         try assertBarControlsStayStill(in: measured, from: baseline)
         XCTAssertEqual(app.buttons.matching(identifier: "library-actions").count, 1,
                        "Only the settled page's library actions should be accessible.")
         let titleHeight = try XCTUnwrap(baseline["visibleTitleHeight"])
-        let movingTitles = measured.filter { abs($0["pageX"] ?? 0) > 8 }.compactMap { $0["visibleTitleHeight"] }
+        let moving = pageSamples.filter { abs($0["pageX"] ?? 0) > 8 }
+        let movingTitles = moving.compactMap { $0["visibleTitleHeight"] }
         XCTAssertGreaterThan(movingTitles.count, 5, "Sample the page title while it is visible during motion.")
+        XCTAssertEqual(movingTitles.count, moving.count, "The title must draw in every frame the page shows.")
         XCTAssertEqual(movingTitles.min() ?? 0, titleHeight, accuracy: 1)
         XCTAssertEqual(movingTitles.max() ?? 0, titleHeight, accuracy: 1)
     }
@@ -221,7 +227,8 @@ extension SnipSnapiOSUITests {
     }
 
     /// Clipboard and the lists share one bar. Its controls hold still while Inbox slides out, then
-    /// Clipboard's controls take their places.
+    /// Clipboard's controls take their places, and the reverse on the way back. Each page's menu
+    /// acts on that page.
     func testBarControlsStayInPlaceBetweenClipboardAndList() throws {
         let app = launchApp(withGatheringFixtures: true, withPageLayoutProbe: true)
         try requireCompactSelector(in: app)
@@ -230,39 +237,80 @@ extension SnipSnapiOSUITests {
         let options = app.buttons["workflow-options"]
         waitForHittable(actions)
         waitForHittable(options)
-        let listActions = actions.frame
-        let listOptions = options.frame
+        let homes = [(actions, actions.frame), (options, options.frame)]
         let probe = app.otherElements["page-layout-Inbox"]
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
-        let baselineSamples = try pageLayoutSamples(from: probe)
-        let baseline = try XCTUnwrap(baselineSamples.last)
 
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
-                    withVelocity: 80, thenHoldForDuration: 0.5)
-        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
-        let measured = Array(try pageLayoutSamples(from: probe).dropFirst(max(0, baselineSamples.count - 1)))
-        let positions = measured.compactMap { $0["pageX"] }
-        XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150, "Sample Inbox while it slides out.")
-        try assertBarControlsStayStill(in: measured, from: baseline, reshapesOnce: true)
+        func swipe(from x: CGFloat, by distance: CGFloat, to page: String) throws {
+            let before = try pageLayoutSamples(from: probe)
+            let baseline = try XCTUnwrap(before.last)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)),
+                        withVelocity: 80, thenHoldForDuration: 0.5)
+            XCTAssertTrue(libraryPage(named: page, in: app).waitForExistence(timeout: 3))
+            waitForHittable(actions)
+            waitForHittable(options)
+            let measured = Array(try pageLayoutSamples(from: probe).dropFirst(max(0, before.count - 1)))
+            let positions = measured.compactMap { $0["pageX"] }
+            XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150, "Sample Inbox while it slides.")
+            try assertBarControlsStayStill(in: measured, from: baseline, reshapesOnce: true)
+            for (control, home) in homes {
+                XCTAssertEqual(control.frame.midX, home.midX, accuracy: 1)
+                XCTAssertEqual(control.frame.midY, home.midY, accuracy: 1)
+            }
+        }
+        func assertActions(clearsClipboard: Bool) {
+            actions.tap()
+            XCTAssertEqual(app.buttons["Clear unpinned history"].waitForExistence(timeout: 3), clearsClipboard)
+            XCTAssertEqual(app.buttons["select-snips"].exists, !clearsClipboard)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6)).tap()
+            XCTAssertTrue(app.buttons["Settings"].waitForNonExistence(timeout: 3))
+        }
 
-        waitForHittable(actions)
-        waitForHittable(options)
+        try swipe(from: 0.15, by: 240, to: "Clipboard")
         keepScreenshot(of: app, named: "Clipboard controls in the list's places")
-        for (control, home) in [(actions, listActions), (options, listOptions)] {
-            XCTAssertEqual(control.frame.midX, home.midX, accuracy: 1)
-            XCTAssertEqual(control.frame.midY, home.midY, accuracy: 1)
+        assertActions(clearsClipboard: true)
+        try swipe(from: 0.85, by: -240, to: "Inbox")
+        assertActions(clearsClipboard: false)
+    }
+
+    /// The Clipboard's clear prompt belongs to its menu: cancelling it keeps the history, paging
+    /// away and back doesn't bring it back, and confirming clears.
+    func testClipboardClearConfirmationStaysWithItsMenu() throws {
+        let app = launchApp(withClipboardEntry: true)
+        try requireCompactSelector(in: app)
+        app.buttons["clipboard-tab"].tap()
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        let entries = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "clipboard-entry-")
+        )
+        XCTAssertTrue(entries.firstMatch.waitForExistence(timeout: 5))
+        let actions = app.buttons["library-actions"]
+        let prompt = app.staticTexts["Clear unpinned history?"]
+        func askToClear() {
+            waitForHittable(actions)
+            actions.tap()
+            let clear = app.buttons["Clear unpinned history"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 3))
+            clear.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 3))
         }
-        let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
-        back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: -240, dy: 0)),
-                   withVelocity: 80, thenHoldForDuration: 0.5)
+
+        askToClear()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6)).tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(entries.firstMatch.exists)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -240, dy: 0)))
         XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
-        waitForHittable(actions)
-        waitForHittable(options)
-        for (control, home) in [(actions, listActions), (options, listOptions)] {
-            XCTAssertEqual(control.frame.midX, home.midX, accuracy: 1)
-            XCTAssertEqual(control.frame.midY, home.midY, accuracy: 1)
-        }
+        let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: 240, dy: 0)))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(prompt.exists, "A cancelled prompt must not return with its page.")
+
+        askToClear()
+        app.buttons["Clear unpinned history"].tap()
+        XCTAssertTrue(entries.firstMatch.waitForNonExistence(timeout: 5))
     }
 
     func testPageSwipePreservesListPositionAndTitle() throws {
@@ -298,6 +346,7 @@ extension SnipSnapiOSUITests {
         let probe = app.otherElements["page-layout-Inbox"]
         let before = try XCTUnwrap(pageLayoutSamples(from: probe).last)
         let originalTitleHeight = before["visibleTitleHeight"] ?? 0
+        if originalTitleTop == nil { assertInlineTitle("Inbox", in: app) }
         keepScreenshot(of: app, named: "Inbox before Search")
 
         let search = openSearch(in: app)
@@ -325,6 +374,7 @@ extension SnipSnapiOSUITests {
         measurement.lifetime = .keepAlways
         add(measurement)
         keepScreenshot(of: app, named: "Inbox after closing Search")
+        if originalTitleTop == nil { assertInlineTitle("Inbox", in: app) }
         if result != .completed || abs(restoredTitleHeight - originalTitleHeight) > 1 {
             let trace = XCTAttachment(data: try JSONEncoder().encode(layoutSamples), uniformTypeIdentifier: "public.json")
             trace.name = "Native layout during Search dismissal"

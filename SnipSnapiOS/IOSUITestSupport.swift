@@ -50,16 +50,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
         }
 
         @objc private func sample() {
-            guard let navigationController, let window = view.window,
-                  let list = pageList.flatMap({ $0.window === window ? $0 : nil }) ?? view.enclosingPageList()
-            else { return }
-            pageList = list
-            let pageX = list.convert(list.bounds, to: window).minX
-            let title = IndexPath(item: 0, section: 0)
-            guard abs(pageX) < window.bounds.width,
-                  let cell = list.visibleCells
-                    .filter({ list.indexPath(for: $0) != title })
-                    .min(by: { $0.frame.minY < $1.frame.minY }) else { return }
+            guard let navigationController, let window = view.window else { return }
             let toolbarItems = navigationController.topViewController?.navigationItem.trailingItemGroups
                 .flatMap(\.barButtonItems) ?? []
             var hasVerticalBar = false
@@ -67,28 +58,13 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 hasVerticalBar = scene.traitCollection.verticalBarEdge != .unspecified
             }
             var value: [String: CGFloat] = [
-                "pageX": pageX,
-                "collectionWidth": list.bounds.width,
-                "viewportHeight": list.bounds.height,
-                "contentHeight": list.contentSize.height,
-                "snipWidth": cell.contentView.bounds.width,
-                "snipHeight": cell.contentView.bounds.height,
-                "trailingSafeArea": list.safeAreaInsets.right,
-                "cellSafeWidth": cell.safeAreaLayoutGuide.layoutFrame.width,
-                "contentOffsetY": list.contentOffset.y,
                 "navigationBarHeight": navigationController.navigationBar.bounds.height,
                 "toolbarItemCount": CGFloat(toolbarItems.count),
                 "hasVerticalBar": hasVerticalBar ? 1 : 0
             ]
-            // The page's title is its list's first row; count what shows below the bar.
-            if let titleCell = list.cellForItem(at: title) {
-                let shown = list.convert(list.bounds, to: window)
-                    .inset(by: UIEdgeInsets(top: list.adjustedContentInset.top, left: 0, bottom: 0, right: 0))
-                let visible = titleCell.convert(titleCell.bounds, to: window).intersection(shown)
-                value["visibleTitleHeight"] = visible.isNull ? 0 : visible.height
-            }
-            // The bar's controls: where each shows, whether it shows, and which view draws it.
-            // A new view means UIKit rebuilt the control, which blinks.
+            // The bar's controls, sampled whether or not this page shows: where each shows,
+            // whether it shows, and which view draws it. A new view means UIKit rebuilt the
+            // control, which blinks.
             for (key, identifier) in [("options", "workflow-options"), ("actions", "library-actions")] {
                 guard let control = control(identifiedAs: identifier, items: toolbarItems, in: navigationController.view) else {
                     value["\(key)Shown"] = 0
@@ -100,8 +76,42 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 value["\(key)Shown"] = control.isVisibleOnScreen ? 1 : 0
                 value["\(key)View"] = CGFloat(viewNumber(for: control))
             }
+            if let list = pageList.flatMap({ $0.window === window ? $0 : nil }) ?? view.enclosingPageList() {
+                pageList = list
+                value.merge(pageValues(of: list, in: window)) { $1 }
+            }
             if samples.last != value { samples.append(value) }
             if samples.count > 1000 { samples.removeFirst() }
+        }
+
+        /// This page's layout while any of it shows.
+        private func pageValues(of list: UICollectionView, in window: UIWindow) -> [String: CGFloat] {
+            let pageX = list.convert(list.bounds, to: window).minX
+            let title = IndexPath(item: 0, section: 0)
+            guard abs(pageX) < window.bounds.width,
+                  let cell = list.visibleCells
+                    .filter({ list.indexPath(for: $0) != title })
+                    .min(by: { $0.frame.minY < $1.frame.minY }) else { return [:] }
+            var value: [String: CGFloat] = [
+                "pageX": pageX,
+                "collectionWidth": list.bounds.width,
+                "viewportHeight": list.bounds.height,
+                "contentHeight": list.contentSize.height,
+                "snipWidth": cell.contentView.bounds.width,
+                "snipHeight": cell.contentView.bounds.height,
+                "trailingSafeArea": list.safeAreaInsets.right,
+                "cellSafeWidth": cell.safeAreaLayoutGuide.layoutFrame.width,
+                "contentOffsetY": list.contentOffset.y
+            ]
+            // The page's title is its list's first row; count what draws on screen below the bar.
+            if let titleCell = list.cellForItem(at: title) {
+                let shown = list.convert(list.bounds, to: window)
+                    .inset(by: UIEdgeInsets(top: list.adjustedContentInset.top, left: 0, bottom: 0, right: 0))
+                    .intersection(window.bounds)
+                let visible = titleCell.convert(titleCell.bounds, to: window).intersection(shown)
+                value["visibleTitleHeight"] = visible.isNull || !titleCell.contentView.isVisibleOnScreen ? 0 : visible.height
+            }
+            return value
         }
 
         private weak var pageList: UICollectionView?

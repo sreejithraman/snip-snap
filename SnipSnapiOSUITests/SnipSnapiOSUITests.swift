@@ -199,6 +199,18 @@ final class SnipSnapiOSUITests: XCTestCase {
         }
     }
 
+    /// A page whose title has scrolled under the bar shows its name inline there. A vertical bar
+    /// leaves no room for a title, so the stack removes it and the bar has no element.
+    func assertInlineTitle(_ title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let inline = app.staticTexts["inline-page-title"]
+        if app.navigationBars.firstMatch.exists {
+            XCTAssertTrue(inline.waitForExistence(timeout: 3), "The bar must name the scrolled page.", file: file, line: line)
+            XCTAssertEqual(inline.label, title, file: file, line: line)
+        } else {
+            XCTAssertFalse(inline.exists, "A vertical bar has no inline title.", file: file, line: line)
+        }
+    }
+
     func scrollToListAnchor(in app: XCUIApplication) -> XCUIElement {
         XCTAssertTrue(collectionRow(named: "Fixture 23", in: app).waitForExistence(timeout: 5))
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
@@ -222,6 +234,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 4), .completed,
                        "Returning to Inbox must preserve the visible snip position and its title's scroll state")
+        if titleTop == nil { assertInlineTitle("Inbox", in: app) }
     }
 
     func createSnip(_ text: String, in app: XCUIApplication) {

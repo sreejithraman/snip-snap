@@ -207,7 +207,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
         waitForHittable(paste)
         XCTAssertEqual(paste.label, "Paste")
         XCTAssertEqual(paste.frame.midX, listPageFrame.midX, accuracy: 2)
@@ -282,7 +282,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
         assertVerticalBarLayout()
         XCTAssertEqual(paste.label, "Paste")
         XCTAssertEqual(paste.frame.midY, inboxPasteFrame.midY, accuracy: 2)
@@ -404,7 +404,7 @@ extension SnipSnapiOSUITests {
         let clipboard = app.buttons["clipboard-sidebar"]
         XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
         clipboard.tap()
-        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
         XCTAssertTrue(clipboard.isSelected)
 
         // The rail has no actions menu of its own, so this is the page's.

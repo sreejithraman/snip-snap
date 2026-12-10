@@ -19,7 +19,7 @@ enum PageToolbarSymbol {
 /// A page's view options and library actions, at the bar's trailing edge. While the list
 /// editor is open they recede: secondary tint, no glass.
 struct PageControlsGroup<ViewOptions: View, LibraryActions: View>: ToolbarContent {
-    var recedes = false
+    let recedes: Bool
     let viewOptions: ViewOptions
     let libraryActions: LibraryActions?
 
@@ -58,8 +58,8 @@ struct CollectionScreenPresentation<TrailingControls: View, LibraryActions: View
     }
 
     func body(content: Content) -> some View {
-        // A shared bar has no title under a vertical bar, so the page carries its own name. It's a
-        // label, because the page's list keeps its own identifier.
+        // The page carries its own name: a shared bar shows only the selected page's, and none
+        // under a vertical bar. It's a label, because the page's list keeps its own identifier.
         let page = content
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text(title))
@@ -129,7 +129,7 @@ private struct AppNavigationTitle: UIViewControllerRepresentable {
     final class TitleController: UIViewController {
         var titleColor: UIColor = .label
         /// What the navigation item was last styled for. Styling copies three bar appearances and
-        /// their fonts, and a page swipe updates every mounted page, so an unchanged update skips it.
+        /// their fonts, and the page updates with every library change, so an unchanged update skips it.
         private var styledFor: StyleKey?
 
         private struct StyleKey: Equatable {
