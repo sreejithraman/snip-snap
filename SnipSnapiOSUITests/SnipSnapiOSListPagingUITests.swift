@@ -346,7 +346,6 @@ extension SnipSnapiOSUITests {
         let probe = app.otherElements["page-layout-Inbox"]
         let before = try XCTUnwrap(pageLayoutSamples(from: probe).last)
         let originalTitleHeight = before["visibleTitleHeight"] ?? 0
-        if originalTitleTop == nil { assertInlineTitle("Inbox", in: app) }
         keepScreenshot(of: app, named: "Inbox before Search")
 
         let search = openSearch(in: app)
@@ -374,7 +373,6 @@ extension SnipSnapiOSUITests {
         measurement.lifetime = .keepAlways
         add(measurement)
         keepScreenshot(of: app, named: "Inbox after closing Search")
-        if originalTitleTop == nil { assertInlineTitle("Inbox", in: app) }
         if result != .completed || abs(restoredTitleHeight - originalTitleHeight) > 1 {
             let trace = XCTAttachment(data: try JSONEncoder().encode(layoutSamples), uniformTypeIdentifier: "public.json")
             trace.name = "Native layout during Search dismissal"

@@ -27,8 +27,6 @@ struct CompactLibraryPageStack: View {
     @State private var visitedPages: Set<LibraryPage> = []
     @State private var swipeBlockingPages: Set<LibraryPage> = []
     @State private var interactionState = PageInteractionState()
-    @State private var hasVerticalBar = VerticalBarProbe.sceneHasVerticalBar
-    @State private var barTitle = SharedBarTitleState()
 
     private final class PageInteractionState {
         var selectionDock = CGRect.zero
@@ -92,19 +90,11 @@ struct CompactLibraryPageStack: View {
                             .accessibilityHidden(true)
                     }
                     .modifier(StackBottomClearance(bottomSafeArea: safeArea.safeAreaInsets.bottom))
-                    .modifier(SharedBarTitle(
-                        title: sharedTitle, color: sharedTitleColor, hasVerticalBar: hasVerticalBar,
-                        page: model.selectedPage, state: barTitle, motionState: motionState
-                    ))
+                    .modifier(SharedBarTitle(title: sharedTitle))
                     .toolbar { sharedBarControls }
                 }
                 // Search covers the bar.
                 .accessibilityHidden(model.isSearchPresented)
-                .background {
-                    VerticalBarProbe(hasVerticalBar: $hasVerticalBar)
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
-                }
                 .background {
                     ListPagePanObserver(
                         canBegin: { direction in canPanPage(direction: direction) },
@@ -184,11 +174,8 @@ struct CompactLibraryPageStack: View {
         #endif
         .background {
             if isActivePage && !model.isSearchPresented {
-                NavigationBarScrollTarget { [barTitle] scrolledAway in
-                    let scrolledPage = scrolledAway ? page : nil
-                    if barTitle.scrolledAwayPage != scrolledPage { barTitle.scrolledAwayPage = scrolledPage }
-                }
-                .accessibilityHidden(true)
+                NavigationBarScrollTarget()
+                    .accessibilityHidden(true)
             }
         }
         // The page runs under the shared navigation bar, so its content starts below the bar's inset.
@@ -241,14 +228,7 @@ struct CompactLibraryPageStack: View {
     }
 
     private var sharedTitle: String {
-        switch model.selectedPage {
-        case .clipboard: String(localized: "Clipboard")
-        case .list: isEditingSelectedList ? "" : model.selectedList.name
-        }
-    }
-
-    private var sharedTitleColor: Color {
-        model.selectedPage == .clipboard ? .primary : model.selectedList.accent.color
+        model.selectedPage == .clipboard ? String(localized: "Clipboard") : model.selectedList.name
     }
 
     // Search has its own navigation bar so UIKit can present it without relayout of the source title.
@@ -398,80 +378,32 @@ private struct StackBottomClearance: ViewModifier {
 }
 
 /// Each page shows its title in its own content, so it slides and scrolls with the page. The bar
-/// keeps the name for accessibility and shows it inline once the title scrolls under the bar. A
-/// vertical bar has no inline title, and an empty title would still take a row there.
+/// shows none: a title there would stay put while its page slides away.
 private struct SharedBarTitle: ViewModifier {
     let title: String
-    let color: Color
-    let hasVerticalBar: Bool
-    let page: LibraryPage
-    let state: SharedBarTitleState
-    let motionState: ListPageMotionState
 
     func body(content: Content) -> some View {
         content
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(removing: hasVerticalBar ? .title : nil)
-            .toolbar {
-                if !hasVerticalBar {
-                    ToolbarItem(placement: .principal) {
-                        InlinePageTitle(title: title, color: color, page: page, state: state, motionState: motionState)
-                    }
-                }
-            }
-    }
-}
-
-/// Which page's title has scrolled under the bar. Only the inline title reads it, so scrolling
-/// past the title updates the bar alone.
-@MainActor @Observable
-private final class SharedBarTitleState {
-    var scrolledAwayPage: LibraryPage?
-}
-
-/// The selected page's name in the bar. Pages carry their own titles while they move, so this one
-/// stays out of the way until they settle.
-private struct InlinePageTitle: View {
-    let title: String
-    let color: Color
-    let page: LibraryPage
-    let state: SharedBarTitleState
-    let motionState: ListPageMotionState
-
-    var body: some View {
-        let isShown = state.scrolledAwayPage == page && !motionState.isMoving
-        Text(title)
-            .appFont(.headline)
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .opacity(isShown ? 1 : 0)
-            .animation(.easeOut(duration: 0.15), value: isShown)
-            .accessibilityIdentifier("inline-page-title")
-            .accessibilityHidden(!isShown)
+            .toolbar(removing: .title)
     }
 }
 
 /// The shared navigation bar follows one scroll view for its scroll-edge appearance and edge
-/// effect, so the selected page hands it its list. It also reports when the page's title, the
-/// list's first row, has scrolled under the bar.
+/// effect, so the selected page hands it its list.
 private struct NavigationBarScrollTarget: UIViewRepresentable {
-    let titleScrolledAwayChanged: (Bool) -> Void
-
     func makeUIView(context: Context) -> TargetView {
         TargetView()
     }
 
     func updateUIView(_ view: TargetView, context: Context) {
-        view.titleScrolledAwayChanged = titleScrolledAwayChanged
         view.bind()
     }
 
     final class TargetView: UIView {
-        var titleScrolledAwayChanged: ((Bool) -> Void)?
         private weak var list: UICollectionView?
         private weak var controller: UIViewController?
-        private var offsetObservation: NSKeyValueObservation?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -495,13 +427,9 @@ private struct NavigationBarScrollTarget: UIViewRepresentable {
                   let list = self.list.flatMap({ $0.window === window ? $0 : nil }) ?? enclosingPageList()
             else { return }
             self.controller = controller
+            self.list = list
             if controller.contentScrollView(for: .top) !== list {
                 controller.setContentScrollView(list, for: .top)
-            }
-            guard list !== self.list else { return }
-            self.list = list
-            offsetObservation = list.observe(\.contentOffset, options: [.initial]) { [weak self] list, _ in
-                MainActor.assumeIsolated { self?.report(list) }
             }
         }
 
@@ -510,14 +438,7 @@ private struct NavigationBarScrollTarget: UIViewRepresentable {
             if let controller, let list, controller.contentScrollView(for: .top) === list {
                 controller.setContentScrollView(nil, for: .top)
             }
-            offsetObservation = nil
             list = nil
-        }
-
-        private func report(_ list: UICollectionView) {
-            guard list.numberOfSections > 0, list.numberOfItems(inSection: 0) > 0,
-                  let title = list.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)) else { return }
-            titleScrolledAwayChanged?(list.contentOffset.y + list.adjustedContentInset.top >= title.frame.maxY)
         }
     }
 }

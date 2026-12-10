@@ -58,8 +58,8 @@ struct CollectionScreenPresentation<TrailingControls: View, LibraryActions: View
     }
 
     func body(content: Content) -> some View {
-        // The page carries its own name: a shared bar shows only the selected page's, and none
-        // under a vertical bar. It's a label, because the page's list keeps its own identifier.
+        // The page carries its own name, because a shared bar shows none. It's a label, because
+        // the page's list keeps its own identifier.
         let page = content
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text(title))

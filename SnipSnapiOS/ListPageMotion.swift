@@ -901,14 +901,7 @@ struct ListSelectorExpansion: Equatable {
 // the owners of list content and their action closures on each drag sample.
 @MainActor @Observable
 final class ListPageMotionState {
-    var value = ListPageMotion() {
-        didSet {
-            let moving = value.transition != nil
-            if isMoving != moving { isMoving = moving }
-        }
-    }
-    /// Whether pages are moving, for readers that care only when motion starts and stops.
-    private(set) var isMoving = false
+    var value = ListPageMotion()
 }
 
 struct ListPageFrameReader<Content: View>: View {
