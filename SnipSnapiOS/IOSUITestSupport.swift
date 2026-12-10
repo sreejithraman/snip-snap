@@ -111,7 +111,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                     .intersection(window.bounds)
                 let area = list.convert(row.frame, to: window).intersection(shown)
                 if !area.isNull, !area.isEmpty {
-                    let drawn = list.cellForItem(at: title)?.isVisibleOnScreen ?? false
+                    let drawn = list.cellForItem(at: title)?.contentView.isDrawn ?? false
                     value["visibleTitleHeight"] = drawn ? area.height : 0
                 }
             }
@@ -155,14 +155,20 @@ private extension UIView {
         return subviews.lazy.compactMap { $0.firstDescendant(identifiedAs: identifier) }.first
     }
 
-    /// Whether the view draws on screen: in a window, unhidden and opaque up its ancestors, and inside the window.
-    var isVisibleOnScreen: Bool {
-        guard let window else { return false }
+    /// Whether the view draws: in a window, and unhidden and opaque up its ancestors.
+    var isDrawn: Bool {
+        guard window != nil else { return false }
         var view: UIView? = self
         while let current = view {
             if current.isHidden || current.alpha < 0.99 { return false }
             view = current.superview
         }
+        return true
+    }
+
+    /// Whether the view draws on screen: drawn, and inside the window.
+    var isVisibleOnScreen: Bool {
+        guard isDrawn, let window else { return false }
         return window.bounds.intersects(convert(bounds, to: window))
     }
 }
