@@ -225,6 +225,7 @@ struct CompactLibraryControls: View {
             )
         }
         .onChange(of: model.libraryRevision) { _, _ in sendDestination = nil }
+        .onChange(of: model.lists.map(\.id)) { _, listIDs in storage.stopImport(unlessListIn: listIDs) }
         .onChange(of: model.snipEditorFocusRequest) {
             sendDestination = nil
             replaceComposerField()
@@ -461,6 +462,25 @@ struct CompactLibraryControls: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { composerBottom = $0 }
     }
 
+    /// Tells the composer why Add, Paste, and Send wait, when the wait isn't its own import.
+    private func busyNotice(for list: SnipList) -> CompactComposerBusyNotice? {
+        if storage.isSavingClipboard {
+            return CompactComposerBusyNotice(message: Text("Saving the clipboard…"), identifier: "composer-saving-clipboard")
+        }
+        if let savingListID = storage.savingListID, savingListID != list.id {
+            return CompactComposerBusyNotice(message: Text("Saving a snip…"), identifier: "composer-saving-snip")
+        }
+        guard let pendingImport = storage.pendingImport, pendingImport.listID != list.id else { return nil }
+        // A stopped Files import ends only once its current copy does.
+        guard let importList = model.lists.first(where: { $0.id == pendingImport.listID }) else {
+            return CompactComposerBusyNotice(message: Text("Stopping an import…"), identifier: "composer-stopping-import")
+        }
+        let message = pendingImport.attachments.progress.count == 1
+            ? Text("Adding an attachment to \(importList.displayName)…")
+            : Text("Adding attachments to \(importList.displayName)…")
+        return CompactComposerBusyNotice(message: message, identifier: "composer-import-elsewhere")
+    }
+
     private func composer(for list: SnipList, draft: ComposerDraft, isPreview: Bool) -> some View {
         HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
             AttachmentSourceMenu(choose: { source in
@@ -484,13 +504,10 @@ struct CompactLibraryControls: View {
 
             GlassEffectContainer {
                 VStack(spacing: SnipSnapSpacing.relatedContent) {
-                    if let pendingImport = storage.pendingImport, pendingImport.listID != list.id,
-                       let importList = model.lists.first(where: { $0.id == pendingImport.listID }) {
-                        CompactImportElsewhereNotice(
-                            listName: importList.displayName, count: pendingImport.attachments.progress.count
-                        )
-                        .padding(.horizontal, SnipSnapSpacing.cardContentInset)
-                        .padding(.top, 10)
+                    if let notice = busyNotice(for: list) {
+                        notice
+                            .padding(.horizontal, SnipSnapSpacing.cardContentInset)
+                            .padding(.top, 10)
                     }
 
                     let pending = storage.pendingAttachments(for: list.id)
@@ -797,6 +814,10 @@ final class CompactComposerStorage {
 
     var isSaving: Bool { saving != .idle }
 
+    var isSavingClipboard: Bool {
+        if case .pasteboard = saving { true } else { false }
+    }
+
     var savingListID: UUID? {
         if case .draft(let listID, _) = saving { listID } else { nil }
     }
@@ -892,6 +913,13 @@ final class CompactComposerStorage {
     /// Stops the running staging. What it staged is removed, and it adds nothing.
     func stopStaging() {
         stagingTask?.cancel()
+    }
+
+    /// An import into a list that no longer exists would add nothing, so it stops instead of holding
+    /// every composer busy.
+    func stopImport(unlessListIn listIDs: some Sequence<UUID>) {
+        guard let listID = pendingImport?.listID, !listIDs.contains(listID) else { return }
+        stopStaging()
     }
 
     /// Stages into the list that opened the picker, which may no longer be the selected one.
@@ -1212,10 +1240,10 @@ private struct CompactPendingAttachment: View {
     }
 }
 
-/// Tells another list's composer why Add, Paste, and Send wait for an import.
-private struct CompactImportElsewhereNotice: View {
-    let listName: String
-    let count: Int
+/// A caption at the top of the composer card while another task holds Add, Paste, and Send.
+private struct CompactComposerBusyNotice: View {
+    let message: Text
+    let identifier: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1234,15 +1262,7 @@ private struct CompactImportElsewhereNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(message)
-        .accessibilityIdentifier("composer-import-elsewhere")
-    }
-
-    private var message: Text {
-        if count == 1 {
-            Text("Adding an attachment to \(listName)…")
-        } else {
-            Text("Adding attachments to \(listName)…")
-        }
+        .accessibilityIdentifier(identifier)
     }
 }
 

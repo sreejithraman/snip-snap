@@ -69,6 +69,60 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure, "A pass that fails while stopping reports nothing")
     }
 
+    func testImportIntoADeletedListStopsAndFreesTheComposer() async throws {
+        let (storage, model, held) = try await makeHeldComposer()
+        let trip = try await makeList("Trip", in: model)
+
+        storage.stagePickedMedia(.success(.files([try makePickedFile("tent.txt")])), to: trip.id, model: model)
+        let holding = await TestReadiness.wait { held.isHolding }
+        XCTAssertTrue(holding)
+        storage.stopImport(unlessListIn: model.lists.map(\.id))
+        XCTAssertNotNil(storage.stagingTask, "An import into a list that still exists keeps going")
+
+        let deleted = await model.deleteList(id: trip.id)
+        XCTAssertTrue(deleted)
+        storage.stopImport(unlessListIn: model.lists.map(\.id))
+        await storage.stagingTask?.value
+        XCTAssertNil(storage.stagingTask, "Add, Paste, and Send are free again")
+        XCTAssertNil(storage.pendingImport)
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [])
+        XCTAssertNil(model.latestFailure, "Stopping isn't an error")
+    }
+
+    func testSavesTellWhetherTheyAreTheClipboardOrAListsDraft() async throws {
+        let (storage, _) = try await makeComposer { _, _, _ in [] }
+        let (pasteFinish, pasteFinished) = AsyncStream<Void>.makeStream()
+
+        storage.pasteAndSave {
+            for await _ in pasteFinish {}
+        }
+        XCTAssertTrue(storage.isSavingClipboard)
+        XCTAssertNil(storage.savingListID)
+        XCTAssertTrue(storage.isSaving)
+
+        pasteFinished.finish()
+        let pasteEnded = await TestReadiness.wait { !storage.isSaving }
+        XCTAssertTrue(pasteEnded)
+        XCTAssertFalse(storage.isSavingClipboard)
+
+        let (draftFinish, draftFinished) = AsyncStream<Void>.makeStream()
+        let draftSave = Task {
+            await storage.save(listID: SnipList.inboxID) { _ in
+                for await _ in draftFinish {}
+                return true
+            }
+        }
+        let draftSaving = await TestReadiness.wait { storage.isSaving }
+        XCTAssertTrue(draftSaving)
+        XCTAssertEqual(storage.savingListID, SnipList.inboxID)
+        XCTAssertFalse(storage.isSavingClipboard, "A draft save doesn't say it's saving the clipboard")
+
+        draftFinished.finish()
+        let saved = await draftSave.value
+        XCTAssertTrue(saved)
+        XCTAssertFalse(storage.isSaving)
+    }
+
     func testFailedImportPresentsItsErrorAndLeavesNoPendingThumbnail() async throws {
         let (storage, model, held) = try await makeHeldComposer()
 
