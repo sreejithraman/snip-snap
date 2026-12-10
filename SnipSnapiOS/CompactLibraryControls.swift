@@ -999,8 +999,9 @@ final class CompactComposerStorage {
     /// Saves what an earlier launch handed off, and removes what its composers staged.
     func resumePendingSnips(model: IOSAppModel) async {
         let root = Self.processStagingRoot
-        await Task.detached { Self.removeStaging(besides: root) }.value
+        let removal = Task.detached { Self.removeStaging(besides: root) }
         await pendingSnips.resume(using: model)
+        await removal.value
     }
 
     nonisolated static func removeStaging(besides root: URL) {

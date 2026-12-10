@@ -144,12 +144,14 @@ final class PendingSnipSaves {
     /// or nil once it's no longer failed. Its folder stays until `discard`, once a draft holds them.
     func takeBack(_ requestID: UUID, into stagingDirectory: URL) throws -> (content: String, attachments: [URL])? {
         guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .failed }) else { return nil }
-        let destinations = snip.attachments.map { url in
+        // An attachment whose file is gone fails every retry, so the rest comes back without it.
+        let attachments = snip.attachments.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let destinations = attachments.map { url in
             stagingDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 .appending(path: url.lastPathComponent, directoryHint: .notDirectory)
         }
-        try Self.move(snip.attachments, to: destinations)
+        try Self.move(attachments, to: destinations)
         // A second tap before the list redraws finds nothing to take back.
         snips.removeAll { $0.requestID == requestID }
         return (snip.content, destinations)
@@ -189,18 +191,14 @@ final class PendingSnipSaves {
         directory.appending(path: requestID.uuidString, directoryHint: .isDirectory)
     }
 
-    /// Writes the record last, so a folder without one never held a handed-off snip.
+    /// Writes the record last, so a folder without one never held a handed-off snip. On a failed handoff, a file
+    /// that couldn't move back stays in the folder until the next launch, as a draft's staged files do.
     private func persisted(_ snip: PendingSnip, moving attachments: [URL]) throws -> PendingSnip {
         let folder = folder(for: snip.requestID)
         let paths = attachments.indices.map { "\($0)/\(attachments[$0].lastPathComponent)" }
         let destinations = paths.map { folder.appending(path: $0, directoryHint: .notDirectory) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        do {
-            try Self.move(attachments, to: destinations)
-        } catch {
-            Self.removeFolder(folder, ifBack: attachments)
-            throw error
-        }
+        try Self.move(attachments, to: destinations)
         do {
             let record = Record(
                 requestID: snip.requestID, listID: snip.listID, content: snip.content,
@@ -209,7 +207,6 @@ final class PendingSnipSaves {
             try JSONEncoder().encode(record).write(to: folder.appending(path: Self.recordName), options: .atomic)
         } catch {
             try? Self.move(destinations, to: attachments)
-            Self.removeFolder(folder, ifBack: attachments)
             throw error
         }
         var persisted = snip
@@ -217,7 +214,8 @@ final class PendingSnipSaves {
         return persisted
     }
 
-    /// A folder without a record is from a quit mid-handoff, which left the draft's text in the composer.
+    /// A folder without a record is from a failed handoff or a quit mid-handoff, either of which left the draft's
+    /// text in the composer.
     /// A record that can't be read yet, as before the first unlock, waits for a later launch.
     private func storedSnips() -> [PendingSnip] {
         let fileManager = FileManager.default
@@ -241,12 +239,6 @@ final class PendingSnipSaves {
             ))
         }
         return stored.sorted { $0.createdAt < $1.createdAt }
-    }
-
-    /// A folder still holding an attachment the draft points to stays, for the next launch to recover.
-    private static func removeFolder(_ folder: URL, ifBack attachments: [URL]) {
-        guard attachments.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { return }
-        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Moves every file or none: a failed move puts the earlier ones back.

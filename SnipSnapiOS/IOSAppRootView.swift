@@ -283,8 +283,10 @@ struct IOSAppRootView: View {
         }
         .task {
             model.sortMode = SnipSortMode(rawValue: savedSortMode) ?? .chronological
-            await session.launch()
-            await compactComposerStorage.resumePendingSnips(model: model)
+            await session.launch {
+                // What a quit left shows as soon as the library loads, rather than after sync and share imports.
+                Task.immediate { await compactComposerStorage.resumePendingSnips(model: model) }
+            }
 #if DEBUG
             await model.seedAgentSnipsUITestFixtureIfRequested()
             await seedGatheringFixtureIfRequested()

@@ -177,6 +177,24 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(model.snips.count, 1)
     }
 
+    func testPuttingBackASnipWhoseAttachmentIsGoneReturnsTheRest() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        _ = try addDraft("Kept", attachment: "gone.txt", to: storage)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+        try FileManager.default.removeItem(at: failed.attachments[0])
+
+        storage.restore(failed, model: model)
+
+        let draft = storage.draftStore.draft(for: SnipList.inboxID)
+        XCTAssertEqual(draft.text, "Kept")
+        XCTAssertEqual(draft.attachments, [])
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(try pendingFolders(storage), [])
+    }
+
     func testPuttingASnipBackTwiceAddsItOnce() async throws {
         let library = ModelTestLibrary()
         let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
