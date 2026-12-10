@@ -13,12 +13,12 @@ extension SnipSnapiOSUITests {
         dismissComposerKeyboard(in: app)
         let clipboard = app.buttons["clipboard-tab"]
         tapVisibleSelectorTab(clipboard, in: app)
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertFalse(composer.exists)
         let inbox = compactListTab(named: "Inbox", in: app)
         XCTAssertFalse(inbox.isSelected)
         tapVisibleSelectorTab(inbox, in: app)
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(composer.waitForExistence(timeout: 3))
         XCTAssertEqual(composer.value as? String, "Unsent draft")
         XCTAssertTrue(inbox.isSelected)
@@ -53,7 +53,7 @@ extension SnipSnapiOSUITests {
         field.tap()
         field.typeText("From Clipboard")
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["From Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "From Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(compactListTab(named: "From Clipboard", in: app).isSelected)
     }
 
@@ -78,14 +78,14 @@ extension SnipSnapiOSUITests {
             thenHoldForDuration: 0.5
         )
         XCTAssertEqual(app.staticTexts["haptic-event"].label, initialEvent)
-        XCTAssertTrue(app.navigationBars["Clipboard"].exists)
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).exists)
         start.press(
             forDuration: 0.05,
             thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)),
             withVelocity: XCUIGestureVelocity(rawValue: 80),
             thenHoldForDuration: 1
         )
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertEqual(selector.frame.width, restingWidth, accuracy: 2)
         XCTAssertEqual(selector.frame.midX, restingFrame.midX, accuracy: 2)
         XCTAssertLessThan(selector.frame.maxX, app.buttons["Search"].frame.minX)
@@ -101,7 +101,7 @@ extension SnipSnapiOSUITests {
             withVelocity: XCUIGestureVelocity(rawValue: 80),
             thenHoldForDuration: 1
         )
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["paste-to-clipboard"].waitForExistence(timeout: 3))
         XCTAssertEqual(selector.frame.width, restingWidth, accuracy: 2)
         XCTAssertEqual(selector.frame.midX, restingFrame.midX, accuracy: 2)
@@ -144,7 +144,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(compactListTab(named: "Work", in: app).isSelected)
         XCTAssertEqual(composer.value as? String, "Work unsent draft")
         try dragTabs(140)
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         _ = try visibleTouchCenter(of: row(named: "Inbox page note", in: app), in: app)
         // Visited pages stay mounted to preserve native scroll and navigation state.
         // Their rows must stop accepting input when another list becomes active.
@@ -156,7 +156,7 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(composer.value as? String, "Inbox unsent draft")
 
         try dragTabs(-140)
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         _ = try visibleTouchCenter(of: row(named: "Work page note", in: app), in: app)
         XCTAssertFalse(collectionRow(named: "Inbox page note", in: app).isHittable)
         XCTAssertFalse(collectionRow(named: "Inbox page note", in: app).isEnabled)
@@ -184,17 +184,17 @@ extension SnipSnapiOSUITests {
             )
         }
         try dragAcrossTabs(260)
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertFalse(composer.exists)
         try dragAcrossTabs(-260)
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         _ = try visibleTouchCenter(of: composer, in: app)
-        let title = app.navigationBars["Work"].staticTexts["Work"]
+        let title = pageTitle(named: "Work", in: app)
         XCTAssertTrue(title.exists)
-        XCTAssertFalse(title.frame.intersection(app.navigationBars["Work"].frame).intersection(app.frame).isEmpty)
+        XCTAssertFalse(title.frame.intersection(libraryPage(named: "Work", in: app).frame).intersection(app.frame).isEmpty)
         XCTAssertTrue(
-            hasVisibleTitlePixels(app.navigationBars["Work"].staticTexts["Work"].screenshot()),
-            "The native title must be drawn after returning across several tabs."
+            hasVisibleTitlePixels(title.screenshot()),
+            "The page title must be drawn after returning across several tabs."
         )
         XCTAssertEqual(composer.value as? String, "Work unsent draft")
         let proof = XCTAttachment(screenshot: app.screenshot())
@@ -232,7 +232,7 @@ extension SnipSnapiOSUITests {
         let selector = app.descendants(matching: .any)["list-selector"]
         let start = selector.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 130, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         let paste = app.buttons["paste-to-clipboard"]
         let search = app.buttons["Search"]
         XCTAssertGreaterThan(paste.frame.width, 48)
@@ -279,10 +279,10 @@ extension SnipSnapiOSUITests {
         let travel = compactListTab(named: "Travel", in: app)
         XCTAssertTrue(travel.waitForExistence(timeout: 4))
         XCTAssertTrue(travel.isSelected)
-        XCTAssertTrue(app.navigationBars["Travel"].exists)
+        XCTAssertTrue(libraryPage(named: "Travel", in: app).exists)
         let center = travel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 140, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(inbox.isSelected)
     }
 
@@ -292,7 +292,7 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         let clipboard = app.buttons["clipboard-tab"]
         clipboard.tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
 
         let edge = app.descendants(matching: .any)["list-selector"]
             .coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5))
@@ -316,7 +316,7 @@ extension SnipSnapiOSUITests {
         createSnip("Keep the travel note", in: app)
         let work = compactListTab(named: "Work", in: app)
         work.tap()
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         work.press(forDuration: 0.7)
         XCTAssertTrue(app.buttons["Delete Travel"].waitForExistence(timeout: 3))
         let managerProof = XCTAttachment(screenshot: app.screenshot())
@@ -335,7 +335,7 @@ extension SnipSnapiOSUITests {
         dialogProof.lifetime = .keepAlways
         add(dialogProof)
         travelDialog.buttons["Delete List"].tap()
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3), "Deleting another list must preserve the current page.")
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3), "Deleting another list must preserve the current page.")
         XCTAssertTrue(work.isSelected)
         XCTAssertFalse(compactListTab(named: "Travel", in: app).exists)
         work.press(forDuration: 0.7)
@@ -344,7 +344,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.alerts["Delete Work?"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["The snips in this list will move to Inbox."].waitForExistence(timeout: 3))
         app.buttons["Delete List"].tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(row(named: "Keep this note", in: app).exists)
         XCTAssertTrue(row(named: "Keep the travel note", in: app).exists)
         XCTAssertFalse(work.exists)
@@ -402,7 +402,7 @@ extension SnipSnapiOSUITests {
         XCTAssertFalse(app.descendants(matching: .any)["list-selector"].exists)
         XCTAssertEqual(name.value as? String, "Reading draft")
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["Reading draft"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Reading draft", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         let renamedTab = compactListTab(named: "Reading draft", in: app)
         XCTAssertTrue(renamedTab.waitForExistence(timeout: 3))
@@ -419,7 +419,7 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         for name in ["Work", "Travel", "Reading", "Ideas", "A long list name for later"] {
             createList(name, in: app)
-            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 3))
+            XCTAssertTrue(libraryPage(named: name, in: app).waitForExistence(timeout: 3))
         }
         let last = compactListTab(named: "A long list name for later", in: app)
         XCTAssertTrue(last.isSelected)
@@ -455,7 +455,7 @@ extension SnipSnapiOSUITests {
         func swipeToPreviousPage(_ expectedTitle: String) {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 180, dy: 0)))
-            XCTAssertTrue(app.navigationBars[expectedTitle].waitForExistence(timeout: 3))
+            XCTAssertTrue(libraryPage(named: expectedTitle, in: app).waitForExistence(timeout: 3))
         }
         for title in ["Travel", "Work", "Inbox", "Clipboard"] {
             swipeToPreviousPage(title)
@@ -469,7 +469,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.descendants(matching: .any)["list-selector"].exists)
         app.buttons["cancel-new-list"].tap()
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertFalse(compactListTab(named: "New List", in: app).exists)
     }
 
@@ -487,7 +487,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.textFields["list-name"].waitForNonExistence(timeout: 3))
         let nextPage = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.7))
         nextPage.press(forDuration: 0.05, thenDragTo: nextPage.withOffset(CGVector(dx: -180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Travel"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Travel", in: app).waitForExistence(timeout: 3))
 
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.55))
         start.press(
@@ -515,13 +515,13 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(inbox.isSelected)
 
         createList("Work", in: app)
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         let work = listControl(named: "Work", in: app)
         XCTAssertTrue(work.waitForExistence(timeout: 3))
         XCTAssertTrue(work.isSelected)
 
         inbox.tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(inbox.isSelected)
     }
 
@@ -532,7 +532,7 @@ extension SnipSnapiOSUITests {
         openNewList(in: app)
         XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 3))
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["New List"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "New List", in: app).waitForExistence(timeout: 3))
 
         openNewList(in: app)
         let field = app.textFields["list-name"]
@@ -563,7 +563,7 @@ extension SnipSnapiOSUITests {
         field.tap()
         field.typeText(" for Work")
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["New List for Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "New List for Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(compactListTab(named: "New List", in: app).exists)
     }
 
@@ -593,7 +593,7 @@ extension SnipSnapiOSUITests {
         let starred = compactListTab(named: "Starred", in: app)
         XCTAssertTrue(starred.waitForExistence(timeout: 5))
         XCTAssertTrue(starred.isSelected)
-        XCTAssertTrue(app.navigationBars["Starred"].exists)
+        XCTAssertTrue(libraryPage(named: "Starred", in: app).exists)
         XCTAssertTrue(app.descendants(matching: .any)["composer-text"].waitForExistence(timeout: 3))
     }
 
@@ -679,7 +679,7 @@ extension SnipSnapiOSUITests {
         tabs.buttons["Icon"].tap()
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         app.buttons["cancel-new-list"].tap()
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(composer.waitForExistence(timeout: 3))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
         XCTAssertTrue(selector.waitForExistence(timeout: 3))
@@ -853,7 +853,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
         XCTAssertEqual(app.images["list-icon-preview"].label, "No icon")
         app.buttons["save-list"].tap()
-        XCTAssertTrue(app.navigationBars["Reading Notes"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Reading Notes", in: app).waitForExistence(timeout: 3))
     }
 
     func testListEditorIconSearchKeepsControlsReachable() throws {

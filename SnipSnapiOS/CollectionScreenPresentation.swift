@@ -1,39 +1,48 @@
 import SwiftUI
 import UIKit
 
-/// How a library page shows its bar controls. The compact page stack sets it from the page's motion.
-enum PageToolbarPresence {
-    /// The controls work. Only the selected page has them once it settles.
-    case interactive
-    /// The page is sliding, so the controls show as their icons. UIKit rebuilds a menu's bar
-    /// item on every frame its page moves, which would stall the swipe.
-    case sliding
-    /// An empty slot, for a page that isn't showing or while search covers the pages. The closed
-    /// Duo gathers every page's controls into one column, so each page keeps its slots.
-    case hidden
+/// Which navigation bar a library page uses.
+enum PageNavigationBar {
+    /// The page has its own bar, with its title and controls.
+    case own
+    /// Compact pages slide under one bar, which stays still. Each page shows its title in its
+    /// content, and the page stack puts the selected page's controls in the bar.
+    case shared
 }
 
-/// Icons of the controls a library page puts in its bar, shared with their sliding stand-ins.
+/// Icons of the controls a library page puts in its bar.
 enum PageToolbarSymbol {
     static let viewOptions = "line.3.horizontal.decrease"
     static let libraryActions = "ellipsis"
 }
 
-private struct PageToolbarPresenceKey: EnvironmentKey {
-    static let defaultValue = PageToolbarPresence.interactive
-}
+/// A page's view options and library actions, at the bar's trailing edge. While the list
+/// editor is open they recede: secondary tint, no glass.
+struct PageControlsGroup<ViewOptions: View, LibraryActions: View>: ToolbarContent {
+    let recedes: Bool
+    let viewOptions: ViewOptions
+    let libraryActions: LibraryActions?
 
-extension EnvironmentValues {
-    var pageToolbarPresence: PageToolbarPresence {
-        get { self[PageToolbarPresenceKey.self] }
-        set { self[PageToolbarPresenceKey.self] = newValue }
+    private var tint: Color { recedes ? Color.secondary : SnipSnapTheme.controlTint }
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            viewOptions.tint(tint)
+            if let libraryActions {
+                libraryActions.tint(tint)
+            }
+        }
+        .sharedBackgroundVisibility(recedes ? .hidden : .automatic)
     }
 }
 
+extension EnvironmentValues {
+    @Entry var pageNavigationBar = PageNavigationBar.own
+}
+
 struct CollectionScreenPresentation<TrailingControls: View, LibraryActions: View>: ViewModifier {
-    @Environment(\.pageToolbarPresence) private var presence
+    @Environment(\.pageNavigationBar) private var navigationBar
     @Environment(\.prefersSideButtons) private var prefersSideButtons
-    @ScaledMetric(relativeTo: .body) private var controlLength: CGFloat = 32
     let title: String
     var titleColor: Color = .primary
     var showsControls = true
@@ -42,39 +51,27 @@ struct CollectionScreenPresentation<TrailingControls: View, LibraryActions: View
     let trailingControls: TrailingControls
     let libraryActions: LibraryActions?
 
-    private var controlTint: Color { recedesControls ? Color.secondary : SnipSnapTheme.controlTint }
-    private var sharedBackground: Visibility { recedesControls || presence == .hidden ? .hidden : .automatic }
-
-    // UIKit adopts menus as bar buttons, so hidden pages need an empty slot, not a hidden menu.
-    @ViewBuilder
-    private func controls<Controls: View>(_ controls: Controls, symbol: String) -> some View {
-        switch presence {
-        case .interactive:
-            controls.tint(controlTint)
-        case .sliding:
-            // A button keeps the closed Duo's side placement, which a bare image loses.
-            Button("", systemImage: symbol, action: {})
-                .tint(controlTint)
-                .accessibilityHidden(true)
-        case .hidden:
-            Color.clear
-                .frame(width: controlLength, height: controlLength)
-                .accessibilityHidden(true)
-        }
-    }
-
-    @ToolbarContentBuilder
     private var trailingToolbarGroup: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            controls(trailingControls, symbol: PageToolbarSymbol.viewOptions)
-            if let libraryActions {
-                controls(libraryActions, symbol: PageToolbarSymbol.libraryActions)
-            }
-        }
-        .sharedBackgroundVisibility(sharedBackground)
+        PageControlsGroup(
+            recedes: recedesControls, viewOptions: trailingControls, libraryActions: libraryActions
+        )
     }
 
     func body(content: Content) -> some View {
+        // The page carries its own name, because a shared bar shows none. It's a label, because
+        // the page's list keeps its own identifier.
+        let page = content
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(title))
+        switch navigationBar {
+        case .own:
+            ownBar(page)
+        case .shared:
+            page
+        }
+    }
+
+    private func ownBar(_ content: some View) -> some View {
         content
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(title.isEmpty ? .inline : .large)
@@ -94,6 +91,28 @@ struct CollectionScreenPresentation<TrailingControls: View, LibraryActions: View
     }
 }
 
+/// A compact page's title, the first row of its own list so it slides and scrolls with the page.
+struct PageTitleRow: View {
+    let title: String
+    var color: Color = .primary
+    var isHidden = false
+
+    var body: some View {
+        Text(title)
+            .appFont(.largeTitle, weight: .bold)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(isHidden ? 0 : 1)
+            .accessibilityHidden(isHidden)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("page-title-\(title)")
+            .listRowSeparator(.hidden)
+            .listRowInsets(.vertical, 0)
+            .listRowBackground(Color.clear)
+    }
+}
+
 /// Style this screen's native title while keeping its scroll and accessibility behavior.
 private struct AppNavigationTitle: UIViewControllerRepresentable {
     let color: UIColor
@@ -110,7 +129,7 @@ private struct AppNavigationTitle: UIViewControllerRepresentable {
     final class TitleController: UIViewController {
         var titleColor: UIColor = .label
         /// What the navigation item was last styled for. Styling copies three bar appearances and
-        /// their fonts, and a page swipe updates every mounted page, so an unchanged update skips it.
+        /// their fonts, and the page updates with every library change, so an unchanged update skips it.
         private var styledFor: StyleKey?
 
         private struct StyleKey: Equatable {

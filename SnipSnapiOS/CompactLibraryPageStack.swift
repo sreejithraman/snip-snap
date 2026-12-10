@@ -27,7 +27,6 @@ struct CompactLibraryPageStack: View {
     @State private var visitedPages: Set<LibraryPage> = []
     @State private var swipeBlockingPages: Set<LibraryPage> = []
     @State private var interactionState = PageInteractionState()
-    @State private var pageTranslationRegistry = PageLayerTranslationRegistry()
 
     private final class PageInteractionState {
         var selectionDock = CGRect.zero
@@ -60,32 +59,42 @@ struct CompactLibraryPageStack: View {
                 top: 0, leading: safeArea.safeAreaInsets.leading,
                 bottom: 0, trailing: safeArea.safeAreaInsets.trailing
             )
-            // Pages span the screen edges, keeping side toolbars inside the clip and rows
-            // behind the bottom glass. Each page restores the insets for its native layout.
+            // Pages span the screen edges, keeping rows behind the bottom glass. Each page
+            // restores the side insets for its native layout.
             GeometryReader { proxy in
-                ListPageMotionStage(
-                    state: motionState, pages: model.pages, selectedPage: model.selectedPage,
-                    isSearchPresented: model.isSearchPresented,
-                    width: proxy.size.width,
-                    safeArea: pageSafeArea,
-                    translationRegistry: pageTranslationRegistry,
-                    content: mountedPages.map { page in
-                        MountedListPage(
-                            id: page,
-                            content: libraryPage(
-                                page, isActivePage: page == model.selectedPage,
-                                bottomSafeArea: safeArea.safeAreaInsets.bottom
+                NavigationStack {
+                    ListPageMotionStage(
+                        state: motionState, pages: model.pages, selectedPage: model.selectedPage,
+                        isSearchPresented: model.isSearchPresented,
+                        width: proxy.size.width,
+                        safeArea: pageSafeArea,
+                        content: mountedPages.map { page in
+                            MountedListPage(
+                                id: page,
+                                content: libraryPage(page, isActivePage: page == model.selectedPage)
+                                    .safeAreaPadding(pageSafeArea)
                             )
-                                .safeAreaPadding(pageSafeArea)
-                        )
-                    },
-                    retainedPagesChanged: { pages in
-                        visitedPages.formUnion(pages)
-                        visitedPages.formIntersection(model.pages)
+                        },
+                        retainedPagesChanged: { pages in
+                            visitedPages.formUnion(pages)
+                            visitedPages.formIntersection(model.pages)
+                        }
+                    )
+                    // The stack places its content below the top inset; pages fill the rest.
+                    .frame(width: proxy.size.width)
+                    .frame(maxHeight: .infinity)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("library-pages")
+                    .background {
+                        SideSafeAreaRelease(sides: pageSafeArea)
+                            .accessibilityHidden(true)
                     }
-                )
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .clipped()
+                    .modifier(StackBottomClearance(bottomSafeArea: safeArea.safeAreaInsets.bottom))
+                    .modifier(SharedBarTitle(title: sharedTitle))
+                    .toolbar { sharedBarControls }
+                }
+                // Search covers the bar.
+                .accessibilityHidden(model.isSearchPresented)
                 .background {
                     ListPagePanObserver(
                         canBegin: { direction in canPanPage(direction: direction) },
@@ -115,71 +124,111 @@ struct CompactLibraryPageStack: View {
         .onChange(of: model.pages) { _, pages in
             visitedPages.formIntersection(pages)
             swipeBlockingPages.formIntersection(pages)
-            pageTranslationRegistry.prune(keeping: Set(pages))
         }
     }
 
-    private func libraryPage(_ page: LibraryPage, isActivePage: Bool, bottomSafeArea: CGFloat) -> some View {
-        NavigationStack {
-            Group {
-                switch page {
-                case .clipboard:
-                    IOSClipboardView(
-                        model: clipboard,
-                        libraryModel: model,
-                        copyShare: copyShare,
-                        syncedContentSettings: libraryActions.syncedContentSettings,
-                        syncNow: libraryActions.syncNow,
-                        sheet: $sheet,
-                        settings: { sheet = .settings },
-                        isActivePage: isActivePage,
-                        presentsSearchInline: false,
-                        viewState: clipboardViewState
-                    )
-                case .list(let listID):
-                    SnipCollectionView(
-                        model: model,
-                        clipboard: clipboard,
-                        copyShare: copyShare,
-                        sheet: $sheet,
-                        layout: .compactStack,
-                        listID: listID,
-                        isActivePage: isActivePage,
-                        editMode: $editMode,
-                        cancelNewList: cancelNewList,
-                        blocksPageSwipe: swipeBlockedBinding(for: page),
-                        selectionDockFrameChanged: { interactionState.selectionDock = $0 },
-                        dismissComposerKeyboard: dismissComposerKeyboard,
-                        libraryActions: libraryActions
-                    )
-                }
-            }
-            .modifier(StackBottomClearance(bottomSafeArea: bottomSafeArea))
-            .background {
-                PageLayerTranslationAnchor(
-                    page: page, registry: pageTranslationRegistry,
-                    hidesAccessibility: model.isSearchPresented
+    private func libraryPage(_ page: LibraryPage, isActivePage: Bool) -> some View {
+        Group {
+            switch page {
+            case .clipboard:
+                IOSClipboardView(
+                    model: clipboard,
+                    libraryModel: model,
+                    copyShare: copyShare,
+                    syncedContentSettings: libraryActions.syncedContentSettings,
+                    syncNow: libraryActions.syncNow,
+                    sheet: $sheet,
+                    settings: { sheet = .settings },
+                    isActivePage: isActivePage,
+                    viewState: clipboardViewState
                 )
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-            }
-            #if DEBUG
-            .background {
-                if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_PAGE_LAYOUT"] == "1",
-                   case .list(let id) = page,
-                   let list = model.lists.first(where: { $0.id == id }) {
-                    PageLayoutUITestProbe(name: list.name)
-                        .frame(width: 1, height: 1)
-                        .opacity(0.01)
-                        .allowsHitTesting(false)
-                }
-            }
-            #endif
-            // The page lays out inside its navigation bar's safe area, so its top is the content's top.
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
-                contentTopChanged(page, $0)
+            case .list(let listID):
+                SnipCollectionView(
+                    model: model,
+                    clipboard: clipboard,
+                    copyShare: copyShare,
+                    sheet: $sheet,
+                    layout: .compactStack,
+                    listID: listID,
+                    isActivePage: isActivePage,
+                    editMode: $editMode,
+                    cancelNewList: cancelNewList,
+                    blocksPageSwipe: swipeBlockedBinding(for: page),
+                    selectionDockFrameChanged: { interactionState.selectionDock = $0 },
+                    dismissComposerKeyboard: dismissComposerKeyboard,
+                    libraryActions: libraryActions
+                )
             }
         }
+        #if DEBUG
+        .background {
+            if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_PAGE_LAYOUT"] == "1",
+               case .list(let id) = page,
+               let list = model.lists.first(where: { $0.id == id }) {
+                PageLayoutUITestProbe(name: list.name)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+        .background {
+            if isActivePage && !model.isSearchPresented {
+                NavigationBarScrollTarget()
+                    .accessibilityHidden(true)
+            }
+        }
+        // The page runs under the shared navigation bar, so its content starts below the bar's inset.
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY + $0.safeAreaInsets.top } action: {
+            contentTopChanged(page, $0)
+        }
+    }
+
+    /// The selected page's controls. The stack owns them, so the bar keeps its buttons while
+    /// pages slide, and lists, whose controls match, keep the same ones. The Clipboard's differ.
+    @ToolbarContentBuilder
+    private var sharedBarControls: some ToolbarContent {
+        if !model.isSearchPresented {
+            PageControlsGroup(
+                recedes: isEditingSelectedList,
+                viewOptions: selectedViewOptions,
+                libraryActions: selectedLibraryActions
+            )
+        }
+    }
+
+    private var isEditingSelectedList: Bool {
+        if case .list(let id) = model.selectedPage { model.editingListID == id } else { false }
+    }
+
+    @ViewBuilder
+    private var selectedViewOptions: some View {
+        switch model.selectedPage {
+        case .clipboard: ClipboardViewOptionsMenu(viewState: clipboardViewState)
+        case .list: ListViewOptionsMenu(model: model)
+        }
+    }
+
+    @ViewBuilder
+    private var selectedLibraryActions: some View {
+        switch model.selectedPage {
+        case .clipboard:
+            ClipboardActionsMenu(
+                model: clipboard, libraryModel: model,
+                syncedContentSettings: libraryActions.syncedContentSettings,
+                syncNow: libraryActions.syncNow, settings: { sheet = .settings },
+                anchorsDevelopmentBadge: libraryActions.anchorsDevelopmentBadge
+            )
+        case .list:
+            // Selecting snips puts their actions in the dock instead.
+            if !editMode.isEditing {
+                libraryActions.disabled(model.isPerformingGatheredAction)
+            }
+        }
+    }
+
+    private var sharedTitle: String {
+        model.selectedPage == .clipboard ? String(localized: "Clipboard") : model.selectedList.name
     }
 
     // Search has its own navigation bar so UIKit can present it without relayout of the source title.
@@ -317,9 +366,7 @@ struct CompactLibraryPageStack: View {
 
 }
 
-/// NavigationStack resets ancestor bottom insets; this keeps its own bar clearance. A swipe's layer
-/// translation moves the page's global frame, which runs the reader on every frame, so the page
-/// stays outside its closure.
+/// NavigationStack resets ancestor bottom insets; this keeps its own bar clearance.
 private struct StackBottomClearance: ViewModifier {
     let bottomSafeArea: CGFloat
 
@@ -330,182 +377,169 @@ private struct StackBottomClearance: ViewModifier {
     }
 }
 
-// Construct content above the motion reader so drag samples update its transform
-// without rebuilding the navigation, collection, and action closures inside it.
-private struct MountedListPage<Content: View>: Identifiable {
-    let id: LibraryPage
-    let content: Content
-}
+/// Each page shows its title in its own content, so it slides and scrolls with the page. The bar
+/// shows none: a title there would stay put while its page slides away.
+private struct SharedBarTitle: ViewModifier {
+    let title: String
 
-/// Translates each page's navigation sublayers without moving its UIView frame,
-/// keeping UIKit safe-area insets and large-title layout invariant during swipes.
-@MainActor
-private final class PageLayerTranslationRegistry {
-    private var offsets: [LibraryPage: CGFloat] = [:]
-    private var controllers: [LibraryPage: WeakNavigationController] = [:]
-
-    private final class WeakNavigationController {
-        weak var value: UINavigationController?
-        init(_ value: UINavigationController) { self.value = value }
-    }
-
-    func register(_ navigationController: UINavigationController, for page: LibraryPage) {
-        if controllers[page]?.value !== navigationController {
-            geometryAnnouncedOffsets.removeValue(forKey: page)
-        }
-        controllers[page] = WeakNavigationController(navigationController)
-        apply(offset: offsets[page] ?? 0, to: navigationController)
-    }
-
-    func unregister(_ navigationController: UINavigationController?, for page: LibraryPage) {
-        guard let navigationController else { return }
-        if controllers[page]?.value === navigationController {
-            controllers.removeValue(forKey: page)
-        }
-    }
-
-    func setOffset(_ x: CGFloat, for page: LibraryPage, isSettled: Bool) {
-        guard let controller = controllers[page]?.value else {
-            offsets[page] = x
-            return
-        }
-        if offsets[page] != x || abs(controller.view.layer.sublayerTransform.m41 - x) >= 0.001 {
-            offsets[page] = x
-            apply(offset: x, to: controller)
-        }
-        if isSettled, geometryAnnouncedOffsets[page] != x {
-            geometryAnnouncedOffsets[page] = x
-            announceGeometryChange(of: controller)
-        }
-    }
-
-    func prune(keeping pages: Set<LibraryPage>) {
-        offsets = offsets.filter { pages.contains($0.key) }
-        geometryAnnouncedOffsets = geometryAnnouncedOffsets.filter { pages.contains($0.key) }
-        controllers = controllers.filter { pages.contains($0.key) && $0.value.value != nil }
-    }
-
-    /// Offsets whose layer translation UIKit has reported as a geometry change.
-    private var geometryAnnouncedOffsets: [LibraryPage: CGFloat] = [:]
-
-    /// A sublayer transform moves the page without a UIKit geometry change, so hosted
-    /// SwiftUI rows keep the accessibility frames of their last reported position.
-    /// Restoring the view's own transform reports the change without moving the view.
-    private func announceGeometryChange(of navigationController: UINavigationController) {
-        let view: UIView = navigationController.view
-        let transform = view.transform
-        UIView.performWithoutAnimation {
-            view.transform = transform.translatedBy(x: 1, y: 0)
-            view.transform = transform
-        }
-    }
-
-    private func apply(offset x: CGFloat, to navigationController: UINavigationController) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        navigationController.view.layer.sublayerTransform = x == 0
-            ? CATransform3DIdentity
-            : CATransform3DMakeTranslation(x, 0, 0)
-        CATransaction.commit()
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
     }
 }
 
-private struct PageLayerTranslationAnchor: UIViewControllerRepresentable {
-    let page: LibraryPage
-    let registry: PageLayerTranslationRegistry
-    let hidesAccessibility: Bool
-
-    func makeUIViewController(context: Context) -> Controller {
-        Controller(page: page, registry: registry, hidesAccessibility: hidesAccessibility)
+/// The shared navigation bar follows one scroll view for its scroll-edge appearance and edge
+/// effect, so the selected page hands it its list.
+private struct NavigationBarScrollTarget: UIViewRepresentable {
+    func makeUIView(context: Context) -> TargetView {
+        TargetView()
     }
 
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.update(page: page, registry: registry, hidesAccessibility: hidesAccessibility)
+    func updateUIView(_ view: TargetView, context: Context) {
+        view.bind()
     }
 
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.detach()
-    }
+    final class TargetView: UIView {
+        private weak var list: UICollectionView?
+        private weak var controller: UIViewController?
 
-    final class Controller: UIViewController {
-        private var page: LibraryPage
-        private var registry: PageLayerTranslationRegistry
-        private var hidesAccessibility: Bool
-        private weak var registeredController: UINavigationController?
-
-        init(page: LibraryPage, registry: PageLayerTranslationRegistry, hidesAccessibility: Bool) {
-            self.page = page
-            self.registry = registry
-            self.hidesAccessibility = hidesAccessibility
-            super.init(nibName: nil, bundle: nil)
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            sync()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window == nil ? unbind() : bind()
         }
 
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            sync()
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            bind()
         }
 
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            sync()
-        }
-
-        func update(page: LibraryPage, registry: PageLayerTranslationRegistry, hidesAccessibility: Bool) {
-            if self.page != page {
-                detach()
-                self.page = page
+        func bind() {
+            guard let window, let controller = barController(),
+                  let list = self.list.flatMap({ $0.window === window ? $0 : nil }) ?? enclosingPageList()
+            else { return }
+            self.controller = controller
+            self.list = list
+            if controller.contentScrollView(for: .top) !== list {
+                controller.setContentScrollView(list, for: .top)
             }
-            self.registry = registry
-            self.hidesAccessibility = hidesAccessibility
-            sync()
         }
 
-        func detach() {
-            if let registeredController {
-                registeredController.view.accessibilityElementsHidden = false
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                registeredController.view.layer.sublayerTransform = CATransform3DIdentity
-                CATransaction.commit()
+        /// Hands the bar back once this page no longer leads it, as when Search covers it.
+        func unbind() {
+            if let controller, let list, controller.contentScrollView(for: .top) === list {
+                controller.setContentScrollView(nil, for: .top)
             }
-            registry.unregister(registeredController, for: page)
-            registeredController = nil
-        }
-
-        private func sync() {
-            guard let navigationController else { return }
-            registeredController = navigationController
-            registry.register(navigationController, for: page)
-            // The source navigation bar and cells are native views behind the Search overlay.
-            navigationController.view.accessibilityElementsHidden = hidesAccessibility
+            list = nil
         }
     }
 }
 
-private struct PageLayerTranslationDriver: UIViewRepresentable {
-    let page: LibraryPage
-    let x: CGFloat
-    let isSettled: Bool
-    let registry: PageLayerTranslationRegistry
+/// Pages slide by moving their frames, and a scroll view reaches into whatever side safe area
+/// its frame touches: a sliding list would stretch, and lay out, every frame. So the stack's
+/// pages bring their own side insets, and the bar's root controller drops the screen's.
+private struct SideSafeAreaRelease: UIViewRepresentable {
+    let sides: EdgeInsets
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isHidden = true
-        view.isUserInteractionEnabled = false
-        registry.setOffset(x, for: page, isSettled: isSettled)
-        return view
+    func makeUIView(context: Context) -> ReleaseView {
+        ReleaseView()
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        registry.setOffset(x, for: page, isSettled: isSettled)
+    func updateUIView(_ view: ReleaseView, context: Context) {
+        let (left, right) = context.environment.layoutDirection == .rightToLeft
+            ? (sides.trailing, sides.leading) : (sides.leading, sides.trailing)
+        view.release = (left: -left, right: -right)
     }
+
+    final class ReleaseView: UIView {
+        var release: (left: CGFloat, right: CGFloat) = (0, 0) {
+            didSet { apply() }
+        }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            apply()
+        }
+
+        // SwiftUI rewrites the controller's insets for the bottom controls. This view spans the
+        // stage, so its own insets change with them; restore the sides.
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            apply()
+        }
+
+        /// Only the sides: SwiftUI passes the bottom controls' clearance through the other edges.
+        private func apply() {
+            guard let controller = barController() else { return }
+            var insets = controller.additionalSafeAreaInsets
+            guard insets.left != release.left || insets.right != release.right else { return }
+            insets.left = release.left
+            insets.right = release.right
+            controller.additionalSafeAreaInsets = insets
+        }
+    }
+}
+
+extension UIView {
+    /// The navigation stack's root controller, which owns the bar's content scroll view.
+    fileprivate func barController() -> UIViewController? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let controller = current as? UIViewController, let navigation = controller.navigationController {
+                return navigation.topViewController
+            }
+            responder = current.next
+        }
+        return nil
+    }
+
+    /// The list of the page this view sits in, for a view in the page's background: the nearest
+    /// collection view that spans this view's center.
+    func enclosingPageList() -> UICollectionView? {
+        guard let window else { return nil }
+        let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+        func find(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView,
+               list.convert(list.bounds, to: window).minX <= center.x,
+               list.convert(list.bounds, to: window).maxX >= center.x {
+                return list
+            }
+            return view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        var ancestor = superview
+        while let current = ancestor {
+            if let list = find(in: current) { return list }
+            ancestor = current.superview
+        }
+        return nil
+    }
+}
+
+// Construct content above the motion reader so drag samples move each page's offset
+// without rebuilding the collection and action closures inside it.
+private struct MountedListPage<Content: View>: Identifiable {
+    let id: LibraryPage
+    let content: Content
 }
 
 private struct ListPageMotionStage<PageContent: View>: View {
@@ -517,7 +551,6 @@ private struct ListPageMotionStage<PageContent: View>: View {
     let isSearchPresented: Bool
     let width: CGFloat
     let safeArea: EdgeInsets
-    let translationRegistry: PageLayerTranslationRegistry
     let content: [MountedListPage<PageContent>]
     let retainedPagesChanged: ([LibraryPage]) -> Void
 
@@ -552,19 +585,11 @@ private struct ListPageMotionStage<PageContent: View>: View {
                         layoutDirection: layoutDirection, reduceMotion: reduceMotion
                     ) : width * 2
                     page.content
-                        .background {
-                            PageLayerTranslationDriver(
-                                page: page.id, x: pageOffset, isSettled: !frame.isMoving,
-                                registry: translationRegistry
-                            )
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
-                        }
+                        .offset(x: pageOffset)
                         .opacity(isRetained ? frame.opacity(for: page.id, reduceMotion: reduceMotion) : 0)
                         .accessibilityHidden(!isInteractive)
-                        // Native bars reach outside the page clip, so every page keeps its slots mounted.
-                        .environment(\.pageToolbarPresence, isInteractive ? .interactive
-                            : frame.isMoving && isRetained && !isSearchPresented ? .sliding : .hidden)
+                        // The pages share one bar, which the stack fills for the selected page.
+                        .environment(\.pageNavigationBar, .shared)
                         .disabled(!isRetained)
                         .allowsHitTesting(isInteractive)
                         .zIndex(!reduceMotion && frame.edgeCancelProgress > 0 && page.id == cancelSource ? 1 : 0)

@@ -18,16 +18,16 @@ extension SnipSnapiOSUITests {
             withVelocity: .slow,
             thenHoldForDuration: 0
         )
-        XCTAssertTrue(app.navigationBars["Work"].exists)
+        XCTAssertTrue(libraryPage(named: "Work", in: app).exists)
         XCTAssertTrue(workRow.exists)
 
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         createSnip("Inbox page note", in: app)
         let inboxRow = row(named: "Inbox page note", in: app)
         let back = inboxRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: -180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         XCTAssertEqual(row(named: "Work page note", in: app).value as? String, "Not Done")
         let proof = XCTAttachment(screenshot: app.screenshot())
         proof.name = "List swipe from row content"
@@ -42,7 +42,7 @@ extension SnipSnapiOSUITests {
         let fixtureReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             app.descendants(matching: .any).matching(
                 NSPredicate(format: "identifier BEGINSWITH 'list-tab-'")
-            ).count == 9 && app.navigationBars["Inbox"].isEnabled
+            ).count == 9 && libraryPage(named: "Inbox", in: app).isEnabled
         }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [fixtureReady], timeout: 8), .completed)
 
@@ -57,7 +57,7 @@ extension SnipSnapiOSUITests {
                 thenHoldForDuration: 0
             )
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                app.navigationBars[title].exists && app.navigationBars[title].isEnabled
+                libraryPage(named: title, in: app).exists && libraryPage(named: title, in: app).isEnabled
             }, object: app)
             XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 4), .completed)
             if title == "Inbox" {
@@ -101,7 +101,7 @@ extension SnipSnapiOSUITests {
             waitForAppStartup(in: app)
             revealCompactList(named: "Snip Snap", in: app, scrollLimit: 6)
             tapVisibleSelectorTab(compactListTab(named: "Snip Snap", in: app), in: app)
-            XCTAssertTrue(app.navigationBars["Snip Snap"].waitForExistence(timeout: 3))
+            XCTAssertTrue(libraryPage(named: "Snip Snap", in: app).waitForExistence(timeout: 3))
             let probe = app.otherElements["page-layout-Snip Snap"]
             XCTAssertTrue(probe.waitForExistence(timeout: 5))
             let sample = try XCTUnwrap(pageLayoutSamples(from: probe).last)
@@ -152,16 +152,16 @@ extension SnipSnapiOSUITests {
         // A short, held pull cancels; a longer one commits. Both use the real pan observer.
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: direction * 55, dy: 0)),
                     withVelocity: 80, thenHoldForDuration: 0.5)
-        XCTAssertTrue(app.navigationBars[source].exists)
+        XCTAssertTrue(libraryPage(named: source, in: app).exists)
         assertControlHome()
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: direction * 240, dy: 0)),
                     withVelocity: 80, thenHoldForDuration: 0.5)
-        XCTAssertTrue(app.navigationBars[neighbor].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: neighbor, in: app).waitForExistence(timeout: 3))
         assertControlHome()
         let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8 - startX, dy: 0.45))
         back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: -direction * 240, dy: 0)),
                    withVelocity: 80, thenHoldForDuration: 0.5)
-        XCTAssertTrue(app.navigationBars[source].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: source, in: app).waitForExistence(timeout: 3))
         assertControlHome()
         let measured = Array(try pageLayoutSamples(from: probe).dropFirst(max(0, baselineSamples.count - 1)))
         let attachment = XCTAttachment(data: try JSONEncoder().encode(measured), uniformTypeIdentifier: "public.json")
@@ -172,28 +172,145 @@ extension SnipSnapiOSUITests {
         screenshot.name = "Page after slow swipe round trip"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        XCTAssertGreaterThan(measured.count, 10, "The check must sample the live drag, not only settlement.")
-        let positions = try measured.map { try XCTUnwrap($0["pageX"]) }
+        // Samples while any of the source page shows; the bar's are in every sample.
+        let pageSamples = measured.filter { $0["pageX"] != nil }
+        XCTAssertGreaterThan(pageSamples.count, 10, "The check must sample the live drag, not only settlement.")
+        let positions = pageSamples.compactMap { $0["pageX"] }
         XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150)
-        XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarSlotCount"]), 0, "The native toolbar must be present before paging.")
-        XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarIconCount"]), 0, "The page's controls must show before paging.")
-        for name in [
-            "collectionWidth", "snipWidth", "snipHeight", "trailingSafeArea",
-            "cellSafeWidth", "contentOffsetY", "navigationBarHeight", "toolbarSlotCount", "toolbarIconCount"
-        ] {
+        XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarItemCount"]), 0, "The shared bar must show the page's controls before paging.")
+        for name in ["navigationBarHeight", "toolbarItemCount"] {
             let values = try measured.map { try XCTUnwrap($0[name]) }
-            let expected = try XCTUnwrap(baseline[name])
-            let tolerance = name.hasPrefix("toolbar") ? 0.0 : 1.0
-            XCTAssertEqual(values.min() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
-            XCTAssertEqual(values.max() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
+            XCTAssertEqual(Set(values), [try XCTUnwrap(baseline[name])], "\(name) changed while sliding")
         }
+        for name in [
+            "collectionWidth", "snipWidth", "snipHeight", "trailingSafeArea", "cellSafeWidth", "contentOffsetY"
+        ] {
+            let values = try pageSamples.map { try XCTUnwrap($0[name]) }
+            let expected = try XCTUnwrap(baseline[name])
+            XCTAssertEqual(values.min() ?? 0, expected, accuracy: 1, "\(name) changed while sliding")
+            XCTAssertEqual(values.max() ?? 0, expected, accuracy: 1, "\(name) changed while sliding")
+        }
+        try assertBarControlsStayStill(in: measured, from: baseline)
         XCTAssertEqual(app.buttons.matching(identifier: "library-actions").count, 1,
                        "Only the settled page's library actions should be accessible.")
         let titleHeight = try XCTUnwrap(baseline["visibleTitleHeight"])
-        let movingTitles = measured.filter { abs($0["pageX"] ?? 0) > 8 }.compactMap { $0["visibleTitleHeight"] }
-        XCTAssertGreaterThan(movingTitles.count, 5, "Sample the native title while it is visible during motion.")
+        let moving = pageSamples.filter { abs($0["pageX"] ?? 0) > 8 }
+        let movingTitles = moving.compactMap { $0["visibleTitleHeight"] }
+        XCTAssertGreaterThan(movingTitles.count, 5, "Sample the page title while it is visible during motion.")
+        XCTAssertEqual(movingTitles.count, moving.count, "The title must draw in every frame the page shows.")
         XCTAssertEqual(movingTitles.min() ?? 0, titleHeight, accuracy: 1)
         XCTAssertEqual(movingTitles.max() ?? 0, titleHeight, accuracy: 1)
+    }
+
+    /// The bar stays still while pages slide under it: every sampled frame shows each control in
+    /// its place. Between pages with the same controls, the same view draws each one; a new view
+    /// means UIKit rebuilt the control, which blinks. Where the controls differ, the bar reshapes
+    /// once, in place, to the new page's.
+    private func assertBarControlsStayStill(
+        in measured: [[String: Double]], from baseline: [String: Double], reshapesOnce: Bool = false
+    ) throws {
+        for control in ["options", "actions"] {
+            XCTAssertEqual(baseline["\(control)Shown"], 1, "The \(control) control must show before paging.")
+            for (key, tolerance) in [("X", 0.5), ("Y", 0.5), ("Shown", 0.0)] {
+                let name = control + key
+                let expected = try XCTUnwrap(baseline[name])
+                let values = measured.map { $0[name] ?? .nan }
+                XCTAssertTrue(values.allSatisfy { abs($0 - expected) <= tolerance },
+                              "\(name) changed while sliding: \(Set(values).sorted()) against \(expected)")
+            }
+            let name = control + "View"
+            let views = measured.map { $0[name] ?? .nan }
+            let changes = zip(views, views.dropFirst()).filter { $0 != $1 }.count
+            XCTAssertEqual(views.first, baseline[name], "\(name) changed before sliding")
+            XCTAssertLessThanOrEqual(changes, reshapesOnce ? 1 : 0, "\(name) changed while sliding: \(views)")
+        }
+    }
+
+    /// Clipboard and the lists share one bar. Its controls hold still while Inbox slides out, then
+    /// Clipboard's controls take their places, and the reverse on the way back. Each page's menu
+    /// acts on that page.
+    func testBarControlsStayInPlaceBetweenClipboardAndList() throws {
+        let app = launchApp(withGatheringFixtures: true, withPageLayoutProbe: true)
+        try requireCompactSelector(in: app)
+        createSnip("Keep the controls still while Inbox slides out.", in: app)
+        let actions = app.buttons["library-actions"]
+        let options = app.buttons["workflow-options"]
+        waitForHittable(actions)
+        waitForHittable(options)
+        let homes = [(actions, actions.frame), (options, options.frame)]
+        let probe = app.otherElements["page-layout-Inbox"]
+        XCTAssertTrue(probe.waitForExistence(timeout: 5))
+
+        func swipe(from x: CGFloat, by distance: CGFloat, to page: String) throws {
+            let before = try pageLayoutSamples(from: probe)
+            let baseline = try XCTUnwrap(before.last)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)),
+                        withVelocity: 80, thenHoldForDuration: 0.5)
+            XCTAssertTrue(libraryPage(named: page, in: app).waitForExistence(timeout: 3))
+            waitForHittable(actions)
+            waitForHittable(options)
+            let measured = Array(try pageLayoutSamples(from: probe).dropFirst(max(0, before.count - 1)))
+            let positions = measured.compactMap { $0["pageX"] }
+            XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150, "Sample Inbox while it slides.")
+            try assertBarControlsStayStill(in: measured, from: baseline, reshapesOnce: true)
+            for (control, home) in homes {
+                XCTAssertEqual(control.frame.midX, home.midX, accuracy: 1)
+                XCTAssertEqual(control.frame.midY, home.midY, accuracy: 1)
+            }
+        }
+        func assertActions(clearsClipboard: Bool) {
+            actions.tap()
+            XCTAssertEqual(app.buttons["Clear unpinned history"].waitForExistence(timeout: 3), clearsClipboard)
+            XCTAssertEqual(app.buttons["select-snips"].exists, !clearsClipboard)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6)).tap()
+            XCTAssertTrue(app.buttons["Settings"].waitForNonExistence(timeout: 3))
+        }
+
+        try swipe(from: 0.15, by: 240, to: "Clipboard")
+        keepScreenshot(of: app, named: "Clipboard controls in the list's places")
+        assertActions(clearsClipboard: true)
+        try swipe(from: 0.85, by: -240, to: "Inbox")
+        assertActions(clearsClipboard: false)
+    }
+
+    /// The Clipboard's clear prompt belongs to its menu: cancelling it keeps the history, paging
+    /// away and back doesn't bring it back, and confirming clears.
+    func testClipboardClearConfirmationStaysWithItsMenu() throws {
+        let app = launchApp(withClipboardEntry: true)
+        try requireCompactSelector(in: app)
+        app.buttons["clipboard-tab"].tap()
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        let entries = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "clipboard-entry-")
+        )
+        XCTAssertTrue(entries.firstMatch.waitForExistence(timeout: 5))
+        let actions = app.buttons["library-actions"]
+        let prompt = app.staticTexts["Clear unpinned history?"]
+        func askToClear() {
+            waitForHittable(actions)
+            actions.tap()
+            let clear = app.buttons["Clear unpinned history"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 3))
+            clear.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 3))
+        }
+
+        askToClear()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6)).tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(entries.firstMatch.exists)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -240, dy: 0)))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
+        let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: 240, dy: 0)))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(prompt.exists, "A cancelled prompt must not return with its page.")
+
+        askToClear()
+        app.buttons["Clear unpinned history"].tap()
+        XCTAssertTrue(entries.firstMatch.waitForNonExistence(timeout: 5))
     }
 
     func testPageSwipePreservesListPositionAndTitle() throws {
@@ -202,16 +319,16 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         let anchor = scrollToListAnchor(in: app)
         let originalY = anchor.frame.minY
-        let originalHeaderHeight = app.navigationBars["Inbox"].frame.height
+        let originalTitleTop = pageTitleTop(named: "Inbox", in: app)
 
         for _ in 0..<3 {
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 200, dy: 0)))
-            XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+            XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
             let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.45))
             back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: -200, dy: 0)))
-            XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
-            assertListAnchor(anchor, at: originalY, headerHeight: originalHeaderHeight, in: app)
+            XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
+            assertListAnchor(anchor, at: originalY, titleTop: originalTitleTop, in: app)
         }
         let proof = XCTAttachment(screenshot: app.screenshot())
         proof.name = "List position and compact title after repeated page swipes"
@@ -224,9 +341,8 @@ extension SnipSnapiOSUITests {
         let app = launchApp(withLongList: true, withPageLayoutProbe: true)
         try requireCompactSelector(in: app)
         let anchor = scrollToListAnchor(in: app)
-        let header = app.navigationBars["Inbox"]
         let originalY = anchor.frame.minY
-        let originalHeaderHeight = header.frame.height
+        let originalTitleTop = pageTitleTop(named: "Inbox", in: app)
         let probe = app.otherElements["page-layout-Inbox"]
         let before = try XCTUnwrap(pageLayoutSamples(from: probe).last)
         let originalTitleHeight = before["visibleTitleHeight"] ?? 0
@@ -239,15 +355,15 @@ extension SnipSnapiOSUITests {
 
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard anchor.exists, abs(anchor.frame.minY - originalY) <= 3,
-                  header.exists, abs(header.frame.height - originalHeaderHeight) <= 1,
+                  self.sameTitleTop(self.pageTitleTop(named: "Inbox", in: app), originalTitleTop),
                   let sample = try? self.pageLayoutSamples(from: probe).last else { return false }
             return abs((sample["visibleTitleHeight"] ?? 0) - originalTitleHeight) <= 1
         }, object: app)
         let result = XCTWaiter.wait(for: [restored], timeout: 4)
         let restoredY = anchor.exists ? anchor.frame.minY : nil
-        let restoredHeaderHeight = header.exists ? header.frame.height : nil
+        let restoredTitleTop = pageTitleTop(named: "Inbox", in: app)
         let position = "Inbox anchor minY before Search: \(originalY); after: \(String(describing: restoredY))."
-        let bar = "Inbox navigation bar height before Search: \(originalHeaderHeight); after: \(String(describing: restoredHeaderHeight))."
+        let bar = "Inbox title top before Search: \(String(describing: originalTitleTop)); after: \(String(describing: restoredTitleTop))."
         let layoutSamples = try pageLayoutSamples(from: probe)
         let after = try XCTUnwrap(layoutSamples.last)
         let restoredTitleHeight = after["visibleTitleHeight"] ?? 0
@@ -271,32 +387,32 @@ extension SnipSnapiOSUITests {
         continueAfterFailure = false
         let app = launchApp(withLongList: true)
         try requireCompactSelector(in: app)
-        let expandedHeaderHeight = app.navigationBars["Inbox"].frame.height
+        let expandedTitleTop = try XCTUnwrap(pageTitleTop(named: "Inbox", in: app))
         let anchor = scrollToListAnchor(in: app)
         let originalY = anchor.frame.minY
-        let originalHeaderHeight = app.navigationBars["Inbox"].frame.height
+        let originalTitleTop = pageTitleTop(named: "Inbox", in: app)
 
         openNewList(in: app)
         XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 3))
         app.buttons["cancel-new-list"].tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
-        assertListAnchor(anchor, at: originalY, headerHeight: originalHeaderHeight, in: app)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
+        assertListAnchor(anchor, at: originalY, titleTop: originalTitleTop, in: app)
 
         createList("Position check", in: app)
         XCTAssertTrue(app.descendants(matching: .any)["empty-snips"].waitForExistence(timeout: 3))
-        XCTAssertEqual(app.navigationBars["Position check"].frame.height, expandedHeaderHeight, accuracy: 1,
-                       "A new empty list must start with its native expanded title")
+        XCTAssertEqual(try XCTUnwrap(pageTitleTop(named: "Position check", in: app)), expandedTitleTop, accuracy: 1,
+                       "A new empty list must start with its title showing")
         createSnip("First snip in the new list", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["empty-snips"].exists)
-        XCTAssertEqual(app.navigationBars["Position check"].frame.height, expandedHeaderHeight, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(pageTitleTop(named: "Position check", in: app)), expandedTitleTop, accuracy: 1)
 
         revealCompactList(named: "Inbox", in: app)
         let inboxTab = compactListTab(named: "Inbox", in: app)
         let selector = app.descendants(matching: .any)["list-selector"]
         XCTAssertTrue(selector.frame.contains(inboxTab.frame), "Reveal Inbox inside the selector before tapping")
         inboxTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
-        assertListAnchor(anchor, at: originalY, headerHeight: originalHeaderHeight, in: app)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
+        assertListAnchor(anchor, at: originalY, titleTop: originalTitleTop, in: app)
         XCTAssertFalse(app.textFields["list-name"].exists, "Inactive list editors must not remain accessible")
 
         let proof = XCTAttachment(screenshot: app.screenshot())
@@ -327,7 +443,7 @@ extension SnipSnapiOSUITests {
         let dialog = app.alerts["Delete Work?"]
         XCTAssertTrue(dialog.waitForExistence(timeout: 3))
         dialog.buttons["Delete List"].tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
 
         XCTAssertTrue(editor.waitForExistence(timeout: 3), "The retained draft must belong to its new collection host")
         XCTAssertTrue(editor.isEnabled)
@@ -347,15 +463,15 @@ extension SnipSnapiOSUITests {
         let app = launchApp()
         try requireCompactSelector(in: app)
         createList("Work", in: app)
-        XCTAssertTrue(app.navigationBars["Work"].exists)
+        XCTAssertTrue(libraryPage(named: "Work", in: app).exists)
         XCTAssertTrue(app.staticTexts["empty-snips"].exists)
 
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 160, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
 
         center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: -160, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
     }
 
     func testPageSwipeMovesBetweenInboxAndClipboard() throws {
@@ -367,7 +483,7 @@ extension SnipSnapiOSUITests {
         let inboxRow = row(named: "Inbox page note", in: app)
         let toClipboard = inboxRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         toClipboard.press(forDuration: 0.05, thenDragTo: toClipboard.withOffset(CGVector(dx: 180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["clipboard-tab"].isSelected)
         let clipboardProof = XCTAttachment(screenshot: app.screenshot())
         clipboardProof.name = "Clipboard reached by page swipe"
@@ -381,7 +497,7 @@ extension SnipSnapiOSUITests {
         let entryY = (entry.frame.midY - app.frame.minY) / app.frame.height
         let toInbox = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: entryY))
         toInbox.press(forDuration: 0.05, thenDragTo: toInbox.withOffset(CGVector(dx: -180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(row(named: "Inbox page note", in: app).exists)
         let inboxProof = XCTAttachment(screenshot: app.screenshot())
         inboxProof.name = "Inbox reached from Clipboard row"
@@ -396,11 +512,11 @@ extension SnipSnapiOSUITests {
 
         let fromLeftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.55))
         fromLeftEdge.press(forDuration: 0.05, thenDragTo: fromLeftEdge.withOffset(CGVector(dx: 180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Clipboard"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
 
         let fromRightEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.55))
         fromRightEdge.press(forDuration: 0.05, thenDragTo: fromRightEdge.withOffset(CGVector(dx: -180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
     }
 
     func testTrailingPagePullCreatesListAfterLongPull() throws {
@@ -411,7 +527,7 @@ extension SnipSnapiOSUITests {
 
         edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: -100, dy: 0)),
                    withVelocity: .slow, thenHoldForDuration: 0.6)
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         XCTAssertFalse(app.textFields["list-name"].exists)
 
         edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: -250, dy: 0)),
@@ -421,7 +537,7 @@ extension SnipSnapiOSUITests {
         let cancel = app.buttons["cancel-new-list"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 3))
         cancel.tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertFalse(compactListTab(named: "New List", in: app).exists)
     }
 
@@ -442,7 +558,7 @@ extension SnipSnapiOSUITests {
 
         back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: 220, dy: 0)),
                    withVelocity: .slow, thenHoldForDuration: 0.4)
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertFalse(compactListTab(named: "New List", in: app).exists)
     }
 
@@ -645,7 +761,7 @@ extension SnipSnapiOSUITests {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 25, dy: -300)))
 
         XCTAssertFalse(newest.exists, "Vertical scrolling must work from row content")
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         XCTAssertTrue(compactListTab(named: "Inbox", in: app).isSelected)
     }
 
@@ -667,7 +783,7 @@ extension SnipSnapiOSUITests {
             thenHoldForDuration: 0.3
         )
 
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         XCTAssertEqual(newest.frame.minY, initialY, accuracy: 3,
                        "A horizontal page pull must own the gesture until finger lift")
     }
@@ -689,7 +805,7 @@ extension SnipSnapiOSUITests {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.45))
             .withOffset(CGVector(dx: 8, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 130, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Work"].exists)
+        XCTAssertTrue(libraryPage(named: "Work", in: app).exists)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, draft)
     }
@@ -708,7 +824,7 @@ extension SnipSnapiOSUITests {
             .withOffset(CGVector(dx: 8, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 130, dy: 0)))
 
-        XCTAssertTrue(app.navigationBars["Work"].exists)
+        XCTAssertTrue(libraryPage(named: "Work", in: app).exists)
         XCTAssertEqual(composer.value as? String, "Unsent edge draft")
     }
 
@@ -727,7 +843,7 @@ extension SnipSnapiOSUITests {
         let start = body.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.3))
             .withOffset(CGVector(dx: 8, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 180, dy: 0)))
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
     }
 
     func testScreenEdgeSwipeDoesNotSwitchBehindAttachmentPreview() throws {
@@ -747,7 +863,7 @@ extension SnipSnapiOSUITests {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)))
         XCTAssertTrue(image.exists)
         app.buttons["dismiss-attachment-image"].tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
     }
 
     func testUnavailableListSwipeKeepsRowContextActionsAvailable() throws {
@@ -760,7 +876,7 @@ extension SnipSnapiOSUITests {
         let start = occupiedRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)))
 
-        XCTAssertTrue(app.navigationBars["Work"].exists)
+        XCTAssertTrue(libraryPage(named: "Work", in: app).exists)
         XCTAssertEqual(occupiedRow.value as? String, "Not Done")
         try visibleTouchCenter(of: occupiedRow, in: app).press(forDuration: 1)
         XCTAssertTrue(app.buttons["delete-context-snip"].waitForExistence(timeout: 3))

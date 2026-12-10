@@ -85,7 +85,7 @@ extension SnipSnapiOSUITests {
         add(proof)
         destination.tap()
 
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         let cleared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "enabled == false"), object: send
         )
@@ -121,7 +121,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(currentDestination.waitForExistence(timeout: 3))
         XCTAssertTrue(destination.exists)
         currentDestination.tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].exists)
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).exists)
         XCTAssertTrue(row(named: "Sent to Inbox from its own menu", in: app).waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "")
         XCTAssertEqual(composer.label, "Add to Inbox…")

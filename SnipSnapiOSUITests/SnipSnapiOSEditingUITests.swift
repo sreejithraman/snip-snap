@@ -30,8 +30,9 @@ extension SnipSnapiOSUITests {
         try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
         let discard = app.buttons["Discard Changes"]
         XCTAssertTrue(discard.waitForExistence(timeout: 3))
-        // The iPhone popover has no cancel button; tapping outside keeps editing.
-        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // The iPhone popover has no cancel button; tapping outside, by the page's title, keeps editing.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.windows.firstMatch.frame.midX, dy: barBottom(in: app) + 20)).tap()
         XCTAssertTrue(discard.waitForNonExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, text + " edited")
 
@@ -79,7 +80,7 @@ extension SnipSnapiOSUITests {
         let expandedFrame = editor.frame
         XCTAssertGreaterThan(expandedFrame.height, collapsedHeight + 80)
         XCTAssertLessThanOrEqual(expandedFrame.maxY, keyboardTop)
-        XCTAssertGreaterThanOrEqual(expandedFrame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertGreaterThanOrEqual(expandedFrame.minY, barBottom(in: app))
         XCTAssertTrue(app.buttons["edit-snip-cancel"].isHittable)
 
         expand.tap()
@@ -121,9 +122,9 @@ extension SnipSnapiOSUITests {
         // Drag the visible part of the saved row, between the navigation bar and the editor, to
         // dismiss the keyboard, which brings back the list selector.
         let cancel = app.buttons["edit-snip-cancel"]
-        let barBottom = app.navigationBars.firstMatch.frame.maxY
-        XCTAssertLessThan(barBottom + 8, cancel.frame.minY - 8, "The list shows between the bar and the editor")
-        let dragY = min(max(savedRow.frame.midY, barBottom + 8), cancel.frame.minY - 8)
+        let barEdge = barBottom(in: app)
+        XCTAssertLessThan(barEdge + 8, cancel.frame.minY - 8, "The list shows between the bar and the editor")
+        let dragY = min(max(savedRow.frame.midY, barEdge + 8), cancel.frame.minY - 8)
         let dragStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: savedRow.frame.midX, dy: dragY))
         dragStart.press(forDuration: 0.1, thenDragTo: dragStart.withOffset(CGVector(dx: 0, dy: 300)))
@@ -136,7 +137,7 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 3), .completed)
         try requireCompactSelector(in: app)
         XCTAssertTrue(editor.exists)
-        XCTAssertGreaterThanOrEqual(cancel.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertGreaterThanOrEqual(cancel.frame.minY, barBottom(in: app))
         XCTAssertTrue(cancel.isHittable)
     }
 
@@ -375,7 +376,7 @@ extension SnipSnapiOSUITests {
         )).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 3))
         try visibleSearchResultTouchCenter(identifiedBy: result.identifier, in: app).tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, "Copy mixed fixture")
@@ -410,7 +411,7 @@ extension SnipSnapiOSUITests {
         if workList.waitForExistence(timeout: 1) {
             if !workList.isSelected { workList.tap() }
         } else {
-            XCTAssertTrue(app.navigationBars["Work"].waitForExistence(timeout: 3))
+            XCTAssertTrue(libraryPage(named: "Work", in: app).waitForExistence(timeout: 3))
         }
         createSnip("Move this", in: app)
 
@@ -425,7 +426,7 @@ extension SnipSnapiOSUITests {
         ).element
         XCTAssertTrue(inboxDestination.waitForExistence(timeout: 3))
         inboxDestination.tap()
-        XCTAssertTrue(app.navigationBars["Inbox"].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(listControl(named: "Inbox", in: app).isSelected)
         let inboxContents = selectedListContents(in: app)
         let moved = inboxContents.buttons.matching(NSPredicate(

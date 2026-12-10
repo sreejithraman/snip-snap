@@ -8,6 +8,17 @@ enum SnipCollectionLayout: Equatable {
     case inlineList
 }
 
+/// A list's view options, for whichever bar shows a list's controls. They wait while an edit
+/// can't be dismissed or a gathered action runs.
+struct ListViewOptionsMenu: View {
+    let model: IOSAppModel
+
+    var body: some View {
+        WorkflowOptionsMenu(model: model)
+            .disabled(model.snipEditorDraft?.canDismiss == false || model.isPerformingGatheredAction)
+    }
+}
+
 struct SnipCollectionView: View {
     static let composerKeyboardDismissGestureName = "dismiss-composer-keyboard"
 
@@ -32,6 +43,7 @@ struct SnipCollectionView: View {
     @State private var gatheringFrames = GatheringFrames()
     @State private var transfers = GatheringTransfers()
     @State private var gatheringAvailableHeight: CGFloat = 0
+    @Environment(\.pageNavigationBar) private var navigationBar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(CompactComposerStorage.self) private var composerStorage
@@ -94,9 +106,9 @@ struct SnipCollectionView: View {
         .modifier(CollectionScreenPresentation(
             title: isEditingList ? "" : displayedList.name,
             titleColor: displayedList.accent.color,
-            showsControls: layout == .compactStack || !model.isSearchPresented,
+            showsControls: !model.isSearchPresented,
             recedesControls: showsListEditor,
-            trailingControls: collectionToolbar,
+            trailingControls: ListViewOptionsMenu(model: model),
             libraryActions: showsLibraryActions
                 ? libraryActions.disabled(model.isPerformingGatheredAction) : nil
         ))
@@ -287,6 +299,9 @@ struct SnipCollectionView: View {
         let reorderLocked = !isActivePage || isSearching || isSelecting
             || !model.canReorderVisibleSnips || !pending.isEmpty
         return List {
+            if case .shared = navigationBar {
+                PageTitleRow(title: displayedList.name, color: displayedList.accent.color, isHidden: isEditingList)
+            }
             ForEach(recoveries) { recovery in
                 Button {
                     sheet = .recoverSnip(id: recovery.id)
@@ -478,11 +493,6 @@ struct SnipCollectionView: View {
     }
 
     private var showsLibraryActions: Bool { !isSelecting }
-
-    private var collectionToolbar: some View {
-        WorkflowOptionsMenu(model: model)
-            .disabled(inlineEditDraft?.canDismiss == false || model.isPerformingGatheredAction)
-    }
 
     private var emptySystemImage: String { "text.page" }
 

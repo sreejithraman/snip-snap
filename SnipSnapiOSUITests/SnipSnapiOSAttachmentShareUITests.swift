@@ -168,7 +168,7 @@ extension SnipSnapiOSUITests {
         let workList = listControl(named: work, in: app)
         XCTAssertTrue(workList.waitForExistence(timeout: 10))
         if !workList.isSelected { tapVisibleSelectorTab(workList, in: app) }
-        XCTAssertTrue(app.navigationBars[work].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: work, in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(workList.isSelected)
         let workContents = listContents(for: workList, in: app)
         let saved = workContents.buttons.matching(
@@ -271,7 +271,7 @@ extension SnipSnapiOSUITests {
     private static func removeSharedFixtureSnip(
         _ token: String, from tab: XCUIElement, named work: String, in app: XCUIApplication, tabCount: Int
     ) -> Bool {
-        let workPage = app.navigationBars[work]
+        let workPage = libraryPage(named: work, in: app)
         if !workPage.exists {
             let tabID = tab.identifier
             if tabID.hasPrefix("list-tab-") {

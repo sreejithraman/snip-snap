@@ -1,6 +1,23 @@
 import UIKit
 import XCTest
 
+/// The library page with this title. A compact page carries its own name, since the pages
+/// share one navigation bar. The name sits on the page's container, or on its list when the list
+/// is the whole page.
+@MainActor
+func libraryPage(named title: String, in app: XCUIApplication) -> XCUIElement {
+    app.descendants(matching: .any).matching(NSPredicate(
+        format: "label == %@ AND (elementType == %d OR elementType == %d)",
+        title, XCUIElement.ElementType.other.rawValue, XCUIElement.ElementType.collectionView.rawValue
+    )).firstMatch
+}
+
+/// The title a compact page shows as its list's first row.
+@MainActor
+func pageTitle(named title: String, in app: XCUIApplication) -> XCUIElement {
+    app.descendants(matching: .any)["page-title-\(title)"]
+}
+
 @MainActor
 final class SnipSnapiOSUITests: XCTestCase {
     var shareAppName = ""
@@ -159,6 +176,29 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertTrue(found, "Expected the \(label) toast after copying.")
     }
 
+    /// Where content may start below the top bar. A vertical status bar leaves the shared bar
+    /// without a row, and XCTest without the bar; there the pages' top is the limit.
+    func barBottom(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        if let bottom = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() { return bottom }
+        let pages = app.otherElements["library-pages"]
+        XCTAssertTrue(pages.exists, "Expected the library pages under the bar.", file: file, line: line)
+        return pages.frame.minY
+    }
+
+    /// Where the page's title sits, or nil once the list has scrolled it away.
+    func pageTitleTop(named title: String, in app: XCUIApplication) -> CGFloat? {
+        let element = pageTitle(named: title, in: app)
+        return element.exists ? element.frame.minY : nil
+    }
+
+    func sameTitleTop(_ top: CGFloat?, _ expected: CGFloat?) -> Bool {
+        switch (top, expected) {
+        case (nil, nil): true
+        case let (top?, expected?): abs(top - expected) <= 1
+        default: false
+        }
+    }
+
     func scrollToListAnchor(in app: XCUIApplication) -> XCUIElement {
         XCTAssertTrue(collectionRow(named: "Fixture 23", in: app).waitForExistence(timeout: 5))
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
@@ -168,20 +208,20 @@ final class SnipSnapiOSUITests: XCTestCase {
         XCTAssertFalse(collectionRow(named: "Fixture 23", in: app).exists)
         let anchor = collectionRow(named: "Fixture 17", in: app)
         XCTAssertTrue(anchor.exists)
-        XCTAssertGreaterThan(anchor.frame.minY, app.navigationBars["Inbox"].frame.maxY)
+        XCTAssertGreaterThan(anchor.frame.minY, barBottom(in: app), "The anchor must show below the navigation bar.")
         XCTAssertLessThan(anchor.frame.maxY, app.descendants(matching: .any)["composer-text"].frame.minY)
         return anchor
     }
 
     func assertListAnchor(
-        _ anchor: XCUIElement, at y: CGFloat, headerHeight: CGFloat, in app: XCUIApplication
+        _ anchor: XCUIElement, at y: CGFloat, titleTop: CGFloat?, in app: XCUIApplication
     ) {
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             anchor.exists && abs(anchor.frame.minY - y) <= 3
-                && abs(app.navigationBars["Inbox"].frame.height - headerHeight) <= 1
+                && self.sameTitleTop(self.pageTitleTop(named: "Inbox", in: app), titleTop)
         }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 4), .completed,
-                       "Returning to Inbox must preserve the visible snip position and native title state")
+                       "Returning to Inbox must preserve the visible snip position and its title's scroll state")
     }
 
     func createSnip(_ text: String, in app: XCUIApplication) {
@@ -583,7 +623,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         line: UInt = #line
     ) {
         tapVisibleSelectorTab(listControl(named: name, in: app), in: app, file: file, line: line)
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 3), file: file, line: line)
+        XCTAssertTrue(libraryPage(named: name, in: app).waitForExistence(timeout: 3), file: file, line: line)
     }
 
     func listControl(named name: String, in app: XCUIApplication) -> XCUIElement {
@@ -802,7 +842,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         let editorClosed = field.waitForNonExistence(timeout: 5)
         if !editorClosed { attachUIState("List editor after Save", in: app) }
         XCTAssertTrue(editorClosed)
-        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 3))
+        XCTAssertTrue(libraryPage(named: name, in: app).waitForExistence(timeout: 3))
     }
 
     func returnToCollection(in app: XCUIApplication) {
