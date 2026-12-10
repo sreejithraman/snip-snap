@@ -89,38 +89,308 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure, "Stopping isn't an error")
     }
 
-    func testSavesTellWhetherTheyAreTheClipboardOrAListsDraft() async throws {
-        let (storage, _) = try await makeComposer { _, _, _ in [] }
-        let (pasteFinish, pasteFinished) = AsyncStream<Void>.makeStream()
+    func testSendShowsAPendingSnipAndFreesTheComposerUntilItSaves() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        let staged = try addDraft("Trip notes", attachment: "tickets.txt", to: storage)
 
-        storage.pasteAndSave {
-            for await _ in pasteFinish {}
+        await library.suspendNextCommand()
+        let sending = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model) }
+        await library.waitUntilFirstCommandStarts()
+
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft(), "The composer is free at once")
+        let pending = try XCTUnwrap(storage.pendingSnips.snips(in: SnipList.inboxID, model: model).first)
+        XCTAssertEqual(pending.phase, .saving)
+        XCTAssertEqual(pending.content, "Trip notes")
+        XCTAssertEqual(pending.attachments.map(\.lastPathComponent), ["tickets.txt"])
+        XCTAssertTrue(pending.attachments[0].path.hasPrefix(storage.pendingSnips.directory.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "The attachment moves rather than copies")
+        XCTAssertEqual(try String(contentsOf: pending.attachments[0], encoding: .utf8), "tickets.txt")
+        XCTAssertTrue(model.snips.isEmpty)
+
+        await library.resumeFirstCommand()
+        await sending.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(model.snips.map(\.requestID), [pending.requestID], "The saved snip keeps the pending row's request ID")
+        XCTAssertEqual(model.snips.first?.content, "Trip notes")
+        XCTAssertTrue(storage.pendingSnips.handedOffRequestIDs.contains(pending.requestID))
+        let addedAttachments = await library.addedAttachmentURLs()
+        XCTAssertEqual(addedAttachments, pending.attachments)
+        XCTAssertEqual(try pendingFolders(storage), [], "Saving removes the pending snip's folder")
+        XCTAssertNil(model.latestFailure)
+    }
+
+    func testEachSendDuringASaveQueuesItsOwnPendingSnip() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+
+        await library.suspendNextCommand()
+        storage.draftStore.setText("First", for: SnipList.inboxID)
+        let first = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model) }
+        await library.waitUntilFirstCommandStarts()
+        storage.draftStore.setText("Second", for: SnipList.inboxID)
+        let second = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model) }
+        let queued = await TestReadiness.wait { storage.pendingSnips.snips.count == 2 }
+        XCTAssertTrue(queued)
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.content), ["First", "Second"])
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft())
+
+        await library.resumeFirstCommand()
+        await first.value
+        await second.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(Set(model.snips.map(\.content)), ["First", "Second"])
+    }
+
+    func testFailedSaveKeepsTheSnipToRetryOrPutBackInTheComposer() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+
+        _ = try addDraft("Retried", attachment: "retried.txt", to: storage)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips(in: SnipList.inboxID, model: model).first)
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertTrue(model.snips.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: failed.attachments[0].path), "Nothing is lost")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft())
+
+        await storage.pendingSnips.retry(failed.requestID, using: model)
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(model.snips.map(\.requestID), [failed.requestID])
+
+        _ = try addDraft("Put back", attachment: "put-back.txt", to: storage)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let unsaved = try XCTUnwrap(storage.pendingSnips.snips.first)
+        XCTAssertEqual(unsaved.phase, .failed)
+        storage.draftStore.setText("Typed since", for: SnipList.inboxID)
+
+        storage.restore(unsaved, model: model)
+        let draft = storage.draftStore.draft(for: SnipList.inboxID)
+        XCTAssertEqual(draft.text, "Typed since\n\nPut back")
+        XCTAssertEqual(draft.attachments.map(\.lastPathComponent), ["put-back.txt"])
+        XCTAssertTrue(draft.attachments[0].path.hasPrefix(storage.stagingDirectory.path))
+        XCTAssertEqual(try String(contentsOf: draft.attachments[0], encoding: .utf8), "put-back.txt")
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(try pendingFolders(storage), [])
+        XCTAssertEqual(model.snips.count, 1)
+    }
+
+    func testPuttingBackASnipWhoseAttachmentIsGoneReturnsTheRest() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        _ = try addDraft("Kept", attachment: "gone.txt", to: storage)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+        try FileManager.default.removeItem(at: failed.attachments[0])
+
+        storage.restore(failed, model: model)
+
+        let draft = storage.draftStore.draft(for: SnipList.inboxID)
+        XCTAssertEqual(draft.text, "Kept")
+        XCTAssertEqual(draft.attachments, [])
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(try pendingFolders(storage), [])
+    }
+
+    func testPuttingASnipBackTwiceAddsItOnce() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Once", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        storage.restore(failed, model: model)
+        storage.restore(failed, model: model)
+
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Once")
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+    }
+
+    func testPuttingASnipBackWaitsForAPasteStagingIntoItsList() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Unsaved", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        // A pasted-attachment staging rewrites the list's text from what it read before it started.
+        let (finish, finished) = AsyncStream<Void>.makeStream()
+        storage.stage(blocksTyping: true, pending: (SnipList.inboxID, PendingAttachments(count: 1))) {
+            for await _ in finish {}
         }
-        XCTAssertTrue(storage.isSavingClipboard)
-        XCTAssertNil(storage.savingListID)
-        XCTAssertTrue(storage.isSaving)
+        XCTAssertFalse(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.requestID), [failed.requestID], "The snip waits")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "")
 
-        pasteFinished.finish()
-        let pasteEnded = await TestReadiness.wait { !storage.isSaving }
-        XCTAssertTrue(pasteEnded)
-        XCTAssertFalse(storage.isSavingClipboard)
+        finished.finish()
+        await storage.stagingTask?.value
+        XCTAssertTrue(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Unsaved")
+    }
 
-        let (draftFinish, draftFinished) = AsyncStream<Void>.makeStream()
-        let draftSave = Task {
-            await storage.save(listID: SnipList.inboxID) { _ in
-                for await _ in draftFinish {}
-                return true
+    func testPasteAndSaveIsPastingOnlyWhileItReads() async throws {
+        let (storage, model) = try await makeComposer { _, _, _ in [] }
+        let (readFinish, readFinished) = AsyncStream<Void>.makeStream()
+        let pasting = Task {
+            await storage.pasteAndSave(to: SnipList.inboxID, model: model) { _ in
+                for await _ in readFinish {}
+                return ComposerPastedContent(text: "Once", files: [])
             }
         }
-        let draftSaving = await TestReadiness.wait { storage.isSaving }
-        XCTAssertTrue(draftSaving)
-        XCTAssertEqual(storage.savingListID, SnipList.inboxID)
-        XCTAssertFalse(storage.isSavingClipboard, "A draft save doesn't say it's saving the clipboard")
+        let reading = await TestReadiness.wait { storage.pendingSnips.isPasting }
+        XCTAssertTrue(reading, "A second tap during the read is turned away")
 
-        draftFinished.finish()
-        let saved = await draftSave.value
-        XCTAssertTrue(saved)
-        XCTAssertFalse(storage.isSaving)
+        readFinished.finish()
+        await pasting.value
+        XCTAssertFalse(storage.pendingSnips.isPasting)
+        XCTAssertEqual(model.snips.map(\.content), ["Once"])
+    }
+
+    func testLaunchKeepsASnipWhoseRecordCantBeReadYet() async throws {
+        let directory = makePendingDirectory()
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("0"), withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: folder.appendingPathComponent("0/kept.txt"))
+        try Data("not yet readable".utf8).write(to: folder.appendingPathComponent("record.json"))
+
+        let (storage, model) = try await makeComposer(pendingDirectory: directory) { _, _, _ in [] }
+        await storage.resumePendingSnips(model: model)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("0/kept.txt").path))
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertTrue(model.snips.isEmpty)
+    }
+
+    func testPendingSnipInADeletedListShowsAndSavesInInbox() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        let trip = try await makeList("Trip", in: model)
+
+        storage.draftStore.setText("Packing list", for: trip.id)
+        await library.failNextAdd()
+        await storage.send(trip.id, to: trip.id, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips(in: trip.id, model: model).first)
+        let deleted = await model.deleteList(id: trip.id)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(storage.pendingSnips.snips(in: SnipList.inboxID, model: model).map(\.requestID), [failed.requestID])
+
+        await storage.pendingSnips.retry(failed.requestID, using: model)
+        XCTAssertEqual(model.snips.map(\.listID), [SnipList.inboxID])
+    }
+
+    func testRelaunchSavesWhatAQuitMidSaveLeft() async throws {
+        let library = ModelTestLibrary()
+        let directory = makePendingDirectory()
+        let (quitting, _) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        let staged = try stage("field-notes.txt", in: quitting)
+        let requestID = try quitting.pendingSnips.add(content: "Field notes", attachments: [staged], to: SnipList.inboxID)
+        // A quit mid-handoff leaves a folder without a record; the draft's text stayed in the composer.
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent(UUID().uuidString).appendingPathComponent("0"),
+            withIntermediateDirectories: true
+        )
+
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        await relaunched.resumePendingSnips(model: model)
+
+        XCTAssertEqual(model.snips.map(\.requestID), [requestID])
+        XCTAssertEqual(model.snips.first?.content, "Field notes")
+        let addedAttachments = await library.addedAttachmentURLs()
+        XCTAssertEqual(addedAttachments.map(\.lastPathComponent), ["field-notes.txt"])
+        XCTAssertTrue(relaunched.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(try pendingFolders(relaunched), [])
+    }
+
+    func testLaunchResumeLeavesASendFromBeforeTheLibraryLoadedToItsOwnSave() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Early", for: SnipList.inboxID)
+
+        await library.suspendNextCommand()
+        let sending = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model) }
+        await library.waitUntilFirstCommandStarts()
+        await storage.resumePendingSnips(model: model)
+        XCTAssertEqual(storage.pendingSnips.snips.count, 1, "The launch doesn't take the send for one a quit left")
+
+        await library.resumeFirstCommand()
+        await sending.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(model.snips.map(\.content), ["Early"])
+    }
+
+    func testRelaunchAfterTheLibrarySavedAddsNoCopy() async throws {
+        let directory = makePendingDirectory()
+        let (quitting, _) = try await makeComposer(pendingDirectory: directory) { _, _, _ in [] }
+        let staged = try stage("saved.txt", in: quitting)
+        let requestID = try quitting.pendingSnips.add(content: "Saved", attachments: [staged], to: SnipList.inboxID)
+        // The library committed the snip, and the app quit before removing its folder.
+        let library = ModelTestLibrary(snips: [Snip(requestID: requestID, content: "Saved", origin: .quickEntry)])
+
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        await relaunched.resumePendingSnips(model: model)
+
+        XCTAssertEqual(model.snips.map(\.requestID), [requestID], "No duplicate")
+        XCTAssertTrue(relaunched.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(try pendingFolders(relaunched), [])
+    }
+
+    func testLaunchRemovesWhatEarlierProcessesStaged() async throws {
+        let (storage, model) = try await makeComposer { _, _, _ in [] }
+        let kept = try stage("kept.txt", in: storage)
+        let orphan = CompactComposerStorage.processStagingRoot.deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: orphan, withIntermediateDirectories: true)
+        try Data("orphan".utf8).write(to: orphan.appendingPathComponent("Ridge survey.bin"))
+
+        await storage.resumePendingSnips(model: model)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path), "This process's staging stays")
+    }
+
+    func testPasteAndSaveShowsItsRowDuringTheReadThenSavesWhatItRead() async throws {
+        let (storage, model) = try await makeComposer { _, _, _ in [] }
+        let (readFinish, readFinished) = AsyncStream<Void>.makeStream()
+
+        let pasting = Task {
+            await storage.pasteAndSave(to: SnipList.inboxID, model: model) { root in
+                for await _ in readFinish {}
+                let directory = root.appendingPathComponent(UUID().uuidString).appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appendingPathComponent("photo.png")
+                try Data("photo".utf8).write(to: file)
+                return ComposerPastedContent(
+                    text: "Pasted", files: [StagedAttachment(fileName: "photo.png", byteCount: 5, url: file)]
+                )
+            }
+        }
+        let reading = await TestReadiness.wait { storage.pendingSnips.snips.first?.phase == .pasting }
+        XCTAssertTrue(reading, "The row shows while the clipboard is read")
+
+        readFinished.finish()
+        await pasting.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(model.snips.map(\.content), ["Pasted"])
+        XCTAssertEqual(stagedEntries(in: storage.stagingDirectory), [], "The read's staging folders are removed")
+        XCTAssertNil(model.latestFailure)
+    }
+
+    func testEmptyClipboardRemovesThePastingRowAndSaysWhy() async throws {
+        let (storage, model) = try await makeComposer { _, _, _ in [] }
+
+        await storage.pasteAndSave(to: SnipList.inboxID, model: model) { _ in throw ComposerPasteFailure.empty }
+
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertTrue(model.snips.isEmpty)
+        XCTAssertEqual(model.latestFailure?.operation, "snip.paste_read")
+        XCTAssertEqual(model.latestFailure?.message, ComposerPasteFailure.empty.message)
     }
 
     func testFailedImportPresentsItsErrorAndLeavesNoPendingThumbnail() async throws {
@@ -212,16 +482,51 @@ final class IOSComposerTests: IOSModelTestCase {
     }
 
     private func makeComposer(
+        library: ModelTestLibrary = ModelTestLibrary(),
+        pendingDirectory: URL? = nil,
         mediaStager: @escaping AttachmentMediaStage
     ) async throws -> (CompactComposerStorage, IOSAppModel) {
         let suite = "pending-attachments-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        let storage = CompactComposerStorage(defaults: defaults, mediaStager: mediaStager)
+        let storage = CompactComposerStorage(
+            defaults: defaults, pendingDirectory: pendingDirectory ?? makePendingDirectory(), mediaStager: mediaStager
+        )
         addTeardownBlock { [storage] in try? FileManager.default.removeItem(at: storage.stagingDirectory) }
-        let model = makeModel(library: ModelTestLibrary())
+        let model = makeModel(library: library)
         await model.load()
         return (storage, model)
+    }
+
+    private func makePendingDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PendingSnips-" + UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    private func pendingFolders(_ storage: CompactComposerStorage) throws -> [String] {
+        let directory = storage.pendingSnips.directory
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    }
+
+    /// A staged file, as the composer's pickers leave them.
+    private func stage(_ name: String, in storage: CompactComposerStorage) throws -> URL {
+        let directory = storage.stagingDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(name)
+        try Data(name.utf8).write(to: file)
+        return file
+    }
+
+    private func addDraft(_ text: String, attachment: String, to storage: CompactComposerStorage) throws -> URL {
+        let staged = try stage(attachment, in: storage)
+        storage.draftStore.setText(text, for: SnipList.inboxID)
+        storage.addStagedAttachments([staged], to: SnipList.inboxID)
+        return staged
     }
 
     private func makeList(_ name: String, in model: IOSAppModel) async throws -> SnipList {

@@ -212,17 +212,12 @@ struct CompactLibraryControls: View {
         }
         .onAppear {
             shownDraft.listID = model.lastSelectedListID
-            if storage.savingListID != model.lastSelectedListID {
-                shownDraft.draft = storage.draftStore.draft(for: model.lastSelectedListID)
-            }
+            shownDraft.draft = storage.draftStore.draft(for: model.lastSelectedListID)
         }
         .onChange(of: model.lastSelectedListID) { _, listID in
             sendDestination = nil
             replaceComposerField()
-            shownDraft = ShownDraft(
-                listID: listID,
-                draft: storage.savingListID == listID ? ComposerDraft() : storage.draftStore.draft(for: listID)
-            )
+            shownDraft = ShownDraft(listID: listID, draft: storage.draftStore.draft(for: listID))
         }
         .onChange(of: model.libraryRevision) { _, _ in sendDestination = nil }
         .onChange(of: model.lists.map(\.id)) { _, listIDs in storage.stopImport(unlessListIn: listIDs) }
@@ -253,7 +248,7 @@ struct CompactLibraryControls: View {
         }
         .onChange(of: storage.draftRevision) { _, _ in
             let listID = model.lastSelectedListID
-            guard shownDraft.listID == listID, storage.savingListID != listID else { return }
+            guard shownDraft.listID == listID else { return }
             shownDraft.draft = storage.draftStore.draft(for: listID)
         }
         .onDisappear {
@@ -265,8 +260,7 @@ struct CompactLibraryControls: View {
     // Matches the system's glass circles in the navigation bar.
     private static let toolbarCircleLength: CGFloat = 44
 
-    // Paste and Save disables the composer while it saves, which would end
-    // editing mid-sentence. Compact hides Paste while typing instead.
+    // Matches compact, which hides Paste while typing.
     private var isToolbarPasteDisabled: Bool { isPasteDisabled || isComposerFocused }
 
     private var navigationWidth: CGFloat { max(0, toolbarWidth - 32) }
@@ -344,7 +338,7 @@ struct CompactLibraryControls: View {
     private var isPasteDisabled: Bool {
         isClipboardSelected
             ? clipboard.isPasting
-            : !showsComposer || storage.isSaving || storage.isStaging
+            : !showsComposer || storage.pendingSnips.isPasting
     }
 
     private func paste() {
@@ -357,34 +351,12 @@ struct CompactLibraryControls: View {
         }
     }
 
+    /// Starts reading the clipboard during the tap, so its row shows at once.
     private func pasteAndSave() {
-        guard showsComposer, !storage.isSaving, !storage.isStaging else { return }
+        guard showsComposer, !storage.pendingSnips.isPasting else { return }
         model.haptics.invalidatePendingFeedback()
         let listID = model.lastSelectedListID
-        storage.pasteAndSave {
-            var stagedFiles: [StagedAttachment] = []
-            defer { AttachmentDraftStager.clean(stagedFiles) }
-            do {
-                let pasted = try await ComposerPasteboard.stageForSaving(from: .general, in: storage.stagingDirectory)
-                stagedFiles = pasted.files
-                await model.createSnip(
-                    content: pasted.text,
-                    in: listID,
-                    attachmentURLs: stagedFiles.map(\.url),
-                    selectCreatedSnip: false
-                )
-            } catch {
-                presentPasteFailure(error)
-            }
-        }
-    }
-
-    private func presentPasteFailure(_ error: any Error) {
-        if let failure = error as? ComposerPasteFailure {
-            model.presentError(failure.message, operation: "snip.paste_read", diagnosticCode: failure.diagnosticCode)
-        } else {
-            model.presentError(error, operation: "snip.paste_save")
-        }
+        Task.immediate { @MainActor in await storage.pasteAndSave(to: listID, model: model) }
     }
 
     private var frame: ListPageFrame {
@@ -462,14 +434,8 @@ struct CompactLibraryControls: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { composerBottom = $0 }
     }
 
-    /// Tells the composer why Add, Paste, and Send wait, when the wait isn't its own import.
+    /// Tells the composer why Add and Send wait, when the wait isn't its own import.
     private func busyNotice(for list: SnipList) -> CompactComposerBusyNotice? {
-        if storage.isSavingClipboard {
-            return CompactComposerBusyNotice(message: Text("Saving the clipboard…"), identifier: "composer-saving-clipboard")
-        }
-        if let savingListID = storage.savingListID, savingListID != list.id {
-            return CompactComposerBusyNotice(message: Text("Saving a snip…"), identifier: "composer-saving-snip")
-        }
         guard let pendingImport = storage.pendingImport, pendingImport.listID != list.id else { return nil }
         // A stopped Files import ends only once its current copy does.
         guard let importList = model.lists.first(where: { $0.id == pendingImport.listID }) else {
@@ -497,7 +463,7 @@ struct CompactLibraryControls: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: Circle())
-            .disabled(storage.isSaving || storage.isStaging)
+            .disabled(storage.isStaging)
             .accessibilityLabel("Add Attachments")
             .modifier(ComposerAccessibility(isPreview: isPreview, identifier: "composer-add-attachments"))
             .modifier(ComposerGlassID(isPreview: isPreview, id: "attachments", namespace: composerGlass))
@@ -522,7 +488,7 @@ struct CompactLibraryControls: View {
                             prompt: "Add to \(list.displayName)…",
                             text: isPreview ? .constant(draft.text) : composerText(for: list.id),
                             isFocused: isPreview ? .constant(false) : composerKeyboardFocus,
-                            isEnabled: !isPreview && !storage.isSaving,
+                            isEnabled: !isPreview,
                             isPasteEnabled: !storage.isStaging,
                             isTextInputEnabled: !storage.isStagingPaste,
                             onPasteAttachments: { providers, selection in
@@ -579,16 +545,15 @@ struct CompactLibraryControls: View {
                         ),
                         send: {
                             guard !isPreview else { return }
-                            let revision = model.libraryRevision
-                            Task { await send(from: list.id, to: list.id, expectedLibraryRevision: revision) }
+                            send(from: list.id, to: list.id, expectedLibraryRevision: model.libraryRevision)
                         },
                         choose: { destinationID in
                             guard let request = sendDestination, request.sourceID == list.id else { return }
                             sendDestination = nil
-                            Task { await send(
+                            send(
                                 from: request.sourceID, to: destinationID,
                                 expectedLibraryRevision: request.libraryRevision
-                            ) }
+                            )
                         }
                     )
                     .accessibilityHidden(isPreview)
@@ -652,7 +617,7 @@ struct CompactLibraryControls: View {
 
     private func draft(for listID: UUID) -> ComposerDraft {
         if shownDraft.listID == listID { return shownDraft.draft }
-        return storage.savingListID == listID ? ComposerDraft() : storage.draftStore.draft(for: listID)
+        return storage.draftStore.draft(for: listID)
     }
 
     private func composerText(for listID: UUID) -> Binding<String> {
@@ -663,10 +628,6 @@ struct CompactLibraryControls: View {
                 guard fieldID == composerFieldID, listID == model.lastSelectedListID,
                       shownDraft.listID == listID else { return }
                 model.haptics.invalidatePendingFeedback()
-                guard storage.savingListID != listID else {
-                    shownDraft.draft.text = ""
-                    return
-                }
                 if let pasted = LargePastedText.largeInsertion(from: shownDraft.draft.text, to: value) {
                     stagePastedText(pasted)
                     return
@@ -685,7 +646,7 @@ struct CompactLibraryControls: View {
 
     private func canSend(draft: ComposerDraft) -> Bool {
         AttachmentDraftLifecycle.allowsSaving(
-            isSaving: storage.isSaving,
+            isSaving: false,
             isStaging: storage.isStaging,
             isImporting: storage.attachmentPicker?.source == .files,
             isPickingMedia: storage.attachmentPicker.map { $0.source != .files } ?? false,
@@ -695,28 +656,15 @@ struct CompactLibraryControls: View {
                 || !draft.attachments.isEmpty)
     }
 
-    private func send(
-        from sourceID: UUID, to destinationID: UUID, expectedLibraryRevision: UUID
-    ) async {
+    /// The draft leaves the composer during the tap and shows as a pending snip until it saves.
+    private func send(from sourceID: UUID, to destinationID: UUID, expectedLibraryRevision: UUID) {
         guard expectedLibraryRevision == model.libraryRevision,
               !frame.isMoving, sourceID == model.lastSelectedListID,
               model.lists.contains(where: { $0.id == destinationID }),
               canSend(draft: draft(for: sourceID)) else { return }
         replaceComposerField()
-        let saved = await storage.save(listID: sourceID) { saving in
-            // Storage calls this only once it admits the save, so a rejected send keeps the shown draft.
-            shownDraft.draft = ComposerDraft()
-            return await model.createSnip(
-                content: saving.text,
-                in: destinationID,
-                attachmentURLs: saving.attachments,
-                selectCreatedSnip: false,
-                expectedLibraryRevision: expectedLibraryRevision, expectedSourceListID: sourceID
-            )
-        }
-        if !saved {
-            replaceComposerField()
-        }
+        Task.immediate { @MainActor in await storage.send(sourceID, to: destinationID, model: model) }
+        shownDraft.draft = storage.draftStore.draft(for: sourceID)
     }
 
     private func stagePastedText(_ text: String) {
@@ -775,13 +723,6 @@ private struct ComposerGlassID: ViewModifier {
 @MainActor
 @Observable
 final class CompactComposerStorage {
-    /// A draft save and Paste and Save each hold the composer busy; only one runs at a time.
-    private enum Save: Equatable {
-        case idle
-        case draft(listID: UUID, session: UUID)
-        case pasteboard(session: UUID)
-    }
-
     private enum Staging {
         case idle
         case active(session: UUID, task: Task<Void, Never>, blocksTyping: Bool, pending: PendingDraftAttachments?)
@@ -802,8 +743,9 @@ final class CompactComposerStorage {
 
     let draftStore: ComposerDraftStore
     let stagingDirectory: URL
+    /// Snips the composer sent, or Paste and Save made, until the library saves them.
+    let pendingSnips: PendingSnipSaves
     @ObservationIgnored private let mediaStager: AttachmentMediaStage
-    private var saving = Save.idle
     /// Staging outlives a composer that a size-class change replaces, such as opening an iPhone Duo.
     private var staging = Staging.idle
     /// The root presents the picker and preview, so a fold that replaces the composer leaves Files,
@@ -811,16 +753,6 @@ final class CompactComposerStorage {
     private var attachmentPresentation = AttachmentPresentation.idle
     /// Changes when storage changes a draft outside the mounted composer, so the composer reloads it.
     private(set) var draftRevision = 0
-
-    var isSaving: Bool { saving != .idle }
-
-    var isSavingClipboard: Bool {
-        if case .pasteboard = saving { true } else { false }
-    }
-
-    var savingListID: UUID? {
-        if case .draft(let listID, _) = saving { listID } else { nil }
-    }
 
     var stagingTask: Task<Void, Never>? {
         if case .active(_, let task, _, _) = staging { task } else { nil }
@@ -854,13 +786,17 @@ final class CompactComposerStorage {
 
     var isPresentingAttachment: Bool { attachmentPresentation != .idle }
 
+    /// Every storage in this process stages here, so a launch can remove what earlier processes staged.
+    static let processStagingRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SnipSnapCompactDrafts", isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+
     init(
         defaults: UserDefaults = .standard,
+        pendingDirectory: URL = PendingSnipSaves.defaultDirectory,
         mediaStager: @escaping AttachmentMediaStage = AttachmentMediaStager.stage(_:in:reportingTo:)
     ) {
-        let stagingDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SnipSnapCompactDrafts", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let stagingDirectory = Self.processStagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let textDefaultsKey: String
 #if DEBUG
         let environment = ProcessInfo.processInfo.environment
@@ -875,6 +811,7 @@ final class CompactComposerStorage {
         textDefaultsKey = "snipsnap.ios.composer.text.v1"
 #endif
         self.stagingDirectory = stagingDirectory
+        pendingSnips = PendingSnipSaves(directory: pendingDirectory)
         self.mediaStager = mediaStager
         draftStore = ComposerDraftStore(
             defaults: defaults,
@@ -958,7 +895,7 @@ final class CompactComposerStorage {
     func stagePastedAttachments(
         _ providers: [NSItemProvider], at selection: NSRange, to listID: UUID, model: IOSAppModel
     ) {
-        guard !isStaging, !isSaving else { return }
+        guard !isStaging else { return }
         let body = draftStore.draft(for: listID).text
         let scope = draftStore.scope
         let pending = PendingAttachments(count: providers.filter(ComposerPasteboard.isAttachment).count)
@@ -979,30 +916,101 @@ final class CompactComposerStorage {
         }
     }
 
-    /// Saves the list's draft through `create`, which returns whether it saved. Returns `false` without
-    /// calling `create` while another save runs.
-    func save(listID: UUID, create: @MainActor (ComposerDraft) async -> Bool) async -> Bool {
-        guard saving == .idle else { return false }
-        let admitted = Save.draft(listID: listID, session: UUID())
+    /// Hands the list's draft to a pending snip in `destinationID`, which empties the composer at once,
+    /// then saves it.
+    func send(_ listID: UUID, to destinationID: UUID, model: IOSAppModel) async {
         let snapshot = draftStore.beginSave(listID: listID)
-        saving = admitted
-        let saved = await create(snapshot.draft)
-        draftStore.finishSave(snapshot, saved: saved)
-        if saved {
-            draftStore.flushText()
+        let requestID: UUID
+        do {
+            requestID = try pendingSnips.add(
+                content: snapshot.draft.text, attachments: snapshot.draft.attachments, to: destinationID
+            )
+        } catch {
+            draftStore.finishSave(snapshot, saved: false)
+            model.presentError(error, operation: "snip.add")
+            return
         }
-        finishSaving(admitted)
-        return saved
+        draftStore.finishSave(snapshot, saved: true)
+        draftStore.flushText()
+        draftRevision += 1
+        await pendingSnips.save(requestID, using: model)
     }
 
-    /// Holds the composer busy from the tap while `work` reads the pasteboard and saves it.
-    func pasteAndSave(_ work: @escaping @MainActor () async -> Void) {
-        guard saving == .idle else { return }
-        let admitted = Save.pasteboard(session: UUID())
-        saving = admitted
-        Task { [self] in
-            await work()
-            if saving == admitted { saving = .idle }
+    /// Shows a pending snip from the tap while `read` reads the clipboard, then saves what it read. An empty
+    /// or unreadable clipboard removes the row and says why.
+    func pasteAndSave(
+        to listID: UUID,
+        model: IOSAppModel,
+        read: @MainActor (URL) async throws -> ComposerPastedContent = { root in
+            try await ComposerPasteboard.stageForSaving(from: .general, in: root)
+        }
+    ) async {
+        let requestID = pendingSnips.beginPaste(to: listID)
+        var stagedFiles: [StagedAttachment] = []
+        // Removes the folders the read staged into; their files have moved to the pending snip.
+        defer { AttachmentDraftStager.clean(stagedFiles) }
+        do {
+            let pasted = try await read(stagingDirectory)
+            stagedFiles = pasted.files
+            try pendingSnips.finishPaste(requestID, content: pasted.text, attachments: pasted.files.map(\.url))
+        } catch {
+            pendingSnips.cancelPaste(requestID)
+            if let failure = error as? ComposerPasteFailure {
+                model.presentError(failure.message, operation: "snip.paste_read", diagnosticCode: failure.diagnosticCode)
+            } else {
+                model.presentError(error, operation: "snip.paste_save")
+            }
+            return
+        }
+        await pendingSnips.save(requestID, using: model)
+    }
+
+    /// A pasted-attachment staging rewrites its list's text when it finishes, so putting a snip back into
+    /// that list waits for it.
+    func canRestore(_ snip: PendingSnip, model: IOSAppModel) -> Bool {
+        !(isStagingPaste && pendingImport?.listID == restoreListID(for: snip, model: model))
+    }
+
+    /// Puts a failed snip back in the composer of the list that shows it, after that list's draft.
+    func restore(_ snip: PendingSnip, model: IOSAppModel) {
+        guard canRestore(snip, model: model) else { return }
+        let listID = restoreListID(for: snip, model: model)
+        let taken: (content: String, attachments: [URL])?
+        do {
+            taken = try pendingSnips.takeBack(snip.requestID, into: stagingDirectory)
+        } catch {
+            model.presentError(error, operation: "composer.restore_snip")
+            return
+        }
+        guard let taken else { return }
+        let text = draftStore.draft(for: listID).text
+        if !taken.content.isEmpty {
+            draftStore.setText(text.isEmpty ? taken.content : text + "\n\n" + taken.content, for: listID)
+        }
+        draftStore.flushText()
+        addStagedAttachments(taken.attachments, to: listID)
+        pendingSnips.discard(snip.requestID)
+    }
+
+    private func restoreListID(for snip: PendingSnip, model: IOSAppModel) -> UUID {
+        model.lists.contains(where: { $0.id == snip.listID }) ? snip.listID : SnipList.inboxID
+    }
+
+    /// Saves what an earlier launch handed off, and removes what its composers staged.
+    func resumePendingSnips(model: IOSAppModel) async {
+        let root = Self.processStagingRoot
+        let removal = Task.detached { Self.removeStaging(besides: root) }
+        await pendingSnips.resume(using: model)
+        await removal.value
+    }
+
+    nonisolated static func removeStaging(besides root: URL) {
+        let fileManager = FileManager.default
+        let folders = (try? fileManager.contentsOfDirectory(
+            at: root.deletingLastPathComponent(), includingPropertiesForKeys: nil
+        )) ?? []
+        for folder in folders where folder.lastPathComponent != root.lastPathComponent {
+            try? fileManager.removeItem(at: folder)
         }
     }
 
@@ -1040,13 +1048,6 @@ final class CompactComposerStorage {
     private func finishStaging(_ session: UUID) {
         guard case .active(let current, _, _, _) = staging, current == session else { return }
         staging = .idle
-    }
-
-    /// A composer mounted mid-save, as when an iPhone Duo folds, skipped loading the draft; the revision reloads it.
-    private func finishSaving(_ admitted: Save) {
-        guard saving == admitted else { return }
-        saving = .idle
-        draftRevision += 1
     }
 }
 

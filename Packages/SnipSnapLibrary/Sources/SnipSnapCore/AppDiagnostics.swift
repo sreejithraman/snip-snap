@@ -16,7 +16,7 @@ enum AppDiagnosticCodePolicy {
     "clipboard.export", "clipboard.load", "clipboard.paste",
     "clipboard.persist",
     "clipboard.paste_read", "clipboard.pin", "clipboard.share_import", "clipboard.sync",
-    "clipboard.write", "composer.paste_stage",
+    "clipboard.write", "composer.paste_stage", "composer.restore_snip",
     "cloudkit.clipboard_delete", "cloudkit.clipboard_fetch", "cloudkit.clipboard_save",
     "cloudkit.control_create_zones", "cloudkit.control_delete_zones", "cloudkit.control_fetch",
     "cloudkit.control_save", "cloudkit.record_fetch", "cloudkit.record_send", "cloudkit.request",

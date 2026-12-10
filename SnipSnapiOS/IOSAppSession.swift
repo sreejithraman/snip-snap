@@ -183,8 +183,10 @@ final class IOSAppSession {
         }
     }
 
-    func launch() async {
+    /// `afterLoading` runs once the library is loaded, before sync and share imports.
+    func launch(afterLoading: () -> Void = {}) async {
         await model.load()
+        afterLoading()
         shareDestinationPublisher?.enqueue(model.lists, force: true)
         await cloudLifecycleHooks.run()
         await clipboard.synchronize()

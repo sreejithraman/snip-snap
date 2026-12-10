@@ -179,6 +179,7 @@ actor ModelTestLibrary: SnipLibrary {
     private var failsRestoreOnce: Bool
     private let failsListDeletion: Bool
     private var failsMoveOnce: Bool
+    private var failsNextAdd = false
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
     private var suspendsNextSnapshot = false
@@ -305,6 +306,10 @@ actor ModelTestLibrary: SnipLibrary {
         await withCheckedContinuation { firstCommandStartWaiters.append($0) }
     }
 
+    func failNextAdd() {
+        failsNextAdd = true
+    }
+
     func suspendNextCommand() {
         firstCommandStarted = false
         suspendsFirstCommand = true
@@ -380,6 +385,14 @@ actor ModelTestLibrary: SnipLibrary {
             let content, let origin, let source, let listID, let attachmentURLs, let requestID,
             let now
         ):
+            if failsNextAdd {
+                failsNextAdd = false
+                throw SnipLibraryError.attachmentCopyFailed
+            }
+            // Like the real library, a request ID saves once.
+            if snips.contains(where: { $0.requestID == requestID }) {
+                return .add(.duplicate)
+            }
             lastAddedAttachmentURLs = attachmentURLs
             let snip = Snip(
                 requestID: requestID,
