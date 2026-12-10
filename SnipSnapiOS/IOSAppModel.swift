@@ -1277,7 +1277,12 @@ final class IOSAppModel {
 
     func scheduleCloudSync() {
         guard let cloudSyncHandler else { return }
-        Task { await cloudSyncHandler.scheduleSyncAfterLocalChange() }
+        Task {
+            // A save that scheduled this sync keeps its copy reporter to itself.
+            await AttachmentCopyProgress.$report.withValue(nil) {
+                await cloudSyncHandler.scheduleSyncAfterLocalChange()
+            }
+        }
     }
 
 }

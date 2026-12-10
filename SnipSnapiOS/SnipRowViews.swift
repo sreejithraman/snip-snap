@@ -397,13 +397,19 @@ struct PendingSnipRow: View {
         switch snip.phase {
         case .pasting, .saving:
             HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
+                if let progress = snip.progress {
+                    ProgressRing(progress: progress, diameter: 12, lineWidth: 2)
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
                 Text(snip.phase == .pasting ? "Pasting…" : "Saving…")
             }
             .appFont(.caption)
             .foregroundStyle(.secondary)
             .accessibilityElement(children: .combine)
+            .accessibilityValue(snip.progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "")
+            .accessibilityAddTraits(snip.progress == nil ? [] : .updatesFrequently)
             .accessibilityIdentifier("pending-snip-status")
         case .failed:
             VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {

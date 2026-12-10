@@ -11,6 +11,22 @@ import XCTest
 
 @MainActor
 final class IOSAppModelTests: IOSModelTestCase {
+    func testSyncASaveSchedulesStartsWithoutTheSavesCopyReporter() async throws {
+        let handler = HeldAttachmentStatusHandler()
+        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        await model.load()
+
+        let saved = await AttachmentCopyProgress.$report.withValue({ _ in }) {
+            await model.createSnip(content: "Synced", in: SnipList.inboxID)
+        }
+
+        XCTAssertTrue(saved)
+        let scheduled = await TestReadiness.wait(timeout: 2) { await handler.schedules > 0 }
+        XCTAssertTrue(scheduled)
+        let carried = await handler.schedulesWithCopyReporter
+        XCTAssertEqual(carried, 0, "Upload copies the sync makes stay out of the pending row's ring")
+    }
+
     func testSendFinishesBeforeAttachmentStatusReadIsReleased() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

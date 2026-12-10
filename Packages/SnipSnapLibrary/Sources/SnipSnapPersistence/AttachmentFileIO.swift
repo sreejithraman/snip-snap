@@ -380,6 +380,7 @@ package enum AttachmentFileIO {
     var hasher = SHA256()
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     var byteCount: Int64 = 0
+    let report = AttachmentCopyProgress.report
     while true {
       let count = read(source, &buffer, buffer.count)
       guard count >= 0 else { throw SnipLibraryError.attachmentCopyFailed }
@@ -394,6 +395,7 @@ package enum AttachmentFileIO {
         try writeAll(chunk, to: destination)
       }
       byteCount += Int64(count)
+      report?(Int64(count))
     }
     guard ftruncate(destination, off_t(byteCount)) == 0 else {
       throw SnipLibraryError.attachmentCopyFailed

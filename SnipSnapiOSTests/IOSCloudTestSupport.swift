@@ -256,6 +256,8 @@ actor HeldAttachmentStatusHandler: OptionalCloudSyncHandling {
     private(set) var prepareCount = 0
     private(set) var isReadHeld = false
     private(set) var schedules = 0
+    /// Schedules that arrived carrying a save's attachment copy reporter.
+    private(set) var schedulesWithCopyReporter = 0
     private(set) var explicitSyncs = 0
 
     init(states: [UUID: SyncedAttachmentTransferState] = [:], urls: [UUID: URL] = [:]) {
@@ -274,7 +276,10 @@ actor HeldAttachmentStatusHandler: OptionalCloudSyncHandling {
         queuedActiveReads.removeAll()
     }
     func syncWhenPossible() async { explicitSyncs += 1 }
-    func scheduleSyncAfterLocalChange() async { schedules += 1 }
+    func scheduleSyncAfterLocalChange() async {
+        schedules += 1
+        if AttachmentCopyProgress.report != nil { schedulesWithCopyReporter += 1 }
+    }
     func isCloudSyncActive() async throws -> Bool {
         if isReadHeld && queuesActiveReads {
             isActiveReadHeld = true

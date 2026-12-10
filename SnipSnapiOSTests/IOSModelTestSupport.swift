@@ -188,6 +188,8 @@ actor ModelTestLibrary: SnipLibrary {
     private var firstCommandStarted = false
     private var firstCommandStartWaiters: [CheckedContinuation<Void, Never>] = []
     private var firstCommandContinuation: CheckedContinuation<Void, Never>?
+    /// The copy reporter the suspended command's save set, as the real library's copy would read it.
+    private var firstCommandCopyReport: (@Sendable (Int64) -> Void)?
     private var recoveryStarted = false
     private var suspendsNextRecovery = false
     private var recoveryStartWaiters: [CheckedContinuation<Void, Never>] = []
@@ -315,6 +317,11 @@ actor ModelTestLibrary: SnipLibrary {
         suspendsFirstCommand = true
     }
 
+    /// Reports bytes copied, as the suspended command's attachment copy would.
+    func reportCopied(_ bytes: Int64) {
+        firstCommandCopyReport?(bytes)
+    }
+
     func resumeFirstCommand() {
         firstCommandContinuation?.resume()
         firstCommandContinuation = nil
@@ -362,6 +369,7 @@ actor ModelTestLibrary: SnipLibrary {
         if suspendsFirstCommand {
             suspendsFirstCommand = false
             firstCommandStarted = true
+            firstCommandCopyReport = AttachmentCopyProgress.report
             firstCommandStartWaiters.forEach { $0.resume() }
             firstCommandStartWaiters.removeAll()
             await withCheckedContinuation { firstCommandContinuation = $0 }
