@@ -563,9 +563,8 @@ private struct ListPageMotionStage<PageContent: View>: View {
                         .opacity(isRetained ? frame.opacity(for: page.id, reduceMotion: reduceMotion) : 0)
                         .accessibilityHidden(!isInteractive)
                         // Native bars reach outside the page clip, so every page keeps its slots mounted.
-                        .environment(\.pageToolbarPresence, isSearchPresented ? .hidden
-                            : frame.isMoving ? (isRetained ? .sliding : .hidden)
-                            : page.id == selectedPage ? .interactive : .hidden)
+                        .environment(\.pageToolbarPresence, isInteractive ? .interactive
+                            : frame.isMoving && isRetained && !isSearchPresented ? .sliding : .hidden)
                         .disabled(!isRetained)
                         .allowsHitTesting(isInteractive)
                         .zIndex(!reduceMotion && frame.edgeCancelProgress > 0 && page.id == cancelSource ? 1 : 0)

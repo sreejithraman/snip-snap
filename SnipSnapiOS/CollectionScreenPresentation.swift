@@ -8,7 +8,8 @@ enum PageToolbarPresence {
     /// The page is sliding, so the controls show as their icons. UIKit rebuilds a menu's bar
     /// item on every frame its page moves, which would stall the swipe.
     case sliding
-    /// An empty slot: the closed Duo gathers every page's controls into one column.
+    /// An empty slot, for a page that isn't showing or while search covers the pages. The closed
+    /// Duo gathers every page's controls into one column, so each page keeps its slots.
     case hidden
 }
 

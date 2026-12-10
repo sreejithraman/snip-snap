@@ -156,7 +156,6 @@ enum AppTypography {
         }
     }
 
-
     static func preferredFont(
         _ style: Font.TextStyle, weight: Weight? = nil, compatibleWith traits: UITraitCollection? = nil
     ) -> UIFont {
