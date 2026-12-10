@@ -130,7 +130,6 @@ extension View {
     }
 }
 
-#if DEBUG
 /// A page's library actions button. Development builds hang their badge on the compact bar's,
 /// so every page there draws the same button.
 struct LibraryActionsButton<Actions: View>: View {
@@ -163,6 +162,7 @@ struct LibraryActionsButton<Actions: View>: View {
     }
 }
 
+#if DEBUG
 struct DevelopmentMenuBoundsKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
 
