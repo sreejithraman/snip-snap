@@ -28,8 +28,7 @@ struct CompactLibraryPageStack: View {
     @State private var swipeBlockingPages: Set<LibraryPage> = []
     @State private var interactionState = PageInteractionState()
     @State private var hasVerticalBar = VerticalBarProbe.sceneHasVerticalBar
-    /// The page whose title has scrolled under the bar, so the next page starts with its own.
-    @State private var scrolledAwayTitlePage: LibraryPage?
+    @State private var barTitle = SharedBarTitleState()
 
     private final class PageInteractionState {
         var selectionDock = CGRect.zero
@@ -90,13 +89,12 @@ struct CompactLibraryPageStack: View {
                     .accessibilityIdentifier("library-pages")
                     .background {
                         SideSafeAreaRelease(sides: pageSafeArea)
-                            .frame(width: 0, height: 0)
                             .accessibilityHidden(true)
                     }
                     .modifier(StackBottomClearance(bottomSafeArea: safeArea.safeAreaInsets.bottom))
                     .modifier(SharedBarTitle(
                         title: sharedTitle, color: sharedTitleColor, hasVerticalBar: hasVerticalBar,
-                        showsInline: scrolledAwayTitlePage == model.selectedPage, motionState: motionState
+                        page: model.selectedPage, state: barTitle, motionState: motionState
                     ))
                     .toolbar { sharedBarControls }
                 }
@@ -186,9 +184,9 @@ struct CompactLibraryPageStack: View {
         #endif
         .background {
             if isActivePage && !model.isSearchPresented {
-                NavigationBarScrollTarget { scrolledAway in
+                NavigationBarScrollTarget { [barTitle] scrolledAway in
                     let scrolledPage = scrolledAway ? page : nil
-                    if scrolledAwayTitlePage != scrolledPage { scrolledAwayTitlePage = scrolledPage }
+                    if barTitle.scrolledAwayPage != scrolledPage { barTitle.scrolledAwayPage = scrolledPage }
                 }
                 .accessibilityHidden(true)
             }
@@ -405,7 +403,8 @@ private struct SharedBarTitle: ViewModifier {
     let title: String
     let color: Color
     let hasVerticalBar: Bool
-    let showsInline: Bool
+    let page: LibraryPage
+    let state: SharedBarTitleState
     let motionState: ListPageMotionState
 
     func body(content: Content) -> some View {
@@ -416,11 +415,18 @@ private struct SharedBarTitle: ViewModifier {
             .toolbar {
                 if !hasVerticalBar {
                     ToolbarItem(placement: .principal) {
-                        InlinePageTitle(title: title, color: color, isScrolledAway: showsInline, motionState: motionState)
+                        InlinePageTitle(title: title, color: color, page: page, state: state, motionState: motionState)
                     }
                 }
             }
     }
+}
+
+/// Which page's title has scrolled under the bar. Only the inline title reads it, so scrolling
+/// past the title updates the bar alone.
+@MainActor @Observable
+private final class SharedBarTitleState {
+    var scrolledAwayPage: LibraryPage?
 }
 
 /// The selected page's name in the bar. Pages carry their own titles while they move, so this one
@@ -428,11 +434,12 @@ private struct SharedBarTitle: ViewModifier {
 private struct InlinePageTitle: View {
     let title: String
     let color: Color
-    let isScrolledAway: Bool
+    let page: LibraryPage
+    let state: SharedBarTitleState
     let motionState: ListPageMotionState
 
     var body: some View {
-        let isShown = isScrolledAway && motionState.value.transition == nil
+        let isShown = state.scrolledAwayPage == page && !motionState.isMoving
         Text(title)
             .appFont(.headline)
             .foregroundStyle(color)
@@ -552,7 +559,8 @@ private struct SideSafeAreaRelease: UIViewRepresentable {
             apply()
         }
 
-        // SwiftUI rewrites the controller's insets for the bottom controls; restore the sides.
+        // SwiftUI rewrites the controller's insets for the bottom controls. This view spans the
+        // stage, so its own insets change with them; restore the sides.
         override func safeAreaInsetsDidChange() {
             super.safeAreaInsetsDidChange()
             apply()
