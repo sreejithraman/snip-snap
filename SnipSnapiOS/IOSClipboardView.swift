@@ -41,10 +41,11 @@ struct ClipboardActionsMenu: View {
     let syncedContentSettings: SyncedContentSettingsModel
     let syncNow: @MainActor () async -> Void
     let settings: () -> Void
+    var anchorsDevelopmentBadge = false
     @State private var confirmsClear = false
 
     var body: some View {
-        Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) {
+        LibraryActionsButton(anchorsDevelopmentBadge: anchorsDevelopmentBadge) {
             Button("Clear unpinned history", systemImage: "trash", role: .destructive) { confirmsClear = true }
                 .disabled(!model.entries.contains { !$0.isPinned })
             Divider()
@@ -57,7 +58,6 @@ struct ClipboardActionsMenu: View {
             Button("Settings", systemImage: "gearshape", action: settings)
                 .accessibilityIdentifier("settings")
         }
-        .accessibilityIdentifier("library-actions")
         .confirmationDialog("Clear unpinned history?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear unpinned history", role: .destructive) { Task { await model.clear() } }
         } message: {

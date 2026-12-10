@@ -20,30 +20,8 @@ struct LibraryActionsMenu: View {
         )
     }
 
-    @ViewBuilder
     private var menu: some View {
-#if DEBUG
-        if anchorsDevelopmentBadge {
-            Menu {
-                menuActions
-            } label: {
-                Image(systemName: PageToolbarSymbol.libraryActions)
-                    .frame(width: 32, height: 32)
-                    .accessibilityLabel("Library actions")
-            }
-            .anchorPreference(key: DevelopmentMenuBoundsKey.self, value: .bounds) { $0 }
-            .accessibilityIdentifier("library-actions")
-        } else {
-            standardMenu
-        }
-#else
-        standardMenu
-#endif
-    }
-
-    private var standardMenu: some View {
-        Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) { menuActions }
-            .accessibilityIdentifier("library-actions")
+        LibraryActionsButton(anchorsDevelopmentBadge: anchorsDevelopmentBadge) { menuActions }
     }
 
     @ViewBuilder
@@ -153,6 +131,38 @@ extension View {
 }
 
 #if DEBUG
+/// A page's library actions button. Development builds hang their badge on the compact bar's,
+/// so every page there draws the same button.
+struct LibraryActionsButton<Actions: View>: View {
+    var anchorsDevelopmentBadge = false
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+#if DEBUG
+        if anchorsDevelopmentBadge {
+            Menu {
+                actions
+            } label: {
+                Image(systemName: PageToolbarSymbol.libraryActions)
+                    .frame(width: 32, height: 32)
+                    .accessibilityLabel("Library actions")
+            }
+            .anchorPreference(key: DevelopmentMenuBoundsKey.self, value: .bounds) { $0 }
+            .accessibilityIdentifier("library-actions")
+        } else {
+            standard
+        }
+#else
+        standard
+#endif
+    }
+
+    private var standard: some View {
+        Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) { actions }
+            .accessibilityIdentifier("library-actions")
+    }
+}
+
 struct DevelopmentMenuBoundsKey: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
 

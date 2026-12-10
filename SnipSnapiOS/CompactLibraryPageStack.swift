@@ -229,7 +229,8 @@ struct CompactLibraryPageStack: View {
             ClipboardActionsMenu(
                 model: clipboard, libraryModel: model,
                 syncedContentSettings: libraryActions.syncedContentSettings,
-                syncNow: libraryActions.syncNow, settings: { sheet = .settings }
+                syncNow: libraryActions.syncNow, settings: { sheet = .settings },
+                anchorsDevelopmentBadge: libraryActions.anchorsDevelopmentBadge
             )
         case .list:
             // Selecting snips puts their actions in the dock instead.
