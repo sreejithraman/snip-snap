@@ -121,63 +121,60 @@ struct CompactLibraryPageStack: View {
 
     private func libraryPage(_ page: LibraryPage, isActivePage: Bool, bottomSafeArea: CGFloat) -> some View {
         NavigationStack {
-            GeometryReader { geometry in
-                Group {
-                    switch page {
-                    case .clipboard:
-                        IOSClipboardView(
-                            model: clipboard,
-                            libraryModel: model,
-                            copyShare: copyShare,
-                            syncedContentSettings: libraryActions.syncedContentSettings,
-                            syncNow: libraryActions.syncNow,
-                            sheet: $sheet,
-                            settings: { sheet = .settings },
-                            isActivePage: isActivePage,
-                            presentsSearchInline: false,
-                            viewState: clipboardViewState
-                        )
-                    case .list(let listID):
-                        SnipCollectionView(
-                            model: model,
-                            clipboard: clipboard,
-                            copyShare: copyShare,
-                            sheet: $sheet,
-                            layout: .compactStack,
-                            listID: listID,
-                            isActivePage: isActivePage,
-                            editMode: $editMode,
-                            cancelNewList: cancelNewList,
-                            blocksPageSwipe: swipeBlockedBinding(for: page),
-                            selectionDockFrameChanged: { interactionState.selectionDock = $0 },
-                            dismissComposerKeyboard: dismissComposerKeyboard,
-                            libraryActions: libraryActions
-                        )
-                    }
-                }
-                // NavigationStack resets ancestor bottom insets; preserve its own bar clearance.
-                .safeAreaPadding(.bottom, max(0, bottomSafeArea - geometry.safeAreaInsets.bottom))
-                .background {
-                    PageLayerTranslationAnchor(
-                        page: page, registry: pageTranslationRegistry,
-                        hidesAccessibility: model.isSearchPresented
+            Group {
+                switch page {
+                case .clipboard:
+                    IOSClipboardView(
+                        model: clipboard,
+                        libraryModel: model,
+                        copyShare: copyShare,
+                        syncedContentSettings: libraryActions.syncedContentSettings,
+                        syncNow: libraryActions.syncNow,
+                        sheet: $sheet,
+                        settings: { sheet = .settings },
+                        isActivePage: isActivePage,
+                        presentsSearchInline: false,
+                        viewState: clipboardViewState
                     )
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
+                case .list(let listID):
+                    SnipCollectionView(
+                        model: model,
+                        clipboard: clipboard,
+                        copyShare: copyShare,
+                        sheet: $sheet,
+                        layout: .compactStack,
+                        listID: listID,
+                        isActivePage: isActivePage,
+                        editMode: $editMode,
+                        cancelNewList: cancelNewList,
+                        blocksPageSwipe: swipeBlockedBinding(for: page),
+                        selectionDockFrameChanged: { interactionState.selectionDock = $0 },
+                        dismissComposerKeyboard: dismissComposerKeyboard,
+                        libraryActions: libraryActions
+                    )
                 }
-                #if DEBUG
-                .background {
-                    if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_PAGE_LAYOUT"] == "1",
-                       case .list(let id) = page,
-                       let list = model.lists.first(where: { $0.id == id }) {
-                        PageLayoutUITestProbe(name: list.name)
-                            .frame(width: 1, height: 1)
-                            .opacity(0.01)
-                            .allowsHitTesting(false)
-                    }
-                }
-                #endif
             }
+            .modifier(StackBottomClearance(bottomSafeArea: bottomSafeArea))
+            .background {
+                PageLayerTranslationAnchor(
+                    page: page, registry: pageTranslationRegistry,
+                    hidesAccessibility: model.isSearchPresented
+                )
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+            }
+            #if DEBUG
+            .background {
+                if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_PAGE_LAYOUT"] == "1",
+                   case .list(let id) = page,
+                   let list = model.lists.first(where: { $0.id == id }) {
+                    PageLayoutUITestProbe(name: list.name)
+                        .frame(width: 1, height: 1)
+                        .opacity(0.01)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             // The page lays out inside its navigation bar's safe area, so its top is the content's top.
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
                 contentTopChanged(page, $0)
@@ -318,6 +315,19 @@ struct CompactLibraryPageStack: View {
         return model.pages.count > 1 && model.pages.contains(model.selectedPage)
     }
 
+}
+
+/// NavigationStack resets ancestor bottom insets; this keeps its own bar clearance. A swipe's layer
+/// translation moves the page's global frame, which runs the reader on every frame, so the page
+/// stays outside its closure.
+private struct StackBottomClearance: ViewModifier {
+    let bottomSafeArea: CGFloat
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            content.safeAreaPadding(.bottom, max(0, bottomSafeArea - geometry.safeAreaInsets.bottom))
+        }
+    }
 }
 
 // Construct content above the motion reader so drag samples update its transform
@@ -552,12 +562,9 @@ private struct ListPageMotionStage<PageContent: View>: View {
                         }
                         .opacity(isRetained ? frame.opacity(for: page.id, reduceMotion: reduceMotion) : 0)
                         .accessibilityHidden(!isInteractive)
-                        // Native bars reach outside the page clip. Keep their slots mounted,
-                        // but hide the controls until the selected page has settled.
-                        .environment(
-                            \.showsPageToolbar,
-                            isInteractive
-                        )
+                        // Native bars reach outside the page clip, so every page keeps its slots mounted.
+                        .environment(\.pageToolbarPresence, isInteractive ? .interactive
+                            : frame.isMoving && isRetained && !isSearchPresented ? .sliding : .hidden)
                         .disabled(!isRetained)
                         .allowsHitTesting(isInteractive)
                         .zIndex(!reduceMotion && frame.edgeCancelProgress > 0 && page.id == cancelSource ? 1 : 0)

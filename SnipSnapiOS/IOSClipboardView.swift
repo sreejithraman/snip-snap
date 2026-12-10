@@ -44,7 +44,7 @@ struct IOSClipboardView: View {
     }
 
     private var viewOptionsMenu: some View {
-        Menu("View options", systemImage: "line.3.horizontal.decrease") {
+        Menu("View options", systemImage: PageToolbarSymbol.viewOptions) {
             Section("Show") {
                 Picker("Show", selection: $viewState.onlyPinned) {
                     Text("All").tag(false)
@@ -62,7 +62,7 @@ struct IOSClipboardView: View {
     }
 
     private var clipboardActionsMenu: some View {
-        Menu("Library actions", systemImage: "ellipsis") {
+        Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) {
             Button("Clear unpinned history", systemImage: "trash", role: .destructive) { confirmsClear = true }
                 .disabled(!model.entries.contains { !$0.isPinned })
             Divider()

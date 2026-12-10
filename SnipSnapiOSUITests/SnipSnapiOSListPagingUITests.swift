@@ -176,13 +176,14 @@ extension SnipSnapiOSUITests {
         let positions = try measured.map { try XCTUnwrap($0["pageX"]) }
         XCTAssertGreaterThan((positions.max() ?? 0) - (positions.min() ?? 0), 150)
         XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarSlotCount"]), 0, "The native toolbar must be present before paging.")
+        XCTAssertGreaterThan(try XCTUnwrap(baseline["toolbarIconCount"]), 0, "The page's controls must show before paging.")
         for name in [
             "collectionWidth", "snipWidth", "snipHeight", "trailingSafeArea",
-            "cellSafeWidth", "contentOffsetY", "navigationBarHeight", "toolbarSlotCount"
+            "cellSafeWidth", "contentOffsetY", "navigationBarHeight", "toolbarSlotCount", "toolbarIconCount"
         ] {
             let values = try measured.map { try XCTUnwrap($0[name]) }
             let expected = try XCTUnwrap(baseline[name])
-            let tolerance = name == "toolbarSlotCount" ? 0.0 : 1.0
+            let tolerance = name.hasPrefix("toolbar") ? 0.0 : 1.0
             XCTAssertEqual(values.min() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
             XCTAssertEqual(values.max() ?? 0, expected, accuracy: tolerance, "\(name) changed while sliding")
         }

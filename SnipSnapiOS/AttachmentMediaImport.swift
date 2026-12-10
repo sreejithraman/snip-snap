@@ -11,6 +11,10 @@ enum AttachmentSource {
     case files
     case photos
     case camera
+
+    /// A device's camera doesn't come or go, and asking UIKit is slow enough to stall a page swipe,
+    /// which renders the composer's menu on every frame.
+    @MainActor static let isCameraAvailable = UIImagePickerController.isSourceTypeAvailable(.camera)
 }
 
 struct AttachmentSourceMenu<Label: View>: View {
@@ -21,7 +25,7 @@ struct AttachmentSourceMenu<Label: View>: View {
         Menu {
             Button("Choose Files", systemImage: "doc") { choose(.files) }
             Button("Choose Photos", systemImage: "photo.on.rectangle") { choose(.photos) }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            if AttachmentSource.isCameraAvailable {
                 Button("Take Photo", systemImage: "camera") { choose(.camera) }
             }
         } label: {
