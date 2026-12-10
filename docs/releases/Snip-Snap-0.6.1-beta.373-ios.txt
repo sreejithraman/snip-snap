@@ -1,0 +1,3 @@
+Snip Snap 0.6.1 Beta 373 — iOS
+
+- Keep iOS list paging off the per-frame path and its bar buttons steady
