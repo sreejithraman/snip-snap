@@ -62,16 +62,8 @@ struct IOSAppRootView: View {
 
     private var model: IOSAppModel { session.model }
 
-    private var collectionEditMode: EditMode {
-        get { model.isSelectingSnips ? .active : .inactive }
-        nonmutating set {
-            if newValue.isEditing { model.beginSelectingSnips() }
-            else if model.isSelectingSnips { model.endSelectingSnips() }
-        }
-    }
-
     private var collectionEditModeBinding: Binding<EditMode> {
-        Binding(get: { collectionEditMode }, set: { collectionEditMode = $0 })
+        Binding(get: { model.collectionEditMode }, set: { model.collectionEditMode = $0 })
     }
 
     private var searchNavigation: some View {
@@ -93,12 +85,12 @@ struct IOSAppRootView: View {
             }
         }
         .onChange(of: model.snipEditorDraft?.original.id) { _, id in
-            if id != nil { collectionEditMode = .inactive }
+            if id != nil { model.collectionEditMode = .inactive }
         }
         .onChange(of: model.selectedPage) {
             model.isSearchPresented = false
             model.searchText = ""
-            if model.selectedPage == .clipboard { collectionEditMode = .inactive }
+            if model.selectedPage == .clipboard { model.collectionEditMode = .inactive }
         }
     }
 
@@ -520,7 +512,6 @@ struct IOSAppRootView: View {
                         copyShare: copyShare,
                         sheet: $sheet,
                         layout: .inlineList,
-                        editMode: collectionEditModeBinding,
                         cancelNewList: { await cancelNewList($0) },
                         dismissComposerKeyboard: {
                             isCompactComposerFocused = false
@@ -601,11 +592,7 @@ struct IOSAppRootView: View {
             editMode: collectionEditModeBinding,
             syncedContentSettings: session.syncedContentSettings,
             syncNow: { await session.retrySyncWhenPossible() },
-            reviewRecoveredEdits: model.recoverySnapshot.needsAttentionCount > 0
-                ? { sheet = .recoveryCenter }
-                : nil,
-            editSelectedList: model.lastSelectedListID == SnipList.inboxID
-                ? nil : { model.editListInline(id: model.lastSelectedListID) },
+            reviewRecoveredEdits: { sheet = .recoveryCenter },
             deleteList: deleteList,
             anchorsDevelopmentBadge: anchorsDevelopmentBadge
         )
@@ -623,7 +610,7 @@ struct IOSAppRootView: View {
             storage: compactComposerStorage,
             isComposerFocused: $isCompactComposerFocused,
             showsListTabs: showsListTabs,
-            isSelecting: collectionEditMode.isEditing,
+            isSelecting: model.collectionEditMode.isEditing,
             sheet: $sheet,
             motion: pageMotionBinding,
             pageFrame: pageFrame,

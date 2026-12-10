@@ -69,10 +69,14 @@ struct CompactLibraryPageStack: View {
                         width: proxy.size.width,
                         safeArea: pageSafeArea,
                         content: mountedPages.map { page in
-                            MountedListPage(
+                            let isActivePage = page == model.selectedPage
+                            return MountedListPage(
                                 id: page,
-                                content: libraryPage(page, isActivePage: page == model.selectedPage)
-                                    .safeAreaPadding(pageSafeArea)
+                                content: SettledPage(page: page, isActivePage: isActivePage) {
+                                    libraryPage(page, isActivePage: isActivePage)
+                                }
+                                .equatable()
+                                .safeAreaPadding(pageSafeArea)
                             )
                         },
                         retainedPagesChanged: { pages in
@@ -151,12 +155,10 @@ struct CompactLibraryPageStack: View {
                     layout: .compactStack,
                     listID: listID,
                     isActivePage: isActivePage,
-                    editMode: $editMode,
                     cancelNewList: cancelNewList,
-                    blocksPageSwipe: swipeBlockedBinding(for: page),
+                    blocksPageSwipe: { blocked in setSwipeBlocked(blocked, for: page) },
                     selectionDockFrameChanged: { interactionState.selectionDock = $0 },
-                    dismissComposerKeyboard: dismissComposerKeyboard,
-                    libraryActions: libraryActions
+                    dismissComposerKeyboard: dismissComposerKeyboard
                 )
             }
         }
@@ -182,6 +184,7 @@ struct CompactLibraryPageStack: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY + $0.safeAreaInsets.top } action: {
             contentTopChanged(page, $0)
         }
+        .modifier(OwnsPageList())
     }
 
     /// The selected page's controls. The stack owns them, so the bar keeps its buttons while
@@ -248,17 +251,12 @@ struct CompactLibraryPageStack: View {
         }
     }
 
-    private func swipeBlockedBinding(for page: LibraryPage) -> Binding<Bool> {
-        Binding(
-            get: { swipeBlockingPages.contains(page) },
-            set: { blocked in
-                if blocked {
-                    swipeBlockingPages.insert(page)
-                } else {
-                    swipeBlockingPages.remove(page)
-                }
-            }
-        )
+    private func setSwipeBlocked(_ blocked: Bool, for page: LibraryPage) {
+        if blocked {
+            swipeBlockingPages.insert(page)
+        } else {
+            swipeBlockingPages.remove(page)
+        }
     }
 
     private var motion: ListPageMotion {
@@ -390,6 +388,78 @@ private struct SharedBarTitle: ViewModifier {
     }
 }
 
+/// A mounted page. Selecting a page renders the stack again, but a page renders again only when
+/// it gains or loses the selection, or when what it reads changes. It builds its content in its
+/// own body, so it reads the models itself, and its actions write through bindings and state
+/// that outlive a render.
+private struct SettledPage<Content: View>: View, @MainActor Equatable {
+    let page: LibraryPage
+    let isActivePage: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.page == rhs.page && lhs.isActivePage == rhs.isActivePage
+    }
+}
+
+/// A page's own list. Its title, the list's first row, reports the list, because pages can share
+/// one place on screen, as they do under Reduce Motion.
+final class PageListHandle {
+    weak var list: UICollectionView? {
+        didSet { if list !== oldValue { listChanged?() } }
+    }
+    var listChanged: (() -> Void)?
+}
+
+extension EnvironmentValues {
+    @Entry var pageList: PageListHandle?
+}
+
+private struct OwnsPageList: ViewModifier {
+    @State private var list = PageListHandle()
+
+    func body(content: Content) -> some View {
+        content.environment(\.pageList, list)
+    }
+}
+
+/// Reports the list it sits in to its page.
+struct PageListAnchor: UIViewRepresentable {
+    func makeUIView(context: Context) -> AnchorView {
+        AnchorView()
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        view.handle = context.environment.pageList
+        view.report()
+    }
+
+    final class AnchorView: UIView {
+        weak var handle: PageListHandle?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+
+        func report() {
+            guard window != nil, let handle else { return }
+            var ancestor = superview
+            while let current = ancestor, !(current is UICollectionView) { ancestor = current.superview }
+            if let list = ancestor as? UICollectionView { handle.list = list }
+        }
+    }
+}
+
 /// The shared navigation bar follows one scroll view for its scroll-edge appearance and edge
 /// effect, so the selected page hands it its list.
 private struct NavigationBarScrollTarget: UIViewRepresentable {
@@ -398,10 +468,17 @@ private struct NavigationBarScrollTarget: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TargetView, context: Context) {
+        view.handle = context.environment.pageList
         view.bind()
     }
 
     final class TargetView: UIView {
+        var handle: PageListHandle? {
+            didSet {
+                guard handle !== oldValue else { return }
+                handle?.listChanged = { [weak self] in self?.bind() }
+            }
+        }
         private weak var list: UICollectionView?
         private weak var controller: UIViewController?
 
@@ -424,7 +501,7 @@ private struct NavigationBarScrollTarget: UIViewRepresentable {
 
         func bind() {
             guard let window, let controller = barController(),
-                  let list = self.list.flatMap({ $0.window === window ? $0 : nil }) ?? enclosingPageList()
+                  let list = handle?.list, list.window === window
             else { return }
             self.controller = controller
             self.list = list
@@ -509,27 +586,6 @@ extension UIView {
                 return navigation.topViewController
             }
             responder = current.next
-        }
-        return nil
-    }
-
-    /// The list of the page this view sits in, for a view in the page's background: the nearest
-    /// collection view that spans this view's center.
-    func enclosingPageList() -> UICollectionView? {
-        guard let window else { return nil }
-        let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
-        func find(in view: UIView) -> UICollectionView? {
-            if let list = view as? UICollectionView,
-               list.convert(list.bounds, to: window).minX <= center.x,
-               list.convert(list.bounds, to: window).maxX >= center.x {
-                return list
-            }
-            return view.subviews.lazy.compactMap { find(in: $0) }.first
-        }
-        var ancestor = superview
-        while let current = ancestor {
-            if let list = find(in: current) { return list }
-            ancestor = current.superview
         }
         return nil
     }

@@ -107,6 +107,7 @@ struct PageTitleRow: View {
             .accessibilityHidden(isHidden)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("page-title-\(title)")
+            .background { PageListAnchor().accessibilityHidden(true) }
             .listRowSeparator(.hidden)
             .listRowInsets(.vertical, 0)
             .listRowBackground(Color.clear)

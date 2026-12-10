@@ -8,8 +8,7 @@ struct LibraryActionsMenu: View {
     @Binding var editMode: EditMode
     let syncedContentSettings: SyncedContentSettingsModel
     let syncNow: @MainActor () async -> Void
-    var reviewRecoveredEdits: (() -> Void)?
-    var editSelectedList: (() -> Void)?
+    let reviewRecoveredEdits: () -> Void
     let deleteList: (UUID) async -> Void
     var anchorsDevelopmentBadge = false
     @State private var deletion = ListDeletionPrompt()
@@ -44,8 +43,8 @@ struct LibraryActionsMenu: View {
             )
             .accessibilityIdentifier("select-snips")
             Divider()
-            if listID != SnipList.inboxID, let editSelectedList {
-                Button("Edit List…", systemImage: "pencil", action: editSelectedList)
+            if listID != SnipList.inboxID {
+                Button("Edit List…", systemImage: "pencil") { model.editListInline(id: listID) }
                 Button("Delete List", systemImage: "trash", role: .destructive) {
                     model.haptics.invalidatePendingFeedback()
                     deletion.present(listID, in: model.lists)
@@ -53,7 +52,7 @@ struct LibraryActionsMenu: View {
                 Divider()
             }
         }
-        if let reviewRecoveredEdits {
+        if model.recoverySnapshot.needsAttentionCount > 0 {
             Button("Needs attention", systemImage: "exclamationmark.bubble", action: reviewRecoveredEdits)
                 .accessibilityIdentifier("needs-attention")
             Divider()

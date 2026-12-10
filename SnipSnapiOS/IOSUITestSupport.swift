@@ -11,6 +11,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller(name: name) }
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.name = name
+        controller.pageList = context.environment.pageList
         controller.view.accessibilityIdentifier = "page-layout-\(name)"
     }
     static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
@@ -76,9 +77,11 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 value["\(key)Shown"] = control.isVisibleOnScreen ? 1 : 0
                 value["\(key)View"] = CGFloat(viewNumber(for: control))
             }
-            if let list = pageList.flatMap({ $0.window === window ? $0 : nil }) ?? view.enclosingPageList() {
-                pageList = list
+            if let list = pageList?.list, list.window === window {
                 value.merge(pageValues(of: list, in: window)) { $1 }
+                // Whether the shared bar follows this page's list for its scroll edge.
+                let barList = navigationController.topViewController?.contentScrollView(for: .top)
+                value["barFollowsList"] = barList === list ? 1 : 0
             }
             if samples.last != value { samples.append(value) }
             if samples.count > 1000 { samples.removeFirst() }
@@ -118,7 +121,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
             return value
         }
 
-        private weak var pageList: UICollectionView?
+        weak var pageList: PageListHandle?
 
         /// A bar control's view: a SwiftUI control hosts its own view in the item; UIKit draws the
         /// rest as buttons that carry the identifier. Searched again only once a view leaves the window.
