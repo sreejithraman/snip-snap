@@ -85,73 +85,54 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 
-    func testFailedSaveShowsItsDraftInTheComposerMountedDuringIt() async throws {
-        let storage = makeComposerStorage()
-        let attachment = try addInboxDraft("Unsent", to: storage)
-        let root = try RootHarness(test: self, storage: storage)
-        let gate = SaveGate()
-        let saving = try await startSaveAndSwap(storage, root: root, gate: gate)
-        XCTAssertEqual(gate.draft?.attachments, [attachment])
-
-        gate.finish(saved: false)
-        let saved = await saving.value
-        XCTAssertFalse(saved)
-        let restored = await TestReadiness.wait {
-            root.composer?.text == "Unsent" && root.composer?.isEditable == true
-        }
-        XCTAssertTrue(restored, "The regular composer must show the unsent draft. \(root.diagnostics)")
-        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [attachment])
-    }
-
-    func testSavedDraftStaysOutOfTheComposerMountedDuringTheSave() async throws {
+    func testSendFreesTheComposerMountedDuringItsSave() async throws {
         let storage = makeComposerStorage()
         _ = try addInboxDraft("Sent", to: storage)
-        let root = try RootHarness(test: self, storage: storage)
-        let gate = SaveGate()
-        let saving = try await startSaveAndSwap(storage, root: root, gate: gate)
+        let library = ModelTestLibrary()
+        let root = try RootHarness(test: self, storage: storage, library: library)
+        await root.expect("compact composer") { root.composer?.text == "Sent" }
 
-        gate.finish(saved: true)
-        let saved = await saving.value
-        XCTAssertTrue(saved)
-        let ended = await TestReadiness.wait { root.composer?.isEditable == true }
-        XCTAssertTrue(ended, "The regular composer must accept typing again. \(root.diagnostics)")
+        await library.suspendNextCommand()
+        let sending = Task { await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: root.session.model) }
+        await library.waitUntilFirstCommandStarts()
+        await root.swap(to: .regular)
+        await root.expect("the regular composer is empty and editable mid-save") {
+            root.composer?.text == "" && root.composer?.isEditable == true
+        }
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.content), ["Sent"])
+
+        await library.resumeFirstCommand()
+        await sending.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        XCTAssertEqual(root.session.model.snips.map(\.content), ["Sent"])
         // Suspends rather than spinning the run loop, so a wrong reload queued on the main actor would run.
         try await Task.sleep(for: .seconds(1))
         XCTAssertEqual(root.composer?.text, "", root.diagnostics)
         XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft())
     }
 
-    func testOverlappingSaveLeavesTheRunningSaveBusy() async throws {
+    func testFailedSendGoesBackToTheComposerMountedAfterAFold() async throws {
         let storage = makeComposerStorage()
-        let attachment = try addInboxDraft("In flight", to: storage)
-        let root = try RootHarness(test: self, storage: storage)
-        let gate = SaveGate()
-        let saving = try await startSaveAndSwap(storage, root: root, gate: gate)
+        _ = try addInboxDraft("Unsent", to: storage)
+        let library = ModelTestLibrary()
+        let root = try RootHarness(test: self, storage: storage, library: library)
+        await root.expect("compact composer") { root.composer?.text == "Unsent" }
 
-        for listID in [SnipList.inboxID, UUID()] {
-            var created = false
-            let saved = await storage.save(listID: listID) { _ in
-                created = true
-                return true
-            }
-            XCTAssertFalse(saved, "\(listID)")
-            XCTAssertFalse(created, "An overlapping save must not create a snip. \(listID)")
-            XCTAssertTrue(storage.isSaving, "\(listID)")
-            XCTAssertEqual(storage.savingListID, SnipList.inboxID, "\(listID)")
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: root.session.model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+        XCTAssertEqual(failed.phase, .failed)
+        await root.swap(to: .regular)
+        await root.expect("regular composer mounted empty") { root.composer?.text == "" }
+
+        storage.restore(failed, model: root.session.model)
+        await root.expect("the regular composer shows the unsent draft") {
+            root.composer?.text == "Unsent" && root.composer?.isEditable == true
         }
-        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "In flight")
-        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).attachments, [attachment])
-        // Suspends rather than spinning the run loop, so a wrong reload queued on the main actor would run.
-        try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(root.composer?.text, "", "The in-flight draft must stay out of the composer. \(root.diagnostics)")
-        XCTAssertEqual(root.composer?.isEditable, false, "The composer must stay busy. \(root.diagnostics)")
-
-        gate.finish(saved: true)
-        let saved = await saving.value
-        XCTAssertTrue(saved)
-        XCTAssertFalse(storage.isSaving)
-        XCTAssertNil(storage.savingListID)
-        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID), ComposerDraft())
+        XCTAssertEqual(
+            storage.draftStore.draft(for: SnipList.inboxID).attachments.map(\.lastPathComponent), ["fold-attachment.txt"]
+        )
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
     }
 
     func testClipboardViewOptionsSurviveOpeningTheDuo() async throws {
@@ -534,25 +515,6 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure)
     }
 
-    /// Holds a save of the Inbox draft in `gate` while the compact composer is replaced by a regular one.
-    private func startSaveAndSwap(
-        _ storage: CompactComposerStorage, root: RootHarness, gate: SaveGate
-    ) async throws -> Task<Bool, Never> {
-        let draft = storage.draftStore.draft(for: SnipList.inboxID).text
-        await root.expect("compact composer") { root.composer?.text == draft }
-        let compact = try XCTUnwrap(root.composer)
-        let saving = Task { await storage.save(listID: SnipList.inboxID, create: gate.create) }
-        // The save runs on the main actor, so the test must suspend, not spin the run loop, to let it start.
-        let started = await TestReadiness.wait { gate.draft != nil }
-        XCTAssertTrue(started, "The save must start and wait in the gate.")
-        XCTAssertEqual(gate.draft?.text, draft)
-        await root.swap(to: .regular)
-        await root.expect("regular composer mounted mid-save") {
-            root.composer !== compact && root.composer?.text == "" && root.composer?.isEditable == false
-        }
-        return saving
-    }
-
     /// Returns the draft's attachment, a staged file.
     private func addInboxDraft(_ text: String, to storage: CompactComposerStorage) throws -> URL {
         let attachment = storage.stagingDirectory
@@ -656,28 +618,10 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         let suite = "fold-continuity-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        return CompactComposerStorage(defaults: defaults)
-    }
-}
-
-/// Stands in for creating the snip, and holds the save until the test finishes it.
-@MainActor
-private final class SaveGate {
-    private(set) var draft: ComposerDraft?
-    private var outcome: Bool?
-    private var result: CheckedContinuation<Bool, Never>?
-
-    func create(_ draft: ComposerDraft) async -> Bool {
-        self.draft = draft
-        if let outcome { return outcome }
-        return await withCheckedContinuation { result = $0 }
-    }
-
-    /// Also answers a save that starts late, so a failed wait can't leave the test hanging.
-    func finish(saved: Bool) {
-        outcome = saved
-        result?.resume(returning: saved)
-        result = nil
+        let pendingDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PendingSnips-" + UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: pendingDirectory) }
+        return CompactComposerStorage(defaults: defaults, pendingDirectory: pendingDirectory)
     }
 }
 

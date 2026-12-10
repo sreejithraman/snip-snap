@@ -137,6 +137,27 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(pasteIsReachable())
     }
 
+    func testPasteAndSaveWithAnEmptyClipboardSaysSoAndAddsNoSnip() throws {
+        continueAfterFailure = false
+        UIPasteboard.general.items = []
+        let app = launchApp()
+        let paste = app.buttons["paste-to-clipboard"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 3))
+        if app.descendants(matching: .any)["list-selector"].exists {
+            try visibleTouchCenter(of: paste, in: app).tap()
+        } else {
+            paste.tap()
+        }
+
+        let message = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "There’s nothing to paste")).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pending-snip-'")).firstMatch.exists,
+            "The pasting row goes away"
+        )
+        XCTAssertEqual(activeSnipRows(in: app).count, 0)
+    }
+
     func testLeadingClipboardPasteCapturesCopiedText() throws {
         continueAfterFailure = false
         let app = launchApp()

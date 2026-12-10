@@ -338,3 +338,88 @@ struct CompactItemPreviews<Item: Identifiable, Preview: View>: View {
         }
     }
 }
+
+/// A snip the library hasn't saved yet. It shows its text and attachments with what's happening to them, and
+/// once a save fails, Retry and a way back to the composer.
+struct PendingSnipRow: View {
+    private struct Attachment: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
+    let snip: PendingSnip
+    let appearance: SnipListAppearance
+    let retry: () -> Void
+    let restore: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// A clipboard read is usually instant, so the row waits a moment before it says it's pasting.
+    @State private var showsPasting = false
+
+    private var hasVisibleText: Bool {
+        !snip.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        SnipMarkdownContent(source: snip.content) { text in
+            IOSItemRow {
+                SnipCompletionIcon(isDone: false, appearance: appearance)
+                    .opacity(0.35)
+                    .accessibilityHidden(true)
+            } content: {
+                ItemRowContent {
+                    if hasVisibleText {
+                        ItemRowText(content: text, lineLimit: 3, allowsExpansion: false)
+                            .opacity(snip.phase == .failed ? 1 : 0.6)
+                    }
+                } previews: {
+                    CompactItemPreviews(items: snip.attachments.map(Attachment.init)) { attachment in
+                        AttachmentThumbnail(url: attachment.url)
+                    }
+                    .opacity(snip.phase == .failed ? 1 : 0.6)
+                } metadata: {
+                    status
+                }
+            }
+        }
+        .opacity(snip.phase == .pasting && !showsPasting ? 0 : 1)
+        .task {
+            guard snip.phase == .pasting else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.2)) { showsPasting = true }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pending-snip-\(snip.requestID)")
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch snip.phase {
+        case .pasting, .saving:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(snip.phase == .pasting ? "Pasting…" : "Saving…")
+            }
+            .appFont(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("pending-snip-status")
+        case .failed:
+            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
+                Label("Couldn’t save snip", systemImage: "exclamationmark.circle.fill")
+                    .appFont(.caption, weight: .semibold)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("pending-snip-status")
+                HStack(spacing: SnipSnapSpacing.relatedContent) {
+                    Button("Retry", action: retry)
+                        .accessibilityIdentifier("pending-snip-retry")
+                    Button("Move to Composer", action: restore)
+                        .accessibilityIdentifier("pending-snip-restore")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .appFont(.caption)
+            }
+        }
+    }
+}

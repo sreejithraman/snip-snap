@@ -509,6 +509,30 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(attachment.waitForExistence(timeout: 5), "The staged attachment was lost")
     }
 
+    func testSendFreesTheComposerAtOnceAndEachSendSaves() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        let composer = app.descendants(matching: .any)["composer-text"]
+        let send = app.buttons["composer-send"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+
+        try visibleTouchCenter(of: composer, in: app).tap()
+        composer.typeText("Sent first")
+        send.tap()
+        // The composer takes the next snip while the first one saves.
+        try visibleTouchCenter(of: composer, in: app).tap()
+        composer.typeText("Sent second")
+        XCTAssertEqual(composer.value as? String, "Sent second")
+        send.tap()
+
+        XCTAssertTrue(row(named: "Sent first", in: app).exists)
+        XCTAssertTrue(row(named: "Sent second", in: app).exists)
+        let pendingRows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'pending-snip-'"))
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 0"), object: pendingRows)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed, "Saved snips replace their pending rows")
+        XCTAssertFalse(send.isEnabled)
+    }
+
     func testQuickComposerSendsWithoutOpeningTheEditor() throws {
         continueAfterFailure = false
         let app = launchApp()

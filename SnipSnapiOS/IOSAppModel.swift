@@ -676,7 +676,8 @@ final class IOSAppModel {
         attachmentURLs: [URL] = [],
         selectCreatedSnip: Bool = true,
         expectedLibraryRevision: UUID? = nil,
-        expectedSourceListID: UUID? = nil
+        expectedSourceListID: UUID? = nil,
+        requestID: UUID = UUID()
     ) async -> Bool {
         await withUserMutation { interaction in
             if let expectedLibraryRevision, expectedLibraryRevision != libraryRevision { return false }
@@ -686,6 +687,7 @@ final class IOSAppModel {
                 in: listID,
                 attachmentURLs: attachmentURLs,
                 selectCreatedSnip: selectCreatedSnip,
+                requestID: requestID,
                 feedbackInteraction: interaction
             )
         }
@@ -1012,6 +1014,7 @@ final class IOSAppModel {
         in listID: UUID,
         attachmentURLs: [URL] = [],
         selectCreatedSnip: Bool = true,
+        requestID: UUID,
         feedbackInteraction: UUID?
     ) async -> Bool {
         return await performUserAction(
@@ -1021,7 +1024,7 @@ final class IOSAppModel {
                 source: nil,
                 listID: listID,
                 attachmentURLs: attachmentURLs,
-                requestID: UUID(),
+                requestID: requestID,
                 now: Date()
             ),
             feedbackInteraction: feedbackInteraction

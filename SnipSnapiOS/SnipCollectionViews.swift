@@ -34,6 +34,21 @@ struct SnipCollectionView: View {
     @State private var gatheringAvailableHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(CompactComposerStorage.self) private var composerStorage
+
+    /// A pending snip's row, and its saved snip's row, share the request ID, so the saved snip
+    /// replaces the pending row in place.
+    private enum OpenRow: Identifiable {
+        case snip(Snip, id: UUID)
+        case pending(PendingSnip)
+
+        var id: UUID {
+            switch self {
+            case .snip(_, let id): id
+            case .pending(let pending): pending.requestID
+            }
+        }
+    }
 
     private var displayedListID: UUID { listID ?? model.lastSelectedListID }
     private var displayedList: SnipList {
@@ -262,14 +277,15 @@ struct SnipCollectionView: View {
             !model.selectedSnipIDs.contains($0.id) || transfers.isDeparting($0.id)
         } : snips
         let doneSection = model.doneSection(in: displayedListID)
-        let isEmpty = snips.isEmpty && doneSection == nil
+        let pending = pendingSnips()
+        let isEmpty = snips.isEmpty && doneSection == nil && pending.isEmpty
         let recoveries = isEmpty ? [] : model.recoverySnapshot.pendingSnips.filter { recovery in
             recovery.recovered.listID == displayedListID
                 && !model.snips.contains { $0.id == recovery.id }
         }
         // Resolved once per list: asking the model per row re-filters the whole library.
         let reorderLocked = !isActivePage || isSearching || isSelecting
-            || !model.canReorderVisibleSnips
+            || !model.canReorderVisibleSnips || !pending.isEmpty
         return List {
             ForEach(recoveries) { recovery in
                 Button {
@@ -283,8 +299,14 @@ struct SnipCollectionView: View {
             }
             let openSnips = doneSection == nil ? remainingSnips : remainingSnips.filter { !$0.isDone }
             // Each group moves within itself; Done snips follow the open ones in `displayedSnips`.
-            ForEach(openSnips) { snip in
-                snipListRow(snip, reorderLocked: reorderLocked)
+            // Pending snips lock reordering, so moves see only snips.
+            ForEach(openRows(openSnips, pending: pending)) { row in
+                switch row {
+                case .snip(let snip, _):
+                    snipListRow(snip, reorderLocked: reorderLocked)
+                case .pending(let pending):
+                    pendingRow(pending)
+                }
             }
             .onMove { move(from: $0, to: $1, offset: 0) }
             if let doneSection {
@@ -325,6 +347,56 @@ struct SnipCollectionView: View {
                     .accessibilityIdentifier("all-snips-gathered")
             }
         }
+    }
+
+    /// Pending snips show where their saved snips will: newest first after the pinned ones, or last when
+    /// the list shows oldest first. Filters show or hide them as they will the saved snip.
+    private func pendingSnips() -> [PendingSnip] {
+        let pending = composerStorage.pendingSnips.snips(in: displayedListID, model: model)
+        guard !pending.isEmpty else { return [] }
+        let shown = Set(SnipFilter.apply(
+            snips: pending.map { pending in
+                Snip(
+                    id: pending.requestID, requestID: pending.requestID, createdAt: pending.createdAt,
+                    content: pending.content, origin: .quickEntry, listID: pending.listID
+                )
+            },
+            query: "",
+            completionFilter: model.completionFilter,
+            originFilter: model.originFilter,
+            sourceLabel: { $0.displaySourceLabel }
+        ).map(\.id))
+        let oldestFirst = pending.filter { shown.contains($0.requestID) }.sorted { $0.createdAt < $1.createdAt }
+        return model.sortMode == .oldestFirst ? oldestFirst : oldestFirst.reversed()
+    }
+
+    private func openRows(_ snips: [Snip], pending: [PendingSnip]) -> [OpenRow] {
+        let handedOff = composerStorage.pendingSnips.handedOffRequestIDs
+        var rows = snips.map { OpenRow.snip($0, id: handedOff.contains($0.requestID) ? $0.requestID : $0.id) }
+        let index = model.sortMode == .oldestFirst ? rows.count : snips.prefix(while: \.isPinned).count
+        rows.insert(contentsOf: pending.map(OpenRow.pending), at: index)
+        return rows
+    }
+
+    private func rowID(for snip: Snip) -> UUID {
+        composerStorage.pendingSnips.handedOffRequestIDs.contains(snip.requestID) ? snip.requestID : snip.id
+    }
+
+    private func pendingRow(_ pending: PendingSnip) -> some View {
+        PendingSnipRow(
+            snip: pending,
+            appearance: displayedList.accent,
+            retry: {
+                Task.immediate { @MainActor in
+                    await composerStorage.pendingSnips.retry(pending.requestID, using: model)
+                }
+            },
+            restore: { composerStorage.restore(pending, model: model) }
+        )
+        .disabled(isSelecting)
+        .transition(.opacity)
+        .listRowSeparator(.hidden)
+        .moveDisabled(true)
     }
 
     private func editableRow(_ snip: Snip) -> some View {
@@ -374,11 +446,11 @@ struct SnipCollectionView: View {
     private func revealEditedSnip(using proxy: ScrollViewProxy) async {
         guard isActivePage,
               let id = inlineEditDraft?.original.id,
-              displayedSnips.contains(where: { $0.id == id }) else { return }
+              let snip = displayedSnips.first(where: { $0.id == id }) else { return }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled, inlineEditDraft?.original.id == id else { return }
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-            proxy.scrollTo(id)
+            proxy.scrollTo(rowID(for: snip))
         }
     }
 

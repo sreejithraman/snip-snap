@@ -256,6 +256,8 @@ struct IOSAppRootView: View {
 
     var body: some View {
         appPresentation
+        // Both layouts' lists show the composer's pending snips.
+        .environment(compactComposerStorage)
         .modifier(IOSFailurePresentation(model: model, isActive: sheet == nil && model.newListMoveRequest == nil))
         .onChange(of: session.clipboard.operationFailure?.id) { previousID, _ in
             if let previousID { model.clearFailure(id: previousID) }
@@ -282,6 +284,7 @@ struct IOSAppRootView: View {
         .task {
             model.sortMode = SnipSortMode(rawValue: savedSortMode) ?? .chronological
             await session.launch()
+            await compactComposerStorage.resumePendingSnips(model: model)
 #if DEBUG
             await model.seedAgentSnipsUITestFixtureIfRequested()
             await seedGatheringFixtureIfRequested()
