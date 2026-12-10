@@ -59,8 +59,8 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
             guard pageFrame.intersection(window.bounds).width > 1,
                   let list = collection(in: navigationController.view),
                   let cell = list.visibleCells.min(by: { $0.frame.minY < $1.frame.minY }) else { return }
-            let toolbarCount = navigationController.topViewController?.navigationItem.trailingItemGroups
-                .reduce(0) { $0 + $1.barButtonItems.count } ?? 0
+            let toolbarItems = navigationController.topViewController?.navigationItem.trailingItemGroups
+                .flatMap(\.barButtonItems) ?? []
             var hasVerticalBar = false
             if #available(iOS 27.1, *), let scene = window.windowScene {
                 hasVerticalBar = scene.traitCollection.verticalBarEdge != .unspecified
@@ -76,7 +76,9 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 "cellSafeWidth": cell.safeAreaLayoutGuide.layoutFrame.width,
                 "contentOffsetY": list.contentOffset.y,
                 "navigationBarHeight": navigationController.navigationBar.bounds.height,
-                "toolbarSlotCount": CGFloat(toolbarCount),
+                "toolbarSlotCount": CGFloat(toolbarItems.count),
+                // Hidden controls keep their slots as empty views; shown ones are icons.
+                "toolbarIconCount": CGFloat(toolbarItems.count { $0.image != nil }),
                 "hasVerticalBar": hasVerticalBar ? 1 : 0
             ]
             func titleHeights(in view: UIView, clippedTo clip: CGRect) -> [CGFloat] {

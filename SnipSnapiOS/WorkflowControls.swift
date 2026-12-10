@@ -5,7 +5,7 @@ struct WorkflowOptionsMenu: View {
     let model: IOSAppModel
 
     var body: some View {
-        Menu("View options", systemImage: "line.3.horizontal.decrease") {
+        Menu("View options", systemImage: PageToolbarSymbol.viewOptions) {
             Menu {
                 Picker("Show", selection: completionFilter) {
                     ForEach(SnipCompletionFilter.allCases, id: \.self) { filter in

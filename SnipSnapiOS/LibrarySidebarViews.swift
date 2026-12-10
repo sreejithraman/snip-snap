@@ -27,7 +27,7 @@ struct LibraryActionsMenu: View {
             Menu {
                 menuActions
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: PageToolbarSymbol.libraryActions)
                     .frame(width: 32, height: 32)
                     .accessibilityLabel("Library actions")
             }
@@ -42,7 +42,7 @@ struct LibraryActionsMenu: View {
     }
 
     private var standardMenu: some View {
-        Menu("Library actions", systemImage: "ellipsis") { menuActions }
+        Menu("Library actions", systemImage: PageToolbarSymbol.libraryActions) { menuActions }
             .accessibilityIdentifier("library-actions")
     }
 

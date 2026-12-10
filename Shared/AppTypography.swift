@@ -1,5 +1,6 @@
 import CoreText
 import SwiftUI
+import os
 #if os(macOS)
 import AppKit
 #else
@@ -89,8 +90,29 @@ enum AppTypography {
         return CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), nil, descriptor)
     }
 
-    private static func coreTextFont(size: CGFloat, weight: Weight) -> CTFont {
-        applyingFeatures(to: CTFontCreateWithName(name(for: weight) as CFString, size, nil))
+#if os(macOS)
+    typealias NativeFont = NSFont
+#else
+    typealias NativeFont = UIFont
+#endif
+
+    private struct FontKey: Hashable {
+        let size: CGFloat
+        let weight: Weight
+    }
+
+    /// Building a font with its features is slow enough to stall a list swipe, which measures
+    /// every list tab on each frame, so each size and weight is built once. Fonts are immutable,
+    /// so threads can share them.
+    private static let fonts = OSAllocatedUnfairLock<[FontKey: NativeFont]>(uncheckedState: [:])
+
+    static func nativeFont(size: CGFloat, weight: Weight = .regular) -> NativeFont {
+        guard registered else { return .systemFont(ofSize: size) }
+        let key = FontKey(size: size, weight: weight)
+        if let font = fonts.withLockUnchecked({ $0[key] }) { return font }
+        let font = applyingFeatures(to: CTFontCreateWithName(name(for: weight) as CFString, size, nil)) as NativeFont
+        fonts.withLockUnchecked { $0[key] = font }
+        return font
     }
 
     private static func baseSize(for style: Font.TextStyle) -> CGFloat {
@@ -117,14 +139,7 @@ enum AppTypography {
 #endif
     }
 
-#if os(macOS)
-    static func nativeFont(size: CGFloat, weight: Weight = .regular) -> NSFont {
-        guard registered else {
-            return .systemFont(ofSize: size)
-        }
-        return coreTextFont(size: size, weight: weight) as NSFont
-    }
-#else
+#if !os(macOS)
     private static func nativeStyle(for style: Font.TextStyle) -> UIFont.TextStyle {
         switch style {
         case .largeTitle: .largeTitle
@@ -141,12 +156,6 @@ enum AppTypography {
         }
     }
 
-    static func nativeFont(size: CGFloat, weight: Weight = .regular) -> UIFont {
-        guard registered else {
-            return .systemFont(ofSize: size)
-        }
-        return coreTextFont(size: size, weight: weight) as UIFont
-    }
 
     static func preferredFont(
         _ style: Font.TextStyle, weight: Weight? = nil, compatibleWith traits: UITraitCollection? = nil
