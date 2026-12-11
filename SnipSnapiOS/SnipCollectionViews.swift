@@ -19,6 +19,17 @@ struct ListViewOptionsMenu: View {
     }
 }
 
+extension IOSAppModel {
+    /// A list's edit mode: active while snips are being selected.
+    var collectionEditMode: EditMode {
+        get { isSelectingSnips ? .active : .inactive }
+        set {
+            if newValue.isEditing { beginSelectingSnips() }
+            else if isSelectingSnips { endSelectingSnips() }
+        }
+    }
+}
+
 struct SnipCollectionView: View {
     static let composerKeyboardDismissGestureName = "dismiss-composer-keyboard"
 
@@ -29,12 +40,11 @@ struct SnipCollectionView: View {
     let layout: SnipCollectionLayout
     var listID: UUID? = nil
     var isActivePage = true
-    @Binding var editMode: EditMode
     let cancelNewList: (UUID) async -> Bool
-    var blocksPageSwipe: Binding<Bool> = .constant(false)
     var selectionDockFrameChanged: (CGRect) -> Void = { _ in }
     var dismissComposerKeyboard: () -> Void = {}
-    let libraryActions: LibraryActionsMenu
+    /// For a page with its own bar. A shared bar's controls come from the page stack.
+    var libraryActions: LibraryActionsMenu? = nil
     private var inlineEditDraft: SnipEditorDraft? { model.snipEditorDraft }
     @State private var previewURLs: [URL] = []
     @State private var selectedPreviewURL: URL?
@@ -60,6 +70,12 @@ struct SnipCollectionView: View {
             case .pending(let pending): pending.requestID
             }
         }
+    }
+
+    /// Selecting snips is the list's edit mode.
+    private var editMode: EditMode {
+        get { model.collectionEditMode }
+        nonmutating set { model.collectionEditMode = newValue }
     }
 
     private var displayedListID: UUID { listID ?? model.lastSelectedListID }
@@ -110,7 +126,7 @@ struct SnipCollectionView: View {
             recedesControls: showsListEditor,
             trailingControls: ListViewOptionsMenu(model: model),
             libraryActions: showsLibraryActions
-                ? libraryActions.disabled(model.isPerformingGatheredAction) : nil
+                ? libraryActions?.disabled(model.isPerformingGatheredAction) : nil
         ))
         .overlay(alignment: .top) {
             if isEditingList {
@@ -155,7 +171,7 @@ struct SnipCollectionView: View {
                 dismissComposerKeyboard()
             }
         }
-        .environment(\.editMode, $editMode)
+        .environment(\.editMode, Bindable(model).collectionEditMode)
     }
 
     var body: some View {
@@ -166,19 +182,13 @@ struct SnipCollectionView: View {
                 cancelTransfers()
             }
         }
-        .onChange(of: model.holdsSnipEdit, initial: true) { _, blocked in
-            blocksPageSwipe.wrappedValue = blocked
-        }
-        .onAppear {
-            blocksPageSwipe.wrappedValue = model.holdsSnipEdit
-        }
         .onDisappear {
             previewTask?.cancel()
             previewTask = nil
-            blocksPageSwipe.wrappedValue = false
             cancelTransfers()
         }
-        .onChange(of: model.lastSelectedListID) {
+        // A page shows its list once it's selected; a page without its own list follows the selection.
+        .onChange(of: isActivePage ? displayedListID : nil) {
             guard isActivePage else { return }
             cancelTransfers()
             gatheringFrames.rows = [:]
@@ -636,7 +646,6 @@ struct SnipCollectionView: View {
         transfers.cancelAll()
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
             model.endSelectingSnips()
-            editMode = .inactive
         }
     }
 

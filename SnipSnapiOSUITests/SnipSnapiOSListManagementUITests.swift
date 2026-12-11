@@ -531,7 +531,7 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         openNewList(in: app)
         XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 3))
-        app.buttons["save-list"].tap()
+        try visibleTouchCenter(of: app.buttons["save-list"], in: app).tap()
         XCTAssertTrue(libraryPage(named: "New List", in: app).waitForExistence(timeout: 3))
 
         openNewList(in: app)
@@ -549,7 +549,7 @@ extension SnipSnapiOSUITests {
 
         field.tap()
         field.typeText("New List")
-        app.buttons["save-list"].tap()
+        try visibleTouchCenter(of: app.buttons["save-list"], in: app).tap()
         let inlineError = app.descendants(matching: .any)["inline-operation-error"]
         XCTAssertTrue(inlineError.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["A list with that name already exists. Choose another name."].exists)
@@ -562,7 +562,7 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(field.value as? String, "New List")
         field.tap()
         field.typeText(" for Work")
-        app.buttons["save-list"].tap()
+        try visibleTouchCenter(of: app.buttons["save-list"], in: app).tap()
         XCTAssertTrue(libraryPage(named: "New List for Work", in: app).waitForExistence(timeout: 3))
         XCTAssertTrue(compactListTab(named: "New List", in: app).exists)
     }

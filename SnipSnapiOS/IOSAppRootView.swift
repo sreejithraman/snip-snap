@@ -62,18 +62,6 @@ struct IOSAppRootView: View {
 
     private var model: IOSAppModel { session.model }
 
-    private var collectionEditMode: EditMode {
-        get { model.isSelectingSnips ? .active : .inactive }
-        nonmutating set {
-            if newValue.isEditing { model.beginSelectingSnips() }
-            else if model.isSelectingSnips { model.endSelectingSnips() }
-        }
-    }
-
-    private var collectionEditModeBinding: Binding<EditMode> {
-        Binding(get: { collectionEditMode }, set: { collectionEditMode = $0 })
-    }
-
     private var searchNavigation: some View {
         appNavigation
         .background { Color.clear.frame(width: 0, height: 0).modifier(ComposerAttachmentPresentations(model: model, storage: compactComposerStorage)) }
@@ -93,12 +81,12 @@ struct IOSAppRootView: View {
             }
         }
         .onChange(of: model.snipEditorDraft?.original.id) { _, id in
-            if id != nil { collectionEditMode = .inactive }
+            if id != nil { model.collectionEditMode = .inactive }
         }
         .onChange(of: model.selectedPage) {
             model.isSearchPresented = false
             model.searchText = ""
-            if model.selectedPage == .clipboard { collectionEditMode = .inactive }
+            if model.selectedPage == .clipboard { model.collectionEditMode = .inactive }
         }
     }
 
@@ -397,7 +385,6 @@ struct IOSAppRootView: View {
                     clipboardViewState: clipboardViewState,
                     copyShare: copyShare,
                     sheet: $sheet,
-                    editMode: collectionEditModeBinding,
                     motionState: listPageMotionState,
                     isComposerFocused: isCompactComposerFocused,
                     dismissComposerKeyboard: { isCompactComposerFocused = false },
@@ -520,7 +507,6 @@ struct IOSAppRootView: View {
                         copyShare: copyShare,
                         sheet: $sheet,
                         layout: .inlineList,
-                        editMode: collectionEditModeBinding,
                         cancelNewList: { await cancelNewList($0) },
                         dismissComposerKeyboard: {
                             isCompactComposerFocused = false
@@ -566,7 +552,8 @@ struct IOSAppRootView: View {
         return await cancelNewList(id) {
             guard listPageMotion.beginNewListCancellation(
                 from: .list(id), to: model.newListCancellationPage, pages: model.pages,
-                reduceMotion: reduceMotion, at: Date()
+                // Read when it runs: a page keeps this action from its last render.
+                reduceMotion: UIAccessibility.isReduceMotionEnabled, at: Date()
             ), let settlement = listPageMotion.transition?.settlement else {
                 return true
             }
@@ -598,14 +585,9 @@ struct IOSAppRootView: View {
         LibraryActionsMenu(
             model: model,
             settings: { sheet = .settings },
-            editMode: collectionEditModeBinding,
             syncedContentSettings: session.syncedContentSettings,
             syncNow: { await session.retrySyncWhenPossible() },
-            reviewRecoveredEdits: model.recoverySnapshot.needsAttentionCount > 0
-                ? { sheet = .recoveryCenter }
-                : nil,
-            editSelectedList: model.lastSelectedListID == SnipList.inboxID
-                ? nil : { model.editListInline(id: model.lastSelectedListID) },
+            reviewRecoveredEdits: { sheet = .recoveryCenter },
             deleteList: deleteList,
             anchorsDevelopmentBadge: anchorsDevelopmentBadge
         )
@@ -623,7 +605,7 @@ struct IOSAppRootView: View {
             storage: compactComposerStorage,
             isComposerFocused: $isCompactComposerFocused,
             showsListTabs: showsListTabs,
-            isSelecting: collectionEditMode.isEditing,
+            isSelecting: model.isSelectingSnips,
             sheet: $sheet,
             motion: pageMotionBinding,
             pageFrame: pageFrame,
