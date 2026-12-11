@@ -714,22 +714,28 @@ final class ListPageBodyTests: XCTestCase {
         func collections(in view: UIView) -> [UICollectionView] {
             ((view as? UICollectionView).map { [$0] } ?? []) + view.subviews.flatMap(collections)
         }
-        func hasMountedLists(visibleCount: Int) -> Bool {
-            let mounted = collections(in: host.view)
-            let visible = mounted.filter { window.bounds.intersects($0.convert($0.bounds, to: window)) }
-            return mounted.count == 3 && visible.count == visibleCount
+        func listFrames() -> [CGRect] {
+            collections(in: host.view).map { $0.convert($0.bounds, to: window) }
         }
         // Begin measuring once both drag participants are visible and the unchanged list is still mounted.
-        guard await TestReadiness.wait(until: { hasMountedLists(visibleCount: 2) }) else {
+        guard await TestReadiness.wait(until: {
+            let frames = listFrames()
+            return frames.count == 3 && frames.filter { window.bounds.intersects($0) }.count == 2
+        }) else {
             XCTFail("Expected three mounted lists with two visible during the drag.")
             return
         }
+
+        let inactiveList = try XCTUnwrap(listFrames().first { !window.bounds.intersects($0) })
 
         evaluations.removeAll()
         coordinator.onPan(direction, translation, translation, .ended)
         XCTAssertEqual(session.model.selectedPage, .list(first.id))
         let settled = await TestReadiness.wait {
-            hasMountedLists(visibleCount: 1)
+            let frames = listFrames()
+            // The outgoing list can leave the viewport before the settlement releases it.
+            return coordinator.canBegin(direction) && frames.count == 3
+                && frames.filter { $0.minX == inactiveList.minX }.count == 2
                 && evaluations.contains { $0.id == first.id && $0.isActive }
                 && evaluations.contains { $0.id == second.id && !$0.isActive }
         }
