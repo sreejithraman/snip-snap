@@ -5,16 +5,153 @@
         <item>
             <title>0.6.1</title>
             <pubDate>Fri, 11 Dec 2026 14:27:27 +0000</pubDate>
-            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1-beta.377</link>
-            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-beta.377-mac.txt</sparkle:fullReleaseNotesLink>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>377</sparkle:version>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-mac.txt</sparkle:fullReleaseNotesLink>
+<sparkle:version>377</sparkle:version>
             <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1-beta.377/Snip-Snap-0.6.1.zip" length="17322092" type="application/octet-stream" sparkle:edSignature="JbgGUXnAByDieKRy+XcSr+9b64Abhv7X/T43I81detvv/M6po/W91bzzEhZVDv4MRdUgdAh2CWcVnsrgUmEODA=="/>
-            <description sparkle:format="plain-text">Snip Snap 0.6.1 Beta 377 — Mac
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1/Snip-Snap-0.6.1.zip" length="17322092" type="application/octet-stream" sparkle:edSignature="JbgGUXnAByDieKRy+XcSr+9b64Abhv7X/T43I81detvv/M6po/W91bzzEhZVDv4MRdUgdAh2CWcVnsrgUmEODA=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.6.1 — Mac
 
-- No Mac changes in this build.
+- Fix backup import with evicted retained iCloud attachments
+- Add opt-in Production CloudKit release preflight
+- Prevent beta delivery with a published version and add release skill
+- Fix text copy and snip keyboard focus
+- Align clipboard and snip rows on Mac and iOS
+- Unify floating glass menus and add list management
+- Recover clipboard thumbnails and cache iOS inline images
+- Use native list-colored controls on Mac and iOS
+- Remove shallow helpers and redundant forwarding abstractions
+- Keep empty captures quiet and make shortcuts safe to record
+- Prune redundant comments and make state contracts explicit
+- Centralize Panel presentation and iOS list lifecycle state
+- Protect database cleanup during background suspension
+- Preserve backup request history and remove obsolete import code
+- Expose app actions through the CLI
+- Wait for Mac app readiness before running CLI commands
+- Reduce idle memory and unchanged clipboard merge costs
+- Retain private diagnostics and add offline CLI log access
+- Include iOS share-extension failures in diagnostic exports
+- Fix compact composer layout and attachment alignment
+- Prevent sync contention errors and recover queued Share imports
+- Fix long-list scrolling stalls on Mac
+- Add Done Undo and unify action feedback
+- Render saved snips with compact Markdown
+- Preserve editor drafts and Undo, and isolate native test runs
+- Remove legacy helpers and strengthen regression tests
+- Make CLI readiness and request delivery explicit state machines
+- Stop a leftover iCloud enable marker from silently re-running setup
+- Clear a pending iCloud enable when iCloud sync is turned off
+- Keep repeated snip drags from canceling each other
+- Clear a leftover iCloud enable marker without re-running setup
+- Keep paused clipboard capture from admitting a converting copy
+- End clipboard sync at once when it's turned off on the Mac
+- Drive snackbars, failures, and Retry Undo through one presentation machine
+- Give the saved snips session one import-preview state and one exclusive-access state
+- Let the session own Mac backup preview identity
+- Read CLI request markers through one decoded state
+- Keep a late Synced Content result from replacing a sync stop
+- Let tests drive the CloudKit record transport's lifecycle
+- Make the CloudKit record transport lifecycle explicit
+- Make outbound send admission and mailbox delivery explicit
+- Give the Mac clipboard write one owner with per-write tokens
+- Record crashes and system kills in the diagnostics export
+- Keep write admission closed until a reservation clear reaches disk
+- Make diagnostics settings, writer, and background activity explicit state machines
+- Give inline snip editing one owner on the Mac
+- Stop a clipboard upload in flight when iCloud sync turns off
+- Give global shortcut registration one explicit state
+- Make the generated Markdown export lifetime an explicit state machine
+- Show letters and an automatic color for lists without an icon
+- Give deleted-list composer redirection one owner
+- Keep search focus after an edit and give Mac search mode one owner
+- Release write admission after any failed library write
+- Give import coalescing, the account choice, and toast timing explicit phases
+- Give app sync requests one explicit queue machine
+- Make the collection reset lifecycle explicit and stop a finished delete from overriding sync results
+- Keep clipboard sync working after another device resets the sync generation
+- Finish a failed Apple Account isolation without relaunch, as an explicit state machine
+- Make attachment publication, cleanup, and download installation explicit state machines
+- Record Mac copies made while clipboard history is set aside
+- Give glass menus and expandable text one transition owner
+- Store an account-isolation choice only after its swap finishes
+- Keep downloaded attachments syncing and openable after a metadata edit
+- Set aside unbound clipboard history on an account change when clipboard sync is on
+- Clear "Deletion incomplete" once a sync request shows Delete Synced Content finished
+- Make the sync-mode transition one explicit state machine and let Try Again recover a stranded change
+- Make iCloud enrollment explicit and stop endless zone re-saves
+- Keep memory-only clipboard entries when a set-aside follows a failed save
+- Give the sync engine session and corrupt-record recovery explicit machines, and stop recovery deleting delivered records
+- Make a user's Keep and a background status take turns on the Keep merge
+- Keep attachments consistent when they change while their iCloud operations are in flight
+- Let sync-mode Try Again finish only a rollback this process couldn't commit
+- Turn sync off when a stop's cleanup fails
+- Keep enrollment edge cases in defined states after SM27, and fix the #354 payload-only fetch regression
+- Record a failed CLI suspend as cli.scope_suspend
+- Say existing clipboard history will upload when clipboard sync turns on
+- Keep pruning clipboard files after an undecodable set-aside copy
+- Preserve a returning account's attachments inside the Keep's turn
+- Keep clipboard history out of the next account after a failed account reset
+- Fix a #365 regression that stopped in-flight snips syncing, and keep superseded seed approvals off iCloud
+- Record a failed CLI session end as cli.session_end
+- Don't swap in an empty store when a mode change's candidate files are gone
+- Keep a stored marker so an interrupted clipboard account reset still blocks the next account after a relaunch
+- Offer Try Again when a deletion is incomplete
+- Give the legacy text record's reached-iCloud rule one home
+- Don't let Try Again replay a full re-enable merge in flight, and keep its plan digest stable
+- Record and report a failed Try Again in Deletion incomplete
+- Stop a stalled iCloud call from holding the sync gate
+- Check the iCloud account before clipboard sync binds or uploads
+- Test that control and clipboard iCloud calls stay time-limited
+- Create clipboard CloudKit zones only when saving
+- Filter for agent snips on Mac and iOS
+- Add human-only filtering alongside agent and all snips
+- Use Allo throughout the app interface
+- Allow copied snips to become Done after metadata refreshes
+- Limit Done snips and simplify native view options
+- Let Copy, Done, and Send finish during attachment status refresh
+- Preserve both devices’ edits when iCloud setup retries
+- Preserve concurrent attachment order and filename edits
+- Keep republished attachments open after a peer deletes them
+- Keep sync active after an obsolete attachment upload reports a missing zone
+- Preserve local deletions when iCloud setup retries
+- Recover sync from a staged obsolete payload failure
+- Keep first-upload attachment links valid during removal
+- Fix attachment references during synced snip deletion and merge
+- Remove retired text-only iCloud sync adapter
+- Simplify diagnostics to a capped JSONL log
+- Share saved-snips commands and move the JSON library to test support
+- Simplify failed iCloud setup retries
+- Simplify sync mode activation to an atomic store swap
+- Keep the local library when the Apple Account changes
+- Keep the local library after an iCloud data reset
+- Stop list swipes from freezing with many long visited lists
+- Simplify the codebase around a 0.6.0 compatibility floor
+- Stop the false "couldn't prepare its command connection" error on launch
+- Save screenshots dragged from the floating thumbnail
+- Filter Done snips by age and give them a collapsible section
+- Fix clipboard pruning and agent mutation snapshots
+- Fix attachment sync replay and delete cleanup
+- Keep peer attachments when re-enabling iCloud sync
+- Honor peer attachment deletions when re-enabling iCloud sync
+- Remove unused clipboard sync service status
+- Keep attachments available when turning off iCloud sync
+- Fix a Mac panel update warning during keyboard selection and file dragging.
+- Accept automatic list color and add --clear-icon to snipsnap lists edit
+- Remove a delivered read's leftover processing marker with its receipt
+- Report a delivered scope transition, not its leftover marker
+- Choose a Send destination by pressing and sliding, like a system menu
+- Report a transition that ran before its library was published
+- Find a sync switch by status when its library failed to open
+- Keep a sync's result in Settings while an enable reloads into iCloud
+- Ready the Send menu's first tick and keep it open on a lift inside the panel
+- Keep a glass menu reopened while closing clickable with Reduce Motion
+- Reload into the iCloud store when an enable fails after switching to it
+- Turn off sync with this device's copy while the collection state is unreadable
+- Split AppModel's clipboard, composer-draft and error code into extensions
+- Keep Settings off after a disable and show a failed reload as Try Again's own failure
+- Start the cloud collection state fresh when its file is damaged
+- Keep the Mac test host in the background so test runs never take focus
 </description>
         </item>
         <item>

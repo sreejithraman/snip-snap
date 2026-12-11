@@ -1,0 +1,6 @@
+• Edit saved snips directly in the composer, then undo marking a snip Done if you change your mind.
+• Collapse the Done section or show only recently completed snips. Filter a list to see snips saved by you, by an agent, or by both.
+• Paste text, links, images, or files and save them as snips. See the snip appear while its attachments finish saving.
+• On iPad and the open iPhone Duo, resize the list sidebar or collapse it to icons when space is tight. On iPhone Duo, keep your place and unsaved edits when folding or unfolding.
+• Swipe between lists more smoothly, with toolbar buttons that stay in place. Saved snips now display compact Markdown.
+• iCloud sync better preserves attachments and edits when you retry setup, turn sync off, or recover from an interrupted sync.
