@@ -440,13 +440,13 @@ Existing conditional tests have these preconditions:
   landscape all use the sidebar. Flat windows below 900 pt show icons only.
   When the sidebar can expand, iPad defaults to showing names and iPhone
   defaults to the icon rail.
-  `testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened` runs on an iPad
-  whose portrait window is below 900 pt, such as the 11-inch iPad Pro.
-  `testClipboardHidesSavedListActionsOnIPad`,
-  `testRailShowsListNamesAcrossRelaunchUntilToggledBack`, and
-  `testRailEdgeDragsResizeAndIgnoresVerticalDrags` require the rail. The
-  rail's width choice is saved per `SNIP_SNAP_UI_TEST_STORE`, so each run
-  starts from the device default.
+  `testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened` requires a
+  sidebar in portrait below 900 pt and a landscape window at or above 900 pt.
+  `testClipboardHidesSavedListActionsOnIPad` requires the sidebar.
+  `testRailShowsListNamesAcrossRelaunchUntilToggledBack` and
+  `testRailEdgeDragsResizeAndIgnoresVerticalDrags` require an expandable
+  sidebar. The rail's width choice is saved per `SNIP_SNAP_UI_TEST_STORE`,
+  so each run starts from the device default.
   `testRailArrowKeysMoveBetweenPagesAndShortcutTogglesNames` runs only on iPad,
   because XCTest key events don't reach the Duo's inner panel. It is left out
   of the `lists` group: on the iPad Simulator its key presses, ⌃⌘S included,
