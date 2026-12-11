@@ -1,0 +1,3 @@
+Snip Snap 0.6.1 Beta 376 — iOS
+
+- Guard iOS list body evaluations at swipe settle
