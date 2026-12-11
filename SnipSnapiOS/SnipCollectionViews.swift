@@ -175,7 +175,12 @@ struct SnipCollectionView: View {
     }
 
     var body: some View {
-        collectionScreen
+#if DEBUG
+        if let listID {
+            ListPageBodyProbe.didEvaluate?(model, listID, isActivePage)
+        }
+#endif
+        return collectionScreen
         .onChange(of: isActivePage) { _, isActive in
             if !isActive {
                 cancelAttachmentPreview()
