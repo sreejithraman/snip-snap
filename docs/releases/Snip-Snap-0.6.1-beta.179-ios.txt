@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 179 — iOS
-
-- Fit Snip Snap to both iPhone Duo displays

@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 374 — iOS
-
-- Keep one still toolbar over sliding iOS list pages

@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 158 — iOS
-
-- Expose app actions through the CLI

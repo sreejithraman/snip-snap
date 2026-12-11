@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 309 — iOS
-
-- Stop counting the edited Done snip as hidden on iOS
