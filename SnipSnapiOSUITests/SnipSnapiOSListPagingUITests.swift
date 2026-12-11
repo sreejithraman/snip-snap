@@ -605,14 +605,22 @@ extension SnipSnapiOSUITests {
         XCTAssertFalse(compactListTab(named: "New List", in: app).exists)
     }
 
-    /// Launches into the regular-width rail showing marks only, or skips where the window is compact.
+    private static let minimumSidebarExpansionWidth: CGFloat = 900
+
+    /// Starts on the icon rail in a window that can expand it.
     private func launchAppShowingRail(storeName: String) throws -> XCUIApplication {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
         let app = launchApp(storeName: storeName)
         if app.descendants(matching: .any)["list-selector"].waitForExistence(timeout: 3) {
             throw XCTSkip("This check needs the regular-width rail.")
         }
         XCTAssertTrue(app.buttons["clipboard-sidebar"].waitForExistence(timeout: 3))
         if UIDevice.current.userInterfaceIdiom == .pad {
+            guard app.windows.firstMatch.frame.width >= Self.minimumSidebarExpansionWidth else {
+                throw XCTSkip("This iPad window is too narrow to expand the sidebar.")
+            }
             waitForClipboardRowWidth(in: app, "iPad shows names by default") { $0 > 150 }
             dragSidebarRow(app.buttons["clipboard-sidebar"], by: CGVector(dx: -200, dy: 0))
             waitForClipboardRowWidth(in: app, "Dragged iPad sidebar to thin rail") { $0 < 80 }
@@ -636,6 +644,44 @@ extension SnipSnapiOSUITests {
             predicate: NSPredicate { _, _ in matches(clipboard.frame.width) }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 3), .completed,
                        "\(description): the Clipboard row is \(clipboard.frame.width) pt wide.")
+    }
+
+    func testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened() throws {
+        continueAfterFailure = false
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("This check needs an iPad that crosses the sidebar breakpoint when rotated.")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(withRailLists: true)
+        let window = app.windows.firstMatch
+        guard window.frame.width < Self.minimumSidebarExpansionWidth else {
+            throw XCTSkip("This iPad is already wide enough for names in portrait.")
+        }
+        if app.descendants(matching: .any)["list-selector"].exists {
+            throw XCTSkip("This check needs the sidebar in portrait.")
+        }
+        let clipboard = app.buttons["clipboard-sidebar"]
+        XCTAssertTrue(clipboard.waitForExistence(timeout: 3))
+        keepScreenshot(of: app, named: "Sidebar in portrait")
+        waitForClipboardRowWidth(in: app, "Portrait uses the icon rail") { $0 < 80 }
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        guard window.frame.width >= Self.minimumSidebarExpansionWidth else {
+            throw XCTSkip("This iPad window is too narrow to expand the sidebar in landscape.")
+        }
+        waitForClipboardRowWidth(in: app, "Landscape shows list names") { $0 > 150 }
+        dragSidebarRow(clipboard, by: CGVector(dx: -80, dy: 0))
+        waitForClipboardRowWidth(in: app, "The named sidebar can be resized") { (175...225).contains($0) }
+        let savedWidth = clipboard.frame.width
+        keepScreenshot(of: app, named: "Named sidebar in landscape")
+
+        XCUIDevice.shared.orientation = .portrait
+        waitForClipboardRowWidth(in: app, "Portrait collapses the sidebar again") { $0 < 80 }
+        dragSidebarRow(clipboard, by: CGVector(dx: 200, dy: 0))
+        XCTAssertLessThan(clipboard.frame.width, 80, "The sidebar stays icon-only when space is tight.")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        waitForClipboardRowWidth(in: app, "Widening restores the chosen sidebar width") { abs($0 - savedWidth) < 1 }
     }
 
     func testRailShowsListNamesAcrossRelaunchUntilToggledBack() throws {
@@ -743,6 +789,20 @@ extension SnipSnapiOSUITests {
 
         app.typeKey("s", modifierFlags: [.command, .control])
         waitForClipboardRowWidth(in: app, "Control-Command-S shows names") { $0 > 150 }
+
+        XCUIDevice.shared.orientation = .portrait
+        if app.windows.firstMatch.frame.width < Self.minimumSidebarExpansionWidth,
+           clipboard.exists {
+            waitForClipboardRowWidth(in: app, "Portrait uses the icon rail") { $0 < 80 }
+            app.typeKey(.downArrow, modifierFlags: [])
+            waitForSelection(work, "Down arrow reaches the narrow sidebar")
+            app.typeKey("s", modifierFlags: [.command, .control])
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitForClipboardRowWidth(in: app, "The portrait shortcut preserves the named sidebar") { $0 > 150 }
+        } else {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+
         app.typeKey("s", modifierFlags: [.command, .control])
         waitForClipboardRowWidth(in: app, "Control-Command-S hides names") { $0 < 80 }
 

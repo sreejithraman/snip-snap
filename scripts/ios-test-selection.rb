@@ -50,7 +50,7 @@ module IOSTestSelection
       ]
     },
     'lists' => {
-      description: 'Create, rename, appearance, rotation, delete, move between lists, and sidebar width.',
+      description: 'Create, rename, appearance, rotation, delete, move between lists, and adaptive sidebar width.',
       tests: %w[
         testCompactListTabsCreateAndSwitchLists
         testNewListNameCollisionStillOpensEditorAndExplainsRenameConflict
@@ -60,6 +60,7 @@ module IOSTestSelection
         testSelectorDeleteListKeepsItsSnips
         testContextMoveSendsSnipToAnExistingList
         testRegularSidebarNewListMeetsTouchTargetMinimum
+        testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened
         testRailShowsListNamesAcrossRelaunchUntilToggledBack
         testRailEdgeDragsResizeAndIgnoresVerticalDrags
       ]

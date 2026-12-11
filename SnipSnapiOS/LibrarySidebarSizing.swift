@@ -27,8 +27,8 @@ enum LibrarySidebarExpandedWidth: Equatable, RawRepresentable {
     }
 }
 
-/// How a device's list column starts and how wide it may grow when flat. iPad starts with names
-/// shown in a wider column; phone panels, such as the open iPhone Duo, start on the thin rail.
+/// The default list column preference and how wide the column may grow when flat.
+/// iPad prefers names when they fit. Phone panels start on the thin rail.
 struct LibrarySidebarDefaults {
     let showsNames: Bool
     let expandedWidth: LibrarySidebarExpandedWidth
@@ -44,6 +44,8 @@ struct LibrarySidebarDefaults {
 struct LibrarySidebarSizing: Equatable {
     static let railWidth: CGFloat = 80
     static let minimumExpandedWidth: CGFloat = 200
+    /// Leaves 600 pt for the detail beside the default named iPad sidebar.
+    private static let minimumFlatWidthForNames: CGFloat = 900
     /// A release predicted below this width snaps to the rail; above it, the column shows names.
     static let railSnapThreshold: CGFloat = 140
     static let flatMaximumFraction: CGFloat = 0.4
@@ -101,8 +103,13 @@ struct LibrarySidebarSizing: Equatable {
         return max(Self.minimumExpandedWidth, maximum)
     }
 
+    var allowsExpansion: Bool {
+        // In book pose the hinge already divides the sidebar and detail into separate panels.
+        containerWidth.isFinite && (hingeEdge != nil || containerWidth >= Self.minimumFlatWidthForNames)
+    }
+
     func width(isExpanded: Bool, expandedWidth: LibrarySidebarExpandedWidth) -> CGFloat {
-        guard isExpanded else { return Self.railWidth }
+        guard allowsExpansion, isExpanded else { return Self.railWidth }
         return switch expandedWidth {
         case .hinge: maximumExpandedWidth
         case .points(let points): clampedExpanded(points)
