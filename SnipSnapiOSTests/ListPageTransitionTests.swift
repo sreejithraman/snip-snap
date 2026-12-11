@@ -653,3 +653,89 @@ private final class CancellationProbe {
 
     func record() { sawCancellation = Task.isCancelled }
 }
+
+#if DEBUG
+@MainActor
+final class ListPageBodyTests: XCTestCase {
+    func testSettlingBetweenMountedListsOnlyEvaluatesTheTwoChangedPages() async throws {
+        let first = SnipList(id: UUID(), name: "First", systemImage: "", position: 1)
+        let second = SnipList(id: UUID(), name: "Second", systemImage: "", position: 2)
+        let lists = [SnipList.inbox, first, second]
+        let library = ModelTestLibrary(lists: lists)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suiteName = "list-page-body-" + directory.lastPathComponent
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let session = IOSAppSession(
+            library: library, initialSnapshot: .init(snips: [], lists: lists),
+            clipboardRootURL: directory.appendingPathComponent("Clipboard")
+        )
+        let storage = CompactComposerStorage(
+            defaults: defaults, pendingDirectory: directory.appendingPathComponent("Pending")
+        )
+        var evaluations: [(id: UUID, isActive: Bool)] = []
+        ListPageBodyProbe.didEvaluate = { model, id, isActive in
+            guard model === session.model else { return }
+            evaluations.append((id, isActive))
+        }
+        defer { ListPageBodyProbe.didEvaluate = nil }
+        let host = UIHostingController(rootView: IOSAppRootView(session: session, composerStorage: storage))
+        host.traitOverrides.horizontalSizeClass = .compact
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func waitForActiveBody(_ id: UUID) async throws {
+            _ = await TestReadiness.wait { evaluations.contains { $0.id == id && $0.isActive } }
+            _ = try XCTUnwrap(evaluations.last { $0.id == id && $0.isActive }, "No active list body for \(id)")
+        }
+
+        try await waitForActiveBody(SnipList.inboxID)
+        for list in [first, second] {
+            session.model.selectPage(.list(list.id))
+            try await waitForActiveBody(list.id)
+        }
+
+        let coordinator = try XCTUnwrap(window.gestureRecognizers?.compactMap {
+            $0.delegate as? ListPagePanObserver.Coordinator
+        }.first)
+        let direction: ListPagePanDirection = .right
+        let translation = CGSize(width: window.bounds.width * 0.65, height: 0)
+        coordinator.onPan(direction, .zero, nil, .began)
+        coordinator.onPan(direction, translation, nil, .changed)
+        func collections(in view: UIView) -> [UICollectionView] {
+            ((view as? UICollectionView).map { [$0] } ?? []) + view.subviews.flatMap(collections)
+        }
+        func hasMountedLists(visibleCount: Int) -> Bool {
+            let mounted = collections(in: host.view)
+            let visible = mounted.filter { window.bounds.intersects($0.convert($0.bounds, to: window)) }
+            return mounted.count == 3 && visible.count == visibleCount
+        }
+        // Begin measuring once both drag participants are visible and the unchanged list is still mounted.
+        guard await TestReadiness.wait(until: { hasMountedLists(visibleCount: 2) }) else {
+            XCTFail("Expected three mounted lists with two visible during the drag.")
+            return
+        }
+
+        evaluations.removeAll()
+        coordinator.onPan(direction, translation, translation, .ended)
+        XCTAssertEqual(session.model.selectedPage, .list(first.id))
+        let settled = await TestReadiness.wait {
+            hasMountedLists(visibleCount: 1)
+                && evaluations.contains { $0.id == first.id && $0.isActive }
+                && evaluations.contains { $0.id == second.id && !$0.isActive }
+        }
+        XCTAssertTrue(settled, "The destination did not settle with all three list views mounted.")
+        XCTAssertEqual(evaluations.map(\.id).sorted(), [first.id, second.id].sorted(),
+                       "Body evaluations: \(evaluations)")
+    }
+}
+#endif

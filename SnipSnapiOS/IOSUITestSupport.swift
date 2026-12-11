@@ -4,6 +4,11 @@ import SwiftUI
 import UIKit
 
 #if DEBUG
+@MainActor
+enum ListPageBodyProbe {
+    static var didEvaluate: ((IOSAppModel, UUID, Bool) -> Void)?
+}
+
 /// Samples native page layout while XCTest's synchronous drag owns the test process.
 struct PageLayoutUITestProbe: UIViewControllerRepresentable {
     let name: String
