@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 274 — iOS
-
-- Filter for agent snips on Mac and iOS

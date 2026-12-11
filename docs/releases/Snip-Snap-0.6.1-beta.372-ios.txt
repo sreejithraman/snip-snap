@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 372 — iOS
-
-- Fill the iOS pending row's ring as its attachments save

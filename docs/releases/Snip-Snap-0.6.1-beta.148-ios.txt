@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 148 — iOS
-
-- Use native list-colored controls on Mac and iOS

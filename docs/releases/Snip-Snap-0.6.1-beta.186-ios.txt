@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 186 — iOS
-
-- Drop the iPhone Duo table-pose split
