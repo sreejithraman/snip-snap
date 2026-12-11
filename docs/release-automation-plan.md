@@ -171,7 +171,9 @@ the failed job with the same build and files.
 ### Stable promotion
 
 Start one manual workflow and enter a recorded beta's marketing version and
-build number. It:
+build number. When the generated iOS notes exceed 4,000 characters, supply
+shorter App Store What's New text through the optional `ios_notes` input.
+Use the same text if you dispatch promotion for the same build again. The workflow:
 
 1. Check that the beta commit is on `main` and all expected checks passed.
 2. Check every file against the saved checksum.
