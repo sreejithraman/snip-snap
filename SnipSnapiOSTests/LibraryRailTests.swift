@@ -78,9 +78,18 @@ final class LibrarySidebarSizingTests: XCTestCase {
     }
 
     func testStoredWidthShowsClampedToTheCurrentRange() {
-        XCTAssertEqual(LibrarySidebarSizing(containerWidth: 600, hingeEdge: nil).width(isExpanded: true, expandedWidth: .points(300)), 240)
+        XCTAssertEqual(flat.width(isExpanded: true, expandedWidth: .points(400)), 320)
         XCTAssertEqual(flat.width(isExpanded: true, expandedWidth: .points(300)), 300)
         XCTAssertEqual(flat.width(isExpanded: true, expandedWidth: .points(120)), 200)
+    }
+
+    func testFlatWindowNeedsAtLeast900PointsToShowListNames() {
+        let narrow = LibrarySidebarSizing(containerWidth: 899, hingeEdge: nil)
+        let wide = LibrarySidebarSizing(containerWidth: 900, hingeEdge: nil)
+        XCTAssertEqual(narrow.width(isExpanded: true, expandedWidth: .points(300)), 80)
+        XCTAssertEqual(wide.width(isExpanded: true, expandedWidth: .points(300)), 300)
+        XCTAssertEqual(wide.width(isExpanded: false, expandedWidth: .points(300)), 80)
+        XCTAssertEqual(LibrarySidebarSizing.unmeasured().width(isExpanded: true, expandedWidth: .default), 80)
     }
 
     func testDragFollowsTheFingerInsideTheRangeAndResistsPastIt() {

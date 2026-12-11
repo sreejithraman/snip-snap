@@ -197,7 +197,7 @@ struct LibraryRailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.glassMenuPresentation) private var glassMenuPresentation
-    @AppStorage private var isExpanded: Bool
+    @AppStorage private var prefersExpanded: Bool
     @AppStorage private var expandedWidth: LibrarySidebarExpandedWidth
     @State private var dragTravel: CGFloat?
     @State private var lastDragDetent: LibrarySidebarSizing.DragDetent?
@@ -229,7 +229,7 @@ struct LibraryRailView: View {
         self.model = model
         _sheet = sheet
         self.deleteList = deleteList
-        _isExpanded = AppStorage(wrappedValue: defaults.showsNames, Self.storageKey("library-sidebar-expanded"))
+        _prefersExpanded = AppStorage(wrappedValue: defaults.showsNames, Self.storageKey("library-sidebar-expanded"))
         _expandedWidth = AppStorage(
             wrappedValue: defaults.expandedWidth, Self.storageKey("library-sidebar-expanded-width")
         )
@@ -246,12 +246,13 @@ struct LibraryRailView: View {
     }
 
     private var settledWidth: CGFloat {
-        sizing.width(isExpanded: isExpanded, expandedWidth: expandedWidth)
+        sizing.width(isExpanded: prefersExpanded, expandedWidth: expandedWidth)
     }
 
     /// Resolved from the current sizing on every render, so a fold during a drag applies its new maximum.
     private var width: CGFloat {
-        dragTravel.map { sizing.dragWidth(settledWidth + $0) } ?? settledWidth
+        guard sizing.allowsExpansion, let dragTravel else { return settledWidth }
+        return sizing.dragWidth(settledWidth + dragTravel)
     }
 
     private var nameOpacity: Double { LibrarySidebarSizing.nameOpacity(at: width) }
@@ -321,8 +322,10 @@ struct LibraryRailView: View {
                         .keyboardShortcut(.downArrow, modifiers: [])
                 }
                 .disabled(isPageChangeBlocked)
-                Button(widthToggleTitle) { toggleWidth() }
-                    .keyboardShortcut("s", modifiers: [.command, .control])
+                if sizing.allowsExpansion {
+                    Button(widthToggleTitle) { toggleWidth() }
+                        .keyboardShortcut("s", modifiers: [.command, .control])
+                }
             }
             .frame(width: 0, height: 0)
             .opacity(0)
@@ -346,7 +349,17 @@ struct LibraryRailView: View {
                 onPan: handlePan
             )
         }
-        .accessibilityAction(named: widthToggleTitle) { toggleWidth() }
+        .onChange(of: sizing.allowsExpansion) { _, allowsExpansion in
+            if !allowsExpansion {
+                dragTravel = nil
+                lastDragDetent = nil
+            }
+        }
+        .accessibilityActions {
+            if sizing.allowsExpansion {
+                Button(widthToggleTitle) { toggleWidth() }
+            }
+        }
     }
 
     /// A sheet, menu, search, or list edit owns the moment; switching pages under it would abandon that work.
@@ -355,9 +368,9 @@ struct LibraryRailView: View {
             || model.isSearchPresented || model.editingListID != nil
     }
 
-    /// Modal presentations cover the sidebar, so horizontal drags must not resize behind them.
     private var isResizeBlocked: Bool {
-        sheet != nil || glassMenuPresentation?.isPresented == true || model.newListMoveRequest != nil
+        !sizing.allowsExpansion || sheet != nil || glassMenuPresentation?.isPresented == true
+            || model.newListMoveRequest != nil
     }
 
     private func selectAdjacentPage(by offset: Int) {
@@ -367,11 +380,11 @@ struct LibraryRailView: View {
     }
 
     private var widthToggleTitle: LocalizedStringKey {
-        isExpanded ? "Hide List Names" : "Show List Names"
+        prefersExpanded ? "Hide List Names" : "Show List Names"
     }
 
     private func toggleWidth() {
-        withAnimation(settleAnimation) { isExpanded.toggle() }
+        withAnimation(settleAnimation) { prefersExpanded.toggle() }
     }
 
     private func handlePan(
@@ -379,6 +392,7 @@ struct LibraryRailView: View {
         predictedTranslation: CGSize,
         state: UIGestureRecognizer.State
     ) {
+        guard sizing.allowsExpansion else { return }
         let travel = widening(translation)
         switch state {
         case .began:
@@ -393,7 +407,7 @@ struct LibraryRailView: View {
                 model.haptics.emit(.selection, for: model.haptics.beginInteraction())
             }
             lastDragDetent = currentDetent
-        case .changed:
+        case .changed where dragTravel != nil:
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -404,7 +418,7 @@ struct LibraryRailView: View {
                 model.haptics.emit(.selection, for: model.haptics.beginInteraction())
             }
             lastDragDetent = currentDetent
-        case .ended:
+        case .ended where dragTravel != nil:
             lastDragDetent = nil
             settle(travel: travel, predictedTravel: widening(predictedTranslation))
         case .cancelled, .failed:
@@ -423,7 +437,7 @@ struct LibraryRailView: View {
     }
 
     private func settle(travel: CGFloat, predictedTravel: CGFloat) {
-        let current: LibrarySidebarSizing.Outcome = isExpanded ? .expanded(expandedWidth) : .rail
+        let current: LibrarySidebarSizing.Outcome = prefersExpanded ? .expanded(expandedWidth) : .rail
         let outcome = sizing.outcome(
             predictedWidth: settledWidth + predictedTravel, travel: travel, current: current
         )
@@ -431,10 +445,10 @@ struct LibraryRailView: View {
             if outcome != current {
                 switch outcome {
                 case .rail:
-                    isExpanded = false
+                    prefersExpanded = false
                 case .expanded(let settled):
                     expandedWidth = settled
-                    isExpanded = true
+                    prefersExpanded = true
                 }
             }
             dragTravel = nil
