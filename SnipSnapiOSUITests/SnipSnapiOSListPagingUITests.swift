@@ -434,8 +434,10 @@ extension SnipSnapiOSUITests {
         let originalTitleTop = pageTitleTop(named: "Inbox", in: app)
 
         openNewList(in: app)
-        XCTAssertTrue(app.textFields["list-name"].waitForExistence(timeout: 3))
-        app.buttons["cancel-new-list"].tap()
+        let listName = app.textFields["list-name"]
+        XCTAssertTrue(listName.waitForExistence(timeout: 3))
+        try visibleTouchCenter(of: app.buttons["cancel-new-list"], in: app).tap()
+        XCTAssertTrue(listName.waitForNonExistence(timeout: 3))
         XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         assertListAnchor(anchor, at: originalY, titleTop: originalTitleTop, in: app)
 
