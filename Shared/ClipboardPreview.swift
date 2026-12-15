@@ -134,7 +134,10 @@ struct ClipboardPreviewText: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if chunks.isEmpty { ProgressView() }
                 ForEach(chunks.indices, id: \.self) { index in
-                    selectableText(chunks[index])
+                    // The next Text already starts on its own line.
+                    let chunk = chunks[index]
+                    let wrapsAtNewline = index + 1 < chunks.count && chunk.last?.isNewline == true
+                    selectableText(wrapsAtNewline ? chunk.dropLast() : chunk)
                 }
             }
             .task(id: text) {

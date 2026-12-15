@@ -64,7 +64,11 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
 
     public var isPinned: Bool { pinnedAt != nil }
     public var isSyncEligible: Bool { fileURLs.isEmpty || ((isPinned || hasBeenShared) && ownedFiles.count == fileURLs.count) }
-    public var text: String { plainText.isEmpty ? fileURLs.map(\.lastPathComponent).joined(separator: ", ") : plainText }
+    // The app-owned URL may include a storage UUID. Keep its original name for display and search.
+    public var fileNames: [String] {
+        ownedFiles.isEmpty ? fileURLs.map(\.lastPathComponent) : ownedFiles.map(\.name)
+    }
+    public var text: String { plainText.isEmpty ? fileNames.joined(separator: ", ") : plainText }
     public var fileURLs: [URL] {
         items.flatMap(\.representations).filter { $0.type == "public.file-url" }
             .compactMap { String(data: $0.data, encoding: .utf8) }.compactMap(URL.init(string:))
@@ -75,7 +79,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     public var standaloneImageRepresentations: [ClipboardRepresentation] {
         items.filter { !$0.representations.contains { $0.type == "public.file-url" } }.compactMap { Self.image(in: $0) }
     }
-    public var searchText: String { [text, sourceApplication ?? "", fileURLs.map(\.lastPathComponent).joined(separator: " ")].joined(separator: " ") }
+    public var searchText: String { [text, sourceApplication ?? "", fileNames.joined(separator: " ")].joined(separator: " ") }
     public var byteCount: Int { items.flatMap(\.representations).reduce(0) { $0 + $1.data.count } }
     public var retentionByteCount: Int {
         ownedFiles.reduce(byteCount) { total, file in

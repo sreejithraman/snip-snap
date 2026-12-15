@@ -591,7 +591,9 @@ struct ClipboardEntryRow: View {
                 image: image
             )
         }
-        return images + entry.fileURLs.map(AttachmentPreviewItem.init(url:))
+        return images + zip(entry.fileURLs, entry.fileNames).map { url, name in
+            AttachmentPreviewItem(url: url, fileName: name)
+        }
     }
 
     private func dragAttachmentPreviewItems(scale: CGFloat) -> [AttachmentPreviewItem] {
@@ -603,28 +605,15 @@ struct ClipboardEntryRow: View {
             )
         }
         guard items.count < ClipboardEntryCardMetrics.previewLimit else { return items }
-        for url in entry.fileURLs {
+        for (url, name) in zip(entry.fileURLs, entry.fileNames) {
             guard items.count < ClipboardEntryCardMetrics.previewLimit else { break }
-            if let thumbnail = PreviewImageCache.shared.cachedFileThumbnail(
+            let thumbnail = PreviewImageCache.shared.cachedFileThumbnail(url: url, scale: scale)
+            items.append(AttachmentPreviewItem(
                 url: url,
-                scale: scale
-            ) {
-                items.append(
-                    AttachmentPreviewItem(
-                        url: url,
-                        previewImage: thumbnail,
-                        fillsTile: true
-                    )
-                )
-            } else {
-                items.append(
-                    AttachmentPreviewItem(
-                        url: url,
-                        previewImage: NSWorkspace.shared.icon(forFile: url.path),
-                        fillsTile: false
-                    )
-                )
-            }
+                fileName: name,
+                previewImage: thumbnail ?? NSWorkspace.shared.icon(forFile: url.path),
+                fillsTile: thumbnail != nil
+            ))
         }
         return items
     }
@@ -651,7 +640,7 @@ struct ClipboardMatch {
             return
         }
         content = .literal(text)
-        let fields = [entry.text] + entry.fileURLs.map(\.lastPathComponent) + [additionalText]
+        let fields = [entry.text] + entry.fileNames + [additionalText]
         guard let searchable = fields.first(where: { $0.localizedStandardContains(needle) }),
               let range = searchable.localizedStandardRange(of: needle) else {
             excerpt = nil

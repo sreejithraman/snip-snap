@@ -3,6 +3,26 @@ import XCTest
 import SnipSnapCore
 
 final class ClipboardViewOptionsTests: XCTestCase {
+    func testOwnedFileNamesReplaceStorageNamesInDisplayAndSearchOnly() {
+        let urls = ["file:///tmp/first.pdf", "file:///tmp/second.pdf"].compactMap(URL.init(string:))
+        var entry = ClipboardEntry(items: urls.map { url in
+            .init(representations: [.init(type: "public.file-url", data: Data(url.absoluteString.utf8))])
+        })
+        XCTAssertEqual(entry.fileNames, ["first.pdf", "second.pdf"])
+        let fingerprint = entry.fingerprint
+        entry.ownedFiles = [
+            .init(name: "Report.pdf", relativePath: "first.pdf"),
+            .init(name: "Invoice.pdf", relativePath: "second.pdf")
+        ]
+        XCTAssertEqual(entry.text, "Report.pdf, Invoice.pdf")
+        entry.plainText = "See attachments"
+        XCTAssertEqual(entry.text, "See attachments")
+        XCTAssertTrue(entry.searchText.contains("Report.pdf Invoice.pdf"))
+        XCTAssertFalse(entry.searchText.contains("first.pdf"))
+        XCTAssertEqual(entry.fileURLs, urls)
+        XCTAssertEqual(entry.fingerprint, fingerprint)
+    }
+
     func testPinnedFilterHidesUnpinnedEntriesWithoutChangingPinOrder() {
         let unpinned = ClipboardEntry(capturedAt: Date(timeIntervalSince1970: 40), items: [])
         let firstPin = ClipboardEntry(capturedAt: Date(timeIntervalSince1970: 30), items: [], pinnedAt: Date(timeIntervalSince1970: 20))

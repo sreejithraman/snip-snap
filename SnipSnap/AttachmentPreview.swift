@@ -50,18 +50,12 @@ struct AttachmentPreviewItem: Identifiable {
     }
 
     init(url: URL) {
-        id = url.standardizedFileURL.absoluteString
-        fileName = url.lastPathComponent
-        source = .file(url, previewImage: nil, fillsTile: true)
+        self.init(url: url, fileName: url.lastPathComponent)
     }
 
-    init(
-        url: URL,
-        previewImage: NSImage,
-        fillsTile: Bool
-    ) {
+    init(url: URL, fileName: String, previewImage: NSImage? = nil, fillsTile: Bool = true) {
         id = url.standardizedFileURL.absoluteString
-        fileName = url.lastPathComponent
+        self.fileName = fileName
         source = .file(url, previewImage: previewImage, fillsTile: fillsTile)
     }
 
