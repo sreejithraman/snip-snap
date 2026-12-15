@@ -6,6 +6,7 @@ final class SnipSnapPanel: NSPanel {
     private(set) var restoredSavedFrame = false
     private weak var presentedModalWindow: NSWindow?
     weak var listKeyTarget: PanelListKeyTargetView?
+    var canStartClipboardFilter: () -> Bool = { false }
 
     func setPresentedModalWindow(_ window: NSWindow?) {
         presentedModalWindow = window
@@ -73,8 +74,29 @@ final class SnipSnapPanel: NSPanel {
                 break
             }
         }
+        if event.type == .keyDown, presentedModalWindow == nil,
+           firstResponder === self || firstResponder === contentView,
+           event.modifierFlags.intersection([.command, .control, .function]).isEmpty,
+           let character = event.charactersIgnoringModifiers?.unicodeScalars.first,
+           !CharacterSet.controlCharacters.contains(character), canStartClipboardFilter(),
+           let contentView, let field = clipboardFilter(in: contentView) {
+            // The tab can mount the filter one turn before SwiftUI moves focus. Let AppKit
+            // deliver the original event to its editor, including dead keys and input methods.
+            makeFirstResponder(field)
+        }
         if handleListKey(event) { return }
         super.sendEvent(event)
+    }
+
+    private func clipboardFilter(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEnabled, field.isEditable,
+           !field.isHiddenOrHasHiddenAncestor, field.placeholderString == PanelHeaderView.clipboardFilterPrompt {
+            return field
+        }
+        for child in view.subviews {
+            if let field = clipboardFilter(in: child) { return field }
+        }
+        return nil
     }
 
     private func handleListKey(_ event: NSEvent) -> Bool {

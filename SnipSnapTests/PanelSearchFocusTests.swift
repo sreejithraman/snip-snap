@@ -230,6 +230,30 @@ extension PanelTests {
     }
 
     @MainActor
+    func testFirstFilterKeyUsesTheMountedEditorEvenBeforeFocusArrives() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        // Reproduce the brief gap after a tab click deterministically, including on a warm launch.
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        XCTAssertTrue(fixture.panel.firstResponder === fixture.panel)
+        let key = try panelKeyEvent("m", keyCode: 46, modifiers: [], in: fixture)
+        fixture.panel.sendEvent(key)
+        let editor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertEqual(editor.string, "m")
+        XCTAssertTrue(fixture.model.query.isEmpty)
+
+        // The old field is still mounted until the next update when global Search opens.
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        fixture.model.clipboardFilter = ""
+        fixture.model.enterSearch()
+        fixture.panel.sendEvent(key)
+        XCTAssertFalse(fixture.panel.firstResponder === editor)
+        XCTAssertEqual(fixture.model.clipboardFilter, "")
+    }
+
+    @MainActor
     private func clipboardEditor(in fixture: HostedPanelFixture) async throws -> NSTextView {
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline {
