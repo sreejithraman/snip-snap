@@ -209,7 +209,12 @@ struct ContentView: View {
             sendDestination = nil
         }
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
-            if isPresented { sendDestination = nil }
+            if isPresented {
+                sendDestination = nil
+            } else if coordinator.acceptsClipboardActions {
+                // Wait for the parent controls to be enabled again. Hiding the panel also dismisses dialogs.
+                handlePanelFocusRequest(.clipboard)
+            }
         }
         .onChange(of: model.isShowingClipboard) { _, showing in
             if showing {
@@ -275,12 +280,7 @@ struct ContentView: View {
             focusedTarget = nil
             Task { @MainActor in
                 await Task.yield()
-                if model.isShowingClipboard,
-                   !model.isSearchExpanded,
-                   !panelDialogs.isPresented,
-                   model.editingID == nil {
-                    focusedTarget = .clipboard
-                }
+                if coordinator.acceptsClipboardActions { focusedTarget = .clipboard }
             }
         case .inlineEntry:
             collapseSearch(focus: .inlineEntry)
@@ -339,8 +339,8 @@ struct ContentView: View {
             PanelConfirmationDialog(
                 title: String(localized: "Clear unpinned history?"),
                 message: history.syncIsActive
-                    ? String(localized: "This clears unpinned history across synced devices. Pinned items stay.")
-                    : String(localized: "This clears unpinned history on this Mac. Pinned items stay."),
+                    ? String(localized: "All unpinned items across synced devices will be cleared, including hidden items. Pinned items stay.")
+                    : String(localized: "All unpinned items on this Mac will be cleared, including hidden items. Pinned items stay."),
                 confirmTitle: String(localized: "Clear unpinned history"),
                 isDestructive: true,
                 onConfirm: {

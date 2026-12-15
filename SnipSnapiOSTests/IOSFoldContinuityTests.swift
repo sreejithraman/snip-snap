@@ -150,6 +150,25 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
         await root.expect("the regular Clipboard follows the shared view options") { root.listRowCount == 1 }
     }
 
+    func testClipboardContentFilterSurvivesOpeningTheDuoAndClearsIndependently() async throws {
+        let viewState = ClipboardViewState()
+        let root = try RootHarness(test: self, storage: makeComposerStorage(), clipboardViewState: viewState)
+        await root.session.clipboard.capture([NSItemProvider(object: "Unpinned" as NSString)])
+        root.session.model.selectPage(.clipboard)
+        viewState.contentType = .images
+
+        await root.swap(to: .regular)
+        await root.settle()
+        XCTAssertEqual(viewState.contentType, .images)
+        // Only the filter's clear button remains until the entry matches.
+        await root.expect("the Images filter hides text") { root.listRowCount == 1 }
+        viewState.contentType = .text
+        await root.expect("text and the clear button appear") { root.listRowCount == 2 }
+        viewState.contentType = .all
+        await root.expect("clearing leaves just the entry") { root.listRowCount == 1 }
+        XCTAssertEqual(root.session.clipboard.entries.map(\.text), ["Unpinned"])
+    }
+
     func testSelectedPageSearchAndGatheredSnipsSurviveSizeClassSwaps() async throws {
         let root = try RootHarness(test: self, storage: makeComposerStorage())
         let model = root.session.model

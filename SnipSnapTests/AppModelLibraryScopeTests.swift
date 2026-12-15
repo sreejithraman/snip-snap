@@ -172,6 +172,18 @@ extension AppModelTests {
         history.poll()
         await history.waitForPendingCapture()
         XCTAssertEqual(history.entries.map(\.plainText), ["External copy"])
+
+        history.setSkipsNextCopy(true)
+        let copiedAgain = await model.placeOnClipboardNow(.snips([snip]), to: pasteboard)
+        XCTAssertTrue(copiedAgain)
+        history.setExcludedApplication("test.private", name: "Private")
+        XCTAssertTrue(history.skipsNextCopy)
+        pasteboard.clearContents()
+        pasteboard.setString("Skipped external copy", forType: .string)
+        history.poll()
+        await history.waitForPendingCapture()
+        XCTAssertFalse(history.skipsNextCopy)
+        XCTAssertEqual(history.entries.map(\.plainText), ["External copy"])
         await history.flushPersistence()
     }
 

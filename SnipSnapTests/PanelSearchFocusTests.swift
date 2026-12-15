@@ -426,6 +426,74 @@ extension PanelTests {
     }
 
     @MainActor
+    func testUnpinShortcutAsksBeforeAnOlderPinWouldFallOutOfHistory() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        history.setHistoryLimit(10)
+        func item(_ text: String) -> ClipboardEntry {
+            ClipboardEntry(items: [.init(representations: [
+                .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(text.utf8))
+            ])])
+        }
+        var pin = item("older pin")
+        pin.pinnedAt = Date()
+        XCTAssertTrue(history.restore(pin))
+        for index in 1...10 { XCTAssertTrue(history.restore(item("recent \(index)"))) }
+        await history.flushPersistence()
+        fixture.model.clipboardViewOptions.onlyPinned = true
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        let unpin = try panelKeyEvent("p", keyCode: 35, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: unpin))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        fixture.coordinator.dismissPanelDialog(id: .deleteClipboardEntry(pin.id))
+        _ = try await clipboardEditor(in: fixture)
+        await history.flushPersistence()
+        XCTAssertEqual(history.entry(id: pin.id)?.pinnedAt, pin.pinnedAt)
+        XCTAssertEqual(history.entries.count, 11)
+    }
+
+    @MainActor
+    func testClipboardFilterPreviewsWithoutCopyingAndPinShortcutsIgnoreTheFilter() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let pin = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("cedar pine".utf8))
+        ])], pinnedAt: .now)
+        XCTAssertTrue(history.restore(pin))
+        history.assignShortcut(3, to: pin.id)
+        let recent = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(history.restore(recent))
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        let preview = try panelKeyEvent("y", keyCode: 16, modifiers: .command, in: fixture)
+        let before = fixture.pasteboard.changeCount
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: preview))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        fixture.coordinator.dismissPanelDialog(id: .clipboardPreview)
+        _ = try await clipboardEditor(in: fixture)
+        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: [.command, .option], in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        fixture.coordinator.dismissPanelDialog(id: .deleteClipboardEntry(recent.id))
+        _ = try await clipboardEditor(in: fixture)
+        XCTAssertNotNil(history.entry(id: recent.id))
+        let shortcut = try panelKeyEvent("3", keyCode: 20, modifiers: [.command, .option], in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: shortcut))
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "cedar pine")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        await history.flushPersistence()
+    }
+
+    @MainActor
     func testEscapeClearsClipboardFilterAsSoonAsItsFieldEditorReturns() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }

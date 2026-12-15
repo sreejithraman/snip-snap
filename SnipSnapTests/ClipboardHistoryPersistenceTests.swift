@@ -110,6 +110,16 @@ extension ClipboardHistoryTests {
             defaults: context.defaults, storeURL: context.storeURL)
         await reopened.waitForInitialLoad()
         let pinned = try XCTUnwrap(reopened.entry(id: id))
+        var row = reopened.resolvedEntry(pinned)
+        let storedName = try XCTUnwrap(row.fileURLs.first?.lastPathComponent)
+        XCTAssertNotEqual(storedName, source.lastPathComponent)
+        XCTAssertEqual(row.text, "source.txt")
+        XCTAssertFalse(row.searchText.contains(storedName))
+        XCTAssertEqual(ClipboardMatch(entry: row, query: "source").content.accessibilityText, "source.txt")
+        row.plainText = "See attachment"
+        let excerpt = ClipboardMatch(entry: row, query: "source").excerpt
+        XCTAssertEqual(excerpt.map { String($0.characters) }, "source.txt")
+
         XCTAssertTrue(reopened.restore(pinned))
         let pastedString = try XCTUnwrap(context.pasteboard.string(forType: .fileURL))
         let pastedURL = try XCTUnwrap(URL(string: pastedString))

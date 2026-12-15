@@ -133,6 +133,7 @@ struct PanelConfirmationDialog: View {
 
 private struct PanelDialogSurface: View {
     let content: AnyView
+    let width: CGFloat
 
     var body: some View {
         let shape = RoundedRectangle(
@@ -140,7 +141,7 @@ private struct PanelDialogSurface: View {
             style: .continuous
         )
         content
-            .frame(width: PanelDialogMetrics.width)
+            .frame(width: width)
             .background(Color(nsColor: .windowBackgroundColor), in: shape)
             .clipShape(shape)
     }
@@ -178,7 +179,10 @@ final class PanelDialogPresenter {
         guard windowController == nil else { return }
 
         let hostingController = NSHostingController(
-            rootView: PanelDialogSurface(content: content)
+            rootView: PanelDialogSurface(
+                content: content,
+                width: id == .clipboardPreview ? PanelDialogMetrics.clipboardPreviewWidth : PanelDialogMetrics.width
+            )
                 .appFont(.body)
         )
         let window = PanelDialogWindow(
@@ -245,12 +249,14 @@ final class PanelDialogPresenter {
     }
 
     private func position(_ window: NSWindow, over parent: NSWindow) {
-        window.setFrameOrigin(
-            NSPoint(
-                x: parent.frame.midX - window.frame.width / 2,
-                y: parent.frame.midY - window.frame.height / 2
-            )
-        )
+        var frame = window.frame
+        frame.origin = NSPoint(x: parent.frame.midX - frame.width / 2, y: parent.frame.midY - frame.height / 2)
+        if id == .clipboardPreview, let screen = parent.screen {
+            let bounds = screen.visibleFrame
+            frame.origin.x = max(bounds.minX, min(frame.minX, bounds.maxX - frame.width))
+            frame.origin.y = max(bounds.minY, min(frame.minY, bounds.maxY - frame.height))
+        }
+        window.setFrameOrigin(frame.origin)
     }
 
     private func finishDismissal(

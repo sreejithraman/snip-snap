@@ -1,5 +1,6 @@
 import AppKit
 import SnipSnapCore
+import SnipSnapPersistence
 import XCTest
 @testable import SnipSnap
 
@@ -459,6 +460,185 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(context.history.entries.isEmpty)
     }
 
+    func testSkipOnceIgnoresExactlyOneChangeAndCancelDoesNotLeakAnUnpolledCopy() async throws {
+        let context = try makeContext()
+        await context.history.waitForInitialLoad()
+        context.history.setSkipsNextCopy(true)
+        context.history.poll()
+        XCTAssertTrue(context.history.skipsNextCopy)
+        writeText("Private", to: context.pasteboard)
+        context.history.poll()
+        context.history.poll()
+        XCTAssertFalse(context.history.skipsNextCopy)
+        context.history.setSkipsNextCopy(true)
+        writeText("Private too", to: context.pasteboard)
+        context.history.setSkipsNextCopy(false)
+        context.history.poll()
+        writeText("Allowed", to: context.pasteboard)
+        context.history.poll()
+        await context.history.flushPersistence()
+        let persisted = try await context.history.sharedStore.load()
+        XCTAssertEqual(persisted.entries.map(\.text), ["Allowed"])
+        XCTAssertEqual(context.history.entries.map(\.text), ["Allowed"])
+        context.history.setSkipsNextCopy(true)
+        context.history.setPaused(true)
+        XCTAssertFalse(context.history.skipsNextCopy)
+    }
+
+    func testSkipSurvivesRestoresAndSuppressedChangesAcrossExclusionUpdates() async throws {
+        let context = try makeContext()
+        let history = context.history
+        history.setExcludedApplication("test.private", name: "Private")
+        history.setSkipsNextCopy(true)
+        XCTAssertTrue(history.restore(clipboardEntry("Restored")))
+        history.applicationDidDeactivate("test.private")
+        XCTAssertTrue(history.skipsNextCopy)
+        let hold = history.beginSuppression()
+        writeText("Suppressed", to: context.pasteboard)
+        history.endSuppression(hold)
+        history.setExcludedApplication("test.private", name: nil)
+        XCTAssertTrue(history.skipsNextCopy)
+        writeText("Skip this", to: context.pasteboard)
+        history.poll()
+        XCTAssertFalse(history.skipsNextCopy)
+        writeText("Allowed", to: context.pasteboard)
+        history.poll()
+        await history.flushPersistence()
+        XCTAssertEqual(history.entries.map(\.text), ["Allowed", "Restored"])
+    }
+
+    func testExclusionsCoverFrontmostSourceMarkerAndFastSwitchBeforePoll() async throws {
+        let excluded = "test.private"
+        let context = try makeContext(frontmostApplication: { ("test.public", "Public") })
+        context.history.setExcludedApplication(excluded, name: "Private")
+        writeText("Switched", to: context.pasteboard)
+        context.history.applicationDidDeactivate(excluded)
+        context.history.poll()
+        let item = NSPasteboardItem()
+        item.setString("Marked", forType: .string)
+        item.setString(excluded, forType: .init("org.nspasteboard.source"))
+        context.pasteboard.clearContents()
+        XCTAssertTrue(context.pasteboard.writeObjects([item]))
+        context.history.poll()
+        writeText("Allowed", to: context.pasteboard)
+        context.history.poll()
+        await context.history.flushPersistence()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Allowed"])
+        XCTAssertEqual(context.history.entries.first?.sourceApplication, "Public")
+        let reloaded = ClipboardHistory(
+            pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL,
+            frontmostApplication: { (excluded, "Private") }
+        )
+        await reloaded.waitForInitialLoad()
+        XCTAssertEqual(reloaded.excludedApplications, [excluded: "Private"])
+        writeText("Ignored at source", to: context.pasteboard)
+        reloaded.poll()
+        reloaded.setExcludedApplication(excluded, name: nil)
+        reloaded.poll()
+        XCTAssertEqual(reloaded.entries.map(\.text), ["Allowed"])
+        writeText("Newly allowed", to: context.pasteboard)
+        reloaded.poll()
+        XCTAssertEqual(reloaded.entries.map(\.text), ["Newly allowed", "Allowed"])
+        await reloaded.flushPersistence()
+    }
+
+    func testNewExclusionInvalidatesInFlightCaptureBeforePersistence() async throws {
+        let gate = ClipboardConversionGate()
+        let context = try makeContext(
+            frontmostApplication: { ("test.private", "Private") },
+            capture: (generalPasteboard: true, conversion: gate.convert)
+        )
+        writeText("In flight", to: context.pasteboard)
+        context.history.poll()
+        try await waitUntil { gate.isHolding }
+        context.history.setExcludedApplication("test.private", name: "Private")
+        gate.release()
+        await context.history.flushPersistence()
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertTrue(context.history.entries.isEmpty)
+        XCTAssertTrue(context.history.pendingUploadIDs.isEmpty)
+        let saved = try await context.history.sharedStore.load()
+        XCTAssertTrue(saved.entries.isEmpty)
+    }
+
+    func testPrivateCaptureDoesNotRequestPromisedData() async throws {
+        let context = try makeContext(frontmostApplication: { ("test.active", "Active") })
+        let history = context.history
+        func check(_ rule: String, marker: String? = nil) async {
+            let provider = ClipboardPrivateDataProvider()
+            let item = NSPasteboardItem()
+            item.setDataProvider(provider, forTypes: [.string])
+            if let marker { item.setString(marker, forType: .init("org.nspasteboard.source")) }
+            context.pasteboard.clearContents()
+            XCTAssertTrue(context.pasteboard.writeObjects([item]))
+            history.poll()
+            await history.flushPersistence()
+            XCTAssertFalse(provider.didRead, rule)
+            XCTAssertTrue(history.entries.isEmpty, rule)
+        }
+        history.setPaused(true)
+        await check("Paused")
+        history.setPaused(false)
+        history.setSkipsNextCopy(true)
+        await check("Skip next copy")
+        history.setExcludedApplication("test.private", name: "Private")
+        await check("Source marker", marker: "test.private")
+        history.setExcludedApplication("test.active", name: "Active")
+        await check("Frontmost application")
+    }
+
+    func testAlternateImageRepresentationsAreAvailableToRestoreAndPreview() async throws {
+        let context = try makeContext()
+        for type in ["public.jpeg", "public.heic"] {
+            let data = Data(type.utf8)
+            let item = NSPasteboardItem()
+            item.setData(data, forType: .init(type))
+            context.pasteboard.clearContents()
+            XCTAssertTrue(context.pasteboard.writeObjects([item]))
+            context.history.poll()
+            let entry = try XCTUnwrap(context.history.entries.first)
+            XCTAssertEqual(entry.standaloneImageRepresentations.first?.data, data)
+            XCTAssertTrue(context.history.restore(entry))
+            XCTAssertEqual(context.pasteboard.data(forType: .init(type)), data)
+        }
+        await context.history.flushPersistence()
+    }
+
+    func testShorterHistoryLimitPersistsAndUnpinningReappliesIt() async throws {
+        var entries = (0..<12).map { index -> ClipboardEntry in
+            var entry = clipboardEntry("\(index)")
+            entry.capturedAt = Date(timeIntervalSince1970: Double(index))
+            return entry
+        }
+        entries[0].pinnedAt = Date()
+        let context = try makeContext(persistedEntries: entries)
+        await context.history.waitForInitialLoad()
+        XCTAssertFalse(context.history.wouldRemoveOnUnpin(entries[0].id))
+        context.history.setHistoryLimit(10)
+        await context.history.flushPersistence()
+        XCTAssertTrue(context.history.wouldRemoveOnUnpin(entries[0].id))
+        XCTAssertFalse(context.history.wouldRemoveOnUnpin(entries[11].id))
+        XCTAssertEqual(context.history.entries.count, 11)
+        XCTAssertEqual(context.history.entries.first?.id, entries[0].id)
+        XCTAssertFalse(context.history.entries.contains { $0.id == entries[1].id })
+        await context.history.togglePinned(id: entries[0].id)
+        await context.history.flushPersistence()
+        XCTAssertFalse(context.history.pendingUploadIDs.contains(entries[0].id))
+        let store = ClipboardHistoryStore(url: context.storeURL)
+        _ = try await store.merge(ClipboardHistoryState(entries: [entries[0]]))
+        let reloaded = ClipboardHistory(
+            pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL
+        )
+        await reloaded.waitForInitialLoad()
+        XCTAssertEqual(reloaded.historyLimit, 10)
+        XCTAssertEqual(reloaded.entries.map(\.text), (2...11).reversed().map(String.init))
+        reloaded.setHistoryLimit(0)
+        XCTAssertEqual(reloaded.historyLimit, 10)
+        reloaded.setHistoryLimit(100)
+        XCTAssertEqual(reloaded.entries.count, 10)
+    }
+
     func testPauseSurvivesRelaunch() throws {
         let context = try makeContext()
         context.history.setPaused(true)
@@ -504,5 +684,13 @@ private final class ClipboardConversionGate: @unchecked Sendable {
             return heldConversion
         }
         continuation?.resume()
+    }
+}
+
+private final class ClipboardPrivateDataProvider: NSObject, NSPasteboardItemDataProvider {
+    private(set) var didRead = false
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        didRead = true
+        item.setString("Private", forType: type)
     }
 }

@@ -154,6 +154,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             try fixture.record($0)
         })
         let previous = try await clipboard.fetch()
+        XCTAssertTrue(previous.unpinnedThrough.isEmpty, "Older manifests have no pin withdrawals")
         let replacement = ClipboardCloudSnapshot(entries: oneEntry.entries, version: previous.version)
 
         try await clipboard.save(replacement, cancellation: ClipboardCloudCancellation())
@@ -162,6 +163,30 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             RecordWrite(recordTypes: ["SnipSnapClipboardPayload"], policy: .allKeys, atomically: true),
             RecordWrite(recordTypes: ["SnipSnapClipboardManifest"], policy: .ifServerRecordUnchanged, atomically: true)
         ])
+    }
+
+    func testClipboardManifestRoundTripsWithdrawnPinsAfterTrimmingThePayload() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let calls = recordingCalls(DatabaseCallLog(), onSave: { record in
+            let url = try XCTUnwrap((record["payload"] as? CKAsset)?.fileURL)
+            try FileManager.default.copyItem(at: url, to: file)
+        }) { id in
+            let record = ClipboardCloudRecordCodec.manifestRecord(id: id)
+            ClipboardCloudRecordCodec.setPayload(file, on: record)
+            return record
+        }
+        let transport = makeClipboardTransport(bound: .standard, calls: calls)
+        let id = UUID()
+        let trimmed = ClipboardCloudSnapshot(
+            retentionTombstones: [id: Date(timeIntervalSince1970: 3)],
+            unpinnedThrough: [id: Date(timeIntervalSince1970: 1.5)]
+        )
+        try await transport.save(trimmed, cancellation: ClipboardCloudCancellation())
+        let fetched = try await transport.fetch()
+        XCTAssertEqual(fetched.unpinnedThrough, trimmed.unpinnedThrough)
+        XCTAssertEqual(fetched.retentionTombstones, trimmed.retentionTombstones)
+        XCTAssertTrue(fetched.entries.isEmpty)
     }
 
     func testAFetchFromAMissingZoneCreatesNoZoneAndTheNextSaveDoes() async throws {
@@ -352,6 +377,7 @@ private final class DatabaseCallLog: Sendable {
 /// Logs every call into `log`. Reads go to `read`; every write succeeds.
 private func recordingCalls(
     _ log: DatabaseCallLog,
+    onSave: @escaping @Sendable (CKRecord) throws -> Void = { _ in },
     read: @escaping @Sendable (CKRecord.ID) async throws -> CKRecord
 ) -> CloudKitDatabaseCalls {
     CloudKitDatabaseCalls(
@@ -364,7 +390,10 @@ private func recordingCalls(
                 recordTypes: saving.map(\.recordType), policy: policy, atomically: atomically
             ))
             var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
-            for record in saving { results.saveResults[record.recordID] = .success(record) }
+            for record in saving {
+                try onSave(record)
+                results.saveResults[record.recordID] = .success(record)
+            }
             for id in deleting { results.deleteResults[id] = .success(()) }
             return results
         },

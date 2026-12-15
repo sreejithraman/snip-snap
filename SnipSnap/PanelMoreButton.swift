@@ -143,6 +143,7 @@ struct PanelViewOptionsButton: View {
                     .pickerStyle(.segmented)
                 }
                 Divider()
+                ClipboardTypePicker(selection: $model.clipboardViewOptions.contentType)
                 Picker("Sort", selection: $model.clipboardViewOptions.newestFirst) {
                     Text("Newest first").tag(true)
                     Text("Oldest first").tag(false)

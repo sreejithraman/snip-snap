@@ -33,7 +33,18 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     }
     private var cachedPayloadFingerprint: String
     public var plainText: String
-    public var pinnedAt: Date?
+    public var pinnedAt: Date? {
+        didSet { if pinnedAt != oldValue { inheritedPinID = nil } }
+    }
+    // Independent copies can have different pin histories even after deduplication.
+    private var inheritedPinID: UUID?
+    var pinOriginID: UUID { inheritedPinID ?? id }
+
+    mutating func inheritPin(from entry: ClipboardEntry) {
+        pinnedAt = entry.pinnedAt
+        inheritedPinID = entry.isPinned && entry.pinOriginID != id ? entry.pinOriginID : nil
+    }
+
     public var modifiedAt: Date
     public var ownedFiles: [ClipboardOwnedFile]
     public var duplicateIDs: [UUID]
@@ -53,7 +64,11 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
 
     public var isPinned: Bool { pinnedAt != nil }
     public var isSyncEligible: Bool { fileURLs.isEmpty || ((isPinned || hasBeenShared) && ownedFiles.count == fileURLs.count) }
-    public var text: String { plainText.isEmpty ? fileURLs.map(\.lastPathComponent).joined(separator: ", ") : plainText }
+    // The app-owned URL may include a storage UUID. Keep its original name for display and search.
+    public var fileNames: [String] {
+        ownedFiles.isEmpty ? fileURLs.map(\.lastPathComponent) : ownedFiles.map(\.name)
+    }
+    public var text: String { plainText.isEmpty ? fileNames.joined(separator: ", ") : plainText }
     public var fileURLs: [URL] {
         items.flatMap(\.representations).filter { $0.type == "public.file-url" }
             .compactMap { String(data: $0.data, encoding: .utf8) }.compactMap(URL.init(string:))
@@ -64,7 +79,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     public var standaloneImageRepresentations: [ClipboardRepresentation] {
         items.filter { !$0.representations.contains { $0.type == "public.file-url" } }.compactMap { Self.image(in: $0) }
     }
-    public var searchText: String { [text, sourceApplication ?? "", fileURLs.map(\.lastPathComponent).joined(separator: " ")].joined(separator: " ") }
+    public var searchText: String { [text, sourceApplication ?? "", fileNames.joined(separator: " ")].joined(separator: " ") }
     public var byteCount: Int { items.flatMap(\.representations).reduce(0) { $0 + $1.data.count } }
     public var retentionByteCount: Int {
         ownedFiles.reduce(byteCount) { total, file in
@@ -97,7 +112,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         }
         return item.representations.first { UTType($0.type)?.conforms(to: .image) == true }
     }
-    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
+    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, inheritedPinID, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id); capturedAt = try c.decode(Date.self, forKey: .capturedAt)
@@ -107,6 +122,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         cachedPayloadFingerprint = Self.makeFingerprint(items)
         plainText = try c.decodeIfPresent(String.self, forKey: .plainText) ?? Self.extractText(from: items)
         pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        inheritedPinID = try c.decodeIfPresent(UUID.self, forKey: .inheritedPinID)
         modifiedAt = try c.decodeIfPresent(Date.self, forKey: .modifiedAt) ?? capturedAt
         ownedFiles = try c.decodeIfPresent([ClipboardOwnedFile].self, forKey: .ownedFiles) ?? []
         duplicateIDs = try c.decodeIfPresent([UUID].self, forKey: .duplicateIDs) ?? []

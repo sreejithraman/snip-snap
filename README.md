@@ -28,19 +28,40 @@ system-wide capture, Shift shortcuts and direct paste can work.
 - Press Left Shift twice to capture selected text.
 - Press Right Shift twice to open your snips.
 - Save text and files, sort them into lists, and find them fast.
-- Keep up to 100 clipboard items, or pause and clear clipboard history at any
-  time.
+- Keep recent clipboard entries, pin favorites, and pause or skip capture.
 
 Everything stays in a small panel where you can edit, copy, or drag snips back
 into your work.
 
 ## Reuse a clipboard entry
 
-Open Clipboard, type to filter, and use ↑ or ↓ to select an entry. Return
-pastes into the previous app, Option-Return copies, and Option-Shift-Return
-pastes plain text. The Copy button keeps the panel open. Choose the default
+Hold Command and press Left Shift twice to open Clipboard, or click its tab.
+Type to filter and use ↑ or ↓ to select an entry. Return pastes into the
+previous app, Option-Return copies, and Option-Shift-Return pastes plain text.
+The Copy button keeps the panel open. Choose the default
 Return action in Settings → Clipboard. Without Accessibility access or a
 destination app, Return copies so you can paste with Command-V.
+
+Use View options to show text, links, images or files. Press Command-Y for
+a full preview or Command-P to pin or unpin the selection. Option-Command-Delete
+asks before deleting the selected entry. Right-click a pin to assign a shortcut
+under Copy Pin Shortcut. In Clipboard, Option-Command-1 through 9 copy assigned
+pins and Command-1 through 9 copy visible rows.
+
+Long text is selectable in the preview. For very long lines, use the section
+menu or arrows to read the full entry. Copy on the row still copies all of it.
+
+Use History actions → Skip Next Copy for a one-time pause. In Settings →
+Clipboard, exclude apps, choose a recent history limit of 10, 25, 50 or 100,
+or turn off image text recognition. Recognition runs locally on your Mac and
+keeps the extracted text in memory. App exclusions check the frontmost app
+and the source reported by the clipboard. Pause capture for background copies
+whose source is unknown.
+
+Pins stay until you remove them. Local files have their own history limit.
+Lowering a limit can remove old unpinned entries on synced devices.
+On iPhone and iPad, tap Paste to capture an entry, use View options to filter
+by type, and tap the eye to preview it.
 
 ## Command-line access
 

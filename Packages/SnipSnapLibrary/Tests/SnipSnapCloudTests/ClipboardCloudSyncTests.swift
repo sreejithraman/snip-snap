@@ -297,6 +297,56 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(!CloudKitClipboardTransport.isConflict(CKError(.networkFailure), recordID: id))
     }
 
+    @Test func trimmingAnUnpinKeepsTheOldPinFromReturningFromASecondClient() async throws {
+        let cloud = ClipboardTestCloud()
+        let a = ClipboardClient(cloud)
+        let b = ClipboardClient(cloud)
+        defer {
+            try? FileManager.default.removeItem(at: a.root)
+            try? FileManager.default.removeItem(at: b.root)
+        }
+        let pin = entry("old", pinned: true)
+        let recent = entry("recent")
+        try await a.store.insert(pin)
+        try await a.store.insert(recent)
+        try await a.run()
+        try await b.run()
+        var local = try await a.store.setPinned(false, id: pin.id)
+        let didTrim = local.limitUnpinned(to: 1)
+        #expect(didTrim)
+        try await a.store.save(local)
+
+        let first = try await a.run()
+        #expect(first.entries.map(\.id) == [recent.id])
+        let uploaded = try await cloud.fetch()
+        #expect(uploaded.unpinnedThrough[pin.id] == pin.pinnedAt)
+        #expect(uploaded.tombstones[pin.id] == nil)
+        #expect(try await b.run().entries.map(\.id) == [recent.id])
+        #expect(try await a.run().entries.map(\.id) == [recent.id])
+    }
+
+    @Test func anIndependentPinSurvivesAnotherClientsEarlierUnpinAndClear() async throws {
+        let cloud = ClipboardTestCloud()
+        let a = ClipboardClient(cloud)
+        let b = ClipboardClient(cloud)
+        defer {
+            try? FileManager.default.removeItem(at: a.root)
+            try? FileManager.default.removeItem(at: b.root)
+        }
+        var pin = entry("same")
+        pin.pinnedAt = Date(timeIntervalSince1970: 1)
+        let other = entry("same", pinned: true)
+        try await a.store.insert(other)
+        try await a.store.setPinned(false, id: other.id)
+        try await b.store.insert(pin)
+        try await a.run()
+        try await b.run()
+        try await a.run()
+        try await a.store.clearUnpinned()
+        #expect(try await a.run().entries.map(\.pinnedAt) == [pin.pinnedAt])
+        #expect(try await b.run().entries.map(\.pinnedAt) == [pin.pinnedAt])
+    }
+
     @Test func sharedFileSizesSurviveSyncAndUnpinForRetention() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }

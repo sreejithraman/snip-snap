@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 final class ClipboardViewState {
     var onlyPinned = false
     var newestFirst = true
+    var contentType = ClipboardContentType.all
 }
 
 /// The Clipboard's view options, for whichever bar shows the Clipboard's controls.
@@ -23,6 +24,7 @@ struct ClipboardViewOptionsMenu: View {
                     Text("Pinned").tag(true)
                 }.pickerStyle(.inline)
             }
+            ClipboardTypePicker(selection: $viewState.contentType)
             Section("Sort") {
                 Picker("Sort", selection: $viewState.newestFirst) {
                     Text("Newest first").tag(true)
@@ -61,7 +63,7 @@ struct ClipboardActionsMenu: View {
         .confirmationDialog("Clear unpinned history?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear unpinned history", role: .destructive) { Task { await model.clear() } }
         } message: {
-            Text(model.syncIsActive ? "This clears unpinned history across synced devices. Pinned items stay." : "This clears unpinned history on this device. Pinned items stay.")
+            Text(model.syncIsActive ? "All unpinned items across synced devices will be cleared, including hidden items. Pinned items stay." : "All unpinned items on this device will be cleared, including hidden items. Pinned items stay.")
         }
     }
 }
@@ -84,15 +86,18 @@ struct IOSClipboardView: View {
     private var entries: [ClipboardEntry] {
         ClipboardViewOptions(
             onlyPinned: viewState.onlyPinned,
-            newestFirst: viewState.newestFirst
+            newestFirst: viewState.newestFirst,
+            contentType: viewState.contentType
         ).apply(to: model.entries)
     }
 
     private var emptyTitle: String {
+        if viewState.contentType != .all { return String(localized: "No matching entries") }
         return viewState.onlyPinned ? String(localized: "No pinned entries") : String(localized: "Nothing captured yet")
     }
 
     private var emptyDetail: String {
+        if viewState.contentType != .all { return String(localized: "Try another content type in View options.") }
         return viewState.onlyPinned ? String(localized: "Pin a clipboard entry to keep it here.")
             : String(localized: "Paste here to add content.")
     }
@@ -124,6 +129,11 @@ struct IOSClipboardView: View {
             if case .shared = navigationBar {
                 PageTitleRow(title: String(localized: "Clipboard"))
             }
+            if viewState.contentType != .all {
+                @Bindable var viewState = viewState
+                ClearClipboardTypeButton(selection: $viewState.contentType)
+                    .listRowSeparator(.hidden)
+            }
             if let error = model.pasteErrorMessage {
                 Section {
                     Label(error, systemImage: "clipboard")
@@ -138,11 +148,14 @@ struct IOSClipboardView: View {
                 }
             }
             ForEach(entries) { entry in
-                ClipboardItemRow(entry: entry, model: model, showsSyncStatus: true) {
+                ClipboardItemRow(entry: entry, model: model, showsSyncStatus: true, preview: {
+                    sheet = .clipboardPreview(id: entry.id)
+                }) {
                     copyShare.copyClipboardEntry(entry, clipboard: model, model: libraryModel)
                 }
                 .listRowSeparator(.hidden)
                 .accessibilityValue(entry.isPinned ? String(localized: "Pinned") : "")
+                .accessibilityAction(named: "Preview") { sheet = .clipboardPreview(id: entry.id) }
                 .accessibilityAction(named: Text(entry.isPinned ? "Unpin" : "Pin")) {
                     Task { await model.togglePin(entry) }
                 }
@@ -155,6 +168,7 @@ struct IOSClipboardView: View {
                 .id("\(entry.id.uuidString)-\(entry.isPinned)")
                 .accessibilityIdentifier("clipboard-entry-\(entry.id)")
                 .contextMenu {
+                    Button("Preview", systemImage: "eye") { sheet = .clipboardPreview(id: entry.id) }
                     Button("Copy", systemImage: "doc.on.doc") {
                         copyShare.copyClipboardEntry(entry, clipboard: model, model: libraryModel)
                     }
@@ -171,10 +185,12 @@ struct IOSClipboardView: View {
             if entries.isEmpty && model.persistentErrorMessage == nil && model.pasteErrorMessage == nil {
                 CollectionEmptyState(
                     title: emptyTitle,
-                    systemImage: viewState.onlyPinned ? "pin" : "clipboard",
+                    systemImage: viewState.contentType == .all
+                        ? (viewState.onlyPinned ? "pin" : "clipboard") : "line.3.horizontal.decrease",
                     detail: emptyDetail
                 )
                 .accessibilityIdentifier("empty-clipboard")
+                .allowsHitTesting(false)
             }
         }
         .task { await model.load() }
@@ -186,6 +202,7 @@ struct ClipboardItemRow: View {
     let entry: ClipboardEntry
     let model: IOSClipboardModel
     var showsSyncStatus = false
+    var preview: (() -> Void)?
     let onCopy: () -> Void
 
     private var title: String {
@@ -197,7 +214,7 @@ struct ClipboardItemRow: View {
     var body: some View {
         IOSItemRow {
             SnipCopyControl(action: onCopy)
-                .accessibilityLabel("Copy Clipboard Entry")
+                .accessibilityLabel("Copy \(String(title.prefix(80)))")
         } content: {
             ItemRowContent {
                 ItemRowText(content: .literal(title), accessibilityIdentifier: "clipboard-text-\(entry.id)")
@@ -206,7 +223,21 @@ struct ClipboardItemRow: View {
                     // Sync can restore bytes at the same URL; retry only the preview subtree.
                     .id(model.filePreviewRevision)
             } metadata: {
-                SnipRowMetadata(date: entry.capturedAt, isPinned: entry.isPinned, sourceApplication: entry.sourceApplication)
+                HStack {
+                    SnipRowMetadata(date: entry.capturedAt, isPinned: entry.isPinned, sourceApplication: entry.sourceApplication)
+                    if let preview {
+                        Spacer(minLength: 0)
+                        Button(action: preview) {
+                            Label("Preview", systemImage: "eye")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Preview \(String(title.prefix(80)))")
+                        .accessibilityIdentifier("clipboard-preview-\(entry.id)")
+                    }
+                }
                 if showsSyncStatus {
                     if !entry.isSyncEligible {
                         Label(model.localDeviceLabel, systemImage: "iphone")

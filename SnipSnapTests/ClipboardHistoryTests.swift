@@ -85,6 +85,7 @@ final class ClipboardHistoryTests: XCTestCase {
     func makeContext(
         persistedEntries: [ClipboardEntry] = [],
         diagnostics: AppDiagnosticRecorder = AppDiagnosticRecorder.live,
+        frontmostApplication: @escaping () -> (id: String?, name: String?) = { (nil, "Tests") },
         capture: (generalPasteboard: Bool, conversion: ClipboardEntryConversion)? = nil
     ) throws -> (
         history: ClipboardHistory,
@@ -119,13 +120,15 @@ final class ClipboardHistoryTests: XCTestCase {
                 storeURL: storeURL,
                 diagnostics: diagnostics,
                 generalPasteboardName: capture.generalPasteboard ? pasteboard.name : .general,
+                frontmostApplication: frontmostApplication,
                 convertEntry: capture.conversion
             )
         } ?? ClipboardHistory(
             pasteboard: pasteboard,
             defaults: defaults,
             storeURL: storeURL,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            frontmostApplication: frontmostApplication
         )
         return (
             history,
