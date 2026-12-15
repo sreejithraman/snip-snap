@@ -50,22 +50,26 @@ def orphaned(state, root, slot):
             local_directory(root) and missing_worktree(root))
 
 
-def outputs(state, root, kind, slot):
+def outputs(root, kind):
     debug = root / 'Build/Products' / CONFIGURATIONS[kind]
     targets = [root / name for name in CACHES if local_directory(root / name)]
-    if not local_directory(debug):
-        return targets
-    targets.append(debug)
-    if kind.startswith('cloud-'):
-        # A failed install can leave a different app or recovery backup in this slot.
-        name = f'SnipSnapCloudDev{slot}.app' if kind == 'cloud-macos-slot' else 'Snip Snap iOS.app'
-        installed = state / 'apps' / f'cloud-slot-{slot}' / name
-        if local_directory(installed) and local_directory(debug / name):
-            result = subprocess.run(['/usr/bin/diff', '-qr', '--no-dereference', debug / name, installed],
-                                    stdout=subprocess.DEVNULL, timeout=10)
-            if result.returncode == 0:
-                targets.insert(0, installed)
+    if local_directory(debug):
+        targets.append(debug)
     return targets
+
+
+def matching_install(state, root, kind, slot):
+    # A failed install can leave a different app or recovery backup in this slot.
+    name = f'SnipSnapCloudDev{slot}.app' if kind == 'cloud-macos-slot' else 'Snip Snap iOS.app'
+    installed = state / 'apps' / f'cloud-slot-{slot}' / name
+    built = root / 'Build/Products' / CONFIGURATIONS[kind] / name
+    if local_directory(installed) and local_directory(built):
+        result = subprocess.run(['/usr/bin/diff', '-qr', '--no-dereference', built, installed],
+                                stdout=subprocess.DEVNULL, timeout=10)
+        if result.returncode != 1:
+            result.check_returncode()
+            return installed
+    return None
 
 
 def candidates(state, max_slot):
@@ -77,11 +81,16 @@ def candidates(state, max_slot):
         if not match:
             continue
         kind, slot = match.groups()
-        if kind not in CONFIGURATIONS or int(slot) > max_slot or not orphaned(state, root, slot):
+        if kind not in CONFIGURATIONS or int(slot) > max_slot:
             continue
-        targets = outputs(state, root, kind, slot)
-        if targets:
-            yield root, slot, targets
+        try:
+            if orphaned(state, root, slot):
+                targets = outputs(root, kind)
+                if targets:
+                    yield root, kind, slot, targets
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'Skipping {root.name}. {error}', file=sys.stderr)
+            print(slot)
 
 
 def prune(state, max_slot):
@@ -91,27 +100,32 @@ def prune(state, max_slot):
     pending = list(candidates(state, max_slot))
     if not pending:
         return
-    # Include mapped executables and files held by a build or test process.
+    # Without a UTF-8 locale lsof escapes non-ASCII bytes in file names.
     try:
         open_files = subprocess.check_output(
-            ['/usr/sbin/lsof', '-nP', '-F0n', '-u', str(os.getuid())], timeout=10)
+            ['/usr/sbin/lsof', '-nP', '-F0n', '-u', str(os.getuid())], timeout=10,
+            env=dict(os.environ, LC_ALL='en_US.UTF-8'))
     except (OSError, subprocess.SubprocessError):
-        for _, slot, _ in pending:
+        for _, _, slot, _ in pending:
             print(slot)
         raise
 
     trash = os.environ.get('SNIP_SNAP_TRASH', '/usr/bin/trash')
-    for root, slot, targets in pending:
-        if any(b'n' + os.fsencode(path) + b'/' in open_files
-               for path in (root, state / 'apps' / f'cloud-slot-{slot}')):
+    for root, kind, slot, targets in pending:
+        if any(b'\0n' + os.fsencode(path) + end in open_files
+               for path in (root, state / 'apps' / f'cloud-slot-{slot}') for end in (b'/', b'\0')):
             # Reusing this number would let the next launch stop the running app.
             print(slot)
             continue
-        if not orphaned(state, root, slot) or not all(local_directory(path) for path in targets):
-            continue
         try:
-            subprocess.run([trash, *targets], stdout=subprocess.DEVNULL, check=True, timeout=30)
-        except (OSError, subprocess.SubprocessError) as error:
+            installed = matching_install(state, root, kind, slot) if kind.startswith('cloud-') else None
+            if installed:
+                targets.insert(0, installed)
+            if not orphaned(state, root, slot) or not all(local_directory(path) for path in targets):
+                continue
+            # Stop on error so a failed install removal keeps its matching build for retry.
+            subprocess.run([trash, '-s', *targets], stdout=subprocess.DEVNULL, check=True, timeout=30)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'Could not trash {root.name}. Will retry on the next pass. {error}', file=sys.stderr)
             continue
         print(f'Moved unused Snip Snap Dev build to Trash ({root.name}).', file=sys.stderr)

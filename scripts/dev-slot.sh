@@ -55,7 +55,7 @@ owned_slot_for_worktree() {
 }
 
 prune_stale_claims() {
-    local n claim_dir owner_file owner current_owner busy
+    local n claim_dir owner_file owner current_owner busy lock
     for n in ${(f)"$(each_slot_number)"}; do
         is_slot_number "$n" || continue
         claim_dir="$claims_dir/slot-$n"
@@ -78,6 +78,13 @@ prune_stale_claims() {
             print -u2 "Could not finish Dev build cleanup. Will retry on the next claim or list."
         busy_slots=(${(f)busy})
     fi
+    # A build can outlive its claim or acquire its lock before creating its output.
+    for lock in "$state_dir"/locks/*slot-*(N); do
+        n="${lock##*-}"
+        if is_slot_number "$n" && (( n <= max_slot )) && [[ ! -d "$claims_dir/slot-$n" ]]; then
+            busy_slots+=("$n")
+        fi
+    done
 }
 
 claim_slot() {
@@ -181,24 +188,17 @@ release_slot() {
     fi
 }
 
+case "${1:-claim}" in
+    claim) action=claim_slot ;;
+    list) action=list_slots ;;
+    release) action=release_slot ;;
+    *) usage; exit 2 ;;
+esac
+
 # Keep slot reuse and cleanup mutually exclusive. Builds run after this script exits.
 mkdir -p "$claims_dir"
 zmodload zsh/system
 : >> "$state_dir/.dev-slot.lock"
 zsystem flock -f slot_lock_fd "$state_dir/.dev-slot.lock"
 
-case "${1:-claim}" in
-    claim)
-        claim_slot
-        ;;
-    list)
-        list_slots
-        ;;
-    release)
-        release_slot
-        ;;
-    *)
-        usage
-        exit 2
-        ;;
-esac
+"$action"
