@@ -246,11 +246,14 @@ struct ClipboardListView: View {
               ) else { return false }
         switch command {
         case .move(let delta):
+            let previous = selection.id
             selection.move(delta, in: entries)
-            if NSWorkspace.shared.isVoiceOverEnabled,
+            if selection.id != previous, NSWorkspace.shared.isVoiceOverEnabled,
                let index = entries.firstIndex(where: { $0.id == selection.id }) {
                 let entry = entries[index]
-                let title = entry.text.isEmpty ? String(localized: "Image") : String(entry.text.prefix(80))
+                let fallback = entry.standaloneImageRepresentations.isEmpty
+                    ? String(localized: "Clipboard item") : String(localized: "Image")
+                let title = entry.text.isEmpty ? fallback : String(entry.text.prefix(80))
                 let message = String(localized: "\(index + 1) of \(entries.count), \(title)")
                 AccessibilityNotification.Announcement(message).post()
             }
@@ -364,12 +367,13 @@ struct ClipboardEntryRow: View {
                 }
             }
         }
-        .overlay(alignment: .leading) {
+        .overlay(alignment: .topLeading) {
             if isSelected {
                 Capsule()
                     .fill(SnipSnapTheme.controlTint)
                     .frame(width: 3, height: PanelCardLeadingMetrics.side)
-                    .padding(.leading, SnipSnapSpacing.relatedContent)
+                    .padding(.leading, SnipSnapSpacing.relatedContent / 2)
+                    .padding(.top, SnipSnapSpacing.cardContentInset)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -536,14 +540,9 @@ struct ClipboardMatch {
             return
         }
         content = .literal(text)
-        if entry.sourceApplication?.localizedStandardContains(needle) == true,
-           !text.localizedStandardContains(needle) {
-            // The source is already visible in the row metadata.
-            excerpt = nil
-            return
-        }
-        let searchable = entry.searchText
-        guard let range = searchable.localizedStandardRange(of: needle) else {
+        let fields = [entry.text] + entry.fileURLs.map(\.lastPathComponent)
+        guard let searchable = fields.first(where: { $0.localizedStandardContains(needle) }),
+              let range = searchable.localizedStandardRange(of: needle) else {
             excerpt = nil
             return
         }

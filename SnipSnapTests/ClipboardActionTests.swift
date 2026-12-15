@@ -18,6 +18,7 @@ extension ClipboardHistoryTests {
         let entries = [file, text]
         XCTAssertEqual(ClipboardSelection.filter(entries, by: " FINDer "), [file])
         XCTAssertNil(ClipboardMatch(entry: file, query: "Finder").excerpt)
+        XCTAssertEqual(ClipboardMatch(entry: file, query: "Report").excerpt.map { String($0.characters) }, "Report.pdf")
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "report"), [file])
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "mint"), [text])
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "   "), entries)
@@ -80,12 +81,13 @@ extension ClipboardHistoryTests {
     func testPasteKeyFollowsTheCommandLayoutWithoutChangingInputSources() throws {
         func key(_ layout: String) throws -> CGKeyCode? {
             let properties = [kTISPropertyInputSourceID as String: "com.apple.keylayout." + layout] as CFDictionary
-            let sources = TISCreateInputSourceList(properties, true).takeRetainedValue() as NSArray
-            let source = try XCTUnwrap((sources as? [TISInputSource])?.first)
+            let sources = try XCTUnwrap(TISCreateInputSourceList(properties, true)?.takeRetainedValue())
+            let source = try XCTUnwrap((sources as NSArray as? [TISInputSource])?.first)
             return ApplicationCommandKey.pasteKey(in: source)
         }
         XCTAssertEqual(try key("US"), CGKeyCode(kVK_ANSI_V))
         XCTAssertEqual(try key("Dvorak"), CGKeyCode(kVK_ANSI_Period))
+        XCTAssertEqual(try key("DVORAK-QWERTYCMD"), CGKeyCode(kVK_ANSI_V))
     }
 
     func testPlainTextRestoreDoesNotLoseFormattingOrCaptureASecondEntry() async throws {
@@ -299,7 +301,7 @@ extension ClipboardHistoryTests {
         )
         XCTAssertTrue(context.history.restore(entry))
         writeText("cedar pine", to: context.pasteboard)
-        coordinator.clipboardDestination.application = nil
+        coordinator.clipboardDestination.application = .current
         coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
         XCTAssertEqual(recorder.requests, [.snipSnap])
         XCTAssertFalse(panel.isVisible)
