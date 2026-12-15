@@ -309,13 +309,15 @@ final class AppModel: ObservableObject {
         searchMode = .closed
     }
 
+    var listScope: PanelListScope { isSearchExpanded ? .search : .page }
+
     var restingFocusTarget: PanelFocusTarget {
-        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list)
+        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list(.page))
     }
 
     var focusTargetAfterInlineEdit: PanelFocusTarget {
         guard isSearchExpanded else { return restingFocusTarget }
-        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list
+        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list(.search)
     }
 
     var hasActiveQuery: Bool {

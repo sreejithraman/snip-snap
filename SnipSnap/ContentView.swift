@@ -229,7 +229,7 @@ struct ContentView: View {
             if hasNoMatches,
                model.isSearchExpanded,
                model.editingID == nil,
-               (focusedTarget == .list || focusedTarget == nil) {
+               (focusedTarget == .list(.search) || focusedTarget == nil) {
                 focusedTarget = .search
             }
         }
@@ -292,7 +292,7 @@ struct ContentView: View {
             coordinator.dismissPanelDialog(id: .newList)
             if model.inlineFailure?.operation == "list.create" { model.dismissPresentedError() }
             newListMovingIDs = []
-            focusedTarget = .list
+            focusedTarget = .list(model.listScope)
             return
         }
         coordinator.presentPanelDialog(id: .newList, title: String(localized: "New list")) {
@@ -463,7 +463,7 @@ struct ContentView: View {
 
     private var hasSnipCommandFocus: Bool {
         !panelDialogs.isPresented
-            && focusedTarget == .list
+            && focusedTarget == .list(model.listScope)
             && model.editingID == nil
             && controlActiveState == .key
     }
@@ -491,7 +491,7 @@ struct ContentView: View {
         model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty
     }
 
-    private var commandNumberScope: CommandNumberScope? {
+    private var commandNumberScope: PanelListScope? {
         guard model.isSearchExpanded else { return .page }
         return model.hasActiveQuery && !hasNoSearchMatches ? .search : nil
     }
@@ -645,7 +645,7 @@ struct ContentView: View {
         SnipListView(
             model: model,
             displayedListID: listID,
-            commandNumberScope: model.isSearchExpanded ? .search : .page,
+            scope: model.listScope,
             isInteractive: isInteractive,
             dragSessionController: dragSessionController,
             commandNumberPicker: commandNumberPicker,
@@ -1050,7 +1050,7 @@ struct ContentView: View {
     private func selectAllVisible() {
         guard model.editingID == nil, model.canSelectVisibleSnips else { return }
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(model.listScope)
     }
 
     private func handleCancel() {

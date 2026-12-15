@@ -312,7 +312,7 @@ extension PanelTests {
         fixture.model.showClipboard()
         _ = try await clipboardEditor(in: fixture)
 
-        try await exitGlobalSearchQuickly(in: fixture)
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(70))
         _ = try await clipboardEditor(in: fixture)
         let before = fixture.pasteboard.changeCount
         fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
@@ -329,13 +329,38 @@ extension PanelTests {
         let fixture = try await makeHostedPanel(snips: [first, match], searchQuery: nil)
         defer { fixture.close() }
         let before = fixture.pasteboard.changeCount
-        try await exitGlobalSearchQuickly(in: fixture)
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(70))
         try await assertListHasFocus(in: fixture, listing: first)
         XCTAssertEqual(fixture.pasteboard.changeCount, before)
     }
 
     @MainActor
-    private func exitGlobalSearchQuickly(in fixture: HostedPanelFixture) async throws {
+    func testLeavingSettledClipboardOnlySearchResultsRestoresInboxNavigation() async throws {
+        let first = Snip(createdAt: Date(timeIntervalSince1970: 2), content: "cedar", origin: .quickEntry)
+        let second = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "birch", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [first, second], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint tea".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        let before = fixture.pasteboard.changeCount
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(500)) {
+            XCTAssertTrue(fixture.model.filteredSnips.isEmpty)
+            XCTAssertEqual(fixture.model.clipboardSearchMatches.map(\.id), [entry.id])
+            XCTAssertNil(fixture.panel.listKeyTarget)
+        }
+        try await assertListHasFocus(in: fixture, listing: first)
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [second.id])
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    private func exitGlobalSearch(
+        in fixture: HostedPanelFixture, after delay: Duration, checkResults: () -> Void = {}
+    ) async throws {
         fixture.coordinator.focusPanelSearch()
         let deadline = Date().addingTimeInterval(2)
         var field = findTextField(in: fixture.hostingView, placeholder: "Search")
@@ -345,10 +370,11 @@ extension PanelTests {
         }
         let search = try XCTUnwrap(field?.currentEditor() as? NSTextView)
         replaceText(in: search, with: "m")
-        try await Task.sleep(for: .milliseconds(70))
+        try await Task.sleep(for: delay)
         XCTAssertEqual(fixture.model.query, "m")
         let results = try XCTUnwrap(fixture.panel.searchKeyTarget)
         XCTAssertTrue(results.window === fixture.panel)
+        checkResults()
         fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
         // Keep the departing view alive so this checks actual detachment.
         // Give AppKit a chance to detach the view even after a stalled main-thread wake.

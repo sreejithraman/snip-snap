@@ -7,7 +7,7 @@ enum CommandNumberTarget: Hashable {
     case clipboardEntry(UUID)
 }
 
-enum CommandNumberScope {
+enum PanelListScope {
     case page, search
 }
 
@@ -109,8 +109,8 @@ final class CommandNumberPicker: ObservableObject {
     private var suppressUntilCommandUp = false
     private let legacyOwner = CommandNumberOwner()
     // During a quick Search transition both views can stay mounted.
-    private var owners: [CommandNumberScope: CommandNumberOwner] = [:]
-    private var scope: CommandNumberScope? = .page
+    private var owners: [PanelListScope: CommandNumberOwner] = [:]
+    private var scope: PanelListScope? = .page
     private var visibleTargets: [CommandNumberTarget] = []
     private var revealTask: Task<Void, Never>?
     private var monitor: Any?
@@ -130,7 +130,7 @@ final class CommandNumberPicker: ObservableObject {
 
     private var selectedOwner: CommandNumberOwner? { scope.flatMap { owners[$0] } }
 
-    func setScope(_ scope: CommandNumberScope?) {
+    func setScope(_ scope: PanelListScope?) {
         self.scope = scope
         refreshVisibleTargets()
     }
@@ -138,7 +138,7 @@ final class CommandNumberPicker: ObservableObject {
     func setOrderedTargets(
         _ targets: [CommandNumberTarget],
         owner: CommandNumberOwner? = nil,
-        scope: CommandNumberScope = .page
+        scope: PanelListScope = .page
     ) {
         let owner = owner ?? legacyOwner
         owners[scope] = owner
