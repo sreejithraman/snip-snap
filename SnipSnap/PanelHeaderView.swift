@@ -21,17 +21,24 @@ struct PanelHeaderView: View {
     private let searchControlInset: CGFloat = 8
     private let compactSearchWidth: CGFloat = 128
     private let minimumExpandedSearchWidth: CGFloat = 136
+    private let minimumAccountMenuWidth: CGFloat = 64
+
+    private var showsAccounts: Bool { accounts?.accounts.isEmpty == false }
+
+    private var controlSpacing: CGFloat {
+        let crowded = showsAccounts && filteringClipboard && model.needsAttentionCount > 0
+        return crowded ? SnipSnapSpacing.relatedContent / 2 : SnipSnapSpacing.relatedContent
+    }
 
     private var sideControlsWidth: CGFloat {
         let count = (model.isSearchExpanded ? 1 : 2)
             + (model.needsAttentionCount > 0 ? 1 : 0)
         return CGFloat(count) * PanelControlMetrics.floatingRowHeight
-            + CGFloat(count - 1) * SnipSnapSpacing.relatedContent
+            + CGFloat(count - 1) * controlSpacing
     }
 
     var body: some View {
-        let showsAccounts = accounts?.accounts.isEmpty == false
-        HStack(spacing: SnipSnapSpacing.relatedContent) {
+        HStack(spacing: controlSpacing) {
             Button(action: closePanel) {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
@@ -47,10 +54,10 @@ struct PanelHeaderView: View {
             if showsAccounts {
                 GeometryReader { space in
                     let menuWidth = max(
-                        PanelControlMetrics.floatingRowHeight,
-                        space.size.width - SnipSnapSpacing.relatedContent - minimumExpandedSearchWidth
+                        minimumAccountMenuWidth,
+                        space.size.width - controlSpacing - minimumExpandedSearchWidth
                     )
-                    HStack(spacing: SnipSnapSpacing.relatedContent) {
+                    HStack(spacing: controlSpacing) {
                         accountMenu(availableWidth: showsSearchField ? menuWidth : .infinity)
                         searchControl
                             .frame(maxWidth: .infinity)
@@ -62,7 +69,7 @@ struct PanelHeaderView: View {
                     .frame(maxWidth: .infinity)
             }
 
-            HStack(spacing: SnipSnapSpacing.relatedContent) {
+            HStack(spacing: controlSpacing) {
                 if model.needsAttentionCount > 0 {
                     needsAttentionButton
                 }
@@ -108,7 +115,7 @@ struct PanelHeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.editingID != nil)
-                .padding(.leading, searchControlInset)
+                .padding(.leading, controlSpacing)
                 .help(filteringClipboard ? "Search all lists and Clipboard (⌘F)" : "Focus search")
                 .accessibilityLabel(filteringClipboard ? "Search all lists and Clipboard" : "Focus search")
                 .accessibilityIdentifier("global-search-expand")
