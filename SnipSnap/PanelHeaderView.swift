@@ -51,8 +51,7 @@ struct PanelHeaderView: View {
                         space.size.width - SnipSnapSpacing.relatedContent - minimumExpandedSearchWidth
                     )
                     HStack(spacing: SnipSnapSpacing.relatedContent) {
-                        accountMenu
-                            .frame(maxWidth: showsSearchField ? menuWidth : nil)
+                        accountMenu(availableWidth: showsSearchField ? menuWidth : .infinity)
                         searchControl
                             .frame(maxWidth: .infinity)
                     }
@@ -90,13 +89,13 @@ struct PanelHeaderView: View {
     private var filteringClipboard: Bool { model.isShowingClipboard && !model.isSearchExpanded }
     private var showsSearchField: Bool { model.isShowingClipboard || model.isSearchExpanded }
 
-    private var accountMenu: some View {
-        LibraryAccountMenu(reportIssue: { issue in
+    private func accountMenu(availableWidth: CGFloat) -> some View {
+        LibraryAccountMenu(availableWidth: availableWidth) { issue in
             model.presentError(
                 issue.message, title: String(localized: "Couldn’t switch accounts"),
                 operation: "account.switch"
             )
-        })
+        }
     }
 
     private var searchControl: some View {
