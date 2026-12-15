@@ -837,36 +837,35 @@ struct SnipListView: View {
 }
 
 struct PanelListKeyTarget: NSViewRepresentable {
-    var acceptsFieldEditor = false
+    var slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?> = \.listKeyTarget
     let handleKeyDown: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> PanelListKeyTargetView {
         let view = PanelListKeyTargetView()
-        view.acceptsFieldEditor = acceptsFieldEditor
+        view.slot = slot
         view.handleKeyDown = handleKeyDown
         return view
     }
 
     func updateNSView(_ view: PanelListKeyTargetView, context: Context) {
-        view.acceptsFieldEditor = acceptsFieldEditor
         view.handleKeyDown = handleKeyDown
     }
 }
 
 final class PanelListKeyTargetView: NSView {
-    var acceptsFieldEditor = false
+    var slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?> = \.listKeyTarget
     var handleKeyDown: (NSEvent) -> Bool = { _ in false }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if let panel = window as? SnipSnapPanel, panel.listKeyTarget === self {
-            panel.listKeyTarget = nil
+        if let panel = window as? SnipSnapPanel, panel[keyPath: slot] === self {
+            panel[keyPath: slot] = nil
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        (window as? SnipSnapPanel)?.listKeyTarget = self
+        (window as? SnipSnapPanel)?[keyPath: slot] = self
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

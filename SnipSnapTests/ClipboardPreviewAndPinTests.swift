@@ -1,18 +1,53 @@
 import AppKit
 import Carbon.HIToolbox
 import SnipSnapCore
+import SwiftUI
 import XCTest
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
-    func testLargePreviewKeepsTheWholeTextAndSplitsAtNearbyLineBreaks() async {
-        let line = String(repeating: "🧑🏽‍💻", count: 4_000) + "\r\n"
-        let value = line + String(repeating: "x", count: 12_000) + "最後"
-        let chunks = await ClipboardPreviewText.split(value)
-        XCTAssertEqual(chunks.first.map(String.init), line)
-        XCTAssertTrue(chunks.allSatisfy { $0.count <= 4_096 })
-        XCTAssertEqual(chunks.joined(), value)
+    func testPreviewBoundsLongParagraphsWithoutSplittingCharactersOrOrdinaryLogs() {
+        let log = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 6_000)
+        XCTAssertEqual(ClipboardPreviewText.sections(in: log), [log[...]])
+        for boundary in ["🧑🏽‍💻", "e\u{301}", "\r\n"] {
+            let text = "Intro\n" + String(repeating: "a", count: 65_529) + boundary
+                + String(repeating: "b", count: 180_000) + "\n最後"
+            let sections = ClipboardPreviewText.sections(in: text)
+            XCTAssertGreaterThan(sections.count, 2)
+            XCTAssertEqual(sections.first?.last, Character(boundary))
+            XCTAssertEqual(Array(sections.joined().utf8), Array(text.utf8))
+        }
+    }
+
+    func testLargePreviewPresentsTheEntireDocumentAsOneReadOnlySelection() async throws {
+        let value = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 3_000) + "最後"
+        let context = try makeContext()
+        let entry = ClipboardEntry(items: [], plainText: value)
+        let content = ClipboardPreviewContent(entry: entry, fileStore: context.history.ownedFileStore, fileRevision: 0)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 383),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        func document(in view: NSView) -> NSTextView? {
+            if let scroll = view as? NSScrollView, let text = scroll.documentView as? NSTextView { return text }
+            for child in view.subviews {
+                if let text = document(in: child) { return text }
+            }
+            return nil
+        }
+        try await waitUntil { document(in: host)?.string == value }
+        let text = try XCTUnwrap(document(in: host))
+        XCTAssertFalse(text.isEditable)
+        XCTAssertTrue(text.isSelectable)
+        text.selectAll(nil)
+        XCTAssertEqual(text.selectedRange(), NSRange(value.startIndex..., in: value))
+        text.scrollRangeToVisible((value as NSString).range(of: "最後"))
+        try await waitUntil { text.visibleRect.minY > 0 }
+        XCTAssertEqual(text.string, value)
     }
 
     func testPreviewKeepsOriginalNamesAndMatchesOnlyReadableFilesToTheirButtons() async throws {

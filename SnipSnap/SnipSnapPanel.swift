@@ -5,7 +5,9 @@ import SnipSnapCore
 final class SnipSnapPanel: NSPanel {
     private(set) var restoredSavedFrame = false
     private weak var presentedModalWindow: NSWindow?
+    // Search can mount and unmount its list while the Clipboard view stays in the window.
     weak var listKeyTarget: PanelListKeyTargetView?
+    weak var clipboardKeyTarget: PanelListKeyTargetView?
     var canStartClipboardFilter: () -> Bool = { false }
 
     func setPresentedModalWindow(_ window: NSWindow?) {
@@ -100,17 +102,15 @@ final class SnipSnapPanel: NSPanel {
     }
 
     private func handleListKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              presentedModalWindow == nil,
-              let listKeyTarget else { return false }
-        if firstResponder === self, listKeyTarget.acceptsFieldEditor,
-           event.charactersIgnoringModifiers == "\u{1B}" {
-            return listKeyTarget.handleKeyDown(event)
+        guard event.type == .keyDown, presentedModalWindow == nil else { return false }
+        if firstResponder === self, event.charactersIgnoringModifiers == "\u{1B}" {
+            return clipboardKeyTarget?.handleKeyDown(event) == true
         }
-        guard firstResponder is NSView else { return false }
-        if let editor = firstResponder as? NSTextView {
-            guard listKeyTarget.acceptsFieldEditor, !editor.hasMarkedText() else { return false }
+        guard let responder = firstResponder as? NSView else { return false }
+        if let editor = responder as? NSTextView {
+            guard !editor.hasMarkedText() else { return false }
+            return clipboardKeyTarget?.handleKeyDown(event) == true
         }
-        return listKeyTarget.handleKeyDown(event)
+        return clipboardKeyTarget?.handleKeyDown(event) == true || listKeyTarget?.handleKeyDown(event) == true
     }
 }
