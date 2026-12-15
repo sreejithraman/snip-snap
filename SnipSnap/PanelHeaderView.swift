@@ -20,7 +20,7 @@ struct PanelHeaderView: View {
 
     private let searchControlInset: CGFloat = 8
     private let compactSearchWidth: CGFloat = 128
-    private let minimumExpandedSearchWidth: CGFloat = 116
+    private let minimumExpandedSearchWidth: CGFloat = 136
 
     private var sideControlsWidth: CGFloat {
         let count = (model.isSearchExpanded ? 1 : 2)
@@ -45,16 +45,23 @@ struct PanelHeaderView: View {
             .frame(width: showsAccounts || filteringClipboard ? nil : sideControlsWidth, alignment: .leading)
 
             if showsAccounts {
-                LibraryAccountMenu(reportIssue: { issue in
-                    model.presentError(
-                        issue.message, title: String(localized: "Couldn’t switch accounts"),
-                        operation: "account.switch"
+                GeometryReader { space in
+                    let menuWidth = max(
+                        PanelControlMetrics.floatingRowHeight,
+                        space.size.width - SnipSnapSpacing.relatedContent - minimumExpandedSearchWidth
                     )
-                })
+                    HStack(spacing: SnipSnapSpacing.relatedContent) {
+                        accountMenu
+                            .frame(maxWidth: showsSearchField ? menuWidth : nil)
+                        searchControl
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: PanelControlMetrics.floatingRowHeight)
+            } else {
+                searchControl
+                    .frame(maxWidth: .infinity)
             }
-
-            searchControl
-                .frame(maxWidth: .infinity)
 
             HStack(spacing: SnipSnapSpacing.relatedContent) {
                 if model.needsAttentionCount > 0 {
@@ -82,6 +89,15 @@ struct PanelHeaderView: View {
 
     private var filteringClipboard: Bool { model.isShowingClipboard && !model.isSearchExpanded }
     private var showsSearchField: Bool { model.isShowingClipboard || model.isSearchExpanded }
+
+    private var accountMenu: some View {
+        LibraryAccountMenu(reportIssue: { issue in
+            model.presentError(
+                issue.message, title: String(localized: "Couldn’t switch accounts"),
+                operation: "account.switch"
+            )
+        })
+    }
 
     private var searchControl: some View {
         HStack(spacing: 0) {
@@ -154,10 +170,7 @@ struct PanelHeaderView: View {
                 .accessibilityIdentifier("global-search-expand")
             }
         }
-        .frame(
-            minWidth: showsSearchField ? minimumExpandedSearchWidth : nil,
-            maxWidth: showsSearchField ? .infinity : compactSearchWidth
-        )
+        .frame(maxWidth: showsSearchField ? .infinity : compactSearchWidth)
         .frame(height: PanelControlMetrics.floatingRowHeight)
         .panelGlassSurface(
             in: Capsule(),
