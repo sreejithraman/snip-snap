@@ -257,7 +257,7 @@ extension PanelTests {
     private func clipboardEditor(in fixture: HostedPanelFixture) async throws -> NSTextView {
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline {
-            if fixture.panel.listKeyTarget?.acceptsFieldEditor == true,
+            if fixture.panel.clipboardKeyTarget != nil,
                let editor = fixture.panel.firstResponder as? NSTextView,
                let field = findTextField(in: fixture.hostingView, placeholder: "Filter Clipboard"),
                (editor.delegate as AnyObject?) === field {
@@ -297,6 +297,40 @@ extension PanelTests {
         fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
         fixture.panel.sendEvent(enter)
         XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    func testRapidExitFromGlobalSearchKeepsClipboardKeyboardRouting() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+
+        fixture.coordinator.focusPanelSearch()
+        let field = try XCTUnwrap(waitForTextField(in: fixture.hostingView, placeholder: "Search"))
+        let deadline = Date().addingTimeInterval(2)
+        while field.currentEditor() == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let search = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        replaceText(in: search, with: "m")
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(fixture.model.query, "m")
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        // Let the departing results detach. A stale target can still handle Return during the animation.
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertFalse(fixture.model.isSearchExpanded)
+        _ = try await clipboardEditor(in: fixture)
+        let before = fixture.pasteboard.changeCount
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertNotEqual(fixture.pasteboard.changeCount, before)
         XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
         await fixture.model.clipboardHistory.flushPersistence()
     }

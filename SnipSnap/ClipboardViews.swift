@@ -80,7 +80,7 @@ struct ClipboardListView: View {
         }
         .background {
             if isInteractive {
-                PanelListKeyTarget(acceptsFieldEditor: true) { event in
+                PanelListKeyTarget(slot: \.clipboardKeyTarget) { event in
                     handleKey(event, entries: entries, app: app)
                 }
             }
