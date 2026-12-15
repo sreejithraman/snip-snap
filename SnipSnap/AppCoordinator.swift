@@ -641,6 +641,11 @@ final class AppCoordinator {
 
     func attachPanelWindow(_ window: NSWindow) {
         panelWindow = window
+        (window as? SnipSnapPanel)?.canStartClipboardFilter = { [weak self] in
+            guard let self else { return false }
+            return model.isShowingClipboard && model.clipboardFilter.isEmpty
+                && !model.isSearchExpanded && model.editingID == nil && !panelDialogs.isPresented
+        }
         observePanelUsability(window)
         appliedPanelComposerExpansion = 0
         applyPanelComposerExpansion()
