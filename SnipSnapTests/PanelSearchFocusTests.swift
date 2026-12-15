@@ -201,11 +201,25 @@ extension PanelTests {
     }
 
     @MainActor
-    func testTypingDuringClipboardTabAnimationKeepsTheFirstCharacters() async throws {
+    func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
-        PanelTabPage.clipboard.select(in: fixture.model)
+        // The tab button can take focus during mouse tracking. Selecting the model directly misses it.
+        let center = NSPoint(
+            x: AppWindowDefaults.effectGutter + PanelControlMetrics.tabItemWidth / 2,
+            y: AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight / 2
+        )
+        func click(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: fixture.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        let down = try click(.leftMouseDown)
+        NSApp.postEvent(try click(.leftMouseUp), atStart: true)
+        fixture.panel.sendEvent(down)
         try await Task.sleep(for: .milliseconds(70))
+        XCTAssertTrue(fixture.model.isShowingClipboard)
         for (key, code) in zip("mint", [UInt16(46), 34, 45, 17]) {
             fixture.panel.sendEvent(try panelKeyEvent(KeyEquivalent(key), keyCode: code, modifiers: [], in: fixture))
         }

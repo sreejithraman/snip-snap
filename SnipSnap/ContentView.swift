@@ -207,9 +207,9 @@ struct ContentView: View {
             if isPresented { sendDestination = nil }
         }
         .onChange(of: model.isShowingClipboard) { _, showing in
-            // The header is ready to type into before the page slide finishes.
             if showing {
-                focusedTarget = .clipboard
+                // As with the shortcut, let the header install its text field before requesting focus.
+                handlePanelFocusRequest(.clipboard)
             } else {
                 model.clipboardFilter = ""
             }
@@ -271,6 +271,7 @@ struct ContentView: View {
                 await Task.yield()
                 if model.isShowingClipboard,
                    !model.isSearchExpanded,
+                   !panelDialogs.isPresented,
                    model.editingID == nil {
                     focusedTarget = .clipboard
                 }
