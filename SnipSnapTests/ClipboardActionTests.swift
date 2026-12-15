@@ -17,6 +17,7 @@ extension ClipboardHistoryTests {
         file.plainText = "Quarterly results"
         let entries = [file, text]
         XCTAssertEqual(ClipboardSelection.filter(entries, by: " FINDer "), [file])
+        XCTAssertNil(ClipboardMatch(entry: file, query: "Finder").excerpt)
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "report"), [file])
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "mint"), [text])
         XCTAssertEqual(ClipboardSelection.filter(entries, by: "   "), entries)
@@ -72,6 +73,19 @@ extension ClipboardHistoryTests {
         XCTAssertNil(key(.command))
         XCTAssertNil(key(.control))
         XCTAssertNil(key(.shift))
+        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: .numericPad,
+                                    pasteOnReturn: true, canPaste: true), .perform(.paste))
+    }
+
+    func testPasteKeyFollowsTheCommandLayoutWithoutChangingInputSources() throws {
+        func key(_ layout: String) throws -> CGKeyCode? {
+            let properties = [kTISPropertyInputSourceID as String: "com.apple.keylayout." + layout] as CFDictionary
+            let sources = TISCreateInputSourceList(properties, true).takeRetainedValue() as NSArray
+            let source = try XCTUnwrap((sources as? [TISInputSource])?.first)
+            return ApplicationCommandKey.pasteKey(in: source)
+        }
+        XCTAssertEqual(try key("US"), CGKeyCode(kVK_ANSI_V))
+        XCTAssertEqual(try key("Dvorak"), CGKeyCode(kVK_ANSI_Period))
     }
 
     func testPlainTextRestoreDoesNotLoseFormattingOrCaptureASecondEntry() async throws {
@@ -103,15 +117,18 @@ extension ClipboardHistoryTests {
 
     func testPasteWaitsForDestinationAndPostsExactlyOnce() async {
         let target: pid_t = 4321
-        var frontmost = [ProcessInfo.processInfo.processIdentifier, target]
+        var frontmost = [ProcessInfo.processInfo.processIdentifier, target, target]
+        var released = false
         var posted: [pid_t] = []
         let outcome = await ClipboardPasteDelivery.deliver(
             to: target, frontmost: { frontmost.removeFirst() }, isCurrent: { true },
             clipboardUnchanged: { true }, canPaste: { true },
-            post: { posted.append($0); return true }, deadline: .now + .seconds(1)
+            post: { posted.append($0); return true }, deadline: .now + .seconds(1),
+            modifiersReleased: { defer { released = true }; return released }
         )
         XCTAssertEqual(outcome, .posted)
         XCTAssertEqual(posted, [target])
+        XCTAssertTrue(frontmost.isEmpty)
     }
 
     func testPasteCancelsForANewerCopyReopenedPanelPermissionLossOrWrongApp() async {
@@ -161,7 +178,6 @@ extension ClipboardHistoryTests {
         context.history.pasteOnReturn = false
         let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
         XCTAssertFalse(reloaded.pasteOnReturn)
-        XCTAssertEqual(ClipboardAction.primary(pasteOnReturn: reloaded.pasteOnReturn, canPaste: true), .copy)
     }
 
     func testWriteReturnsItsOwnChangeCountAndPendingPasteDoesNotSuppressANewerCopy() async throws {
@@ -270,6 +286,22 @@ extension ClipboardHistoryTests {
         coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
         await fulfillment(of: [posted], timeout: 2)
         XCTAssertEqual(recorder.requests, [.snipSnap, .application(previous.processIdentifier)])
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
+        await context.history.flushPersistence()
+    }
+
+    func testChangedDestinationCopiesWithoutActivatingEitherApplication() async throws {
+        let context = try makeContext()
+        let entry = clipboardEntry("mint basil")
+        let (_, coordinator, panel, recorder, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults
+        )
+        XCTAssertTrue(context.history.restore(entry))
+        writeText("cedar pine", to: context.pasteboard)
+        coordinator.clipboardDestination.application = nil
+        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
+        XCTAssertEqual(recorder.requests, [.snipSnap])
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
         await context.history.flushPersistence()

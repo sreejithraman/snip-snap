@@ -1,7 +1,6 @@
 import AppKit
 import SnipSnapCore
 import ApplicationServices
-import Carbon.HIToolbox
 import Combine
 import SwiftUI
 
@@ -87,7 +86,7 @@ struct ApplicationFocus: Sendable {
         activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
         activate: { _ = $0.activate(options: []) },
         pasteModifiersReleased: { ClipboardPasteDelivery.modifiersReleased() },
-        postPaste: { ApplicationCommandKey.post(kVK_ANSI_V, to: $0) }
+        postPaste: { ApplicationCommandKey.postPaste(to: $0) }
     )
 }
 

@@ -201,6 +201,36 @@ extension PanelTests {
     }
 
     @MainActor
+    func testTypingDuringClipboardTabAnimationKeepsTheFirstCharacters() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        PanelTabPage.clipboard.select(in: fixture.model)
+        try await Task.sleep(for: .milliseconds(70))
+        for (key, code) in zip("mint", [UInt16(46), 34, 45, 17]) {
+            fixture.panel.sendEvent(try panelKeyEvent(KeyEquivalent(key), keyCode: code, modifiers: [], in: fixture))
+        }
+        let editor = try await clipboardEditor(in: fixture)
+        XCTAssertEqual(editor.string, "mint")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertTrue(fixture.model.query.isEmpty)
+    }
+
+    @MainActor
+    private func clipboardEditor(in fixture: HostedPanelFixture) async throws -> NSTextView {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if fixture.panel.listKeyTarget?.acceptsFieldEditor == true,
+               let editor = fixture.panel.firstResponder as? NSTextView,
+               let field = findTextField(in: fixture.hostingView, placeholder: "Filter Clipboard"),
+               (editor.delegate as AnyObject?) === field {
+                return editor
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try XCTUnwrap(nil, "The Clipboard key target and its filter must be ready together.")
+    }
+
+    @MainActor
     func testClipboardFiltersInPlaceAndRoutesNavigationFromFieldEditor() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
@@ -211,13 +241,7 @@ extension PanelTests {
             XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
         }
         fixture.model.showClipboard()
-        let deadline = Date().addingTimeInterval(2)
-        while fixture.panel.listKeyTarget?.acceptsFieldEditor != true ||
-              !(fixture.panel.firstResponder is NSTextView) {
-            guard Date() < deadline else { return XCTFail("Clipboard must open ready to type.") }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let editor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        let editor = try await clipboardEditor(in: fixture)
         let enter = try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture)
         replaceText(in: editor, with: "no matches")
         try await Task.sleep(for: .milliseconds(100))
@@ -248,9 +272,7 @@ extension PanelTests {
         ])])
         XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
         fixture.model.showClipboard()
-        let filter = try XCTUnwrap(waitForTextField(in: fixture.hostingView, placeholder: "Filter Clipboard"))
-        XCTAssertTrue(fixture.panel.makeFirstResponder(filter))
-        let editor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        let editor = try await clipboardEditor(in: fixture)
         editor.setMarkedText("m", selectedRange: NSRange(location: 1, length: 0),
                              replacementRange: NSRange(location: 0, length: 0))
         XCTAssertTrue(editor.hasMarkedText())

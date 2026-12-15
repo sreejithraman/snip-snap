@@ -1,6 +1,7 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%lld of %lld, %@" : {},
     "Clear Clipboard filter" : {},
     "Clipboard changed. Paste canceled." : {},
     "Clipboard paused" : {},

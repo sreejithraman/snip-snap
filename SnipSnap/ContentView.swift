@@ -206,8 +206,13 @@ struct ContentView: View {
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
             if isPresented { sendDestination = nil }
         }
-        .onChange(of: model.isShowingClipboard) { _, _ in
-            model.clipboardFilter = ""
+        .onChange(of: model.isShowingClipboard) { _, showing in
+            // The header is ready to type into before the page slide finishes.
+            if showing {
+                focusedTarget = .clipboard
+            } else {
+                model.clipboardFilter = ""
+            }
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
@@ -261,7 +266,6 @@ struct ContentView: View {
         case .search:
             expandSearch()
         case .clipboard:
-            model.clipboardFilter = ""
             focusedTarget = nil
             Task { @MainActor in
                 await Task.yield()

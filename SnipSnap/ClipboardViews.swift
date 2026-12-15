@@ -14,7 +14,6 @@ struct ClipboardListView: View {
     @ObservedObject private var history: ClipboardHistory
     @ObservedObject private var destination: ClipboardDestination
     @ObservedObject private var permissions: AccessibilityPermissionController
-    private var pasteOnReturn: Bool { history.pasteOnReturn }
     private var query: String { model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var selection = ClipboardSelection()
     @State private var commandNumberOwner = CommandNumberOwner()
@@ -68,7 +67,6 @@ struct ClipboardListView: View {
                         guard active else { return }
                         updateNumberedRows(entries.map(\.id))
                         selection.reconcile(entries, searching: !query.isEmpty, reset: true)
-                        focusedTarget = .clipboard
                     }
                     .onReceive(coordinator.panelFocusRequests) { request in
                         guard case .clipboard = request, isInteractive else { return }
@@ -195,7 +193,7 @@ struct ClipboardListView: View {
     }
 
     private func actionBar(_ entry: ClipboardEntry, app: NSRunningApplication?) -> some View {
-        let primary = ClipboardAction.primary(pasteOnReturn: pasteOnReturn, canPaste: app != nil)
+        let primary = ClipboardAction.primary(pasteOnReturn: history.pasteOnReturn, canPaste: app != nil)
         let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? String(localized: "Paste")
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             if entry.supportsPlainText {
@@ -244,11 +242,18 @@ struct ClipboardListView: View {
               !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
               let command = ClipboardKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
-                pasteOnReturn: pasteOnReturn, canPaste: app != nil
+                pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
               ) else { return false }
         switch command {
         case .move(let delta):
             selection.move(delta, in: entries)
+            if NSWorkspace.shared.isVoiceOverEnabled,
+               let index = entries.firstIndex(where: { $0.id == selection.id }) {
+                let entry = entries[index]
+                let title = entry.text.isEmpty ? String(localized: "Image") : String(entry.text.prefix(80))
+                let message = String(localized: "\(index + 1) of \(entries.count), \(title)")
+                AccessibilityNotification.Announcement(message).post()
+            }
         case .perform(let action):
             guard !event.isARepeat, let id = selection.id, entries.contains(where: { $0.id == id }) else { return true }
             coordinator.performClipboardAction(action, entryID: id, destination: app)
@@ -357,6 +362,16 @@ struct ClipboardEntryRow: View {
                         Button("Retry", action: retrySync).appFont(.caption2)
                     }
                 }
+            }
+        }
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule()
+                    .fill(SnipSnapTheme.controlTint)
+                    .frame(width: 3, height: PanelCardLeadingMetrics.side)
+                    .padding(.leading, SnipSnapSpacing.relatedContent)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .background {
@@ -506,7 +521,7 @@ struct ClipboardMatch {
 
     init(entry: ClipboardEntry, query: String) {
         let text = entry.text.isEmpty ? String(localized: "Clipboard item") : entry.text
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = query
         guard !needle.isEmpty else {
             content = .literal(text)
             excerpt = nil
@@ -521,6 +536,12 @@ struct ClipboardMatch {
             return
         }
         content = .literal(text)
+        if entry.sourceApplication?.localizedStandardContains(needle) == true,
+           !text.localizedStandardContains(needle) {
+            // The source is already visible in the row metadata.
+            excerpt = nil
+            return
+        }
         let searchable = entry.searchText
         guard let range = searchable.localizedStandardRange(of: needle) else {
             excerpt = nil

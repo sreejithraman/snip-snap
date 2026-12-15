@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 extension ClipboardEntry {
     @MainActor
-    func write(to pasteboard: NSPasteboard = .general, asPlainText: Bool = false) -> Int? {
+    func write(to pasteboard: NSPasteboard, asPlainText: Bool) -> Int? {
         let changeCount = pasteboard.changeCount
         let previous = PasteboardSnapshotStore.snapshot(pasteboard)
         let pasteboardItems: [NSPasteboardItem]
