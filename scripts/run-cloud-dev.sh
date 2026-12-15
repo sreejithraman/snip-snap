@@ -19,6 +19,14 @@ case "$mode" in
     *) print -u2 "Usage: scripts/run.sh cloud-mac | cloud-ios-device DEVICE_UDID"; exit 2 ;;
 esac
 
+web_client=""
+if [[ "${SNIP_SNAP_CLOUD_DEV_WEB:-}" == 1 ]]; then
+    if [[ -t 0 ]] || ! IFS= read -r web_client || [[ -z "$web_client" || "$web_client" == *[[:space:]]* ]]; then
+        print -u2 "Pipe the Development Web Services API token on stdin."
+        exit 2
+    fi
+fi
+
 slot="$("$script_dir/dev-slot.sh" claim)"
 dev_state_dir="${SNIP_SNAP_DEV_STATE_DIR:-$HOME/Library/Application Support/Snip Snap/Development}"
 derived_data="$dev_state_dir/build/cloud-$platform-slot-$slot"
@@ -108,10 +116,16 @@ fi
 backup_app="$staging_dir/previous.app"
 [[ ! -e "$installed_app" ]] || /bin/mv "$installed_app" "$backup_app"
 /bin/mv "$staged_app" "$installed_app"
+xcrun_tool="${SNIP_SNAP_XCRUN:-xcrun}"
 if [[ "$platform" == macos ]]; then
-    open_tool="${SNIP_SNAP_OPEN:-/usr/bin/open}"
-    "$open_tool" -n --env "SNIP_SNAP_STORE_PATH=$store_path" \
-        --env SNIP_SNAP_SHOW_PANEL_ON_LAUNCH=1 "$installed_app"
+    if [[ -n "$web_client" ]]; then
+        builtin print -r -- "$web_client" | "$xcrun_tool" swift \
+            "$script_dir/cloud-dev-web-open.swift" "$store_path" "$installed_app"
+    else
+        open_tool="${SNIP_SNAP_OPEN:-/usr/bin/open}"
+        "$open_tool" -n --env "SNIP_SNAP_STORE_PATH=$store_path" \
+            --env SNIP_SNAP_SHOW_PANEL_ON_LAUNCH=1 "$installed_app"
+    fi
     for _ in {1..30}; do
         [[ -z "$(matching_mac_process_ids)" ]] || break
         /bin/sleep 0.1
@@ -121,9 +135,12 @@ if [[ "$platform" == macos ]]; then
         exit 1
     fi
 else
-    xcrun_tool="${SNIP_SNAP_XCRUN:-xcrun}"
     "$xcrun_tool" devicectl device install app --device "$device_id" "$installed_app"
+    if [[ -n "$web_client" ]]; then
+        export DEVICECTL_CHILD_SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN="$web_client"
+    fi
     "$xcrun_tool" devicectl device process launch --device "$device_id" --terminate-existing "$bundle_id"
+    unset DEVICECTL_CHILD_SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN
 fi
 print "Opened Snip Snap Cloud Dev $slot on $platform (Development iCloud)."
 print "Runtime: $runtime_dir"

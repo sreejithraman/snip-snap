@@ -46,7 +46,7 @@ struct SnipCommandDispatcher {
 
     func perform(_ command: SnipCommand, on ids: Set<UUID>? = nil, to pasteboard: NSPasteboard = .general) {
         let targets = ids ?? model.selection
-        Task { await performNow(command, on: targets, to: pasteboard) }
+        model.runLibraryTask { await performNow(command, on: targets, to: pasteboard) }
     }
 
     func performNow(_ command: SnipCommand, on ids: Set<UUID>, to pasteboard: NSPasteboard = .general) async {

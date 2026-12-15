@@ -44,6 +44,7 @@ struct IOSLibraryStartup {
     let recoveryScope: SnipRecoveryScope?
     let syncModeStore: SnipSyncModeStore?
     let syncModeRootURL: URL
+    let libraryRootURL: URL
     let clipboardRootURL: URL
     let attachmentCacheRootURL: URL?
 }
@@ -53,8 +54,14 @@ final class IOSAppSession {
     let model: IOSAppModel
     let clipboard: IOSClipboardModel
     let syncedContentSettings: SyncedContentSettingsModel
+    let composer: CompactComposerStorage
+    private let deviceSession: IOSAppSession?
+    var device: IOSAppSession { deviceSession ?? self }
+    weak var settingsBackupLifetime: IOSSettingsBackupLifetime?
+    lazy var copyShare: IOSCopyShareCoordinator = deviceSession?.copyShare ?? IOSCopyShareCoordinator()
 
     private let shareImporter: IOSShareImportCoordinator?
+    var isImportingShares: Bool { shareImporter?.isImporting == true }
     private let shareDestinationPublisher: ShareListCatalogPublisher?
     private let cloudSyncSession: (any IOSCloudSyncSessionHandling)?
     private let cloudLifecycleHooks: SnipSnapCloudLifecycleHooks
@@ -81,20 +88,26 @@ final class IOSAppSession {
         clipboardRootURL: URL? = nil,
         clipboardSyncRootURL: URL? = nil,
         clipboardContainerIdentifier: String? = nil,
+        composer: CompactComposerStorage = CompactComposerStorage(),
+        deviceSession: IOSAppSession? = nil,
+        defaults: UserDefaults = .standard,
         diagnostics: AppDiagnosticRecorder = .live
     ) {
+        self.deviceSession = deviceSession
+        self.composer = composer
         let shareDestinationPublisher = shareImports.map {
             ShareListCatalogPublisher(imports: $0)
         }
         let model = IOSAppModel(
             library: library,
+            defaults: defaults,
             userActions: userActions,
             userActionsFactory: userActionsFactory,
             recoveryScope: recoveryScope,
             initialSnapshot: initialSnapshot,
             startupError: startupError,
             cloudSyncHandler: cloudSyncHandler,
-            haptics: haptics,
+            haptics: deviceSession?.model.haptics ?? haptics,
             diagnostics: diagnostics,
             publishShareDestinations: shareDestinationPublisher.map { publisher in
                 { lists in
@@ -104,7 +117,7 @@ final class IOSAppSession {
         )
         self.model = model
         self.shareDestinationPublisher = shareDestinationPublisher
-        let clipboard = IOSClipboardModel(
+        let clipboard = deviceSession?.clipboard ?? IOSClipboardModel(
             rootURL: clipboardRootURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("Clipboard-Preview-" + UUID().uuidString),
             syncRootURL: clipboardSyncRootURL,
             settings: syncedContentSettings,
@@ -141,6 +154,10 @@ final class IOSAppSession {
             }
         }
         let syncOperation: @MainActor @Sendable () async throws -> Void = {
+            if deviceSession != nil {
+                await cloudSyncHandler?.scheduleSyncAfterLocalChange()
+                return
+            }
             try await Self.synchronizeCloudSessionOrThrow(
                 cloudSyncSession,
                 model: model,
@@ -187,18 +204,15 @@ final class IOSAppSession {
     func launch(afterLoading: () -> Void = {}) async {
         await model.load()
         afterLoading()
-        shareDestinationPublisher?.enqueue(model.lists, force: true)
-        await cloudLifecycleHooks.run()
-        await clipboard.synchronize()
-        if let shareImporter {
-            await shareImporter.importPendingAndReload()
-        }
+        await foreground()
     }
 
     func foreground() async {
         shareDestinationPublisher?.enqueue(model.lists, force: true)
-        await cloudLifecycleHooks.run()
-        await clipboard.synchronize()
+        if deviceSession == nil {
+            await cloudLifecycleHooks.run()
+            await clipboard.synchronize()
+        }
         await shareImporter?.importPendingAndReload()
     }
 
@@ -214,6 +228,10 @@ final class IOSAppSession {
 
     func retrySyncWhenPossible() async {
         model.haptics.invalidatePendingFeedback()
+        if deviceSession != nil {
+            await model.cloudSyncHandler?.retrySyncWhenPossible()
+            return
+        }
         await syncedContentSettings.performExplicitSync {
             try? await Self.synchronizeCloudSessionOrThrow(
                 cloudSyncSession,
@@ -341,6 +359,10 @@ final class IOSShareImportCoordinator {
     private let importOperation: @Sendable () async -> ShareImportSummary
     private let syncOperation: @MainActor @Sendable () async throws -> Void
     private var phase = ImportPhase.idle
+    var isImporting: Bool {
+        if case .importing = phase { return true }
+        return false
+    }
 
     init(
         model: IOSAppModel,

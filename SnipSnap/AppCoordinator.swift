@@ -2,6 +2,7 @@ import AppKit
 import SnipSnapCore
 import ApplicationServices
 import Combine
+import Quartz
 import SwiftUI
 
 enum PanelFocusRequest {
@@ -100,12 +101,14 @@ final class AppCoordinator {
         @escaping (NSApplication.ModalResponse) -> Void
     ) -> Void
 
-    private let model: AppModel
+    let libraries: MacLibrarySelection
+    private var model: AppModel { libraries.model }
+    private(set) var selectionCapturesInFlight = 0
     var clipboardHistory: ClipboardHistory { model.clipboardHistory }
     let shortcutSettings: ShortcutSettings
     private let makeHotKeyManager: (@escaping (GlobalHotKeyAction) -> Void) -> any GlobalHotKeyManaging
     let accessibilityPermissions: AccessibilityPermissionController
-    private let selectionReader = AccessibilitySelectionReader()
+    private var selectionReader = AccessibilitySelectionReader()
     private let hud = CaptureHUDController()
     let panelFocusRequests = PassthroughSubject<PanelFocusRequest, Never>()
     private var hotKeys: (any GlobalHotKeyManaging)?
@@ -161,7 +164,7 @@ final class AppCoordinator {
         },
         applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus
     ) {
-        self.model = model
+        libraries = MacLibrarySelection(device: model)
         self.shortcutSettings = shortcutSettings
         self.makeHotKeyManager = makeHotKeyManager
         self.beginFilePanel = beginFilePanel
@@ -380,6 +383,18 @@ final class AppCoordinator {
         }
     }
 
+    func libraryDidChange() {
+        // The reader remembers the previous selection for duplicate detection.
+        selectionReader = AccessibilitySelectionReader()
+        if QLPreviewPanel.sharedPreviewPanelExists() {
+            QLPreviewPanel.shared()?.orderOut(nil)
+        }
+        panelFocusRequestGeneration += 1
+        openSettingsAction = nil
+        setSnipCommandFocusActive(false)
+        updatePanelComposerExpansion(0)
+    }
+
     /// Original dismissal callbacks may queue one terminal cleanup batch,
     /// deduplicated by workflow ID. Requests raised by that batch are discarded
     /// without callbacks so hiding cannot prolong itself through new requests.
@@ -526,6 +541,7 @@ final class AppCoordinator {
             return
         }
         let requestID = UUID()
+        selectionCapturesInFlight += 1
         let name = sourceApplication.localizedName ?? String(localized: "Unknown app")
         let clipboardHistory = model.clipboardHistory
         let suppressionToken = clipboardHistory.beginSuppression()
@@ -536,6 +552,7 @@ final class AppCoordinator {
             Task { @MainActor in
                 clipboardHistory.endSuppression(suppressionToken)
                 guard let self else { return }
+                defer { self.selectionCapturesInFlight -= 1 }
                 switch result {
                 case .success(let capture):
                     let staging = await Task.detached(priority: .userInitiated) {

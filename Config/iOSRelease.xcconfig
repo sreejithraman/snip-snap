@@ -2,6 +2,8 @@
 #include "iOSShared.xcconfig"
 
 
+SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN = $(SNIP_SNAP_CI_WEB_API_TOKEN)
+
 // Official release values may come from this ignored file or from CI.
 #include? "Local.xcconfig"
 

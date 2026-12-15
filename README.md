@@ -97,12 +97,29 @@ Snip Snap needs no sign-in and has no tracking. Snip Snap does not send
 local-only data to CloudKit. Turn on iCloud Sync to sync saved snips and
 attachments.
 
-With iCloud Sync on, Snip Snap stores saved snips and attachments in your
-private iCloud database. Snip Snap's maintainers cannot inspect your private
-records in CloudKit Console. Apple encrypts synced data in transit and at rest;
-Snip Snap stores user fields as encrypted values and file bytes as `CKAsset`
-data. Those user fields and attachments are end-to-end encrypted only when
-Advanced Data Protection is on for your iCloud account.
+To use another iCloud account, choose **Add iCloud Account** in Settings
+(in the **iCloud** tab on Mac).
+Give the library a name on this device and sign in with Apple. Use the account
+menu above your snips to switch back to the device library or to another
+account. Each keeps its own snips, lists, attachments and drafts. Clipboard
+history always belongs to the device account.
+
+Add the same account separately on each device. Leave that library open in
+the foreground to receive changes, or choose **Sync Now** from its menu in
+Settings. Signing out hides the library and removes its sign-in from this
+device. Local files and pending edits stay on the device for the next sign-in
+to that account. Signing out leaves iCloud data alone.
+
+Snip Snap stores synced snips and attachments in each account’s private
+iCloud database. Snip Snap’s maintainers cannot inspect your private records
+in CloudKit Console. Apple encrypts synced data in transit and at rest.
+
+The device account uses Apple’s native CloudKit sync. Its encrypted fields
+and attachments are end-to-end encrypted only with
+[Advanced Data Protection](https://support.apple.com/en-us/102651).
+Additional accounts use CloudKit Web Services. Snip Snap sends text and
+files directly to Apple over HTTPS and asks CloudKit to encrypt user fields.
+Snip Snap cannot guarantee end-to-end encryption for these web transfers.
 
 Snip Snap supports iCloud Sync attachments up to 25 MiB each and 100 MiB total
 per snip. These are Snip Snap limits, not Apple limits. Local-only attachments

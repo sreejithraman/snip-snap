@@ -1,6 +1,47 @@
 import XCTest
 
 extension SnipSnapiOSUITests {
+    func testLibrarySelectorKeepsSavedSnipsAndDraftsInTheirAccountAfterRelaunch() {
+        continueAfterFailure = false
+        let app = launchApp(withAccounts: true)
+        let selector = app.buttons["library-account-menu"]
+        XCTAssertFalse(selector.exists)
+        createSnip("Device only", in: app)
+        let deviceSnip = collectionRow(named: "Device only", in: app)
+        XCTAssertTrue(deviceSnip.waitForExistence(timeout: 5))
+        let composer = app.descendants(matching: .any)["composer-text"].firstMatch
+        composer.tap()
+        composer.typeText("Device draft")
+        openSettings(in: app)
+        let addAccount = app.buttons["add-icloud-account"]
+        XCTAssertTrue(addAccount.waitForExistence(timeout: 5))
+        addAccount.tap()
+        let field = app.textFields["account-name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Work")
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(selector.waitForExistence(timeout: 8))
+        waitForAppStartup(in: app)
+        XCTAssertFalse(deviceSnip.exists)
+        createSnip("Work only", in: app)
+        let workSnip = collectionRow(named: "Work only", in: app)
+        XCTAssertTrue(workSnip.waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        waitForAppStartup(in: app)
+        XCTAssertTrue(workSnip.waitForExistence(timeout: 5))
+        XCTAssertFalse(deviceSnip.exists)
+        selector.tap()
+        let device = app.buttons.matching(NSPredicate(format: "label IN %@", ["This iPhone", "This iPad"])).firstMatch
+        XCTAssertTrue(device.waitForExistence(timeout: 3))
+        device.tap()
+        XCTAssertTrue(deviceSnip.waitForExistence(timeout: 5))
+        XCTAssertFalse(workSnip.exists)
+        XCTAssertEqual(composer.value as? String, "Device draft")
+    }
+
     func testHapticsPreferenceCanChangeAndSurvivesRelaunch() {
         continueAfterFailure = false
         let app = launchApp()

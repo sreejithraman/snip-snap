@@ -5,6 +5,19 @@ signing_policy_fail() {
     return 1
 }
 
+# Only official archive jobs require the public CloudKit Web Services client
+# identifier. Compare in memory without printing it, even on configuration errors.
+signing_policy_verify_web_client() {
+    [[ -v SNIP_SNAP_CI_WEB_API_TOKEN ]] || return 0
+    local info="$1" client="" deployment=""
+    client="$(/usr/bin/plutil -extract SnipSnapCloudKitWebAPIToken raw -o - "$info" 2>/dev/null)" || client=""
+    deployment="$(/usr/bin/plutil -extract SnipSnapCloudKitEnvironment raw -o - "$info" 2>/dev/null)" || deployment=""
+    if [[ -z "$client" || "$client" != "$SNIP_SNAP_CI_WEB_API_TOKEN" || "$deployment" != Production ]]; then
+        signing_policy_fail "the signed app is missing its Production CloudKit web client configuration"
+        return 1
+    fi
+}
+
 signing_policy_resign_exported_mac_app() {
     local archive_app="$1"
     local exported_app="$2"
@@ -181,6 +194,36 @@ signing_policy_entitlement_path() {
     path="${path//\$\(PROJECT_DIR\)/$repo_dir}"
     [[ "$path" == /* ]] || path="$repo_dir/$path"
     print -r -- "$path"
+}
+
+# macOS CloudKit signing alone doesn't grant access to the Data Protection
+# Keychain. Build a private copy so existing local and CI signing inputs work.
+signing_policy_mac_entitlements() {
+    local source_file="$1" output="$2"
+    local private_group='$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)'
+    /bin/cp "$source_file" "$output" || return 1
+    if signing_policy_plist_has_key "$output" keychain-access-groups; then
+        signing_policy_single_keychain_group "$output" "$private_group" || {
+            signing_policy_fail "expected only the Mac app's private Keychain group"
+            return 1
+        }
+    else
+        /usr/bin/plutil -insert keychain-access-groups \
+            -json '["$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"]' "$output"
+    fi
+}
+
+signing_policy_single_keychain_group() {
+    [[ "$(/usr/bin/plutil -extract keychain-access-groups raw -o - "$1" 2>/dev/null)" == 1 ]] &&
+        signing_policy_plist_array_contains "$1" keychain-access-groups "$2"
+}
+
+signing_policy_private_keychain() {
+    local signed="$1" profile="$2" identifier="$3"
+    [[ -n "$identifier" && "$identifier" == *.* ]] &&
+        signing_policy_plist_value_equals "$signed" com.apple.application-identifier "$identifier" &&
+        signing_policy_single_keychain_group "$signed" "$identifier" &&
+        signing_policy_plist_array_contains "$profile" keychain-access-groups "$identifier" "${identifier%%.*}.*"
 }
 
 signing_policy_plist_array_contains() {
@@ -443,6 +486,10 @@ signing_policy_verify_cloud_dev_profile() {
         done
     fi
     $identifier_matches || missing+=("profile application prefix and bundle identifier")
+    if [[ "$platform" == macos ]]; then
+        signing_policy_private_keychain "$signed_entitlements" "$grants" "$profile_identifier" || \
+            missing+=("private Keychain group")
+    fi
     [[ -n "$signed_identifier" && "$signed_identifier" == "$profile_identifier" ]] || missing+=("signed/profile application identity agreement")
     # macOS authorizes team-prefixed groups through the signing team, without registration.
     # Registered group.* identifiers and every iOS group require profile grants.
@@ -632,6 +679,8 @@ signing_policy_verify_production_cloudkit_app() {
         done
     fi
     $app_identifier_matches || missing+=("profile application identifier")
+    signing_policy_private_keychain "$entitlements" "$profile_entitlements" "$application_identifier" || \
+        missing+=("private Keychain group")
     signing_policy_plist_array_contains \
         "$profile_entitlements" com.apple.developer.icloud-container-identifiers \
         "$cloudkit_container_identifier" || missing+=("profile CloudKit container")

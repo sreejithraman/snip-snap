@@ -120,6 +120,7 @@ if ! /bin/mkdir "$lock_dir" 2>/dev/null; then
     print -u2 "Snip Snap iOS Dev $slot is already building or starting. Check $lock_dir."
     exit 1
 fi
+print -r -- "$$" > "$lock_dir/owner"
 owned_command_pid=""
 run_owned_command() {
     local timeout_seconds="$1"
@@ -137,6 +138,7 @@ cleanup() {
         wait "$owned_command_pid" 2>/dev/null || true
     fi
     share_fixture_cleanup
+    /bin/rm -f "$lock_dir/owner"
     /bin/rmdir "$lock_dir" 2>/dev/null || true
 }
 trap cleanup EXIT

@@ -20,6 +20,18 @@ tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ['FAKE_CALLS'], 'a') as f:
     f.write(json.dumps([tool, args]) + '\n')
+if os.environ.get('FAKE_EXPECT_WEB_CLIENT'):
+    token = 'test-client+/='
+    assert token not in ' '.join(args)
+    forwarded = os.environ.get('DEVICECTL_CHILD_SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN')
+    if tool == 'xcrun' and args[:4] == ['devicectl', 'device', 'process', 'launch']:
+        assert forwarded == token
+    else:
+        assert forwarded is None
+    if tool == 'xcrun' and args[:1] == ['swift']:
+        assert args[1].endswith('/cloud-dev-web-open.swift')
+        assert sys.stdin.readline().strip() == token
+        tool = 'open'
 if tool == 'xcodebuild':
     settings = dict(a.split('=', 1) for a in args if '=' in a and not a.startswith('-'))
     target = args[args.index('-target') + 1] if '-target' in args else (
@@ -63,6 +75,10 @@ if tool == 'xcodebuild':
         signed_team = os.environ.get('FAKE_SIGNED_TEAM', 'FAKE123456')
         ent['com.apple.developer.team-identifier'] = signed_team
         ent['com.apple.application-identifier' if mac else 'application-identifier'] = signed_team + '.' + product
+        if mac:
+            prepared = plistlib.loads(Path(settings['CODE_SIGN_ENTITLEMENTS']).read_bytes())
+            assert prepared['keychain-access-groups'] == ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']
+            ent['keychain-access-groups'] = [signed_team + '.' + product]
         (app / '.signed-entitlements').write_bytes(plistlib.dumps(ent))
         profile = info_dir / ('embedded.provisionprofile' if mac else 'embedded.mobileprovision')
         profile_ent = dict(ent)
@@ -204,12 +220,25 @@ class CloudDevRunTests(unittest.TestCase):
                 except ProcessLookupError:
                     pass
 
-    def run_command(self, *args, **extra):
+    def run_command(self, *args, stdin=None, **extra):
         return subprocess.run([str(SCRIPTS / 'run.sh'), *args], env={**self.env, **extra},
-                              capture_output=True, text=True, timeout=90)
+                              input=stdin, capture_output=True, text=True, timeout=90)
 
     def calls(self):
         return [json.loads(line) for line in self.calls_path.read_text().splitlines()] if self.calls_path.exists() else []
+
+    def test_web_client_reaches_only_the_verified_app_at_launch(self):
+        for args in (('cloud-mac',), ('cloud-ios-device', 'FAKE-DEVICE')):
+            result = self.run_command(*args, stdin='test-client+/=\n',
+                                      SNIP_SNAP_CLOUD_DEV_WEB='1', FAKE_EXPECT_WEB_CLIENT='1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('test-client', result.stderr + result.stdout + self.calls_path.read_text())
+        self.assertTrue(any(tool == 'xcrun' and args[:1] == ['swift'] for tool, args in self.calls()))
+
+    def test_empty_web_client_fails_before_installing(self):
+        result = self.run_command('cloud-mac', stdin='', SNIP_SNAP_CLOUD_DEV_WEB='1')
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.calls())
 
     def test_mac_run_uses_cloud_slot_and_installs_before_opening(self):
         r = self.run_command('cloud-mac')

@@ -29,6 +29,7 @@ final class ShareExtensionModel {
     private let extensionContext: NSExtensionContext
     private let imports: ShareImportStore?
     private let staging: ShareImportStagingArea?
+    private let accountID: UUID?
     private let diagnostics: AppDiagnosticRecorder
     private let saveImport: (@MainActor (ShareImportRequest) async throws -> Void)?
     private let defaults: UserDefaults
@@ -61,6 +62,7 @@ final class ShareExtensionModel {
         self.diagnostics = diagnostics
         self.saveImport = saveImport
         guard let sharedRootURL else {
+            accountID = nil
             imports = nil
             staging = nil
             phase = .unavailable
@@ -68,10 +70,14 @@ final class ShareExtensionModel {
                 errorCode: "share.sharedContainerUnavailable", visibility: .user))
             return
         }
-        imports = ShareImportStore(sharedRootURL: sharedRootURL)
         do {
-            staging = try makeStaging(sharedRootURL)
+            let selection = try ShareAccountRouting(sharedRootURL: sharedRootURL).selected()
+            staging = try makeStaging(selection.sharedRootURL)
+            imports = selection.imports
+            accountID = selection.id
         } catch {
+            accountID = nil
+            imports = nil
             staging = nil
             phase = .failed(error.localizedDescription)
             if !isDiagnosticCancellation(error) {
@@ -109,7 +115,7 @@ final class ShareExtensionModel {
             content = loaded.text
             attachments = loaded.attachments
             lists = loadedLists
-            let rememberedID = defaults.string(forKey: Self.destinationKey)
+            let rememberedID = defaults.string(forKey: destinationKey)
                 .flatMap(UUID.init(uuidString:))
             destinationListID = SnipShareDestination.resolve(
                 rememberedListID: rememberedID,
@@ -157,7 +163,7 @@ final class ShareExtensionModel {
             if phase != .cancelled { phase = .published }
             _ = await diagnostics.flush(timeout: 0.5)
             guard phase != .cancelled, !Task.isCancelled else { return }
-            defaults.set(destinationListID.uuidString, forKey: Self.destinationKey)
+            defaults.set(destinationListID.uuidString, forKey: destinationKey)
             extensionContext.completeRequest(returningItems: nil)
         } catch {
             guard phase != .cancelled else { return }
@@ -165,11 +171,16 @@ final class ShareExtensionModel {
                 phase = .editing
                 return
             }
+            if error as? ShareImportError == .unavailableAccount { staging.discard() }
             diagnostics.record(.failure(operation: "share.extension_save", error: error, visibility: .user))
             _ = await diagnostics.flush(timeout: 0.5)
             guard phase != .cancelled else { return }
             phase = Task.isCancelled ? .editing : .failed(error.localizedDescription)
         }
     }
-    private static let destinationKey = "share.lastDestinationListID"
+
+    private var destinationKey: String {
+        let key = "share.lastDestinationListID"
+        return accountID.map { "\(key).\($0.uuidString)" } ?? key
+    }
 }

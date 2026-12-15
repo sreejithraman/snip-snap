@@ -117,6 +117,8 @@ final class SnipLibraryLocationTests: XCTestCase {
 
     XCTAssertEqual(adopted.storeURL, appContainer.storeURL)
     XCTAssertEqual(adopted.syncModeRootURL, appGroup.syncModeRootURL)
+    XCTAssertEqual(adopted.libraryRootURL, appContainer.libraryRootURL)
+    XCTAssertNotEqual(adopted.libraryRootURL, groupRoot)
     XCTAssertFalse(exists(appContainer.syncModeRootURL))
     XCTAssertEqual(try readMarker(in: adopted.syncModeRootURL), "activation")
     let snapshot = try await SwiftDataSnipLibrary(storeURL: adopted.storeURL)
