@@ -1,4 +1,5 @@
 import QuickLook
+import SnipSnapCloud
 import SnipSnapCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,6 +23,7 @@ enum StandaloneFileImporter {
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.libraryAccounts) private var accounts
     @EnvironmentObject private var shortcutSettings: ShortcutSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -34,7 +36,6 @@ struct ContentView: View {
     @ObservedObject private var panelDialogs: PanelDialogPresentationState
     @ObservedObject private var fileDropController: PanelFileDropController
     private let syncedContentSettings: SyncedContentSettingsModel?
-    private let syncNow: (@MainActor () async -> Void)?
     private let dragSessionController: PanelDragSessionController
 
     @State private var entryDrafts: [UUID: ComposerDraft] = [:]
@@ -61,12 +62,10 @@ struct ContentView: View {
         coordinator: AppCoordinator,
         fileDropController: PanelFileDropController,
         dragSessionController: PanelDragSessionController,
-        syncedContentSettings: SyncedContentSettingsModel? = nil,
-        syncNow: (@MainActor () async -> Void)? = nil
+        syncedContentSettings: SyncedContentSettingsModel? = nil
     ) {
         self.coordinator = coordinator
         self.syncedContentSettings = syncedContentSettings
-        self.syncNow = syncNow
         _accessibilityPermissions = ObservedObject(
             wrappedValue: coordinator.accessibilityPermissions
         )
@@ -116,7 +115,7 @@ struct ContentView: View {
             if isPresented { presentStandaloneFileImporter() }
         }
         .onReceive(fileDropController.fileDrops) { urls in
-            guard !panelDialogs.isPresented else { return }
+            guard coordinator.libraries.model === model, !panelDialogs.isPresented else { return }
             if let session = model.inlineEditSessionID {
                 model.addInlineEditAttachments(urls, to: session)
             } else {
@@ -126,7 +125,10 @@ struct ContentView: View {
     }
 
     private var panelLayout: some View {
-        VStack(spacing: SnipSnapSpacing.relatedContent) {
+        let target = coordinator.libraries.panelSyncTarget(
+            for: model, selected: accounts?.selected, deviceSettings: syncedContentSettings
+        )
+        return VStack(spacing: SnipSnapSpacing.relatedContent) {
             PanelHeaderView(
                 model: model,
                 accessibilityPermissions: accessibilityPermissions,
@@ -141,8 +143,8 @@ struct ContentView: View {
                     showingNewList = true
                 },
                 selectAllVisible: selectAllVisible,
-                syncedContentSettings: syncedContentSettings,
-                syncNow: syncNow
+                syncedContentSettings: target.settings,
+                syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
             )
 
             if accessibilityPermissions.isSetupCardVisible {
@@ -186,7 +188,7 @@ struct ContentView: View {
             commandNumberPicker.setEnabled(hasCommandNumberFocus)
         }
         .onDisappear {
-            coordinator.openSettingsAction = nil
+            if coordinator.libraries.model === model { coordinator.openSettingsAction = nil }
             commandNumberPicker.stopMonitoring()
         }
         .onChange(of: hasCommandNumberFocus, initial: true) { _, isEnabled in
@@ -223,6 +225,7 @@ struct ContentView: View {
         }
         .onReceive(coordinator.panelFocusRequests, perform: handlePanelFocusRequest)
         .onChange(of: hasSnipCommandFocus, initial: true) { _, isActive in
+            guard coordinator.libraries.model === model else { return }
             coordinator.setSnipCommandFocusActive(isActive)
         }
         .onExitCommand(perform: handleCancel)
@@ -479,6 +482,7 @@ struct ContentView: View {
     }
 
     private func pickCommandNumber(_ target: CommandNumberTarget) {
+        guard coordinator.libraries.model === model else { return }
         switch target {
         case .snip(let id):
             guard let snip = model.snips.first(where: { $0.id == id }) else { return }
@@ -869,6 +873,7 @@ struct ContentView: View {
     }
 
     private func openAttachmentPreview(_ urls: [URL], selectedURL: URL) {
+        guard coordinator.libraries.model === model else { return }
         sendDestination = nil
         previewURLs = urls
         selectedPreviewURL = selectedURL
@@ -896,7 +901,7 @@ struct ContentView: View {
     @MainActor
     private func pasteLargeTextIntoComposer(_ text: String, for listID: UUID) {
         let scope = model.composerDraftScope
-        Task {
+        model.runLibraryTask {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try LargePastedText.write(text) }
             }.value
@@ -919,7 +924,7 @@ struct ContentView: View {
     @MainActor
     private func pasteImagesIntoComposer(_ images: [PanelPastedImage], for listID: UUID) {
         let scope = model.composerDraftScope
-        Task {
+        model.runLibraryTask {
             let result = await Task.detached(priority: .userInitiated) {
                 PanelPastedImageStaging.write(images)
             }.value
@@ -940,6 +945,7 @@ struct ContentView: View {
     }
 
     private func updatePanelComposerExpansion(for height: CGFloat) {
+        guard coordinator.libraries.model === model else { return }
         let expansion = model.isShowingClipboard || model.isSearchExpanded
             ? 0
             : max(height - PanelControlMetrics.inlineEntryBaseHeight, 0)
@@ -954,7 +960,7 @@ struct ContentView: View {
         let scope = model.composerDraftScope
         guard selectedPage == .list(listID), canSaveInlineEntry(for: listID) else { return }
         isSavingInlineEntry = true
-        Task {
+        model.runLibraryTask {
             defer { isSavingInlineEntry = false }
             let saved = await model.saveComposerDraft(
                 content: text, listID: listID, destinationListID: destinationID,
@@ -1006,7 +1012,7 @@ struct ContentView: View {
         to url: URL,
         completion: @escaping @MainActor (Bool) -> Void
     ) {
-        Task { @MainActor in
+        model.runLibraryTask {
             do {
                 completion(try await InteractiveScreenCapture.capture(to: url))
             } catch {

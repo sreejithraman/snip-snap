@@ -5,6 +5,11 @@ active library and services. The CLI starts its installed app when needed.
 It never opens the library database itself. Run `snipsnap --help` for all
 commands and exact options.
 
+When more than one account is connected, choose the library in Snip Snap
+before running a saved snip or list command. Clipboard commands always use
+the device account. Select the device library before enabling, disabling or
+canceling its iCloud setup. Manage additional accounts in Settings → iCloud.
+
 Every app command accepts `--json` and `--request-id UUID`. JSON results go to
 standard output. With `--json`, errors go to standard error as JSON containing
 `status`, `code`, `message`, and a request ID when available. Invalid arguments

@@ -186,12 +186,12 @@ struct SnipListTabBarView: View {
     private func performDrop(_ payloads: [PanelDropPayload], in listID: UUID) {
         cancelHoverOpen()
         dropTargetTab = nil
-        guard model.editingID == nil else { return }
+        guard coordinator.libraries.model === model, model.editingID == nil else { return }
         guard payloads.count == 1, let payload = payloads.first else { return }
 
         switch payload {
         case .snip(let payload):
-            Task {
+            model.runLibraryTask {
                 _ = await model.moveToList(
                     ids: payload.ids,
                     listID: listID

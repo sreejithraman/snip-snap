@@ -199,7 +199,10 @@ class CloudKitSchemaTests < Minitest::Test
     info_values['SnipSnapCloudKitContainerIdentifier'] = runtime_container unless runtime_container.nil?
     File.write(info, info_values.to_json)
     system('/usr/bin/plutil', '-convert', 'xml1', info, exception: true)
+    app_id = "EXAMPLE_PREFIX.#{info_values.fetch('CFBundleIdentifier')}"
     signed = {
+      'com.apple.application-identifier' => app_id,
+      'keychain-access-groups' => [app_id],
       'com.apple.developer.team-identifier' => 'EXAMPLE_TEAM',
       'com.apple.developer.icloud-container-identifiers' => containers,
       'com.apple.developer.icloud-container-environment' => environment,
@@ -214,7 +217,7 @@ class CloudKitSchemaTests < Minitest::Test
       'TeamIdentifier' => ['EXAMPLE_TEAM'],
       'ApplicationIdentifierPrefix' => ['EXAMPLE_PREFIX'],
       'ExpirationDate' => '2099-01-01T00:00:00Z',
-      'Entitlements' => signed.merge('com.apple.application-identifier' => 'EXAMPLE_PREFIX.org.example.snipsnap')
+      'Entitlements' => signed
     }
     File.write(profile_path, profile.to_json)
     system('/usr/bin/plutil', '-convert', 'xml1', profile_path, exception: true)

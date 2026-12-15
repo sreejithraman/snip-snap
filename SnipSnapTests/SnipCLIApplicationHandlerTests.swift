@@ -8,6 +8,40 @@ import SnipSnapPersistence
 
 final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     @MainActor
+    func testAdditionalLibraryStatusDoesNotAuthorizeDeviceClipboardSyncOrModeChanges() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let model = AppModel(
+            library: InMemorySnipLibrary(snips: []), defaults: defaults(),
+            clipboardHistory: ClipboardHistory(pasteboard: pasteboard, defaults: defaults(), storeURL: try storeURL()),
+            additionalAccountID: UUID()
+        )
+        let deviceSettings = SyncedContentSettingsModel(mode: .localOnly)
+        let handler = makeHandler(
+            model: model, syncSettings: SyncedContentSettingsModel(mode: .iCloudSync),
+            clipboardSyncSettings: deviceSettings
+        )
+        let library = try await handle(.syncStatus, using: handler, model: model)
+        let clipboard = try await handle(.clipboardSyncStatus, using: handler, model: model)
+        guard case .application(let sync) = library.extendedResult,
+              case .application(let history) = clipboard.extendedResult else {
+            return XCTFail("Expected library and clipboard statuses")
+        }
+        XCTAssertEqual(sync.values["mode"], "icloud-sync")
+        XCTAssertEqual(history.values["can-enable"], "false")
+        do {
+            _ = try await handle(
+                .setSync(enabled: true, useCurrentCache: false, expectedRevision: sync.revision),
+                using: handler, model: model
+            )
+            XCTFail("Additional accounts must be managed in Settings")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Manage additional accounts in iCloud settings.")
+        }
+        XCTAssertEqual(deviceSettings.mode, .localOnly)
+    }
+
+    @MainActor
     func testOriginSettingsSnapshotRevisionCompatibilityAndEditingGuard() async throws {
         let snip = Snip(content: "Manual draft", origin: .quickEntry)
         let model = AppModel(library: InMemorySnipLibrary(snips: [snip]), defaults: defaults())
@@ -354,6 +388,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
         model: AppModel,
         cloud: (any OptionalCloudSyncHandling)? = nil,
         syncSettings: SyncedContentSettingsModel? = nil,
+        clipboardSyncSettings: SyncedContentSettingsModel? = nil,
         coordinator: AppCoordinator? = nil,
         activeScopeToken: (@MainActor () async throws -> String)? = nil,
         panel: NSWindow? = nil
@@ -365,6 +400,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
         return SnipCLIApplicationHandler(
             model: model, coordinator: coordinator,
             syncedContentSettings: syncSettings ?? SyncedContentSettingsModel(mode: .iCloudSync),
+            clipboardSyncSettings: clipboardSyncSettings,
             updates: SnipCLIApplicationUpdates(settings: UpdateChannelSettings(defaults: defaults())),
             cloudSyncHandler: cloud,
             activeScopeToken: activeScopeToken ?? { model.cliScopeToken },

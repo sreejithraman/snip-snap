@@ -1,7 +1,9 @@
+import SnipSnapCloud
 import SnipSnapCore
 import SwiftUI
 
 struct PanelHeaderView: View {
+    @Environment(\.libraryAccounts) private var accounts
     @ObservedObject var model: AppModel
     @ObservedObject var accessibilityPermissions: AccessibilityPermissionController
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
@@ -26,6 +28,7 @@ struct PanelHeaderView: View {
     }
 
     var body: some View {
+        let showsAccounts = accounts?.accounts.isEmpty == false
         HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button(action: closePanel) {
                 Image(systemName: "xmark")
@@ -37,7 +40,16 @@ struct PanelHeaderView: View {
             .help("Close panel")
             .accessibilityLabel("Close panel")
             .accessibilityIdentifier("panel-close")
-            .frame(width: sideControlsWidth, alignment: .leading)
+            .frame(width: showsAccounts ? nil : sideControlsWidth, alignment: .leading)
+
+            if showsAccounts {
+                LibraryAccountMenu(reportIssue: { issue in
+                    model.presentError(
+                        issue.message, title: String(localized: "Couldn’t switch accounts"),
+                        operation: "account.switch"
+                    )
+                })
+            }
 
             searchControl
                 .frame(maxWidth: .infinity)
@@ -107,9 +119,12 @@ struct PanelHeaderView: View {
                 .accessibilityIdentifier("global-search-close")
             } else {
                 Button(action: expandSearch) {
-                    HStack(spacing: 0) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            searchIcon
+                            Text("Search")
+                        }
                         searchIcon
-                        Text("Search")
                     }
                     .foregroundStyle(SnipSnapColors.textSecondary)
                     .frame(maxWidth: .infinity)

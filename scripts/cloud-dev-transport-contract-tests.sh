@@ -15,8 +15,24 @@ fail_test() {
 
 /bin/mkdir -p "$test_root/bin"
 print -r -- '#!/bin/zsh
+[[ "$SNIP_SNAP_CONTRACT_PREFLIGHT_STATUS" == 0 ]] || exit 1
+if [[ "${argv[-2]}" == --web-entitlements ]]; then
+    print -r -- "private-group" > "${argv[-1]}"
+fi
 print -r -- "$@" >> "$SNIP_SNAP_CONTRACT_PREFLIGHT_ARGS"' > "$test_root/bin/preflight"
 print -r -- '#!/bin/zsh
+if [[ -n "${TEST_RUNNER_SNIP_SNAP_WEB_PROBE:-}" ]]; then
+    entitlements="${SNIP_SNAP_STORE_PATH:h:h}/Mac.entitlements"
+    [[ "$*" == *"SNIP_SNAP_WEB_ENTITLEMENTS_SnipSnap=$entitlements"* &&
+       "$*" == *"CODE_SIGN_ENTITLEMENTS=\$(SNIP_SNAP_WEB_ENTITLEMENTS_\$(TARGET_NAME))"* &&
+       "$(<"$entitlements")" == private-group ]] || exit 3
+fi
+if [[ "${TEST_RUNNER_SNIP_SNAP_WEB_PROBE:-}" == keychain ]]; then
+    [[ ! -e "${SNIP_SNAP_STORE_PATH:h}/api-token" ]] || exit 4
+elif [[ -n "${TEST_RUNNER_SNIP_SNAP_WEB_PROBE:-}" ]]; then
+    pipe="${SNIP_SNAP_STORE_PATH:h}/api-token"
+    [[ -p "$pipe" && "$(/bin/cat "$pipe")" == fixture-only ]] || exit 4
+fi
 print -r -- "store=$SNIP_SNAP_STORE_PATH :: forwarded-store=${TEST_RUNNER_SNIP_SNAP_STORE_PATH:-} :: diagnostics=${TEST_RUNNER_SNIP_SNAP_DIAGNOSTICS_DIRECTORY:-} :: $@" >> "$SNIP_SNAP_CONTRACT_XCODEBUILD_ARGS"
 previous=""
 for argument in "$@"; do
@@ -44,13 +60,14 @@ esac' > \
 
 contract="$script_dir/cloud-dev-transport-contract.sh"
 export SNIP_SNAP_SIGNED_LANE_PREFLIGHT="$test_root/bin/preflight"
+export SNIP_SNAP_CONTRACT_PREFLIGHT_STATUS=0
 export SNIP_SNAP_XCODEBUILD="$test_root/bin/xcodebuild"
 export SNIP_SNAP_XCRESULTTOOL="$test_root/bin/xcresulttool"
 export SNIP_SNAP_CONTRACT_PREFLIGHT_ARGS="$test_root/preflight-args"
 export SNIP_SNAP_CONTRACT_XCODEBUILD_ARGS="$test_root/xcodebuild-args"
 export SNIP_SNAP_DERIVED_DATA="$test_root/derived-data"
 export SNIP_SNAP_CLOUD_DEV_TRANSPORT_CONTRACT_ARTIFACTS="$test_root/artifacts"
-unset SNIP_SNAP_RUN_CLOUD_DEV_TRANSPORT_CONTRACT SNIP_SNAP_CONTRACT_RESULT \
+unset SNIP_SNAP_RUN_CLOUD_DEV_TRANSPORT_CONTRACT SNIP_SNAP_CONTRACT_RESULT SNIP_SNAP_WEB_PROBE \
     SNIP_SNAP_CONTRACT_XCODEBUILD_STATUS
 
 if "$contract" >/dev/null 2>&1; then
@@ -125,19 +142,13 @@ fi
     fail_test "the locked lane ran xcodebuild, removed another lock, or hid the cause"
 /bin/rmdir "$lock_directory"
 
-print -r -- '#!/bin/zsh
-exit 1' > "$test_root/bin/preflight"
-/bin/chmod +x "$test_root/bin/preflight"
 : > "$test_root/xcodebuild-args"
-if "$contract" >/dev/null 2>&1; then
+if SNIP_SNAP_CONTRACT_PREFLIGHT_STATUS=1 "$contract" >/dev/null 2>&1; then
     fail_test "the lane ignored a failed signed preflight"
 fi
 [[ ! -s "$test_root/xcodebuild-args" ]] || \
     fail_test "the failed preflight still touched the development container"
 
-print -r -- '#!/bin/zsh
-exit 0' > "$test_root/bin/preflight"
-/bin/chmod +x "$test_root/bin/preflight"
 if skipped_output="$(
     SNIP_SNAP_DERIVED_DATA="$test_root/skipped-derived" \
     SNIP_SNAP_CLOUD_DEV_TRANSPORT_CONTRACT_ARTIFACTS="$test_root/skipped-artifacts" \
@@ -185,4 +196,17 @@ failed_directories=("$test_root/failure-artifacts"/run.*(N))
     && ! -e "$test_root/skipped-derived/.cloud-dev-transport-contract-lock" ]] || \
     fail_test "a failed or skipped run left its cache lock"
 
+if SNIP_SNAP_WEB_PROBE=write "$contract" </dev/null >/dev/null 2>&1; then
+    fail_test "the web probe ran without an API token"
+fi
+SNIP_SNAP_WEB_PROBE=keychain "$contract" </dev/null >/dev/null
+for action in write verify cleanup; do
+    print -r -- fixture-only | SNIP_SNAP_WEB_PROBE="$action" "$contract" >/dev/null
+done
+[[ "$(/usr/bin/grep -c -- '-only-testing:SnipSnapTests/CloudWebContractTests' "$test_root/xcodebuild-args")" == 4 ]] || \
+    fail_test "the web probe selected the wrong test"
+[[ -z "$(/usr/bin/find "$test_root/artifacts" -type p -print)" ]] || fail_test "left a token pipe"
+if /usr/bin/grep -r -F -- fixture-only "$test_root/xcodebuild-args" "$test_root/artifacts"; then
+    fail_test "the API token was recorded in arguments or artifacts"
+fi
 print "Cloud Dev transport contract checks passed."

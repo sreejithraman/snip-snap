@@ -5,6 +5,7 @@ import SnipSnapCore
 public enum ShareImportError: Error, Equatable, LocalizedError, Sendable {
   case invalidStaging
   case noSharedContainer
+  case unavailableAccount
 
   public var errorDescription: String? {
     switch self {
@@ -12,6 +13,8 @@ public enum ShareImportError: Error, Equatable, LocalizedError, Sendable {
       String(localized: "Couldn’t add the shared files. Share them again.", bundle: .main)
     case .noSharedContainer:
       String(localized: "Snip Snap can’t receive shared files. Contact support for help.", bundle: .main)
+    case .unavailableAccount:
+      String(localized: "Open Snip Snap to check the selected account, then share again.", bundle: .main)
     }
   }
 }
@@ -177,21 +180,22 @@ public enum ShareProviderFileLoader {
 /// Publishes Share-extension saves to the atomic pending-import inbox.
 public actor ShareImportStore {
   private let paths: ShareImportPaths
+  private let selection: ShareAccountRouting.Selection?
   private let diagnostics: AppDiagnosticRecorder
   private let afterPendingSaveBeforeCleanup: @Sendable () throws -> Void
 
   public init(sharedRootURL: URL, diagnostics: AppDiagnosticRecorder = .live) {
-    paths = ShareImportPaths(rootURL: sharedRootURL)
-    self.diagnostics = diagnostics
-    afterPendingSaveBeforeCleanup = {}
+    self.init(sharedRootURL: sharedRootURL, diagnostics: diagnostics, selection: nil)
   }
 
   package init(
     sharedRootURL: URL,
     diagnostics: AppDiagnosticRecorder = .live,
-    afterPendingSaveBeforeCleanup: @escaping @Sendable () throws -> Void
+    selection: ShareAccountRouting.Selection? = nil,
+    afterPendingSaveBeforeCleanup: @escaping @Sendable () throws -> Void = {}
   ) {
     paths = ShareImportPaths(rootURL: sharedRootURL)
+    self.selection = selection
     self.diagnostics = diagnostics
     self.afterPendingSaveBeforeCleanup = afterPendingSaveBeforeCleanup
   }
@@ -214,7 +218,11 @@ public actor ShareImportStore {
 
   public func save(_ request: ShareImportRequest) async throws -> ShareImportSaveResult {
     try validate(request)
-    try publishPending(request)
+    if let selection {
+      try selection.publish { try publishPending(request) }
+    } else {
+      try publishPending(request)
+    }
     return .pending(requestID: request.requestID)
   }
 
