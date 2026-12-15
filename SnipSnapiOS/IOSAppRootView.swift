@@ -472,11 +472,11 @@ struct IOSAppRootView: View {
                     .ignoresSafeArea(.keyboard)
                 regularDetail(libraryActions: libraryActionsMenu(anchorsDevelopmentBadge: false))
                     .librarySearchable(model: model)
-                    .sideButtonsWhereVerticalBar()
                     .background { railCardShape.fill(Color(.systemBackground)).ignoresSafeArea() }
                     .mask { railCardShape.ignoresSafeArea() }
             }
             .librarySidebarContainer(sidebarDefaults)
+            .sideButtonsWhereVerticalBar()
             .background(Color(.secondarySystemBackground).ignoresSafeArea())
         }
     }

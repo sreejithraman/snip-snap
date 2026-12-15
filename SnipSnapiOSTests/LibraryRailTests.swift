@@ -83,7 +83,21 @@ final class LibrarySidebarSizingTests: XCTestCase {
         XCTAssertEqual(flat.width(isExpanded: true, expandedWidth: .points(120)), 200)
     }
 
-    func testFlatWindowNeedsAtLeast900PointsToShowListNames() {
+    func testDuoLandscapeCanResizeBelowTheFlatWindowCutoff() {
+        var landscape = LibrarySidebarSizing(containerWidth: 870, divisions: [])
+        landscape.hasVerticalBar = true
+        let portrait = LibrarySidebarSizing(containerWidth: 669, divisions: [])
+        XCTAssertTrue(landscape.allowsExpansion)
+        XCTAssertFalse(portrait.allowsExpansion)
+
+        let resized = landscape.outcome(predictedWidth: 275, travel: 195, current: .rail)
+        guard case .expanded(let savedWidth) = resized else { return XCTFail("Expected a named sidebar") }
+        XCTAssertEqual(landscape.width(isExpanded: true, expandedWidth: savedWidth), 275)
+        XCTAssertEqual(portrait.width(isExpanded: true, expandedWidth: savedWidth), 80)
+        XCTAssertEqual(landscape.width(isExpanded: false, expandedWidth: savedWidth), 80)
+    }
+
+    func testFlatWindowWithoutAVerticalBarNeedsAtLeast900PointsToShowListNames() {
         let narrow = LibrarySidebarSizing(containerWidth: 899, hingeEdge: nil)
         let wide = LibrarySidebarSizing(containerWidth: 900, hingeEdge: nil)
         XCTAssertEqual(narrow.width(isExpanded: true, expandedWidth: .points(300)), 80)
