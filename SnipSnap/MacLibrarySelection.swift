@@ -58,6 +58,7 @@ final class MacLibrarySelection: ObservableObject {
         guard next !== model else { return }
         model.flushComposerDrafts()
         model.exitSearch()
+        model.clipboardFilter = ""
         model.selection = []
         if let toast = model.toast {
             model.closeSnackbar(toast)

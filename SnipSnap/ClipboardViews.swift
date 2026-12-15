@@ -241,7 +241,7 @@ struct ClipboardListView: View {
     }
 
     private func handleKey(_ event: NSEvent, entries: [ClipboardEntry], app: NSRunningApplication?) -> Bool {
-        guard isInteractive, model.isShowingClipboard,
+        guard isInteractive, coordinator.libraries.model === model, model.isShowingClipboard,
               !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
               let command = ClipboardKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
