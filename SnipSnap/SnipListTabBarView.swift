@@ -109,6 +109,15 @@ struct SnipListTabBarView: View {
         HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(tab)
+                    .overlay(alignment: .trailing) {
+                        if tab == .clipboard, !model.displayedLists.isEmpty {
+                            // Keep the vertical divider inside the existing gap between buttons.
+                            HStack { Divider() }
+                                .frame(height: PanelControlMetrics.tabBarHeight / 2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
         }
     }
