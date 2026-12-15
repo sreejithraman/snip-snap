@@ -4,7 +4,7 @@ import SwiftUI
 
 
 enum PanelFocusTarget: Hashable {
-    case list
+    case list(PanelListScope)
     case clipboard
     case search
     case inlineEntry
@@ -19,7 +19,7 @@ struct SnipListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     let displayedListID: UUID
-    let commandNumberScope: CommandNumberScope
+    let scope: PanelListScope
     let isInteractive: Bool
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
@@ -217,12 +217,12 @@ struct SnipListView: View {
             updateCommandNumbers(snapshot)
             Task { @MainActor in
                 await Task.yield()
-                if !model.isShowingClipboard,
+                if scope == .page, !model.isShowingClipboard,
                    !model.isSearchExpanded,
                    model.activeListID == displayedListID,
                    model.editingID == nil,
                    focusedTarget != .inlineEntry {
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                 }
             }
         }
@@ -504,7 +504,7 @@ struct SnipListView: View {
             : displayedSnips(in: snapshot).map(\.id)
         let targets = snipIDs.map(CommandNumberTarget.snip)
             + clipboardEntries.map { .clipboardEntry($0.id) }
-        commandNumberPicker.setOrderedTargets(targets, owner: commandNumberOwner, scope: commandNumberScope)
+        commandNumberPicker.setOrderedTargets(targets, owner: commandNumberOwner, scope: scope)
     }
 
     private func displayedSnips(in snapshot: SnipListSnapshot) -> [Snip] {
@@ -528,10 +528,10 @@ struct SnipListView: View {
             .frame(width: 1, height: 1)
             .focusable()
             .focusEffectDisabled()
-            .focused($focusedTarget, equals: .list)
+            .focused($focusedTarget, equals: .list(scope))
             .accessibilityHidden(true)
             .background {
-                PanelListKeyTarget(slot: commandNumberScope == .search ? \.searchKeyTarget : \.listKeyTarget) { event in
+                PanelListKeyTarget(slot: scope == .search ? \.searchKeyTarget : \.listKeyTarget) { event in
                     handleSelectionKey(event, proxy: proxy)
                 }
             }
@@ -545,10 +545,10 @@ struct SnipListView: View {
     }
 
     private func handleSelectionKey(_ event: NSEvent, proxy: ScrollViewProxy) -> Bool {
-        let isVisible = commandNumberScope == .search
+        let isVisible = scope == .search
             ? model.hasActiveQuery
             : !model.isSearchExpanded && !model.isShowingClipboard
-        guard isVisible, focusedTarget == .list,
+        guard isVisible, focusedTarget == .list(scope),
               model.editingID == nil,
               model.activeListID == displayedListID else {
             return false
@@ -601,7 +601,7 @@ struct SnipListView: View {
                     // Keep the modifiers captured at mouse-down during that delay.
                     let modifiers = selectionModifiers(for: snip.id)
                     model.selectSnip(snip.id, modifiers: modifiers)
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                     return modifiers.isEmpty
                 }
                 selectExclusively(snip.id)
@@ -702,7 +702,7 @@ struct SnipListView: View {
 
     private func select(_ id: UUID) {
         model.selectSnip(id, modifiers: selectionModifiers(for: id))
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func edit(_ id: UUID) {
@@ -720,7 +720,7 @@ struct SnipListView: View {
         model.applySelection(
             SnipSelection.Update(selection: [id], anchor: id, focus: id)
         )
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func moveSelection(
@@ -753,7 +753,7 @@ struct SnipListView: View {
 
     private func selectAllVisible() {
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func contextSelection(for id: UUID) -> Set<UUID> {
