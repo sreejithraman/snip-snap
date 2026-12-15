@@ -1,7 +1,6 @@
 import AppKit
 import SnipSnapCore
 import ApplicationServices
-import Carbon.HIToolbox
 import Combine
 import Quartz
 import SwiftUI
@@ -80,10 +79,15 @@ struct ApplicationFocus: Sendable {
     var activateSnipSnap: @MainActor @Sendable () -> Void
     var activate: @MainActor @Sendable (NSRunningApplication) -> Void
 
+    var pasteModifiersReleased: @MainActor @Sendable () -> Bool = { true }
+    var postPaste: @MainActor @Sendable (pid_t) -> Bool = { _ in false }
+
     static let system = ApplicationFocus(
         frontmostApplication: { NSWorkspace.shared.frontmostApplication },
         activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
-        activate: { _ = $0.activate(options: []) }
+        activate: { _ = $0.activate(options: []) },
+        pasteModifiersReleased: { ClipboardPasteDelivery.modifiersReleased() },
+        postPaste: { ApplicationCommandKey.postPaste(to: $0) }
     )
 }
 
@@ -116,7 +120,7 @@ final class AppCoordinator {
     private let panelDialogPresenter = PanelDialogPresenter()
     private var requestedPanelComposerExpansion: CGFloat = 0
     private var appliedPanelComposerExpansion: CGFloat = 0
-    private var previousExternalApplication: NSRunningApplication?
+    let clipboardDestination = ClipboardDestination()
     private var panelFocusRequestGeneration = 0
     private var applicationActivationObserver: NSObjectProtocol?
     private let beginFilePanel: BeginFilePanel
@@ -317,8 +321,9 @@ final class AppCoordinator {
         if case .hiding = panelDialogs.active { return }
         panelFocusRequestGeneration += 1
         let focusRequestGeneration = panelFocusRequestGeneration
+        if model.isShowingClipboard { accessibilityPermissions.refresh() }
         if let externalApplication = frontmostExternalApplication() {
-            previousExternalApplication = externalApplication
+            clipboardDestination.application = externalApplication
         }
         applicationFocus.activateSnipSnap()
         if panelWindow.isMiniaturized {
@@ -420,13 +425,62 @@ final class AppCoordinator {
         dismissPendingPanelDialogs()
         pendingPanelDialogs.removeAll()
         panelWindow?.orderOut(nil)
+        if !model.clipboardFilter.isEmpty { model.clipboardFilter = "" }
         if restoringPreviousApplication {
-            if let previousExternalApplication {
+            if let previousExternalApplication = clipboardDestination.application, !previousExternalApplication.isTerminated {
                 applicationFocus.activate(previousExternalApplication)
             }
         }
-        previousExternalApplication = nil
+        clipboardDestination.application = nil
         panelDialogs.active = .idle
+    }
+
+    func performClipboardAction(
+        _ action: ClipboardAction,
+        entryID: UUID,
+        destination: NSRunningApplication?
+    ) {
+        guard panelWindow?.isVisible == true, !panelDialogs.isPresented, model.editingID == nil,
+              model.isShowingClipboard, !model.isSearchExpanded,
+              let entry = clipboardHistory.entry(id: entryID),
+              !action.usesPlainText || entry.supportsPlainText else { return }
+        let targetMatches = destination == clipboardDestination.application
+        let canPaste = action.pastes && targetMatches && destination?.isTerminated == false
+            && accessibilityPermissions.refresh()
+        guard let changeCount = model.writeClipboardEntry(
+            entry, feedback: .silent, asPlainText: action.usesPlainText
+        ) else { return }
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        hidePanel(restoringPreviousApplication: !action.pastes || targetMatches)
+        guard canPaste, let destination else {
+            if action.pastes {
+                hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
+            } else {
+                hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
+                         detail: String(localized: "Copied clipboard entry"))
+            }
+            return
+        }
+        let generation = panelFocusRequestGeneration
+        Task { @MainActor [self] in
+            let outcome = await ClipboardPasteDelivery.deliver(
+                to: destination.processIdentifier,
+                frontmost: { applicationFocus.frontmostApplication()?.processIdentifier },
+                isCurrent: { panelFocusRequestGeneration == generation && panelWindow?.isVisible == false },
+                clipboardUnchanged: { clipboardHistory.pasteboardChangeCount == changeCount },
+                canPaste: { !destination.isTerminated && accessibilityPermissions.hasCurrentAccess },
+                post: applicationFocus.postPaste,
+                deadline: deadline,
+                modifiersReleased: applicationFocus.pasteModifiersReleased
+            )
+            switch outcome {
+            case .posted, .superseded: break
+            case .clipboardChanged:
+                hud.show(message: String(localized: "Clipboard changed. Paste canceled."), symbol: "exclamationmark.triangle")
+            case .unavailable:
+                hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
+            }
+        }
     }
 
     /// CLI completion follows the saved snip, so retries never start a second capture.
@@ -602,6 +656,11 @@ final class AppCoordinator {
 
     func attachPanelWindow(_ window: NSWindow) {
         panelWindow = window
+        (window as? SnipSnapPanel)?.canStartClipboardFilter = { [weak self] in
+            guard let self else { return false }
+            return model.isShowingClipboard && model.clipboardFilter.isEmpty
+                && !model.isSearchExpanded && model.editingID == nil && !panelDialogs.isPresented
+        }
         observePanelUsability(window)
         appliedPanelComposerExpansion = 0
         applyPanelComposerExpansion()
@@ -963,8 +1022,8 @@ final class AppCoordinator {
                   application.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
                 return
             }
-            Task { @MainActor [weak self] in
-                self?.previousExternalApplication = application
+            MainActor.assumeIsolated {
+                self?.clipboardDestination.application = application
             }
         }
     }

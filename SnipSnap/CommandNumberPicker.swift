@@ -7,6 +7,10 @@ enum CommandNumberTarget: Hashable {
     case clipboardEntry(UUID)
 }
 
+enum PanelListScope {
+    case page, search
+}
+
 @MainActor
 final class CommandNumberOwner {
     var orderedTargets: [CommandNumberTarget] = []
@@ -104,7 +108,9 @@ final class CommandNumberPicker: ObservableObject {
     private var commandIsDown = false
     private var suppressUntilCommandUp = false
     private let legacyOwner = CommandNumberOwner()
-    private var activeOwner: CommandNumberOwner?
+    // During a quick Search transition both views can stay mounted.
+    private var owners: [PanelListScope: CommandNumberOwner] = [:]
+    private var scope: PanelListScope? = .page
     private var visibleTargets: [CommandNumberTarget] = []
     private var revealTask: Task<Void, Never>?
     private var monitor: Any?
@@ -122,26 +128,20 @@ final class CommandNumberPicker: ObservableObject {
         }
     }
 
-    private var selectedOwner: CommandNumberOwner { activeOwner ?? legacyOwner }
+    private var selectedOwner: CommandNumberOwner? { scope.flatMap { owners[$0] } }
 
-    private var orderedTargets: [CommandNumberTarget] {
-        selectedOwner.orderedTargets
-    }
-
-    private var frames: [CommandNumberTarget: CGRect] {
-        selectedOwner.frames
-    }
-
-    private var viewport: CGRect {
-        selectedOwner.viewport
+    func setScope(_ scope: PanelListScope?) {
+        self.scope = scope
+        refreshVisibleTargets()
     }
 
     func setOrderedTargets(
         _ targets: [CommandNumberTarget],
-        owner: CommandNumberOwner? = nil
+        owner: CommandNumberOwner? = nil,
+        scope: PanelListScope = .page
     ) {
         let owner = owner ?? legacyOwner
-        activeOwner = owner
+        owners[scope] = owner
         owner.orderedTargets = targets
         owner.frames = owner.frames.filter {
             targets.contains($0.key)
@@ -170,9 +170,9 @@ final class CommandNumberPicker: ObservableObject {
     }
 
     func releaseOwner(_ owner: CommandNumberOwner) {
-        guard activeOwner === owner else { return }
-        activeOwner = nil
-        refreshVisibleTargets()
+        let wasSelected = selectedOwner === owner
+        owners = owners.filter { $0.value !== owner }
+        if wasSelected { refreshVisibleTargets() }
     }
 
     func displayedNumber(for target: CommandNumberTarget) -> Int? {
@@ -307,11 +307,9 @@ final class CommandNumberPicker: ObservableObject {
     }
 
     private func refreshVisibleTargets() {
-        visibleTargets = CommandNumberLayout.visibleTargets(
-            ordered: orderedTargets,
-            frames: frames,
-            viewport: viewport
-        )
+        visibleTargets = selectedOwner.map {
+            CommandNumberLayout.visibleTargets(ordered: $0.orderedTargets, frames: $0.frames, viewport: $0.viewport)
+        } ?? []
         if isRevealed {
             publishNumbers()
         }

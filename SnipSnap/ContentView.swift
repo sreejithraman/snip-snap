@@ -96,6 +96,7 @@ struct ContentView: View {
             close: model.closeSnackbar,
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
+                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.floatingRowHeight : 0)
                 + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
@@ -191,6 +192,9 @@ struct ContentView: View {
             if coordinator.libraries.model === model { coordinator.openSettingsAction = nil }
             commandNumberPicker.stopMonitoring()
         }
+        .onChange(of: commandNumberScope, initial: true) { _, scope in
+            commandNumberPicker.setScope(scope)
+        }
         .onChange(of: hasCommandNumberFocus, initial: true) { _, isEnabled in
             commandNumberPicker.setEnabled(isEnabled)
         }
@@ -207,7 +211,13 @@ struct ContentView: View {
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
             if isPresented { sendDestination = nil }
         }
-        .onChange(of: model.isShowingClipboard) { _, _ in
+        .onChange(of: model.isShowingClipboard) { _, showing in
+            if showing {
+                // As with the shortcut, let the header install its text field before requesting focus.
+                handlePanelFocusRequest(.clipboard)
+            } else {
+                model.clipboardFilter = ""
+            }
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
@@ -215,11 +225,11 @@ struct ContentView: View {
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
-        .onChange(of: model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty) { _, hasNoMatches in
+        .onChange(of: hasNoSearchMatches) { _, hasNoMatches in
             if hasNoMatches,
                model.isSearchExpanded,
                model.editingID == nil,
-               (focusedTarget == .list || focusedTarget == nil) {
+               (focusedTarget == .list(.search) || focusedTarget == nil) {
                 focusedTarget = .search
             }
         }
@@ -267,6 +277,7 @@ struct ContentView: View {
                 await Task.yield()
                 if model.isShowingClipboard,
                    !model.isSearchExpanded,
+                   !panelDialogs.isPresented,
                    model.editingID == nil {
                     focusedTarget = .clipboard
                 }
@@ -281,7 +292,7 @@ struct ContentView: View {
             coordinator.dismissPanelDialog(id: .newList)
             if model.inlineFailure?.operation == "list.create" { model.dismissPresentedError() }
             newListMovingIDs = []
-            focusedTarget = .list
+            focusedTarget = .list(model.listScope)
             return
         }
         coordinator.presentPanelDialog(id: .newList, title: String(localized: "New list")) {
@@ -452,7 +463,7 @@ struct ContentView: View {
 
     private var hasSnipCommandFocus: Bool {
         !panelDialogs.isPresented
-            && focusedTarget == .list
+            && focusedTarget == .list(model.listScope)
             && model.editingID == nil
             && controlActiveState == .key
     }
@@ -474,6 +485,15 @@ struct ContentView: View {
     private var acceptsFileDrops: Bool {
         !panelDialogs.isPresented
             && (model.editingID != nil || (!model.isSearchExpanded && !model.isShowingClipboard))
+    }
+
+    private var hasNoSearchMatches: Bool {
+        model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty
+    }
+
+    private var commandNumberScope: PanelListScope? {
+        guard model.isSearchExpanded else { return .page }
+        return model.hasActiveQuery && !hasNoSearchMatches ? .search : nil
     }
 
     private var hasCommandNumberFocus: Bool {
@@ -580,6 +600,7 @@ struct ContentView: View {
         } else if case .clipboard = page {
             ClipboardListView(
                 model: model,
+                coordinator: coordinator,
                 dragSessionController: dragSessionController,
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
@@ -605,7 +626,7 @@ struct ContentView: View {
         for page: PanelTabPage,
         isInteractive: Bool
     ) -> some View {
-        if model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty {
+        if hasNoSearchMatches {
             emptyState
         } else {
             switch page {
@@ -624,6 +645,7 @@ struct ContentView: View {
         SnipListView(
             model: model,
             displayedListID: listID,
+            scope: model.listScope,
             isInteractive: isInteractive,
             dragSessionController: dragSessionController,
             commandNumberPicker: commandNumberPicker,
@@ -1028,7 +1050,7 @@ struct ContentView: View {
     private func selectAllVisible() {
         guard model.editingID == nil, model.canSelectVisibleSnips else { return }
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(model.listScope)
     }
 
     private func handleCancel() {
@@ -1045,6 +1067,9 @@ struct ContentView: View {
         guard model.editingID == nil else { return }
         if model.isSearchExpanded {
             collapseSearch()
+        } else if model.isShowingClipboard && !model.clipboardFilter.isEmpty {
+            model.clipboardFilter = ""
+            focusedTarget = .clipboard
         } else if focusedTarget == .inlineEntry {
             let listID = model.activeListID
             let draft = composerDraft(for: listID)

@@ -91,7 +91,6 @@ extension AppModel {
             )
             return true
         case .clipboardEntry(let entry):
-            clipboardWrites.supersede()
             return placeClipboardEntry(entry, feedback: feedback)
         }
     }
@@ -116,7 +115,6 @@ extension AppModel {
                 task.cancel()
             }
         case .clipboardEntry(let entry):
-            clipboardWrites.supersede()
             return placeClipboardEntry(entry, feedback: feedback)
         }
     }
@@ -126,19 +124,28 @@ extension AppModel {
         _ entry: ClipboardEntry,
         feedback: ClipboardPlacementFeedback = .notify
     ) -> Bool {
+        writeClipboardEntry(entry, feedback: feedback, asPlainText: false) != nil
+    }
+
+    func writeClipboardEntry(
+        _ entry: ClipboardEntry,
+        feedback: ClipboardPlacementFeedback,
+        asPlainText: Bool
+    ) -> Int? {
+        clipboardWrites.supersede()
         let failureID = latestFailure?.id
-        guard clipboardHistory.restore(entry) else {
+        guard let changeCount = clipboardHistory.restoreWithChangeCount(entry, asPlainText: asPlainText) else {
             presentError(
                 String(localized: "Couldn’t set the clipboard. Try again."),
                 operation: "clipboard.write", diagnosticCode: "pasteboard.writeFailed"
             )
-            return false
+            return nil
         }
         dismissCopyFailure(matching: failureID)
         if feedback == .notify {
             clipboardCopyPulse = ClipboardCopyPulse(entryID: entry.id)
         }
-        return true
+        return changeCount
     }
 
     private func startClipboardWrite(
@@ -208,7 +215,7 @@ extension AppModel {
         let copied = pasteboard.writeObjects(objects)
         if additionalAccountID != nil {
             // Even a partially written pasteboard must stay out of device history.
-            clipboardHistory.ignoreCopy(on: pasteboard)
+            clipboardHistory.ignoreCopy(on: pasteboard, changeCount: writeChangeCount)
         }
         if copied {
             export.retainStagedResources(

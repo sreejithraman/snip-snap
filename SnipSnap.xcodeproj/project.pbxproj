@@ -95,6 +95,7 @@
 		100000000000000000000027 /* PanelUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000030 /* PanelUI.swift */; };
 		100000000000000000000028 /* ClipboardHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000031 /* ClipboardHistory.swift */; };
 		100000000000000000000029 /* ClipboardHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000032 /* ClipboardHistoryTests.swift */; };
+		AFD72DDE2C482916DB7FF652 /* ClipboardActionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A43B97D99AB887C6D2409C27 /* ClipboardActionTests.swift */; };
 		CFA10000000000000000000B /* ClipboardSyncFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFA200000000000000000005 /* ClipboardSyncFixtures.swift */; };
 		9BAA339C96F443BF3DF2D905 /* ClipboardCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA25AC507EF265FA2F58696 /* ClipboardCaptureTests.swift */; };
 		B6D9D1E6EDC1D772D10F35A7 /* ClipboardSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F852B87AA36ACF0BBAAE3247 /* ClipboardSyncTests.swift */; };
@@ -106,6 +107,8 @@
 		B0E100000000000000000001 /* PanelTrackpadSwipeObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */; };
 		A940E1000000000000000003 /* CollectionScreenPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A940E1000000000000000004 /* CollectionScreenPresentation.swift */; };
 		10000000000000000000002B /* ClipboardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000034 /* ClipboardViews.swift */; };
+		42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 937099250966EA9273CF516C /* ClipboardSettingsView.swift */; };
+		3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */; };
 		CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000001 /* CommandNumberPicker.swift */; };
 		CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000002 /* ClipboardPlacement.swift */; };
 		CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000003 /* CommandNumberPickerTests.swift */; };
@@ -433,6 +436,7 @@
 		200000000000000000000030 /* PanelUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelUI.swift; sourceTree = "<group>"; };
 		200000000000000000000031 /* ClipboardHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistory.swift; sourceTree = "<group>"; };
 		200000000000000000000032 /* ClipboardHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistoryTests.swift; sourceTree = "<group>"; };
+		A43B97D99AB887C6D2409C27 /* ClipboardActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardActionTests.swift; sourceTree = "<group>"; };
 		CFA200000000000000000005 /* ClipboardSyncFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/ClipboardSyncFixtures.swift; sourceTree = SOURCE_ROOT; };
 		BDA25AC507EF265FA2F58696 /* ClipboardCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardCaptureTests.swift; sourceTree = "<group>"; };
 		F852B87AA36ACF0BBAAE3247 /* ClipboardSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSyncTests.swift; sourceTree = "<group>"; };
@@ -444,6 +448,8 @@
 		B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTrackpadSwipeObserver.swift; sourceTree = "<group>"; };
 		A940E1000000000000000004 /* CollectionScreenPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionScreenPresentation.swift; sourceTree = "<group>"; };
 		200000000000000000000034 /* ClipboardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardViews.swift; sourceTree = "<group>"; };
+		937099250966EA9273CF516C /* ClipboardSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSettingsView.swift; sourceTree = "<group>"; };
+		727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardActions.swift; sourceTree = "<group>"; };
 		CA2000000000000000000001 /* CommandNumberPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPicker.swift; sourceTree = "<group>"; };
 		CA2000000000000000000002 /* ClipboardPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPlacement.swift; sourceTree = "<group>"; };
 		CA2000000000000000000003 /* CommandNumberPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPickerTests.swift; sourceTree = "<group>"; };
@@ -746,6 +752,8 @@
 				A940E1000000000000000002 /* PanelTabPager.swift */,
 				B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */,
 				200000000000000000000034 /* ClipboardViews.swift */,
+				937099250966EA9273CF516C /* ClipboardSettingsView.swift */,
+				727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */,
 				CA2000000000000000000001 /* CommandNumberPicker.swift */,
 				CA2000000000000000000002 /* ClipboardPlacement.swift */,
 				200000000000000000000036 /* PreviewImageCache.swift */,
@@ -811,6 +819,7 @@
 				4019B48C6413B538CF871B67 /* PanelTextInputTests.swift */,
 				48A4AE3A10F170FC4F4A04BE /* PanelWindowTests.swift */,
 				200000000000000000000032 /* ClipboardHistoryTests.swift */,
+				A43B97D99AB887C6D2409C27 /* ClipboardActionTests.swift */,
 				BDA25AC507EF265FA2F58696 /* ClipboardCaptureTests.swift */,
 				F852B87AA36ACF0BBAAE3247 /* ClipboardSyncTests.swift */,
 				497F0C91B204C0DB203D7878 /* ClipboardAccountResetTests.swift */,
@@ -1323,6 +1332,8 @@
 				A940E1000000000000000001 /* PanelTabPager.swift in Sources */,
 				B0E100000000000000000001 /* PanelTrackpadSwipeObserver.swift in Sources */,
 				10000000000000000000002B /* ClipboardViews.swift in Sources */,
+				42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */,
+				3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */,
 				CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */,
 				CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */,
 				10000000000000000000002D /* PreviewImageCache.swift in Sources */,
@@ -1405,6 +1416,7 @@
 				44DD39ED89EC7D15DA26252A /* PanelTextInputTests.swift in Sources */,
 				FA6E78E9CB0424106AFD2BFF /* PanelWindowTests.swift in Sources */,
 				100000000000000000000029 /* ClipboardHistoryTests.swift in Sources */,
+				AFD72DDE2C482916DB7FF652 /* ClipboardActionTests.swift in Sources */,
 				CFA10000000000000000000B /* ClipboardSyncFixtures.swift in Sources */,
 				9BAA339C96F443BF3DF2D905 /* ClipboardCaptureTests.swift in Sources */,
 				B6D9D1E6EDC1D772D10F35A7 /* ClipboardSyncTests.swift in Sources */,

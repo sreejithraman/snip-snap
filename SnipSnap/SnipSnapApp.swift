@@ -126,6 +126,9 @@ private struct AppSettingsContent: View {
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
 
+            ClipboardSettingsView(history: model.clipboardHistory)
+                .tabItem { Label("Clipboard", systemImage: "clipboard") }
+
             ShortcutSettingsView(coordinator: coordinator)
                 .environmentObject(shortcutSettings)
                 .tabItem { Label("Shortcuts", systemImage: "keyboard") }
@@ -458,6 +461,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             var testHostFocus = ApplicationFocus.system
             testHostFocus.activateSnipSnap = {}
             testHostFocus.activate = { _ in }
+            testHostFocus.postPaste = { _ in false }
             AppCoordinator.defaultApplicationFocus = testHostFocus
         }
     }

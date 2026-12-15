@@ -4,7 +4,7 @@ import SwiftUI
 
 
 enum PanelFocusTarget: Hashable {
-    case list
+    case list(PanelListScope)
     case clipboard
     case search
     case inlineEntry
@@ -19,6 +19,7 @@ struct SnipListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     let displayedListID: UUID
+    let scope: PanelListScope
     let isInteractive: Bool
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
@@ -208,42 +209,30 @@ struct SnipListView: View {
         .onAppear {
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: isInteractive) { _, isInteractive in
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
             Task { @MainActor in
                 await Task.yield()
-                if !model.isShowingClipboard,
+                if scope == .page, !model.isShowingClipboard,
                    !model.isSearchExpanded,
                    model.activeListID == displayedListID,
                    model.editingID == nil,
                    focusedTarget != .inlineEntry {
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                 }
             }
         }
         .onChange(of: snapshot.orderedVisibleIDs) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: clipboardEntries.map(\.id)) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onDisappear {
             commandNumberPicker.releaseOwner(commandNumberOwner)
@@ -508,12 +497,13 @@ struct SnipListView: View {
         }
     }
 
-    private func commandNumberTargets(snapshot: SnipListSnapshot) -> [CommandNumberTarget] {
+    private func updateCommandNumbers(_ snapshot: SnipListSnapshot) {
         let snipIDs = snapshot.groups.count > 1
             ? snapshot.orderedVisibleIDs
             : displayedSnips(in: snapshot).map(\.id)
-        return snipIDs.map(CommandNumberTarget.snip)
+        let targets = snipIDs.map(CommandNumberTarget.snip)
             + clipboardEntries.map { .clipboardEntry($0.id) }
+        commandNumberPicker.setOrderedTargets(targets, owner: commandNumberOwner, scope: scope)
     }
 
     private func displayedSnips(in snapshot: SnipListSnapshot) -> [Snip] {
@@ -537,10 +527,10 @@ struct SnipListView: View {
             .frame(width: 1, height: 1)
             .focusable()
             .focusEffectDisabled()
-            .focused($focusedTarget, equals: .list)
+            .focused($focusedTarget, equals: .list(scope))
             .accessibilityHidden(true)
             .background {
-                PanelListKeyTarget { event in
+                PanelListKeyTarget(slot: scope == .search ? \.searchKeyTarget : \.listKeyTarget) { event in
                     handleSelectionKey(event, proxy: proxy)
                 }
             }
@@ -554,10 +544,12 @@ struct SnipListView: View {
     }
 
     private func handleSelectionKey(_ event: NSEvent, proxy: ScrollViewProxy) -> Bool {
-        guard focusedTarget == .list,
+        let isVisible = scope == .search
+            ? model.hasActiveQuery
+            : !model.isSearchExpanded && !model.isShowingClipboard
+        guard isVisible, focusedTarget == .list(scope),
               model.editingID == nil,
-              model.activeListID == displayedListID,
-              !(model.isSearchExpanded || model.isShowingClipboard) || model.hasActiveQuery else {
+              model.activeListID == displayedListID else {
             return false
         }
         // Dispatch selection from AppKit before SwiftUI enters its key update.
@@ -608,7 +600,7 @@ struct SnipListView: View {
                     // Keep the modifiers captured at mouse-down during that delay.
                     let modifiers = selectionModifiers(for: snip.id)
                     model.selectSnip(snip.id, modifiers: modifiers)
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                     return modifiers.isEmpty
                 }
                 selectExclusively(snip.id)
@@ -709,7 +701,7 @@ struct SnipListView: View {
 
     private func select(_ id: UUID) {
         model.selectSnip(id, modifiers: selectionModifiers(for: id))
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func edit(_ id: UUID) {
@@ -727,7 +719,7 @@ struct SnipListView: View {
         model.applySelection(
             SnipSelection.Update(selection: [id], anchor: id, focus: id)
         )
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func moveSelection(
@@ -760,7 +752,7 @@ struct SnipListView: View {
 
     private func selectAllVisible() {
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func contextSelection(for id: UUID) -> Set<UUID> {
@@ -835,11 +827,13 @@ struct SnipListView: View {
 
 }
 
-private struct PanelListKeyTarget: NSViewRepresentable {
+struct PanelListKeyTarget: NSViewRepresentable {
+    let slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?>
     let handleKeyDown: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> PanelListKeyTargetView {
         let view = PanelListKeyTargetView()
+        view.slot = slot
         view.handleKeyDown = handleKeyDown
         return view
     }
@@ -850,18 +844,19 @@ private struct PanelListKeyTarget: NSViewRepresentable {
 }
 
 final class PanelListKeyTargetView: NSView {
+    var slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?> = \.listKeyTarget
     var handleKeyDown: (NSEvent) -> Bool = { _ in false }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if let panel = window as? SnipSnapPanel, panel.listKeyTarget === self {
-            panel.listKeyTarget = nil
+        if let panel = window as? SnipSnapPanel, panel[keyPath: slot] === self {
+            panel[keyPath: slot] = nil
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        (window as? SnipSnapPanel)?.listKeyTarget = self
+        (window as? SnipSnapPanel)?[keyPath: slot] = self
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -103,6 +103,8 @@ final class AccessibilityPermissionController: ObservableObject {
         }
     }
 
+    var hasCurrentAccess: Bool { isTrusted() }
+
     @discardableResult
     func refresh() -> Bool {
         let wasGranted = isGranted

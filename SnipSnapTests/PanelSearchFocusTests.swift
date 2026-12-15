@@ -24,15 +24,17 @@ extension PanelTests {
         let clipboardURL = try storeURL()
             .deletingLastPathComponent()
             .appendingPathComponent("clipboard.json")
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode([clipboardEntry]).write(to: clipboardURL, options: .atomic)
+        try await ClipboardHistoryStore(url: clipboardURL).save(ClipboardHistoryState(entries: [clipboardEntry]))
 
         let pasteboard = NSPasteboard(
             name: .init("world.sree.snipsnap.panel-search-tests.\(UUID().uuidString)")
         )
         let defaultsName = "Snip SnapPanelSearchTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer {
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: defaultsName)
+        }
         let history = ClipboardHistory(
             pasteboard: pasteboard,
             defaults: defaults,
@@ -47,6 +49,8 @@ extension PanelTests {
         )
         _ = await model.add(content: "shared search term", origin: .quickEntry)
         model.query = "shared search term"
+        XCTAssertEqual(model.filteredSnips.count, 1)
+        XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [clipboardEntry.id])
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
             coordinator: AppCoordinator(model: model, shortcutSettings: settings),
@@ -201,6 +205,274 @@ extension PanelTests {
     }
 
     @MainActor
+    func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        // The tab button can take focus during mouse tracking. Selecting the model directly misses it.
+        let center = NSPoint(
+            x: AppWindowDefaults.effectGutter + PanelControlMetrics.tabItemWidth / 2,
+            y: AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight / 2
+        )
+        func click(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: fixture.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        let down = try click(.leftMouseDown)
+        NSApp.postEvent(try click(.leftMouseUp), atStart: true)
+        fixture.panel.sendEvent(down)
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertTrue(fixture.model.isShowingClipboard)
+        for (key, code) in zip("mint", [UInt16(46), 34, 45, 17]) {
+            fixture.panel.sendEvent(try panelKeyEvent(KeyEquivalent(key), keyCode: code, modifiers: [], in: fixture))
+        }
+        let editor = try await clipboardEditor(in: fixture)
+        XCTAssertEqual(editor.string, "mint")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertTrue(fixture.model.query.isEmpty)
+    }
+
+    @MainActor
+    func testFirstFilterKeyUsesTheMountedEditorEvenBeforeFocusArrives() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        // Reproduce the brief gap after a tab click deterministically, including on a warm launch.
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        XCTAssertTrue(fixture.panel.firstResponder === fixture.panel)
+        let key = try panelKeyEvent("m", keyCode: 46, modifiers: [], in: fixture)
+        fixture.panel.sendEvent(key)
+        let editor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertEqual(editor.string, "m")
+        XCTAssertTrue(fixture.model.query.isEmpty)
+
+        // The old field is still mounted until the next update when global Search opens.
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        fixture.model.clipboardFilter = ""
+        fixture.model.enterSearch()
+        fixture.panel.sendEvent(key)
+        XCTAssertFalse(fixture.panel.firstResponder === editor)
+        XCTAssertEqual(fixture.model.clipboardFilter, "")
+    }
+
+    @MainActor
+    private func clipboardEditor(in fixture: HostedPanelFixture) async throws -> NSTextView {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if fixture.panel.clipboardKeyTarget != nil,
+               let editor = fixture.panel.firstResponder as? NSTextView,
+               let field = findTextField(in: fixture.hostingView, placeholder: "Filter Clipboard"),
+               (editor.delegate as AnyObject?) === field {
+                return editor
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try XCTUnwrap(nil, "The Clipboard key target and its filter must be ready together.")
+    }
+
+    @MainActor
+    func testClipboardFiltersInPlaceAndRoutesNavigationFromFieldEditor() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        for text in ["mint basil", "mint tea", "cedar pine"] {
+            let entry = ClipboardEntry(items: [.init(representations: [
+                .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(text.utf8))
+            ])])
+            XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        }
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        let enter = try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture)
+        replaceText(in: editor, with: "no matches")
+        try await Task.sleep(for: .milliseconds(100))
+        fixture.panel.sendEvent(enter)
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "cedar pine")
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(editor.string, "")
+        XCTAssertTrue(fixture.panel.isVisible)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(fixture.model.isSearchExpanded)
+        XCTAssertTrue(fixture.model.query.isEmpty)
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
+        fixture.panel.sendEvent(enter)
+        XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    func testRapidExitFromGlobalSearchKeepsClipboardKeyboardRouting() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(70))
+        _ = try await clipboardEditor(in: fixture)
+        let before = fixture.pasteboard.changeCount
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertNotEqual(fixture.pasteboard.changeCount, before)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    func testRapidExitFromGlobalSearchKeepsSavedListKeyboardRouting() async throws {
+        let first = Snip(createdAt: Date(timeIntervalSince1970: 2), content: "cedar", origin: .quickEntry)
+        let match = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "mint", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [first, match], searchQuery: nil)
+        defer { fixture.close() }
+        let before = fixture.pasteboard.changeCount
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(70))
+        try await assertListHasFocus(in: fixture, listing: first)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+    }
+
+    @MainActor
+    func testLeavingSettledClipboardOnlySearchResultsRestoresInboxNavigation() async throws {
+        let first = Snip(createdAt: Date(timeIntervalSince1970: 2), content: "cedar", origin: .quickEntry)
+        let second = Snip(createdAt: Date(timeIntervalSince1970: 1), content: "birch", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [first, second], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint tea".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        let before = fixture.pasteboard.changeCount
+        try await exitGlobalSearch(in: fixture, after: .milliseconds(500)) {
+            XCTAssertTrue(fixture.model.filteredSnips.isEmpty)
+            XCTAssertEqual(fixture.model.clipboardSearchMatches.map(\.id), [entry.id])
+            XCTAssertNil(fixture.panel.listKeyTarget)
+        }
+        try await assertListHasFocus(in: fixture, listing: first)
+        fixture.panel.sendEvent(try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture))
+        XCTAssertEqual(fixture.model.selection, [second.id])
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    private func exitGlobalSearch(
+        in fixture: HostedPanelFixture, after delay: Duration, checkResults: () -> Void = {}
+    ) async throws {
+        fixture.coordinator.focusPanelSearch()
+        let deadline = Date().addingTimeInterval(2)
+        var field = findTextField(in: fixture.hostingView, placeholder: "Search")
+        while field?.currentEditor() == nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            field = findTextField(in: fixture.hostingView, placeholder: "Search")
+        }
+        let search = try XCTUnwrap(field?.currentEditor() as? NSTextView)
+        replaceText(in: search, with: "m")
+        try await Task.sleep(for: delay)
+        XCTAssertEqual(fixture.model.query, "m")
+        let results = try XCTUnwrap(fixture.panel.searchKeyTarget)
+        XCTAssertTrue(results.window === fixture.panel)
+        checkResults()
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        // Keep the departing view alive so this checks actual detachment.
+        // AppKit can detach Search and give a view keyboard focus on separate turns.
+        for _ in 0..<200 {
+            if results.window == nil, fixture.panel.firstResponder is NSView { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(results.window)
+        XCTAssertFalse(fixture.model.isSearchExpanded)
+    }
+
+    @MainActor
+    func testClipboardFilterAndGlobalSearchUseSeparateFieldEditorsAndRespectMarkedText() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        editor.setMarkedText("m", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        let before = fixture.pasteboard.changeCount
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        XCTAssertTrue(fixture.panel.isVisible)
+        editor.unmarkText()
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        fixture.coordinator.focusPanelSearch()
+        try await Task.sleep(for: .milliseconds(250))
+        let search = try XCTUnwrap(findTextField(in: fixture.hostingView, placeholder: "Search"))
+        let globalEditor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue((globalEditor.delegate as AnyObject?) === search)
+        XCTAssertEqual(globalEditor.string, "")
+        replaceText(in: globalEditor, with: "basil")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.query, "basil")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertEqual(fixture.model.clipboardSearchMatches.map(\.id), [entry.id])
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
+    func testEscapeClearsClipboardFilterAsSoonAsItsFieldEditorReturns() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
+        let before = fixture.pasteboard.changeCount
+        try await sendToRestoredClipboardFilter(escape, in: fixture)
+        XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+    }
+
+    @MainActor
+    func testReturnUsesFilteredSelectionAsSoonAsItsFieldEditorReturns() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        for text in ["mint basil", "ginger"] {
+            let entry = ClipboardEntry(items: [.init(representations: [
+                .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(text.utf8))
+            ])])
+            XCTAssertTrue(history.restore(entry))
+        }
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "ginger")
+        let enter = try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture)
+        try await sendToRestoredClipboardFilter(enter, in: fixture)
+        XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
+        await history.flushPersistence()
+    }
+
+    @MainActor
+    private func sendToRestoredClipboardFilter(_ event: NSEvent, in fixture: HostedPanelFixture) async throws {
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertTrue(fixture.panel.makeFirstResponder(field))
+        let restored = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue((restored.delegate as AnyObject?) === field)
+        fixture.panel.sendEvent(event)
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)
@@ -283,7 +555,9 @@ extension PanelTests {
         )
         coordinator.attachPanelWindow(panel)
         panel.makeKeyAndOrderFront(nil)
-        let fixture = HostedPanelFixture(model: model, panel: panel, hostingView: hostingView)
+        let fixture = HostedPanelFixture(
+            model: model, coordinator: coordinator, panel: panel, hostingView: hostingView, pasteboard: pasteboard
+        )
         try await Task.sleep(for: .milliseconds(100))
         return fixture
     }
@@ -408,8 +682,10 @@ extension PanelTests {
 @MainActor
 private struct HostedPanelFixture {
     let model: AppModel
+    let coordinator: AppCoordinator
     let panel: SnipSnapPanel
     let hostingView: NSView
+    let pasteboard: NSPasteboard
 
     func close() {
         panel.makeFirstResponder(nil)

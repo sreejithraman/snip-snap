@@ -7,6 +7,9 @@ extension EnvironmentValues {
 }
 
 struct LibraryAccountMenu: View {
+#if os(macOS)
+    var availableWidth: CGFloat = .infinity
+#endif
     var reportIssue: ((LibraryAccountIssue) -> Void)? = nil
     @Environment(\.libraryAccounts) private var accounts
     @State private var alert: LibraryAccountIssue?
@@ -43,7 +46,7 @@ struct LibraryAccountMenu: View {
                 }
 #if os(macOS)
                 .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, minHeight: PanelControlMetrics.floatingRowHeight)
+                .frame(minHeight: PanelControlMetrics.floatingRowHeight)
                 .contentShape(Capsule())
 #else
                 .frame(maxWidth: 144)
@@ -53,7 +56,7 @@ struct LibraryAccountMenu: View {
             .menuIndicator(.hidden)
 #if os(macOS)
             .buttonStyle(.plain)
-            .frame(maxWidth: 120)
+            .frame(maxWidth: min(120, availableWidth))
             .frame(height: PanelControlMetrics.floatingRowHeight)
             .panelGlassSurface(in: Capsule(), interactive: true, tint: SnipSnapColors.nestedGlassTint)
             .help(name)

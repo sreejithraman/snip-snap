@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var libraryRevision = UUID()
     @Published var activeListID: UUID
     @Published private(set) var isShowingClipboard = false
+    @Published var clipboardFilter = ""
     @Published var clipboardViewOptions = ClipboardViewOptions()
     private enum SearchMode: Equatable {
         case closed
@@ -308,13 +309,15 @@ final class AppModel: ObservableObject {
         searchMode = .closed
     }
 
+    var listScope: PanelListScope { isSearchExpanded ? .search : .page }
+
     var restingFocusTarget: PanelFocusTarget {
-        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list)
+        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list(.page))
     }
 
     var focusTargetAfterInlineEdit: PanelFocusTarget {
         guard isSearchExpanded else { return restingFocusTarget }
-        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list
+        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list(.search)
     }
 
     var hasActiveQuery: Bool {
@@ -898,6 +901,7 @@ final class AppModel: ObservableObject {
     func showClipboard() {
         guard editingID == nil else { return }
         exitSearch()
+        clipboardFilter = ""
         isShowingClipboard = true
         selection = []
     }
