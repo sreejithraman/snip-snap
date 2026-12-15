@@ -35,7 +35,7 @@ enum AppDiagnosticCodePolicy {
     "sync.cancel_setup", "sync.delete", "sync.disable", "sync.enable", "sync.run",
     "sync.setup", "sync.stop", "sync.snapshot", "sync.provider", "sync.fetch", "sync.send",
     "sync.settlement", "sync.reset",
-    "account.open", "account.save", "account.share", "account.sign_in", "account.sign_out",
+    "account.open", "account.save", "account.share", "account.sign_in", "account.sign_out", "account.switch",
     "account.keychain_read", "account.keychain_save", "account.keychain_remove",
   ]
 
