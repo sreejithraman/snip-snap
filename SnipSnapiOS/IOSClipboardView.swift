@@ -63,7 +63,7 @@ struct ClipboardActionsMenu: View {
         .confirmationDialog("Clear unpinned history?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear unpinned history", role: .destructive) { Task { await model.clear() } }
         } message: {
-            Text(model.syncIsActive ? "This clears unpinned history across synced devices. Pinned items stay." : "This clears unpinned history on this device. Pinned items stay.")
+            Text(model.syncIsActive ? "All unpinned items across synced devices will be cleared, including hidden items. Pinned items stay." : "All unpinned items on this device will be cleared, including hidden items. Pinned items stay.")
         }
     }
 }

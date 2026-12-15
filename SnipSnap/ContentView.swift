@@ -333,8 +333,8 @@ struct ContentView: View {
             PanelConfirmationDialog(
                 title: String(localized: "Clear unpinned history?"),
                 message: history.syncIsActive
-                    ? String(localized: "This clears unpinned history across synced devices. Pinned items stay.")
-                    : String(localized: "This clears unpinned history on this Mac. Pinned items stay."),
+                    ? String(localized: "All unpinned items across synced devices will be cleared, including hidden items. Pinned items stay.")
+                    : String(localized: "All unpinned items on this Mac will be cleared, including hidden items. Pinned items stay."),
                 confirmTitle: String(localized: "Clear unpinned history"),
                 isDestructive: true,
                 onConfirm: {

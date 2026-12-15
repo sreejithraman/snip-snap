@@ -187,9 +187,14 @@ extension SnipSnapiOSUITests {
     func testClipboardFilterAndPreviewLeaveCapturedTextAlone() throws {
         continueAfterFailure = false
         let app = launchApp(withClipboardEntry: true)
-        try requireCompactSelector(in: app)
         let phrase = "Clipboard swipe fixture"
-        try visibleTouchCenter(of: app.buttons["clipboard-tab"], in: app).tap()
+        let sidebar = app.buttons["clipboard-sidebar"]
+        if sidebar.exists {
+            sidebar.tap()
+        } else {
+            try requireCompactSelector(in: app)
+            try visibleTouchCenter(of: app.buttons["clipboard-tab"], in: app).tap()
+        }
         let preview = app.buttons.matching(NSPredicate(format: "label == %@", "Preview " + phrase)).firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         let entryID = preview.identifier

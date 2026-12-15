@@ -1076,6 +1076,14 @@ final class ClipboardHistory: ObservableObject {
         )
     }
 
+    func wouldRemoveOnUnpin(_ id: UUID) -> Bool {
+        guard entry(id: id)?.isPinned == true else { return false }
+        var projection = state
+        projection.setPinned(false, id: id)
+        _ = projection.limitUnpinned(to: historyLimit)
+        return !projection.entries.contains { $0.id == id }
+    }
+
     func togglePinned(id: UUID) async {
         do {
             try await queueHistoryWrite { [self] in

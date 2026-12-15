@@ -6,6 +6,15 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
+    func testLargePreviewKeepsTheWholeTextAndSplitsAtNearbyLineBreaks() async {
+        let line = String(repeating: "🧑🏽‍💻", count: 4_000) + "\r\n"
+        let value = line + String(repeating: "x", count: 12_000) + "最後"
+        let chunks = await ClipboardPreviewText.split(value)
+        XCTAssertEqual(chunks.first.map(String.init), line)
+        XCTAssertTrue(chunks.allSatisfy { $0.count <= 4_096 })
+        XCTAssertEqual(chunks.joined(), value)
+    }
+
     func testPreviewKeepsOriginalNamesAndMatchesOnlyReadableFilesToTheirButtons() async throws {
         let context = try makeContext()
         let store = context.history.ownedFileStore
@@ -56,6 +65,26 @@ extension ClipboardHistoryTests {
         reloaded.delete(id: second.id)
         await reloaded.flushPersistence()
         XCTAssertTrue(reloaded.pinSettings.assignments.isEmpty)
+    }
+
+    func testShortcutSurvivesReloadAfterMergingAnIndependentlyUnpinnedDuplicate() async throws {
+        var pin = clipboardEntry("same")
+        pin.pinnedAt = Date(timeIntervalSince1970: 1)
+        let context = try makeContext(persistedEntries: [pin])
+        await context.history.waitForInitialLoad()
+        context.history.assignShortcut(6, to: pin.id)
+
+        var duplicate = clipboardEntry("same")
+        duplicate.pinnedAt = Date(timeIntervalSince1970: 2)
+        var remote = ClipboardHistoryState(entries: [duplicate])
+        remote.setPinned(false, id: duplicate.id)
+        let store = ClipboardHistoryStore(url: context.storeURL)
+        let merged = try await store.merge(remote)
+        let id = try XCTUnwrap(merged.entries.first?.id)
+        let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
+        await reloaded.waitForInitialLoad()
+        XCTAssertEqual(reloaded.entry(id: id)?.pinnedAt, pin.pinnedAt)
+        XCTAssertEqual(ClipboardPinSettings(defaults: context.defaults).assignments, [6: id])
     }
 
     func testShortcutCleanupWaitsForACommittedDeleteAndRecoversAfterALoadFailure() async throws {

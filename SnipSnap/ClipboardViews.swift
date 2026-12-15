@@ -136,7 +136,7 @@ struct ClipboardListView: View {
                             Button("Clear unpinned history", systemImage: "trash", role: .destructive) {
                                 showingClearConfirmation = true
                             }
-                            .disabled(!entries.contains { !$0.isPinned })
+                            .disabled(!history.entries.contains { !$0.isPinned })
                         }
                         .labelStyle(.iconOnly)
                         .menuIndicator(.hidden)
@@ -213,9 +213,9 @@ struct ClipboardListView: View {
         } save: {
             Task { _ = await model.saveClipboardEntry(entry) }
         } pin: {
-            Task { await history.togglePinned(id: entry.id) }
+            togglePin(entry)
         } delete: {
-            confirmDeletion(of: entry)
+            confirmRemoval(of: entry)
         }
         .background {
             SnipListWindowFrameReader { frame, _ in
@@ -275,20 +275,38 @@ struct ClipboardListView: View {
         }
     }
 
-    private func confirmDeletion(of entry: ClipboardEntry) {
+    private func togglePin(_ entry: ClipboardEntry) {
+        if history.wouldRemoveOnUnpin(entry.id) {
+            confirmRemoval(of: entry, unpinning: true)
+        } else {
+            Task { await history.togglePinned(id: entry.id) }
+        }
+    }
+
+    private func confirmRemoval(of entry: ClipboardEntry, unpinning: Bool = false) {
         let dialog = PanelDialogID.deleteClipboardEntry(entry.id)
+        let title = unpinning
+            ? String(localized: "Unpin and remove this entry?")
+            : (entry.isPinned ? String(localized: "Delete pinned entry?") : String(localized: "Delete clipboard entry?"))
+        let scope = history.syncIsActive && entry.isSyncEligible
+            ? String(localized: "This removes the entry from all synced devices.")
+            : String(localized: "This removes the entry from this Mac.")
         coordinator.presentPanelDialog(
-            id: dialog, title: String(localized: "Delete clipboard entry"), onDismiss: {}
+            id: dialog, title: title, onDismiss: {}
         ) {
             PanelConfirmationDialog(
-                title: entry.isPinned ? String(localized: "Delete pinned entry?") : String(localized: "Delete clipboard entry?"),
-                message: history.syncIsActive && entry.isSyncEligible
-                    ? String(localized: "This removes the entry from all synced devices.")
-                    : String(localized: "This removes the entry from this Mac."),
-                confirmTitle: String(localized: "Delete"),
+                title: title,
+                message: unpinning ? String(localized: "The entry falls outside your history limit. \(scope)") : scope,
+                confirmTitle: unpinning ? String(localized: "Unpin") : String(localized: "Delete"),
                 isDestructive: true,
                 onConfirm: {
-                    history.delete(id: entry.id)
+                    if unpinning {
+                        if history.entry(id: entry.id)?.pinnedAt == entry.pinnedAt {
+                            Task { await history.togglePinned(id: entry.id) }
+                        }
+                    } else {
+                        history.delete(id: entry.id)
+                    }
                     coordinator.dismissPanelDialog(id: dialog)
                 },
                 onCancel: { coordinator.dismissPanelDialog(id: dialog) }
@@ -337,8 +355,8 @@ struct ClipboardListView: View {
             guard !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) else { return true }
             switch command {
             case .preview: preview(entry)
-            case .togglePin: Task { await history.togglePinned(id: entry.id) }
-            case .delete: confirmDeletion(of: entry)
+            case .togglePin: togglePin(entry)
+            case .delete: confirmRemoval(of: entry)
             default: break
             }
         case .perform(let action):

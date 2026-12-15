@@ -38,7 +38,7 @@ struct ClipboardSettingsView: View {
             } header: {
                 Text("History")
             } footer: {
-                Text("Pins always stay. Local files have their own limit of the same size. Storage limits can shorten history.")
+                Text("Pins stay until you unpin them. Local files have their own limit of the same size. Storage limits can shorten history.")
             }
 
             Section {
@@ -83,7 +83,7 @@ struct ClipboardSettingsView: View {
             Button("Keep \(limit)", role: .destructive) { history.setHistoryLimit(limit) }
             Button("Cancel", role: .cancel) {}
         } message: { limit in
-            Text("Keep up to \(limit) unpinned entries and \(limit) local file entries. Older entries will be removed, including on other devices when clipboard sync is on. Pinned entries stay.")
+            Text("Keep up to \(limit) unpinned items and \(limit) local files. Older items will be removed now. Each time this Mac syncs, it also removes older items from synced devices. Pins stay.")
         }
         .alert("Couldn’t identify this application", isPresented: $invalidApp) {
             Button("OK") {}

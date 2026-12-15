@@ -73,9 +73,7 @@ struct ClipboardPreviewContent: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
                 if !entry.plainText.isEmpty {
-                    Text(verbatim: entry.plainText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    ClipboardPreviewText(text: entry.plainText)
                 }
                 let images = entry.standaloneImageRepresentations
                 ForEach(images.indices, id: \.self) { index in
@@ -83,9 +81,7 @@ struct ClipboardPreviewContent: View {
                 }
                 if !recognizedText.isEmpty && recognizedText != entry.plainText {
                     Text("Text in Image").appFont(.headline)
-                    Text(verbatim: recognizedText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    ClipboardPreviewText(text: recognizedText)
                 }
                 ForEach(files.indices, id: \.self) { index in
                     let file = files[index]
@@ -123,6 +119,53 @@ struct ClipboardPreviewContent: View {
         .attachmentPreview($selectedFile, in: files.compactMap(\.url))
 #endif
         .accessibilityIdentifier("clipboard-preview-content")
+    }
+}
+
+struct ClipboardPreviewText: View {
+    let text: String
+    @State private var chunks: [Substring] = []
+    nonisolated private static let chunkSize = 4_096
+
+    var body: some View {
+        if text.utf8.count <= Self.chunkSize {
+            selectableText(text[...])
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if chunks.isEmpty { ProgressView() }
+                ForEach(chunks.indices, id: \.self) { index in
+                    selectableText(chunks[index])
+                }
+            }
+            .task(id: text) {
+                let result = await Self.split(text)
+                if !Task.isCancelled { chunks = result }
+            }
+        }
+    }
+
+    private func selectableText(_ content: Substring) -> some View {
+        Text(verbatim: String(content))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    // Keep the full text available without laying out a multi-megabyte log in one Text view.
+    @concurrent
+    static func split(_ text: String) async -> [Substring] {
+        var result: [Substring] = []
+        var remaining = text[...]
+        while !remaining.isEmpty {
+            guard !Task.isCancelled else { return [] }
+            let prefix = remaining.prefix(chunkSize)
+            var end = prefix.endIndex
+            if end < remaining.endIndex, let newline = prefix.suffix(512).lastIndex(where: \.isNewline) {
+                end = text.index(after: newline)
+            }
+            result.append(remaining[..<end])
+            remaining = remaining[end...]
+        }
+        return result
     }
 }
 

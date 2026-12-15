@@ -337,6 +337,35 @@ extension PanelTests {
     }
 
     @MainActor
+    func testUnpinShortcutAsksBeforeAnOlderPinWouldFallOutOfHistory() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        history.setHistoryLimit(10)
+        func item(_ text: String) -> ClipboardEntry {
+            ClipboardEntry(items: [.init(representations: [
+                .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(text.utf8))
+            ])])
+        }
+        var pin = item("older pin")
+        pin.pinnedAt = Date()
+        XCTAssertTrue(history.restore(pin))
+        for index in 1...10 { XCTAssertTrue(history.restore(item("recent \(index)"))) }
+        await history.flushPersistence()
+        fixture.model.clipboardViewOptions.onlyPinned = true
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        let unpin = try panelKeyEvent("p", keyCode: 35, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: unpin))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        fixture.coordinator.dismissPanelDialog(id: .deleteClipboardEntry(pin.id))
+        _ = try await clipboardEditor(in: fixture)
+        await history.flushPersistence()
+        XCTAssertEqual(history.entry(id: pin.id)?.pinnedAt, pin.pinnedAt)
+        XCTAssertEqual(history.entries.count, 11)
+    }
+
+    @MainActor
     func testClipboardFilterPreviewsWithoutCopyingAndPinShortcutsIgnoreTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }

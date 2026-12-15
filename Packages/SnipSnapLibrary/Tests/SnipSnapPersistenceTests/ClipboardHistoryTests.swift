@@ -96,6 +96,50 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertEqual(reloaded.entries.first?.pinnedAt, later.pinnedAt)
     }
 
+    func testUnpinOnOneDeviceDoesNotRemoveAnIndependentPinWhenDuplicatesMerge() throws {
+        let low = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+        let high = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
+        for (a, b) in [(low, high), (high, low)] {
+            var withdrawn = ClipboardHistoryState(entries: [text("same", id: a, time: 1, pinned: 2)])
+            withdrawn.setPinned(false, id: a, at: Date(timeIntervalSince1970: 3))
+            let pin = text("same", id: b, time: 1, pinned: 1)
+            let independent = ClipboardHistoryState(entries: [pin])
+            var forward = withdrawn
+            var reverse = independent
+            forward.merge(independent)
+            reverse.merge(withdrawn)
+            XCTAssertEqual(forward, reverse)
+            XCTAssertEqual(forward.entries.first?.pinnedAt, pin.pinnedAt)
+            let data = try JSONEncoder().encode(forward)
+            var reloaded = try JSONDecoder().decode(ClipboardHistoryState.self, from: data)
+            XCTAssertEqual(reloaded.entries.first?.pinnedAt, pin.pinnedAt)
+            reloaded.merge(withdrawn)
+            reloaded.merge(independent)
+            reloaded.clearUnpinned(at: Date(timeIntervalSince1970: 4))
+            XCTAssertEqual(reloaded, forward)
+            reloaded.setPinned(false, id: low, at: Date(timeIntervalSince1970: 5))
+            reloaded.clearUnpinned(at: Date(timeIntervalSince1970: 6))
+            reloaded.merge(independent)
+            XCTAssertTrue(reloaded.entries.isEmpty)
+        }
+    }
+
+    func testRepinningWithASlowerClockSurvivesReloadAndReplayedUnpin() async throws {
+        let directory = try root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClipboardHistoryStore(url: directory.appendingPathComponent("history.json"))
+        let fast = text("keep", time: 60, pinned: 75)
+        let slow = Date(timeIntervalSince1970: 10)
+        try await store.insert(fast)
+        let unpinned = try await store.setPinned(false, id: fast.id, at: slow)
+        try await store.setPinned(true, id: fast.id, at: slow)
+        var loaded = try await store.load()
+        loaded.merge(unpinned)
+        loaded.clearUnpinned()
+        let newPin = try XCTUnwrap(loaded.entries.first?.pinnedAt)
+        XCTAssertGreaterThan(newPin, try XCTUnwrap(fast.pinnedAt))
+    }
+
     func testDeleteAliasRemovesCanonicalEntryAndStaleCopies() {
         let first = text("same")
         let second = text("same")

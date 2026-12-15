@@ -40,9 +40,20 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     }
 
     public mutating func replace(_ entry: ClipboardEntry) {
-        if !entry.isPinned, let previous = entries.first(where: { $0.id == entry.id }), let pin = previous.pinnedAt {
-            for id in [previous.id] + previous.duplicateIDs {
-                unpinnedThrough[id] = max(unpinnedThrough[id] ?? .distantPast, pin)
+        var entry = entry
+        if let previous = entries.first(where: { $0.id == entry.id }), previous.isPinned != entry.isPinned {
+            // The local clock can trail the device that made the last pin change.
+            let last = max(previous.modifiedAt, previous.pinnedAt ?? .distantPast,
+                           unpinnedThrough[previous.id] ?? .distantPast)
+            if entry.modifiedAt <= last {
+                entry.modifiedAt = Date(timeIntervalSinceReferenceDate: last.timeIntervalSinceReferenceDate.nextUp)
+            }
+            if let pin = previous.pinnedAt {
+                for id in [previous.id] + previous.duplicateIDs {
+                    unpinnedThrough[id] = max(unpinnedThrough[id] ?? .distantPast, pin)
+                }
+            } else {
+                entry.pinnedAt = entry.modifiedAt
             }
         }
         entries.removeAll { $0.id == entry.id }
@@ -110,14 +121,10 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
 
     private mutating func normalize() {
         propagateExplicitDeletionsAcrossAliases()
-        if !unpinnedThrough.isEmpty {
-            for index in entries.indices {
-                guard let pin = entries[index].pinnedAt else { continue }
-                let ids = [entries[index].id] + entries[index].duplicateIDs
-                if ids.contains(where: { id in unpinnedThrough[id].map { $0 >= pin } ?? false }) {
-                    entries[index].pinnedAt = nil
-                }
-            }
+        for index in entries.indices {
+            guard let pin = entries[index].pinnedAt,
+                  let withdrawn = unpinnedThrough[entries[index].pinOriginID], withdrawn >= pin else { continue }
+            entries[index].pinnedAt = nil
         }
         let liveEntries = entries.filter(isLive)
         let distinctIdentities = Self.mergingDuplicateIdentities(in: liveEntries)
@@ -162,15 +169,18 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
             let latest = preferred(old, entry)
             var merged = ClipboardEntry(id: min(old.id.uuidString, entry.id.uuidString) == old.id.uuidString ? old.id : entry.id,
                 capturedAt: max(old.capturedAt, entry.capturedAt), sourceApplication: latest.sourceApplication,
-                items: latest.items, plainText: latest.plainText, pinnedAt: latest.pinnedAt,
+                items: latest.items, plainText: latest.plainText,
                 modifiedAt: latest.modifiedAt, sourceDeviceName: latest.sourceDeviceName,
                 ownedFiles: latest.ownedFiles,
                 duplicateIDs: Array(Set(old.duplicateIDs + entry.duplicateIDs + [old.id, entry.id])).sorted { $0.uuidString < $1.uuidString },
                 hasBeenShared: old.hasBeenShared || entry.hasBeenShared, payloadFingerprint: latest.payloadFingerprint)
             let alreadyMerged = old.duplicateIDs.contains(entry.id) || entry.duplicateIDs.contains(old.id)
             if !alreadyMerged && (old.isPinned || entry.isPinned) {
-                merged.pinnedAt = [old.pinnedAt, entry.pinnedAt].compactMap { $0 }.max()
+                let newerPin = (old.pinnedAt ?? .distantPast) > (entry.pinnedAt ?? .distantPast) ? old : entry
+                merged.inheritPin(from: newerPin)
                 if merged.ownedFiles.isEmpty { merged.ownedFiles = old.ownedFiles.isEmpty ? entry.ownedFiles : old.ownedFiles }
+            } else {
+                merged.inheritPin(from: latest)
             }
             byPayload[key] = merged
         }
@@ -204,6 +214,10 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
 
     private static func preferred(_ lhs: ClipboardEntry, _ rhs: ClipboardEntry) -> ClipboardEntry {
         if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt ? lhs : rhs }
+        // Replaying a constituent with the same timestamp must not undo the merged pin.
+        if lhs.duplicateIDs.count != rhs.duplicateIDs.count {
+            return lhs.duplicateIDs.count > rhs.duplicateIDs.count ? lhs : rhs
+        }
         if lhs == rhs { return lhs }
         return preferredByStableEncoding(lhs, rhs)
     }

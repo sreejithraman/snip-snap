@@ -325,6 +325,28 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try await a.run().entries.map(\.id) == [recent.id])
     }
 
+    @Test func anIndependentPinSurvivesAnotherClientsEarlierUnpinAndClear() async throws {
+        let cloud = ClipboardTestCloud()
+        let a = ClipboardClient(cloud)
+        let b = ClipboardClient(cloud)
+        defer {
+            try? FileManager.default.removeItem(at: a.root)
+            try? FileManager.default.removeItem(at: b.root)
+        }
+        var pin = entry("same")
+        pin.pinnedAt = Date(timeIntervalSince1970: 1)
+        let other = entry("same", pinned: true)
+        try await a.store.insert(other)
+        try await a.store.setPinned(false, id: other.id)
+        try await b.store.insert(pin)
+        try await a.run()
+        try await b.run()
+        try await a.run()
+        try await a.store.clearUnpinned()
+        #expect(try await a.run().entries.map(\.pinnedAt) == [pin.pinnedAt])
+        #expect(try await b.run().entries.map(\.pinnedAt) == [pin.pinnedAt])
+    }
+
     @Test func sharedFileSizesSurviveSyncAndUnpinForRetention() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }

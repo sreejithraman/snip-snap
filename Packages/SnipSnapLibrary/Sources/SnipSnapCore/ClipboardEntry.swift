@@ -33,7 +33,18 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     }
     private var cachedPayloadFingerprint: String
     public var plainText: String
-    public var pinnedAt: Date?
+    public var pinnedAt: Date? {
+        didSet { if pinnedAt != oldValue { inheritedPinID = nil } }
+    }
+    // Independent copies can have different pin histories even after deduplication.
+    private var inheritedPinID: UUID?
+    var pinOriginID: UUID { inheritedPinID ?? id }
+
+    mutating func inheritPin(from entry: ClipboardEntry) {
+        pinnedAt = entry.pinnedAt
+        inheritedPinID = entry.isPinned && entry.pinOriginID != id ? entry.pinOriginID : nil
+    }
+
     public var modifiedAt: Date
     public var ownedFiles: [ClipboardOwnedFile]
     public var duplicateIDs: [UUID]
@@ -97,7 +108,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         }
         return item.representations.first { UTType($0.type)?.conforms(to: .image) == true }
     }
-    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
+    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, inheritedPinID, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id); capturedAt = try c.decode(Date.self, forKey: .capturedAt)
@@ -107,6 +118,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         cachedPayloadFingerprint = Self.makeFingerprint(items)
         plainText = try c.decodeIfPresent(String.self, forKey: .plainText) ?? Self.extractText(from: items)
         pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        inheritedPinID = try c.decodeIfPresent(UUID.self, forKey: .inheritedPinID)
         modifiedAt = try c.decodeIfPresent(Date.self, forKey: .modifiedAt) ?? capturedAt
         ownedFiles = try c.decodeIfPresent([ClipboardOwnedFile].self, forKey: .ownedFiles) ?? []
         duplicateIDs = try c.decodeIfPresent([UUID].self, forKey: .duplicateIDs) ?? []
