@@ -80,9 +80,16 @@ extension ClipboardHistoryTests {
         replacement.items = [ClipboardEntry.textPayload("new content")]
         replacement.plainText = "new content"
         XCTAssertTrue(selection.selectedEntries(in: [replacement, second]).isEmpty)
-        selection.reconcile([replacement, second], searching: true)
+        XCTAssertTrue(selection.containsEditedEntry(in: [replacement, second]))
+        XCTAssertFalse(selection.containsEditedEntry(in: [second]))
+        selection.reconcile([second], searching: true)
         XCTAssertNil(selection.position(of: replacement))
+        XCTAssertEqual(selection.selectedEntries(in: [second]), [second])
         XCTAssertTrue(selection.isSelecting)
+        selection.reconcile([], searching: true)
+        XCTAssertFalse(selection.isSelecting)
+        XCTAssertTrue(selection.choices.isEmpty)
+        XCTAssertNil(selection.id)
     }
 
     func testMergeRejectsAttachmentsAndLeavesTheOriginalRepresentationsUntouched() {

@@ -403,6 +403,33 @@ extension ClipboardHistoryTests {
         await context.history.flushPersistence()
     }
 
+    func testFailedNextWriteReportsFailureEvenAfterClearingTheClipboard() async throws {
+        let entries = ["first", "next", "last"].map(clipboardEntry)
+        let context = try makeContext(persistedEntries: entries)
+        await context.history.waitForInitialLoad()
+        writeText("first", to: context.pasteboard)
+        let before = context.pasteboard.changeCount
+        var stops: [ClipboardSequence.Stop] = []
+        let queue = ClipboardSequence(
+            entries: entries, history: context.history, destination: nil,
+            focus: ApplicationFocusRecorder(frontmostApplication: nil).focus,
+            controls: nil, canPaste: { false },
+            write: { entry, expected in
+                XCTAssertEqual(entry.id, entries[1].id)
+                XCTAssertEqual(expected, before)
+                context.pasteboard.clearContents()
+                return nil
+            },
+            onStop: { stops.append($0) }
+        )
+        queue.start(firstChangeCount: before, deadline: .now)
+        queue.advance()
+        queue.advance()
+        XCTAssertNotEqual(context.pasteboard.changeCount, before)
+        XCTAssertEqual(stops, [.writeFailed])
+        XCTAssertFalse(queue.isWaiting)
+    }
+
     func testSequenceOnlyPastesWhenRequestedAndUsesTheChosenOrder() async throws {
         let context = try makeContext()
         let posted = expectation(description: "One paste per selected entry")

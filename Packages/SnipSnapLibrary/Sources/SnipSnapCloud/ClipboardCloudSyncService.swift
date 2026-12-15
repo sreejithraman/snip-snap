@@ -248,7 +248,7 @@ package enum ClipboardBindingResetStep: Sendable {
                 do {
                     if !pending.isEmpty || outgoing.count != remote.entries.count
                         || shared.tombstones != remote.tombstones || shared.retentionTombstones != remote.retentionTombstones
-                        || shared.unpinnedThrough != remote.unpinnedThrough {
+                        || shared.unpinnedThrough != (remote.unpinnedThrough ?? [:]) {
                         let snapshot = ClipboardCloudSnapshot(
                             entries: outgoing, tombstones: shared.tombstones, retentionTombstones: shared.retentionTombstones,
                             unpinnedThrough: shared.unpinnedThrough, version: remote.version

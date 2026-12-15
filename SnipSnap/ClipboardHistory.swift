@@ -850,8 +850,9 @@ final class ClipboardHistory: ObservableObject {
             let updated = try await sharedStore.editText(of: original, to: text)
             guard !isHistoryRetired else { throw ClipboardEditError.changed }
             mergeCommittedHistory(updated)
-            guard entry(id: original.id)?.plainText == text else { throw ClipboardEditError.changed }
-            pendingUploadIDs.insert(original.id)
+            guard let edited = entries.first(where: { $0.id == original.id || $0.duplicateIDs.contains(original.id) }),
+                  edited.plainText == text else { throw ClipboardEditError.changed }
+            pendingUploadIDs.insert(edited.id)
             onChange?()
         }.value
     }

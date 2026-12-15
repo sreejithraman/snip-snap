@@ -78,12 +78,21 @@ final class ClipboardHistoryStateTests: XCTestCase {
         let merged = try XCTUnwrap(edited.entries.first)
         XCTAssertEqual(merged.text, "revised")
         XCTAssertEqual(merged.pinnedAt, pinDate)
-        XCTAssertEqual(merged.capturedAt, oldCopy.capturedAt)
+        XCTAssertEqual(merged.capturedAt, original.capturedAt)
         XCTAssertEqual(merged.textEditedAt, Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(edited.entries.map(\.text), ["revised", "original"])
+        let copied = try XCTUnwrap(edited.entries.last)
+        XCTAssertEqual(copied.capturedAt, oldCopy.capturedAt)
+        XCTAssertNotEqual(copied.id, original.id)
+        XCTAssertFalse(copied.isPinned)
 
         let data = try JSONEncoder().encode(edited)
         var reloaded = try JSONDecoder().decode(ClipboardHistoryState.self, from: data)
-        reloaded.setPinned(false, id: original.id, at: Date(timeIntervalSince1970: 6))
+        reloaded.delete(id: copied.id, at: Date(timeIntervalSince1970: 6))
+        reloaded.merge(offline)
+        XCTAssertEqual(reloaded.entries.map(\.id), [original.id])
+        XCTAssertTrue(try XCTUnwrap(reloaded.entries.first).isPinned)
+        reloaded.setPinned(false, id: original.id, at: Date(timeIntervalSince1970: 7))
         reloaded.merge(offline)
         XCTAssertEqual(reloaded.entries.map(\.text), ["revised"])
         XCTAssertFalse(try XCTUnwrap(reloaded.entries.first).isPinned)
@@ -100,7 +109,34 @@ final class ClipboardHistoryStateTests: XCTestCase {
         first.merge(second)
         second.merge(before)
         XCTAssertEqual(first, second)
+        XCTAssertEqual(first.entries.map(\.text), ["second edit", "first edit"])
+        let copy = try XCTUnwrap(first.entries.last)
+        XCTAssertFalse(copy.isPinned)
+        XCTAssertNil(copy.textEditedAt)
+        XCTAssertEqual(copy.capturedAt, Date(timeIntervalSince1970: 4))
+        first.merge(before)
+        XCTAssertEqual(first, second)
+        first.clearUnpinned(at: Date(timeIntervalSince1970: 5))
+        first.merge(before)
         XCTAssertEqual(first.entries.map(\.text), ["second edit"])
+    }
+
+    func testEarlierVersionsDoNotCreateACopyAndAnEditedRecaptureStaysEdited() throws {
+        let pin = entry("original", time: 1)
+        var a = ClipboardHistoryState(entries: [pin])
+        var b = a
+        try a.editText(of: pin, to: "revised", at: Date(timeIntervalSince1970: 3))
+        b.insert(entry("original", time: 2))
+        a.merge(b)
+        XCTAssertEqual(a.entries.map(\.text), ["revised"])
+        b.insert(entry("original", time: 4))
+        a.merge(b)
+        let copy = try XCTUnwrap(a.entries.last)
+        XCTAssertNotEqual(copy.id, pin.id)
+        try a.editText(of: copy, to: "separate", at: Date(timeIntervalSince1970: 5))
+        a.merge(b)
+        XCTAssertEqual(a.entries.map(\.text), ["revised", "separate"])
+        XCTAssertEqual(a.entries.map(\.id), [pin.id, copy.id])
     }
 
     func testSimultaneousPinsAndEditsConvergeRegardlessOfReplayOrder() throws {
@@ -120,6 +156,37 @@ final class ClipboardHistoryStateTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(first.entries.first).isPinned)
         second.merge(snapshot)
         XCTAssertEqual(first, second)
+    }
+
+    func testLegacyUnpinBeatsTheObservedPinButNotARecaptureOrANewPin() throws {
+        let pin = entry("old", time: 1)
+        var oldClient = pin
+        oldClient.pinnedAt = nil
+        oldClient.modifiedAt = Date(timeIntervalSince1970: 3)
+        // Before pin withdrawals, only an unpin could advance modifiedAt on unpinned text.
+        struct LegacyHistory: Encodable { let entries: [ClipboardEntry] }
+        let data = try JSONEncoder().encode(LegacyHistory(entries: [oldClient]))
+        let legacy = try JSONDecoder().decode(ClipboardHistoryState.self, from: data)
+        let original = ClipboardHistoryState(entries: [pin])
+        var a = original
+        var b = legacy
+        a.merge(legacy)
+        b.merge(original)
+        XCTAssertEqual(a, b)
+        a.merge(original)
+        XCTAssertFalse(try XCTUnwrap(a.entries.first).isPinned)
+        b.clearUnpinned(at: Date(timeIntervalSince1970: 4))
+        b.merge(original)
+        XCTAssertTrue(b.entries.isEmpty)
+        a.setPinned(true, id: pin.id, at: Date(timeIntervalSince1970: 5))
+        a.merge(legacy)
+        XCTAssertTrue(try XCTUnwrap(a.entries.first).isPinned)
+
+        oldClient.capturedAt = oldClient.modifiedAt
+        let copied = try JSONEncoder().encode(LegacyHistory(entries: [oldClient]))
+        var replay = try JSONDecoder().decode(ClipboardHistoryState.self, from: copied)
+        replay.merge(original)
+        XCTAssertTrue(try XCTUnwrap(replay.entries.first).isPinned)
     }
 
     func testUneditedLegacyPayloadDecodesAndMultipleTextItemsCanMerge() throws {

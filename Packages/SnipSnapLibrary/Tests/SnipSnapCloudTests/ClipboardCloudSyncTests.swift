@@ -319,10 +319,41 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let first = try await a.run()
         #expect(first.entries.map(\.id) == [recent.id])
         let uploaded = try await cloud.fetch()
-        #expect(uploaded.unpinnedThrough[pin.id] == pin.pinnedAt)
+        #expect(uploaded.unpinnedThrough?[pin.id] == pin.pinnedAt)
         #expect(uploaded.tombstones[pin.id] == nil)
         #expect(try await b.run().entries.map(\.id) == [recent.id])
         #expect(try await a.run().entries.map(\.id) == [recent.id])
+    }
+
+    @Test func legacyUnpinSurvivesASecondClientReplayingTheOldPin() async throws {
+        let cloud = ClipboardTestCloud()
+        let a = ClipboardClient(cloud)
+        let b = ClipboardClient(cloud)
+        defer {
+            try? FileManager.default.removeItem(at: a.root)
+            try? FileManager.default.removeItem(at: b.root)
+        }
+        let pin = entry("withdrawn", pinned: true)
+        try await a.store.insert(pin)
+        try await a.run()
+        try await b.run()
+        var legacy = try await cloud.fetch()
+        let data = try #require(legacy.entries[pin.id])
+        var payload = try JSONDecoder().decode(ClipboardCloudPayload.self, from: data)
+        payload.entry.pinnedAt = nil
+        let unpin = pin.capturedAt.addingTimeInterval(1)
+        payload.entry.modifiedAt = unpin
+        legacy.entries[pin.id] = try JSONEncoder().encode(payload)
+        legacy.unpinnedThrough = nil
+        try await cloud.save(legacy, cancellation: ClipboardCloudCancellation())
+        let first = try await a.run()
+        #expect(first.entries.map(\.isPinned) == [false])
+        #expect(first.unpinnedThrough[pin.id] == unpin)
+        let second = try await b.run()
+        #expect(second.entries.map(\.isPinned) == [false])
+        try await b.store.clearUnpinned(at: unpin.addingTimeInterval(1))
+        try await b.run()
+        #expect(try await a.run().entries.isEmpty)
     }
 
     @Test func anIndependentPinSurvivesAnotherClientsEarlierUnpinAndClear() async throws {
@@ -371,12 +402,20 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         offline.capturedAt = offline.modifiedAt
         try await b.store.insert(offline)
         let received = try await b.run()
-        #expect(received.entries.map(\.text) == ["edited"])
+        #expect(received.entries.map(\.text) == ["edited", "original"])
         #expect(received.entries.first?.pinnedAt == edited.pinnedAt)
         #expect(received.entries.first?.textEditedAt == edited.textEditedAt)
-        #expect(try await a.run().entries.map(\.id) == [edited.id])
-        #expect(try await ClipboardClient(reopening: b, cloud).run().entries.map(\.text) == ["edited"])
+        #expect(received.entries.first?.capturedAt == edited.capturedAt)
+        let latest = try #require(received.entries.last)
+        #expect(!latest.isPinned && latest.capturedAt == offline.capturedAt)
+        #expect(!edited.duplicateIDs.contains(latest.id))
+        let expected = [edited.id, latest.id]
+        #expect(try await a.run().entries.map(\.id) == expected)
+        #expect(try await ClipboardClient(reopening: b, cloud).run().entries.map(\.id) == expected)
 
+        try await b.store.delete(id: latest.id)
+        try await b.run()
+        #expect(try await a.run().entries.map(\.text) == ["edited"])
         try await b.store.delete(id: copies[1].id)
         try await b.run()
         #expect(try await a.run().entries.isEmpty)

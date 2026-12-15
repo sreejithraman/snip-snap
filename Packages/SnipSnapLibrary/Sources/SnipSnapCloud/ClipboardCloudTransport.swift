@@ -23,10 +23,10 @@ package struct ClipboardCloudSnapshot: Sendable {
     package var entries: [UUID: Data]
     package var tombstones: [UUID: Date]
     package var retentionTombstones: [UUID: Date]
-    package var unpinnedThrough: [UUID: Date]
+    package var unpinnedThrough: [UUID: Date]?
     package var version: Data?
     package init(entries: [UUID: Data] = [:], tombstones: [UUID: Date] = [:],
-                 retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date] = [:], version: Data? = nil) {
+                 retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date]? = [:], version: Data? = nil) {
         self.entries = entries
         self.tombstones = tombstones
         self.retentionTombstones = retentionTombstones
@@ -129,7 +129,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         }
         return ClipboardCloudSnapshot(entries: entries, tombstones: manifest.tombstones,
                                       retentionTombstones: manifest.retentionTombstones ?? [:],
-                                      unpinnedThrough: manifest.unpinnedThrough ?? [:],
+                                      unpinnedThrough: manifest.unpinnedThrough,
                                       version: try CloudRecordShadow.archive(record).data)
     }
     package func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {

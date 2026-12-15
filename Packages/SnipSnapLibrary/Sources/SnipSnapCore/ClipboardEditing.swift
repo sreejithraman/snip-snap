@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public extension ClipboardEntry {
@@ -51,5 +52,40 @@ public extension ClipboardHistoryState {
         edited.replace(entry)
         guard edited.entries.count == entries.count else { throw ClipboardEditError.limit }
         self = edited
+    }
+}
+
+extension ClipboardHistoryState {
+    /// An offline device folds a new copy into its unedited row. Recover that later
+    /// capture separately, without transferring the edit's pin or deletion aliases.
+    static func copiesAfterEditing(_ originals: [ClipboardEntry], merged: [ClipboardEntry]) -> [ClipboardEntry] {
+        guard merged.contains(where: { $0.textEditedAt != nil }) else { return [] }
+        var owners: [UUID: ClipboardEntry] = [:]
+        for entry in merged {
+            owners[entry.id] = entry
+            for alias in entry.duplicateIDs { owners[alias] = entry }
+        }
+        return originals.compactMap { original in
+            guard let winner = owners[original.id], let editedAt = winner.textEditedAt,
+                  original.capturedAt > editedAt, !winner.hasSamePayload(as: original),
+                  original.canEditClipboardText else { return nil }
+            let id = original.recaptureID
+            guard owners[id] == nil else { return nil }
+            return ClipboardEntry(id: id, capturedAt: original.capturedAt,
+                                  sourceApplication: original.sourceApplication, items: original.items,
+                                  plainText: original.plainText, sourceDeviceName: original.sourceDeviceName)
+        }
+    }
+}
+
+private extension ClipboardEntry {
+    /// The same capture gets one identity across devices, relaunches and stale replays.
+    var recaptureID: UUID {
+        let key = "snipsnap-recapture|\(fingerprint)|\(capturedAt.timeIntervalSinceReferenceDate.bitPattern)"
+        let hash = SHA256.hash(data: Data(key.utf8))
+        var bytes = hash.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
+        bytes.6 = (bytes.6 & 0x0f) | 0x80
+        bytes.8 = (bytes.8 & 0x3f) | 0x80
+        return UUID(uuid: bytes)
     }
 }

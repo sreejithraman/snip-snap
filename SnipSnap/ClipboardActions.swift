@@ -101,6 +101,13 @@ struct ClipboardSelection {
         choices.firstIndex(of: ClipboardEntryReference(entry)).map { $0 + 1 }
     }
 
+    func containsEditedEntry(in history: [ClipboardEntry]) -> Bool {
+        choices.contains { choice in
+            guard let entry = history.first(where: { $0.id == choice.id }) else { return false }
+            return choice.fingerprint != entry.fingerprint
+        }
+    }
+
     func selectedEntries(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
         let visible = Dictionary(uniqueKeysWithValues: entries.map { (ClipboardEntryReference($0), $0) })
         let resolved = choices.compactMap { visible[$0] }
@@ -109,11 +116,8 @@ struct ClipboardSelection {
 
     /// An in-flight refresh has no actionable rows, but it must not exit selection mode.
     mutating func reconcile(_ entries: [ClipboardEntry]?, searching: Bool, reset: Bool = false) {
-        if reset { endSelecting() }
-        guard let entries else {
-            if reset { id = nil }
-            return
-        }
+        guard let entries else { return }
+        if reset || entries.isEmpty { endSelecting() }
         if isSelecting {
             let live = Set(entries.map(ClipboardEntryReference.init))
             choices.removeAll { !live.contains($0) }
@@ -213,7 +217,6 @@ enum ClipboardPasteDelivery {
             let active = frontmost()
             if active == target {
                 if modifiersReleased() {
-                    guard isCurrent() else { return .superseded }
                     guard clipboardUnchanged() else { return .clipboardChanged }
                     guard ContinuousClock.now < deadline else { return .unavailable }
                     return post(target) ? .posted : .unavailable

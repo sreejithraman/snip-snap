@@ -139,7 +139,8 @@ extension AppModel {
         guard let changeCount = clipboardHistory.restoreWithChangeCount(
             entry, asPlainText: asPlainText, origin: origin, ifChangeCountIs: expected
         ) else {
-            if let expected, clipboardHistory.pasteboardChangeCount != expected { return nil }
+            // The floating Next controls report their own failure without taking focus.
+            if expected != nil { return nil }
             presentError(
                 String(localized: "Couldn’t set the clipboard. Try again."),
                 operation: "clipboard.write", diagnosticCode: "pasteboard.writeFailed"

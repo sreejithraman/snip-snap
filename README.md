@@ -64,11 +64,13 @@ by type, and tap the eye to preview it.
 
 Use Command-click or Command-Return to pick individual entries, or hold Shift
 and click or press an arrow key to select a range. The numbers on the rows show
-the order. Return toggles a row while selecting. Escape ends selection.
+the order. Return toggles a row while selecting. Escape or a new search ends
+selection. Changing the content type keeps only visible selections.
 
 - **Merge** previews plain text with your choice of separator. Copying or
   pasting adds the result to history when capture is enabled. Pause and Skip
-  Next Copy also apply here. Files and images stay separate.
+  Next Copy also apply here. Files, images and text that can contain embedded
+  attachments stay separate.
 - **Paste in Order** pastes the first item into the previous app. Move to the
   next field and choose Paste Next, or press Control-Command-Return while the
   shortcut is shown. Switching apps, copying something else, reopening the panel,

@@ -58,7 +58,7 @@ struct ClipboardListView: View {
                     .onChange(of: results.isPending ? nil : entries.map(ClipboardEntryReference.init)) { _, rows in
                         guard isInteractive else { return }
                         updateNumberedRows(rows?.map(\.id) ?? [])
-                        if !results.isPending, selection.choices.contains(where: { history.resolve($0) == nil }) {
+                        if !entries.isEmpty, selection.containsEditedEntry(in: history.entries) {
                             selection.beginSelecting()
                             model.showSnackbarUnlessActionable(AppToast(
                                 systemImage: "exclamationmark.triangle",
@@ -143,7 +143,7 @@ struct ClipboardListView: View {
                                 else { selection.beginSelecting() }
                                 focusedTarget = .clipboard
                             }
-                            .disabled(entries.isEmpty)
+                            .disabled(!selection.isSelecting && entries.isEmpty)
                             if selection.isSelecting, app != nil {
                                 let chosen = selection.selectedEntries(in: entries)
                                 Button("Copy in Order", systemImage: "doc.on.doc") {
@@ -275,7 +275,7 @@ struct ClipboardListView: View {
                 .help("Click entries in order, or use Shift and the arrow keys.")
             Spacer(minLength: 0)
             Button("Merge…") { merge(chosen, app: app) }
-                .help(textOnly ? "Merge text (⇧⌘M)" : "Only text entries can be merged.")
+                .help(textOnly ? "Merge text (⇧⌘M)" : "Choose text without files, images or embedded attachments.")
                 .disabled(!textOnly || chosen.count < 2)
             AppPrimaryActionButton {
                 startSequence(chosen, app: app)

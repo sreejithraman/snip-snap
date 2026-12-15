@@ -66,9 +66,8 @@ final class ClipboardSequence {
         isWaiting = false
         work?.cancel()
         controls?.hide()
-        guard let count = write(entry, changeCount) else {
-            return stop(history.pasteboardChangeCount == changeCount ? .writeFailed : .changed)
-        }
+        // A failed write may have changed the count itself while restoring a snapshot.
+        guard let count = write(entry, changeCount) else { return stop(.writeFailed) }
         index += 1
         deliver(count, deadline: .now + .milliseconds(600))
     }

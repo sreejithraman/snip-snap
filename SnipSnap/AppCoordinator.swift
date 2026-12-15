@@ -506,7 +506,10 @@ final class AppCoordinator {
             && accessibilityPermissions.refresh()
         guard let changeCount = model.writeClipboardEntry(
             entry, feedback: .silent, asPlainText: action.usesPlainText, origin: origin
-        ) else { return false }
+        ) else {
+            if origin == .merge, acceptsClipboardActions { panelWindow?.makeKeyAndOrderFront(nil) }
+            return false
+        }
         let deadline = ContinuousClock.now + .milliseconds(600)
         hidePanel(restoringPreviousApplication: !action.pastes || targetMatches)
         guard canPaste, let destination else {
