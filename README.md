@@ -35,16 +35,18 @@ into your work.
 
 ## Reuse a clipboard entry
 
-Open Clipboard, type to filter, and use ↑ or ↓ to select an entry. Return
-pastes into the previous app, Option-Return copies, and Option-Shift-Return
-pastes plain text. The Copy button keeps the panel open. Choose the default
+Hold Command and press Left Shift twice to open Clipboard, or click its tab.
+Type to filter and use ↑ or ↓ to select an entry. Return pastes into the
+previous app, Option-Return copies, and Option-Shift-Return pastes plain text.
+The Copy button keeps the panel open. Choose the default
 Return action in Settings → Clipboard. Without Accessibility access or a
 destination app, Return copies so you can paste with Command-V.
 
 Use View options to show text, links, images or files. Press Command-Y for
-a full preview, Command-P to pin or unpin the selection, or Option-Command-Delete
-to review a deletion. Assign Option-Command-1 through 9 to pins from their
-shortcut menu. Command-1 through 9 still copy the visible rows.
+a full preview or Command-P to pin or unpin the selection. Option-Command-Delete
+asks before deleting the selected entry. Right-click a pin to assign a shortcut
+under Copy Pin Shortcut. In Clipboard, Option-Command-1 through 9 copy assigned
+pins and Command-1 through 9 copy visible rows.
 
 Use History actions → Skip Next Copy for a one-time pause. In Settings →
 Clipboard, exclude apps, choose a recent history limit of 10, 25, 50 or 100,

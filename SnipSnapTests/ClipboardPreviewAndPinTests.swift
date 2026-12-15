@@ -40,15 +40,17 @@ extension ClipboardHistoryTests {
     }
 
     func testPinShortcutsAndPreviewLeaveCommandNumbersAndTextEditingAlone() {
-        func key(_ code: Int, _ flags: NSEvent.ModifierFlags) -> ClipboardKey? {
-            ClipboardKey(code: UInt16(code), modifiers: flags, pasteOnReturn: true, canPaste: true)
+        func key(_ code: Int, _ flags: NSEvent.ModifierFlags, _ text: String? = nil) -> ClipboardKey? {
+            ClipboardKey(code: UInt16(code), modifiers: flags, characters: text, pasteOnReturn: true, canPaste: true)
         }
         XCTAssertEqual(key(kVK_ANSI_3, [.option, .command]), .copyPin(3))
         XCTAssertEqual(key(kVK_ANSI_Keypad9, [.option, .command, .numericPad]), .copyPin(9))
         XCTAssertNil(key(kVK_ANSI_3, .command))
         XCTAssertNil(key(kVK_ANSI_0, [.option, .command]))
-        XCTAssertEqual(key(kVK_ANSI_Y, .command), .preview)
-        XCTAssertEqual(key(kVK_ANSI_P, .command), .togglePin)
+        XCTAssertEqual(key(kVK_ANSI_3, [.option, .command], "7"), .copyPin(7))
+        XCTAssertEqual(key(kVK_ANSI_Z, .command, "y"), .preview)
+        XCTAssertNil(key(kVK_ANSI_Y, .command, "z"))
+        XCTAssertEqual(key(kVK_ANSI_P, .command, "P"), .togglePin)
         XCTAssertEqual(key(kVK_Delete, [.command, .option]), .delete)
         XCTAssertNil(key(kVK_Delete, []))
         XCTAssertNil(key(kVK_Delete, .option))

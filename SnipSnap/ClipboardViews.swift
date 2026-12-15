@@ -324,6 +324,7 @@ struct ClipboardListView: View {
               !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
               let command = ClipboardKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
+                characters: event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters,
                 pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
               ) else { return false }
         switch command {

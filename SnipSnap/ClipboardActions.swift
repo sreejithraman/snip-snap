@@ -37,9 +37,11 @@ enum ClipboardKey: Equatable {
     case copyPin(Int)
     case delete
 
-    init?(code: UInt16, modifiers: NSEvent.ModifierFlags, pasteOnReturn: Bool, canPaste: Bool) {
+    init?(code: UInt16, modifiers: NSEvent.ModifierFlags, characters: String? = nil,
+          pasteOnReturn: Bool, canPaste: Bool) {
         let flags = modifiers.intersection([.command, .control, .option, .shift])
-        if flags == [.command, .option], let number = CommandNumberLayout.number(fromKeyCode: code) {
+        if flags == [.command, .option],
+           let number = CommandNumberLayout.number(fromCharacters: characters) ?? CommandNumberLayout.number(fromKeyCode: code) {
             self = .copyPin(number)
             return
         }
@@ -47,8 +49,6 @@ enum ClipboardKey: Equatable {
         case (kVK_UpArrow, []): self = .move(-1)
         case (kVK_DownArrow, []): self = .move(1)
         case (kVK_Escape, []): self = .cancel
-        case (kVK_ANSI_Y, .command): self = .preview
-        case (kVK_ANSI_P, .command): self = .togglePin
         case (kVK_Delete, [.command, .option]): self = .delete
         case (kVK_Return, _), (kVK_ANSI_KeypadEnter, _):
             switch flags {
@@ -60,7 +60,12 @@ enum ClipboardKey: Equatable {
                 self = .perform(.plainText(canPaste: canPaste))
             default: return nil
             }
-        default: return nil
+        default:
+            switch (characters?.lowercased(), flags) {
+            case ("y", .command): self = .preview
+            case ("p", .command): self = .togglePin
+            default: return nil
+            }
         }
     }
 }

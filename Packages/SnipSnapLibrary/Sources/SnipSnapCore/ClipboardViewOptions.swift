@@ -41,7 +41,9 @@ public struct ClipboardViewOptions: Equatable, Sendable {
         let ordered = ClipboardHistoryState.ordered(entries.filter {
             (!onlyPinned || $0.isPinned) && contentType.includes($0)
         })
-        guard newestFirst else { return ordered }
-        return ordered.filter(\.isPinned) + ordered.filter { !$0.isPinned }.reversed()
+        guard newestFirst else {
+            return ordered.filter(\.isPinned) + ordered.filter { !$0.isPinned }.reversed()
+        }
+        return ordered
     }
 }
