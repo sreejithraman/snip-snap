@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 
 extension ClipboardEntry {
     @MainActor
-    func write(to pasteboard: NSPasteboard, asPlainText: Bool) -> Int? {
-        let changeCount = pasteboard.changeCount
+    func write(to pasteboard: NSPasteboard, asPlainText: Bool, ifChangeCountIs changeCount: Int) -> Int? {
+        guard pasteboard.changeCount == changeCount else { return nil }
         let previous = PasteboardSnapshotStore.snapshot(pasteboard)
         let pasteboardItems: [NSPasteboardItem]
         if asPlainText {
@@ -333,6 +333,10 @@ typealias ClipboardEntryConversion = @Sendable (
     _ build: @escaping @Sendable () -> ClipboardEntry
 ) async -> ClipboardEntry
 
+enum ClipboardWriteOrigin {
+    case history, merge
+}
+
 @MainActor
 final class ClipboardHistory: ObservableObject {
     nonisolated static let backgroundProcessingThreshold = 256 * 1_024
@@ -350,9 +354,14 @@ final class ClipboardHistory: ObservableObject {
     private static let imageSearchKey = "clipboardImageSearch"
     @Published private(set) var imageSearchEnabled: Bool
     private let imageIndex: ClipboardImageIndex
+    private var searchTask: Task<Void, Never>?
+    private var lastSearch: (query: String, options: ClipboardViewOptions, results: ClipboardSearchResults)?
     @Published private(set) var excludedApplications: [String: String]
     @Published private var skipAfterChangeCount: Int?
     var skipsNextCopy: Bool { skipAfterChangeCount != nil }
+    var recordsMergedText: Bool {
+        !isCaptureHeld && !skipsNextCopy && Bundle.main.bundleIdentifier.flatMap { excludedApplications[$0] } == nil
+    }
     private let frontmostApplication: () -> (id: String?, name: String?)
     private nonisolated(unsafe) var deactivationObserver: NSObjectProtocol?
     private static let exclusionsKey = "clipboardExcludedApplications"
@@ -442,7 +451,10 @@ final class ClipboardHistory: ObservableObject {
             ? .held(ClipboardCaptureHolds(isPaused: true))
             : .watching(handledChangeCount: pasteboard.changeCount)
         entries = []
-        imageIndex.didUpdate = { [weak self] in self?.objectWillChange.send() }
+        imageIndex.didUpdate = { [weak self] in
+            self?.invalidateSearch()
+            self?.objectWillChange.send()
+        }
         initialLoadTask = Task { [weak self, sharedStore] in
             do {
                 let loaded = try await sharedStore.load()
@@ -490,6 +502,7 @@ final class ClipboardHistory: ObservableObject {
 
     deinit {
         if let deactivationObserver { NSWorkspace.shared.notificationCenter.removeObserver(deactivationObserver) }
+        searchTask?.cancel()
         initialLoadTask?.cancel()
         persistenceScheduleTask?.cancel()
         if case .capturing(let attempt) = capture { attempt.task.cancel() }
@@ -772,6 +785,7 @@ final class ClipboardHistory: ObservableObject {
     }
 
     func setImageSearchEnabled(_ enabled: Bool) {
+        invalidateSearch()
         imageSearchEnabled = enabled
         defaults.set(enabled, forKey: Self.imageSearchKey)
         imageIndex.update(enabled ? entries : [])
@@ -779,6 +793,68 @@ final class ClipboardHistory: ObservableObject {
 
     func imageText(for entry: ClipboardEntry) -> String {
         imageIndex.text(for: entry)
+    }
+
+    func search(_ query: String, options: ClipboardViewOptions) -> ClipboardSearchResults {
+        if let lastSearch, lastSearch.query == query, lastSearch.options == options {
+            return lastSearch.results
+        }
+        invalidateSearch()
+        // Small histories respond in the same keystroke. Keep multi-megabyte scans and
+        // URL parsing off the main actor without retaining an actionable stale selection.
+        if (!query.isEmpty || options.contentType == .links),
+           entries.reduce(0, { $0 + $1.plainText.utf8.count }) > 512 * 1_024 {
+            let extra = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, extraSearchText(for: $0)) })
+            lastSearch = (query, options, .pending)
+            searchTask = Task { [weak self, entries] in
+                guard !Task.isCancelled else { return }
+                let results = await ClipboardSearchResults.load(entries, query: query, options: options, extra: extra)
+                guard !Task.isCancelled, let self else { return }
+                self.searchTask = nil
+                self.lastSearch = (query, options, results)
+                self.objectWillChange.send()
+            }
+            return .pending
+        }
+        let results = ClipboardSearchResults(options.apply(to: entries), query: query, extraText: extraSearchText)
+        lastSearch = (query, options, results)
+        return results
+    }
+
+    private func invalidateSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        lastSearch = nil
+    }
+
+    func extraSearchText(for entry: ClipboardEntry) -> String {
+        let recognized = imageText(for: entry)
+        guard let name = pinSettings.names[entry.id] else { return recognized }
+        return recognized.isEmpty ? name : name + "\n" + recognized
+    }
+
+    @discardableResult
+    func namePin(_ name: String, id: UUID) -> Bool {
+        guard let entry = entry(id: id), entry.isPinned, !isHistoryRetired else { return false }
+        invalidateSearch()
+        pinSettings.name(entry, name)
+        pinSettings.save(to: defaults)
+        return true
+    }
+
+    func editText(of original: ClipboardEntry, to text: String) async throws {
+        try await queueHistoryWrite { [self] in
+            guard !isHistoryRetired, isCurrent(original) else {
+                throw ClipboardEditError.changed
+            }
+            let updated = try await sharedStore.editText(of: original, to: text)
+            guard !isHistoryRetired else { throw ClipboardEditError.changed }
+            mergeCommittedHistory(updated)
+            guard let edited = entries.first(where: { $0.id == original.id || $0.duplicateIDs.contains(original.id) }),
+                  edited.plainText == text else { throw ClipboardEditError.changed }
+            pendingUploadIDs.insert(edited.id)
+            onChange?()
+        }.value
     }
 
     func setHistoryLimit(_ limit: Int) {
@@ -808,6 +884,7 @@ final class ClipboardHistory: ObservableObject {
 
     @discardableResult
     private func publishHistory() -> Bool {
+        invalidateSearch()
         let trimmed = state.limitUnpinned(to: historyLimit)
         entries = state.entries
         if imageSearchEnabled { imageIndex.update(entries) }
@@ -863,7 +940,11 @@ final class ClipboardHistory: ObservableObject {
         restoreWithChangeCount(entry, asPlainText: false) != nil
     }
 
-    func restoreWithChangeCount(_ entry: ClipboardEntry, asPlainText: Bool) -> Int? {
+    func restoreWithChangeCount(
+        _ entry: ClipboardEntry, asPlainText: Bool, origin: ClipboardWriteOrigin = .history,
+        ifChangeCountIs expected: Int? = nil
+    ) -> Int? {
+        let beforeResolving = expected ?? pasteboard.changeCount
         let resolved = resolvedEntry(entry)
         if !entry.ownedFiles.isEmpty,
            !resolved.fileURLs.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) {
@@ -875,7 +956,17 @@ final class ClipboardHistory: ObservableObject {
             persistenceError = String(localized: "This file isn’t on this Mac. Find the original file and copy it again.")
             return nil
         }
-        guard let changeCount = resolved.write(to: pasteboard, asPlainText: asPlainText) else { return nil }
+        guard let changeCount = resolved.write(
+            to: pasteboard, asPlainText: asPlainText, ifChangeCountIs: beforeResolving
+        ) else { return nil }
+        // Merging creates a new copy. Restoring existing history leaves Skip Next Copy armed.
+        if origin == .merge, !recordsMergedText {
+            if !isCaptureHeld {
+                consumeSkippedCopy(ifChangedTo: changeCount)
+                resumeAfterInternalChange(changeCount)
+            }
+            return changeCount
+        }
         ignoreCopy(on: pasteboard, changeCount: changeCount)
         var copied = entry
         copied.capturedAt = Date()
@@ -887,6 +978,15 @@ final class ClipboardHistory: ObservableObject {
     func captureNow(from pasteboard: NSPasteboard) {
         guard pasteboard.name == self.pasteboard.name else { return }
         captureChange(immediately: true)
+    }
+
+    func resolve(_ reference: ClipboardEntryReference) -> ClipboardEntry? {
+        guard let current = entry(id: reference.id), current.fingerprint == reference.fingerprint else { return nil }
+        return current
+    }
+
+    func isCurrent(_ entry: ClipboardEntry) -> Bool {
+        resolve(ClipboardEntryReference(entry)) != nil
     }
 
     /// Skip the write we just made without releasing a pause or suppression.

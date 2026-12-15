@@ -254,7 +254,10 @@ extension ClipboardHistoryTests {
         context.history.poll()
         await context.history.waitForPendingCapture()
 
-        XCTAssertEqual(context.history.entries.first?.plainText, "before\nafter")
+        let entry = try XCTUnwrap(context.history.entries.first)
+        XCTAssertEqual(entry.plainText, "before\nafter")
+        XCTAssertFalse(entry.canEditClipboardText)
+        XCTAssertNil(ClipboardSeparator.lines.merge([entry, clipboardEntry("other")]))
     }
 
     func testCaptureSkipsUnsupportedAndOversizedRepresentations() throws {
@@ -483,6 +486,23 @@ extension ClipboardHistoryTests {
         context.history.setSkipsNextCopy(true)
         context.history.setPaused(true)
         XCTAssertFalse(context.history.skipsNextCopy)
+    }
+
+    func testRestoreRejectsANewerCopyWhilePreparingTheNextEntry() async throws {
+        let context = try makeContext()
+        let history = context.history
+        await history.waitForInitialLoad()
+        XCTAssertTrue(history.restore(clipboardEntry("first")))
+        let receipt = history.pasteboardChangeCount
+        let prepared = history.resolvedEntry(clipboardEntry("next"))
+        writeText("newer", to: context.pasteboard)
+        let afterCopy = history.pasteboardChangeCount
+        XCTAssertNil(prepared.write(to: context.pasteboard, asPlainText: false, ifChangeCountIs: receipt))
+        XCTAssertNil(history.restoreWithChangeCount(prepared, asPlainText: false, ifChangeCountIs: receipt))
+        XCTAssertEqual(history.pasteboardChangeCount, afterCopy)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "newer")
+        XCTAssertFalse(history.entries.contains { $0.id == prepared.id })
+        await history.flushPersistence()
     }
 
     func testSkipSurvivesRestoresAndSuppressedChangesAcrossExclusionUpdates() async throws {

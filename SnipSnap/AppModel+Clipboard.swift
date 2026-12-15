@@ -130,11 +130,17 @@ extension AppModel {
     func writeClipboardEntry(
         _ entry: ClipboardEntry,
         feedback: ClipboardPlacementFeedback,
-        asPlainText: Bool
+        asPlainText: Bool,
+        origin: ClipboardWriteOrigin = .history,
+        ifChangeCountIs expected: Int? = nil
     ) -> Int? {
         clipboardWrites.supersede()
         let failureID = latestFailure?.id
-        guard let changeCount = clipboardHistory.restoreWithChangeCount(entry, asPlainText: asPlainText) else {
+        guard let changeCount = clipboardHistory.restoreWithChangeCount(
+            entry, asPlainText: asPlainText, origin: origin, ifChangeCountIs: expected
+        ) else {
+            // The floating Next controls report their own failure without taking focus.
+            if expected != nil { return nil }
             presentError(
                 String(localized: "Couldn’t set the clipboard. Try again."),
                 operation: "clipboard.write", diagnosticCode: "pasteboard.writeFailed"

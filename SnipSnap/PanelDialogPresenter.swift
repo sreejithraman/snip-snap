@@ -153,6 +153,15 @@ enum PanelDialogDismissalReason {
     case parentHide
 }
 
+private extension PanelDialogID {
+    var showsClipboardContent: Bool {
+        switch self {
+        case .clipboardPreview, .editClipboardEntry, .mergeClipboardText: true
+        default: false
+        }
+    }
+}
+
 private final class PanelDialogWindow: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -181,7 +190,7 @@ final class PanelDialogPresenter {
         let hostingController = NSHostingController(
             rootView: PanelDialogSurface(
                 content: content,
-                width: id == .clipboardPreview ? PanelDialogMetrics.clipboardPreviewWidth : PanelDialogMetrics.width
+                width: id.showsClipboardContent ? PanelDialogMetrics.clipboardContentWidth : PanelDialogMetrics.width
             )
                 .appFont(.body)
         )
@@ -251,7 +260,7 @@ final class PanelDialogPresenter {
     private func position(_ window: NSWindow, over parent: NSWindow) {
         var frame = window.frame
         frame.origin = NSPoint(x: parent.frame.midX - frame.width / 2, y: parent.frame.midY - frame.height / 2)
-        if id == .clipboardPreview, let screen = parent.screen {
+        if id?.showsClipboardContent == true, let screen = parent.screen {
             let bounds = screen.visibleFrame
             frame.origin.x = max(bounds.minX, min(frame.minX, bounds.maxX - frame.width))
             frame.origin.y = max(bounds.minY, min(frame.minY, bounds.maxY - frame.height))

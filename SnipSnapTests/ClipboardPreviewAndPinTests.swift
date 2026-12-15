@@ -184,7 +184,7 @@ extension ClipboardHistoryTests {
         model.query = "54321"
         XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [entry.id])
         XCTAssertEqual(
-            ClipboardSelection.filter(history.entries, by: "Order", additionalText: history.imageText).map(\.id),
+            history.search("Order", options: .init()).entries.map(\.id),
             [entry.id]
         )
         let excerpt = try XCTUnwrap(ClipboardMatch(

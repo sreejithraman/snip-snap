@@ -103,9 +103,11 @@ final class SnipSnapPanel: NSPanel {
     }
 
     private func handleListKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              presentedModalWindow == nil,
-              let responder = firstResponder as? NSView else { return false }
+        guard event.type == .keyDown, presentedModalWindow == nil else { return false }
+        if firstResponder === self, event.charactersIgnoringModifiers == "\u{1B}" {
+            return clipboardKeyTarget?.handleKeyDown(event) == true
+        }
+        guard let responder = firstResponder as? NSView else { return false }
         if let editor = responder as? NSTextView {
             guard !editor.hasMarkedText() else { return false }
             return clipboardKeyTarget?.handleKeyDown(event) == true

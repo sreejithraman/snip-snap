@@ -19,16 +19,28 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
         self.init(entries: try values.decode([ClipboardEntry].self, forKey: .entries),
                   tombstones: try values.decodeIfPresent([UUID: Date].self, forKey: .tombstones) ?? [:],
                   retentionTombstones: try values.decodeIfPresent([UUID: Date].self, forKey: .retentionTombstones) ?? [:],
-                  unpinnedThrough: try values.decodeIfPresent([UUID: Date].self, forKey: .unpinnedThrough) ?? [:])
+                  unpinnedThrough: try values.decodeIfPresent([UUID: Date].self, forKey: .unpinnedThrough))
     }
 
     public init(entries: [ClipboardEntry] = [], tombstones: [UUID: Date] = [:],
-                retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date] = [:]) {
+                retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date]? = [:]) {
         self.entries = entries
         self.tombstones = tombstones
         self.retentionTombstones = retentionTombstones
-        self.unpinnedThrough = unpinnedThrough
+        self.unpinnedThrough = unpinnedThrough ?? Self.legacyWithdrawals(in: entries)
         normalize()
+    }
+
+    // Only older stores and manifests omit the map. Before text editing, an unpin was
+    // the sole operation advancing an unpinned entry's modifiedAt beyond its capture.
+    private static func legacyWithdrawals(in entries: [ClipboardEntry]) -> [UUID: Date] {
+        var withdrawals: [UUID: Date] = [:]
+        for entry in entries where !entry.isPinned && entry.textEditedAt == nil && entry.modifiedAt > entry.capturedAt {
+            for id in [entry.id] + entry.duplicateIDs {
+                withdrawals[id] = max(withdrawals[id] ?? .distantPast, entry.modifiedAt)
+            }
+        }
+        return withdrawals
     }
 
     public mutating func insert(_ entry: ClipboardEntry) {
@@ -126,19 +138,27 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
                   let withdrawn = unpinnedThrough[entries[index].pinOriginID], withdrawn >= pin else { continue }
             entries[index].pinnedAt = nil
         }
-        let liveEntries = entries.filter(isLive)
-        let distinctIdentities = Self.mergingDuplicateIdentities(in: liveEntries)
+        let distinctIdentities = mergingDuplicateIdentities(in: entries.filter(isLive))
         let distinctPayloads = Self.mergingDuplicatePayloads(in: distinctIdentities)
         applyRetentionBudgets(to: distinctPayloads)
     }
 
     private mutating func propagateExplicitDeletionsAcrossAliases() {
-        for entry in entries {
-            let ids = [entry.id] + entry.duplicateIDs
-            if let deletedAt = ids.compactMap({ tombstones[$0] }).max() {
-                for id in ids { tombstones[id] = max(tombstones[id] ?? .distantPast, deletedAt) }
+        guard !tombstones.isEmpty else { return }
+        // Offline edits can connect overlapping sets of aliases. Finish propagating
+        // the latest deletion before filtering out the entries that connect them.
+        let groups = entries.filter { !$0.duplicateIDs.isEmpty }.map { [$0.id] + $0.duplicateIDs }
+        var changed: Bool
+        repeat {
+            changed = false
+            for ids in groups {
+                guard let deletedAt = ids.compactMap({ tombstones[$0] }).max() else { continue }
+                for id in ids where tombstones[id] != deletedAt {
+                    tombstones[id] = deletedAt
+                    changed = true
+                }
             }
-        }
+        } while changed
     }
 
     private func isLive(_ entry: ClipboardEntry) -> Bool {
@@ -147,18 +167,29 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
             && (entry.isPinned || ids.allSatisfy { entry.modifiedAt > (retentionTombstones[$0] ?? .distantPast) })
     }
 
-    private static func mergingDuplicateIdentities(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
-        var byID: [UUID: ClipboardEntry] = [:]
-        for entry in entries {
-            if let old = byID[entry.id] {
-                var latest = preferred(old, entry)
-                latest.hasBeenShared = old.hasBeenShared || entry.hasBeenShared
-                latest.duplicateIDs = Array(Set(old.duplicateIDs + entry.duplicateIDs)).sorted { $0.uuidString < $1.uuidString }
-                byID[entry.id] = latest
+    private func mergingDuplicateIdentities(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        // An edited entry and an older copy from another device can still represent
+        // the same pin even though their text (and therefore fingerprints) differs.
+        var owners: [UUID: UUID] = [:]
+        var groups: [UUID: ClipboardEntry] = [:]
+        for entry in entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+            var current = entry
+            for id in [entry.id] + entry.duplicateIDs {
+                guard let owner = owners[id], let prior = groups.removeValue(forKey: owner) else { continue }
+                current = Self.combined(prior, current)
             }
-            else { byID[entry.id] = entry }
+            groups[current.id] = current
+            for id in [current.id] + current.duplicateIDs { owners[id] = current.id }
         }
-        return Array(byID.values)
+        if groups.values.contains(where: { $0.textEditedAt != nil }) {
+            for original in entries {
+                guard let owner = owners[original.id], let winner = groups[owner],
+                      let copy = original.recapture(after: winner),
+                      owners[copy.id] == nil, isLive(copy) else { continue }
+                groups[copy.id] = groups[copy.id].map { Self.combined($0, copy) } ?? copy
+            }
+        }
+        return Array(groups.values)
     }
 
     private static func mergingDuplicatePayloads(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
@@ -166,25 +197,35 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
         for entry in entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             let key = entry.fingerprint
             guard let old = byPayload[key] else { byPayload[key] = entry; continue }
-            let latest = preferred(old, entry)
-            var merged = ClipboardEntry(id: min(old.id.uuidString, entry.id.uuidString) == old.id.uuidString ? old.id : entry.id,
-                capturedAt: max(old.capturedAt, entry.capturedAt), sourceApplication: latest.sourceApplication,
-                items: latest.items, plainText: latest.plainText,
-                modifiedAt: latest.modifiedAt, sourceDeviceName: latest.sourceDeviceName,
-                ownedFiles: latest.ownedFiles,
-                duplicateIDs: Array(Set(old.duplicateIDs + entry.duplicateIDs + [old.id, entry.id])).sorted { $0.uuidString < $1.uuidString },
-                hasBeenShared: old.hasBeenShared || entry.hasBeenShared, payloadFingerprint: latest.payloadFingerprint)
-            let alreadyMerged = old.duplicateIDs.contains(entry.id) || entry.duplicateIDs.contains(old.id)
-            if !alreadyMerged && (old.isPinned || entry.isPinned) {
-                let newerPin = (old.pinnedAt ?? .distantPast) > (entry.pinnedAt ?? .distantPast) ? old : entry
-                merged.inheritPin(from: newerPin)
-                if merged.ownedFiles.isEmpty { merged.ownedFiles = old.ownedFiles.isEmpty ? entry.ownedFiles : old.ownedFiles }
-            } else {
-                merged.inheritPin(from: latest)
-            }
-            byPayload[key] = merged
+            byPayload[key] = combined(old, entry)
         }
         return Array(byPayload.values)
+    }
+
+    private static func combined(_ old: ClipboardEntry, _ entry: ClipboardEntry) -> ClipboardEntry {
+        if old == entry { return old }
+        var merged = preferred(old, entry)
+        var aliases = Set(old.duplicateIDs + entry.duplicateIDs)
+        if old.id != entry.id {
+            aliases.formUnion([old.id, entry.id])
+            let canonical = min(old.id.uuidString, entry.id.uuidString) == old.id.uuidString ? old.id : entry.id
+            merged.adoptIdentity(canonical)
+        }
+        merged.duplicateIDs = aliases.sorted { $0.uuidString < $1.uuidString }
+        if old.hasSamePayload(as: entry) { merged.capturedAt = max(old.capturedAt, entry.capturedAt) }
+        merged.modifiedAt = max(old.modifiedAt, entry.modifiedAt)
+        merged.hasBeenShared = old.hasBeenShared || entry.hasBeenShared
+
+        // normalize() already removed withdrawn pins. An offline recapture can advance
+        // recency, but only an explicit unpin should remove a surviving pin.
+        if let pin = [old, entry].filter(\.isPinned).max(by: { lhs, rhs in
+            if lhs.pinnedAt == rhs.pinnedAt { return lhs.pinOriginID.uuidString > rhs.pinOriginID.uuidString }
+            return (lhs.pinnedAt ?? .distantPast) < (rhs.pinnedAt ?? .distantPast)
+        }) {
+            merged.inheritPin(from: pin)
+            if merged.ownedFiles.isEmpty { merged.ownedFiles = pin.ownedFiles }
+        }
+        return merged
     }
 
     /// Shorter history limits use the same independent budgets and pin protection as normal trimming.
@@ -213,6 +254,12 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     }
 
     private static func preferred(_ lhs: ClipboardEntry, _ rhs: ClipboardEntry) -> ClipboardEntry {
+        if lhs.textEditedAt != rhs.textEditedAt {
+            return (lhs.textEditedAt ?? .distantPast) > (rhs.textEditedAt ?? .distantPast) ? lhs : rhs
+        }
+        if lhs.textEditedAt != nil, lhs.fingerprint != rhs.fingerprint {
+            return lhs.fingerprint > rhs.fingerprint ? lhs : rhs
+        }
         if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt ? lhs : rhs }
         // Replaying a constituent with the same timestamp must not undo the merged pin.
         if lhs.duplicateIDs.count != rhs.duplicateIDs.count {

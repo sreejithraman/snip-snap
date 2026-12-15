@@ -24,7 +24,7 @@ public struct ClipboardOwnedFile: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
-    public let id: UUID
+    public private(set) var id: UUID
     public var capturedAt: Date
     public var sourceApplication: String?
     public var sourceDeviceName: String?
@@ -40,11 +40,19 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     private var inheritedPinID: UUID?
     var pinOriginID: UUID { inheritedPinID ?? id }
 
+    mutating func adoptIdentity(_ canonicalID: UUID) {
+        let origin = pinOriginID
+        id = canonicalID
+        inheritedPinID = isPinned && origin != id ? origin : nil
+    }
+
     mutating func inheritPin(from entry: ClipboardEntry) {
         pinnedAt = entry.pinnedAt
         inheritedPinID = entry.isPinned && entry.pinOriginID != id ? entry.pinOriginID : nil
     }
 
+    /// Changes to pin state or recency do not supersede an edit from another device.
+    public internal(set) var textEditedAt: Date?
     public var modifiedAt: Date
     public var ownedFiles: [ClipboardOwnedFile]
     public var duplicateIDs: [UUID]
@@ -112,7 +120,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         }
         return item.representations.first { UTType($0.type)?.conforms(to: .image) == true }
     }
-    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, inheritedPinID, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
+    private enum CodingKeys: String, CodingKey { case id, capturedAt, sourceApplication, sourceDeviceName, items, plainText, pinnedAt, inheritedPinID, textEditedAt, modifiedAt, ownedFiles, duplicateIDs, hasBeenShared, payloadFingerprint }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id); capturedAt = try c.decode(Date.self, forKey: .capturedAt)
@@ -123,6 +131,7 @@ public struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
         plainText = try c.decodeIfPresent(String.self, forKey: .plainText) ?? Self.extractText(from: items)
         pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
         inheritedPinID = try c.decodeIfPresent(UUID.self, forKey: .inheritedPinID)
+        textEditedAt = try c.decodeIfPresent(Date.self, forKey: .textEditedAt)
         modifiedAt = try c.decodeIfPresent(Date.self, forKey: .modifiedAt) ?? capturedAt
         ownedFiles = try c.decodeIfPresent([ClipboardOwnedFile].self, forKey: .ownedFiles) ?? []
         duplicateIDs = try c.decodeIfPresent([UUID].self, forKey: .duplicateIDs) ?? []

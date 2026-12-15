@@ -154,7 +154,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             try fixture.record($0)
         })
         let previous = try await clipboard.fetch()
-        XCTAssertTrue(previous.unpinnedThrough.isEmpty, "Older manifests have no pin withdrawals")
+        XCTAssertNil(previous.unpinnedThrough, "Older manifests omit the pin withdrawal map")
         let replacement = ClipboardCloudSnapshot(entries: oneEntry.entries, version: previous.version)
 
         try await clipboard.save(replacement, cancellation: ClipboardCloudCancellation())

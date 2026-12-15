@@ -348,6 +348,7 @@ struct SnipListView: View {
             },
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
+            pinName: model.clipboardHistory.pinSettings.names[entry.id],
             filePreviewRevision: clipboardFilePreviewRevision,
             syncStatus: model.clipboardHistory.status(for: entry),
             retrySync: { Task { await model.clipboardHistory.syncNow() } }

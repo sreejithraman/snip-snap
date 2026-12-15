@@ -45,7 +45,7 @@ enum PanelShapeMetrics {
 }
 
 enum PanelDialogMetrics {
-    static let clipboardPreviewWidth: CGFloat = 520
+    static let clipboardContentWidth: CGFloat = 520
     static let width: CGFloat = 320
 }
 
