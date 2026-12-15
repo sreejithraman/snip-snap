@@ -8,9 +8,19 @@ import XCTest
 @MainActor
 final class LibraryAccountsTests: XCTestCase {
   #if DEBUG
+  private nonisolated let root = FileManager.default.temporaryDirectory
+    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+  private let network = WebNetwork()
+  private let store = WebStore()
+
+  override func tearDownWithError() throws {
+    if FileManager.default.fileExists(atPath: root.path) {
+      try FileManager.default.removeItem(at: root)
+    }
+    try super.tearDownWithError()
+  }
+
   func testSignOutDrainsActiveWorkAndRetiresAccessBeforeReopeningTheStore() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let libraries = LibraryAccounts(testRootURL: root)
     await libraries.add(name: "Studio", signIn: unexpectedLogin)
     let previous = try XCTUnwrap(libraries.selected)
@@ -42,8 +52,6 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testSeparateStoresSurviveRenameSwitchAndRelaunch() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let shared = root.appendingPathComponent("Shared", isDirectory: true)
     try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
     let routing = ShareAccountRouting(sharedRootURL: shared)
@@ -79,8 +87,6 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testBlockedSwitchAndSignOutPreserveCurrentLibraryAndItsEdits() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let libraries = LibraryAccounts(testRootURL: root)
     await libraries.add(name: "Studio", signIn: unexpectedLogin)
     let account = try XCTUnwrap(libraries.selected)
@@ -106,8 +112,6 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testInvalidNamesAndUnknownSelectionCannotRedirectNewSnips() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let libraries = LibraryAccounts(testRootURL: root)
     await libraries.add(name: "  ", signIn: unexpectedLogin)
     XCTAssertTrue(libraries.accounts.isEmpty)
@@ -122,18 +126,9 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testDeviceAndAlreadyConnectedIdentitiesCannotBecomeNewAccounts() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: FixedICloudAccountStateSource(state: .available(accountLineage: "device")), callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    let challenge = #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#
+    let libraries = try webAccounts(device: .available(accountLineage: "device"))
     for (account, name) in [("device", "Personal"), ("extra", "Studio"), ("extra", "Another")] {
-      await network.reply(401, challenge)
-      await network.reply(200, #"{"users":[{"userRecordName":"\#(account)"}]}"#)
-      await libraries.add(name: name) { _ in "test-token" }
+      await signIn(to: libraries, as: account, name: name)
       if account == "device" {
         XCTAssertEqual(libraries.issue, .deviceAccount)
         XCTAssertEqual(store.count, 0)
@@ -143,8 +138,7 @@ final class LibraryAccountsTests: XCTestCase {
     XCTAssertEqual(libraries.accounts.map(\.name), ["Studio"])
     XCTAssertEqual(store.count, 1)
     let id = try XCTUnwrap(libraries.selectedID)
-    await network.reply(401, challenge)
-    await network.reply(200, #"{"users":[{"userRecordName":"other"}]}"#)
+    await replyWithIdentity("other")
     await libraries.reconnect(id) { _ in "other-token" }
     XCTAssertEqual(libraries.issue, .wrongAccount)
     XCTAssertEqual(libraries.selectedID, id)
@@ -158,31 +152,20 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testLockedKeychainDuringSignInCanRecoverWithoutRelaunchingOrLosingLocalChanges() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: FixedICloudAccountStateSource(state: .noAccount), callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    func signIn() async {
-      await network.reply(421, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#)
-      await network.reply(200, #"{"userRecordName":"extra"}"#)
-      await libraries.add(name: "Studio") { _ in "example" }
-    }
-    await signIn()
+    let libraries = try webAccounts()
+    await signIn(to: libraries)
     let original = try XCTUnwrap(libraries.selected)
     try await addSnip("Saved offline", to: original)
     await libraries.signOut(original.id)
     store.locked.withLock { $0 = true }
-    await signIn()
+    await signIn(to: libraries)
     XCTAssertEqual(libraries.issue, .credentialUnavailable)
     XCTAssertNil(libraries.selected)
     XCTAssertTrue(libraries.accounts.isEmpty)
     XCTAssertEqual(store.count, 0)
 
     store.locked.withLock { $0 = false }
-    await signIn()
+    await signIn(to: libraries)
     XCTAssertNil(libraries.issue)
     XCTAssertEqual(libraries.selectedID, original.id)
     let contents = try await snips(XCTUnwrap(libraries.selected))
@@ -191,16 +174,8 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testFailedCredentialRemovalStaysHiddenAcrossRestartsAndRetriesOnUnlock() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: FixedICloudAccountStateSource(state: .noAccount), callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    await network.reply(401, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#)
-    await network.reply(200, #"{"users":[{"userRecordName":"extra"}]}"#)
-    await libraries.add(name: "Studio") { _ in "test-token" }
+    let libraries = try webAccounts()
+    await signIn(to: libraries)
     let id = try XCTUnwrap(libraries.selectedID)
     store.failWrites.withLock { $0 = true }
     await libraries.signOut(id)
@@ -210,60 +185,41 @@ final class LibraryAccountsTests: XCTestCase {
     XCTAssertEqual(libraries.issue, .signOutFailed)
     let calls = await network.calls
     XCTAssertEqual(calls.count, 2, "Do not start another Apple sign-in while removal is still blocked")
-    let restored = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
+    let restored = try webAccounts()
     XCTAssertTrue(restored.accounts.isEmpty)
     XCTAssertNil(restored.selectedID)
     store.failWrites.withLock { $0 = false }
-    restored.foreground()
-    defer { restored.background() }
-    for _ in 0..<100 where store.count != 0 || restored.isBusy {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await retryRemoval(in: restored, remaining: 0)
     XCTAssertEqual(store.count, 0)
     let index = try LibraryAccountIndex.load(at: root.appendingPathComponent("test/libraries.json"))
     XCTAssertEqual(index.entries.first?.removingCredential, false)
   }
 
   func testInterruptedEnrollmentKeepsPreviousLibraryAndCleansTheNewCredentialOnUnlock() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: FixedICloudAccountStateSource(state: .noAccount), callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    let challenge = #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#
-    await network.reply(401, challenge)
-    await network.reply(200, #"{"users":[{"userRecordName":"first"}]}"#)
-    await libraries.add(name: "One") { _ in "first" }
+    let libraries = try webAccounts()
+    await signIn(to: libraries, as: "first", name: "One")
     let selected = try XCTUnwrap(libraries.selectedID)
     let url = root.appendingPathComponent("test/libraries.json")
     // Change the switch guard after sign-in but before publishing the selection.
     // Simulate a locked Keychain at that point, so cleanup requires a restart.
     var pending: LibraryAccountIndex?
-    libraries.canSwitch = {
+    libraries.canSwitch = { [store] in
       guard store.count == 2 else { return true }
       pending = try? LibraryAccountIndex.load(at: url)
       store.locked.withLock { $0 = true }
       return false
     }
-    await network.reply(401, challenge)
-    await network.reply(200, #"{"users":[{"userRecordName":"second"}]}"#)
-    await libraries.add(name: "Two") { _ in "second" }
+    await signIn(to: libraries, as: "second", name: "Two")
     XCTAssertEqual(libraries.issue, .finishEditing, "Cleanup must not replace the enrollment error")
     XCTAssertEqual(pending?.selectedID, selected)
     XCTAssertNil(pending?.entries.last?.name)
     XCTAssertEqual(pending?.entries.last?.removingCredential, true)
     XCTAssertEqual(store.count, 2)
-    let restored = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
+    let restored = try webAccounts()
     XCTAssertEqual(restored.accounts.map(\.name), ["One"])
     XCTAssertEqual(restored.selectedID, selected)
     store.locked.withLock { $0 = false }
-    restored.foreground()
-    for _ in 0..<100 where store.count > 1 || restored.isBusy {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    restored.background()
+    try await retryRemoval(in: restored, remaining: 1)
     XCTAssertEqual(store.count, 1)
     XCTAssertEqual(try LibraryAccountIndex.load(at: url).entries.last?.removingCredential, false)
     XCTAssertEqual(restored.selectedID, selected)
@@ -273,23 +229,13 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testBuildWithoutClientTokenCanSignOutWithoutSendingARequest() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let device = FixedICloudAccountStateSource(state: .noAccount)
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: device, callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    await network.reply(401, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#)
-    await network.reply(200, #"{"users":[{"userRecordName":"extra"}]}"#)
-    await libraries.add(name: "Studio") { _ in "test-token" }
+    let libraries = try webAccounts()
+    await signIn(to: libraries)
     let id = try XCTUnwrap(libraries.selectedID)
     XCTAssertEqual(store.count, 1)
     let missing = try CloudWebLogin(container: "iCloud.example", environment: "Development", apiToken: nil,
       bundleID: "app", network: network, store: store)
-    let offline = CloudWebConfiguration(scope: "test", login: missing, device: device, callbackPath: "/cloud-dev")
-    let restored = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: offline)
+    let restored = try webAccounts(login: missing)
     XCTAssertFalse(restored.canAdd)
     XCTAssertEqual(restored.selectedID, id)
     restored.foreground()
@@ -305,8 +251,6 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testOpeningOneUnavailableLibraryDoesNotHideOtherLibrariesOrRedirectAQueuedShare() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let shared = root.appendingPathComponent("Shared", isDirectory: true)
     try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
     let routing = ShareAccountRouting(sharedRootURL: shared)
@@ -333,8 +277,6 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testFailureToCommitASelectionNeverRedirectsAnOpenShare() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
     let shared = root.appendingPathComponent("Shared", isDirectory: true)
     try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
     let routing = ShareAccountRouting(sharedRootURL: shared)
@@ -367,23 +309,15 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testSignOutOfDamagedLibraryFinishesEvenIfShareAndKeychainAreUnavailableAtLaunch() async throws {
-    let root = temporaryRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let network = WebNetwork()
-    let store = WebStore()
-    let configuration = CloudWebConfiguration(scope: "test", login: try webLogin(network, store),
-      device: FixedICloudAccountStateSource(state: .noAccount), callbackPath: "/cloud-dev")
-    let libraries = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: nil, configuration: configuration)
-    await network.reply(401, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#)
-    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
-    await libraries.add(name: "Studio") { _ in "example" }
+    let libraries = try webAccounts()
+    await signIn(to: libraries)
     let damaged = try XCTUnwrap(libraries.selected)
     try FileManager.default.moveItem(at: damaged.rootURL, to: root.appendingPathComponent("held"))
     try Data([0]).write(to: damaged.rootURL)
     let shared = root.appendingPathComponent("Shared")
     try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
     try Data([0]).write(to: shared.appendingPathComponent("ShareAccounts"))
-    let reopened = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: shared, configuration: configuration)
+    let reopened = try webAccounts(shareRoot: shared)
     XCTAssertTrue(reopened.accounts.isEmpty)
     XCTAssertEqual(reopened.unavailableAccounts.map(\.id), [damaged.id])
     XCTAssertEqual(reopened.unavailableAccounts.map(\.name), ["Studio"])
@@ -394,12 +328,8 @@ final class LibraryAccountsTests: XCTestCase {
     XCTAssertEqual(store.count, 1)
 
     store.locked.withLock { $0 = false }
-    let restored = LibraryAccounts(root: root, cacheRoot: nil, shareRoot: shared, configuration: configuration)
-    restored.foreground()
-    defer { restored.background() }
-    for _ in 0..<100 where store.count != 0 || restored.isBusy {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    let restored = try webAccounts(shareRoot: shared)
+    try await retryRemoval(in: restored, remaining: 0)
     XCTAssertEqual(store.count, 0)
     XCTAssertTrue(restored.accounts.isEmpty)
     XCTAssertTrue(restored.unavailableAccounts.isEmpty)
@@ -414,8 +344,30 @@ final class LibraryAccountsTests: XCTestCase {
     throw CancellationError()
   }
 
-  private func temporaryRoot() -> URL {
-    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  private func webAccounts(
+    device: ICloudAccountState = .noAccount, shareRoot: URL? = nil, login: CloudWebLogin? = nil
+  ) throws -> LibraryAccounts {
+    let configuration = CloudWebConfiguration(scope: "test", login: try login ?? webLogin(network, store),
+      device: FixedICloudAccountStateSource(state: device), callbackPath: "/cloud-dev")
+    return LibraryAccounts(root: root, cacheRoot: nil, shareRoot: shareRoot, configuration: configuration)
+  }
+
+  private func replyWithIdentity(_ account: String) async {
+    await network.reply(421, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","redirectURL":"https://www.icloud.com/"}"#)
+    await network.reply(200, #"{"userRecordName":"\#(account)"}"#)
+  }
+
+  private func signIn(to libraries: LibraryAccounts, as account: String = "extra", name: String = "Studio") async {
+    await replyWithIdentity(account)
+    await libraries.add(name: name) { _ in "test-token" }
+  }
+
+  private func retryRemoval(in libraries: LibraryAccounts, remaining: Int) async throws {
+    libraries.foreground()
+    defer { libraries.background() }
+    for _ in 0..<100 where store.count != remaining || libraries.isBusy {
+      try await Task.sleep(for: .milliseconds(10))
+    }
   }
 
   private func addSnip(_ text: String, to account: LibraryAccount) async throws {
