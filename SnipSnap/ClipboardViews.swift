@@ -48,8 +48,9 @@ struct ClipboardListView: View {
     }
 
     var body: some View {
+        let filter = query
         let entries = ClipboardSelection.filter(
-            model.clipboardViewOptions.apply(to: history.entries), by: query, additionalText: history.imageText
+            model.clipboardViewOptions.apply(to: history.entries), by: filter, additionalText: history.imageText
         )
         let app = target
         VStack(spacing: 0) {
@@ -83,7 +84,9 @@ struct ClipboardListView: View {
         .background {
             if isInteractive {
                 PanelListKeyTarget(slot: \.clipboardKeyTarget) { event in
-                    handleKey(event, entries: entries, app: app)
+                    // The field editor can change before the next SwiftUI update.
+                    guard filter == query else { return false }
+                    return handleKey(event, entries: entries, app: app)
                 }
             }
         }
@@ -325,13 +328,20 @@ struct ClipboardListView: View {
     }
 
     private func handleKey(_ event: NSEvent, entries: [ClipboardEntry], app: NSRunningApplication?) -> Bool {
-        guard isInteractive, focusedTarget == .clipboard, model.isShowingClipboard,
+        guard isInteractive, model.isShowingClipboard,
               !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
               let command = ClipboardKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
                 characters: event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters,
                 pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
               ) else { return false }
+        if focusedTarget != .clipboard {
+            // AppKit may restore the filter editor before SwiftUI updates FocusState.
+            let editor = event.window?.firstResponder as? NSTextView
+            let field = editor?.delegate as? NSTextField
+            let editingFilter = editor?.isFieldEditor == true && field?.placeholderString == PanelHeaderView.clipboardFilterPrompt
+            guard editingFilter else { return false }
+        }
         switch command {
         case .move(let delta):
             let previous = selection.id

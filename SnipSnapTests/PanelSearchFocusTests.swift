@@ -446,6 +446,53 @@ extension PanelTests {
     }
 
     @MainActor
+    func testEscapeClearsClipboardFilterAsSoonAsItsFieldEditorReturns() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
+        let before = fixture.pasteboard.changeCount
+        try await sendToRestoredClipboardFilter(escape, in: fixture)
+        XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+    }
+
+    @MainActor
+    func testReturnUsesFilteredSelectionAsSoonAsItsFieldEditorReturns() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        for text in ["mint basil", "ginger"] {
+            let entry = ClipboardEntry(items: [.init(representations: [
+                .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(text.utf8))
+            ])])
+            XCTAssertTrue(history.restore(entry))
+        }
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "ginger")
+        let enter = try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture)
+        try await sendToRestoredClipboardFilter(enter, in: fixture)
+        XCTAssertFalse(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
+        await history.flushPersistence()
+    }
+
+    @MainActor
+    private func sendToRestoredClipboardFilter(_ event: NSEvent, in fixture: HostedPanelFixture) async throws {
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertTrue(fixture.panel.makeFirstResponder(field))
+        let restored = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue((restored.delegate as AnyObject?) === field)
+        fixture.panel.sendEvent(event)
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)
