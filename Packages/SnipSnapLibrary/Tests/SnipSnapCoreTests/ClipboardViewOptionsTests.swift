@@ -31,3 +31,53 @@ final class ClipboardViewOptionsTests: XCTestCase {
         )
     }
 }
+
+extension ClipboardViewOptionsTests {
+    func testTypeFiltersComposeWithPinningAndKeepClipboardContentIntact() {
+        let url = ClipboardEntry(items: [], plainText: "https://example.org/page?q=tea\n", pinnedAt: Date())
+        let text = ClipboardEntry(items: [], plainText: "Try https://example.org")
+        let image = ClipboardEntry(items: [.init(representations: [.init(type: "public.png", data: Data([1]))])])
+        let file = ClipboardEntry(items: [.init(representations: [
+            .init(type: "public.file-url", data: Data("file:///tmp/a.png".utf8)),
+            .init(type: "public.png", data: Data([2]))
+        ])])
+        let entries = [url, text, image, file]
+        XCTAssertEqual(ClipboardViewOptions(contentType: .links).apply(to: entries), [url])
+        XCTAssertEqual(ClipboardViewOptions(contentType: .text).apply(to: entries), [url, text])
+        XCTAssertEqual(ClipboardViewOptions(contentType: .images).apply(to: entries), [image])
+        XCTAssertEqual(ClipboardViewOptions(contentType: .files).apply(to: entries), [file])
+        XCTAssertEqual(ClipboardViewOptions(onlyPinned: true, contentType: .text).apply(to: entries), [url])
+        XCTAssertTrue(ClipboardViewOptions(onlyPinned: true, contentType: .files).apply(to: entries).isEmpty)
+        XCTAssertFalse(ClipboardContentType.links.includes(ClipboardEntry(items: [], plainText: "https://")))
+    }
+
+    func testShorterRetentionSeparatesLocalFilesAndHonorsPinsAndAliasesAcrossMerges() {
+        func entry(_ time: TimeInterval, file: Bool = false) -> ClipboardEntry {
+            ClipboardEntry(capturedAt: Date(timeIntervalSince1970: time), items: [.init(representations: [
+                .init(type: file ? "public.file-url" : "public.utf8-plain-text",
+                      data: Data((file ? "file:///tmp/\(time)" : "\(time)").utf8))
+            ])])
+        }
+        var pin = entry(1)
+        pin.pinnedAt = Date(timeIntervalSince1970: 6)
+        var old = entry(2)
+        let alias = UUID()
+        old.duplicateIDs = [alias]
+        let file = entry(3, file: true)
+        let recent = entry(4)
+        let local = entry(5, file: true)
+        let original = ClipboardHistoryState(entries: [pin, old, file, recent, local])
+        var state = original
+        XCTAssertTrue(state.limitUnpinned(to: 1, at: Date(timeIntervalSince1970: 7)))
+        XCTAssertEqual(state.entries.map(\.id), [pin.id, local.id, recent.id])
+        XCTAssertEqual(Set(state.retentionTombstones.keys), [old.id, alias, file.id])
+        XCTAssertTrue(state.tombstones.isEmpty)
+        state.merge(original)
+        XCTAssertEqual(state.entries.map(\.id), [pin.id, local.id, recent.id])
+        var offline = original
+        offline.setPinned(true, id: old.id, at: Date(timeIntervalSince1970: 5))
+        state.merge(offline)
+        XCTAssertTrue(state.entries.contains { $0.id == old.id && $0.isPinned })
+        XCTAssertFalse(state.limitUnpinned(to: 1))
+    }
+}

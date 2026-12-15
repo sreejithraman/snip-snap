@@ -204,12 +204,18 @@ private final class ClipboardCaptureReader {
         self.pasteboardName = pasteboardName
     }
 
-    func capture(changeCount: Int) -> ClipboardCaptureSnapshot? {
+    func capture(changeCount: Int, excluding applications: [String: String]) -> ClipboardCaptureSnapshot? {
         let pasteboard = NSPasteboard(name: pasteboardName)
         guard pasteboard.changeCount == changeCount,
               let pasteboardItems = pasteboard.pasteboardItems,
               !pasteboardItems.isEmpty,
               !pasteboardItems.contains(where: { Self.shouldIgnore($0.types) }) else { return nil }
+        if !applications.isEmpty {
+            let source = NSPasteboard.PasteboardType("org.nspasteboard.source")
+            for item in pasteboardItems where item.types.contains(source) {
+                if let id = item.string(forType: source), applications[id] != nil { return nil }
+            }
+        }
         var remainingBytes = ClipboardHistoryState.entryByteLimit
         let items = pasteboardItems.compactMap { pasteboardItem -> ClipboardPayloadItem? in
             let representations = Self.supportedTypes(in: pasteboardItem).compactMap {
@@ -233,7 +239,8 @@ private final class ClipboardCaptureReader {
     private static func supportedTypes(in item: NSPasteboardItem) -> [NSPasteboard.PasteboardType] {
         guard !item.types.contains(SnipPasteboardMarkdownFile.privateType) else { return [] }
         let supported: [NSPasteboard.PasteboardType] = [
-            .string, .rtf, .rtfd, .html, .fileURL, .png, .tiff
+            .string, .rtf, .rtfd, .html, .fileURL, .png, .tiff,
+            .init(UTType.jpeg.identifier), .init(UTType.heic.identifier)
         ]
         return supported.filter(item.types.contains)
     }
@@ -336,6 +343,20 @@ final class ClipboardHistory: ObservableObject {
         didSet { defaults.set(pasteOnReturn, forKey: Self.pasteOnReturnKey) }
     }
     var isPaused: Bool { capture.isPaused }
+    static let historyLimits = [10, 25, 50, ClipboardHistoryState.limit]
+    private static let historyLimitKey = "clipboardHistoryLimit"
+    @Published private(set) var historyLimit: Int
+    @Published private(set) var pinSettings: ClipboardPinSettings
+    private var didLoadHistory = false
+    private static let imageSearchKey = "clipboardImageSearch"
+    @Published private(set) var imageSearchEnabled: Bool
+    private let imageIndex: ClipboardImageIndex
+    @Published private(set) var excludedApplications: [String: String]
+    @Published private var skipAfterChangeCount: Int?
+    var skipsNextCopy: Bool { skipAfterChangeCount != nil }
+    private let frontmostApplication: () -> (id: String?, name: String?)
+    private nonisolated(unsafe) var deactivationObserver: NSObjectProtocol?
+    private static let exclusionsKey = "clipboardExcludedApplications"
     @Published private(set) var persistenceError: String?
     var clipboardSyncEnabled: Bool { syncPhase != .disabled }
     var isSyncing: Bool {
@@ -391,6 +412,11 @@ final class ClipboardHistory: ObservableObject {
         storeURL: URL = ClipboardHistory.defaultStoreURL(),
         diagnostics: AppDiagnosticRecorder = AppDiagnosticRecorder.live,
         generalPasteboardName: NSPasteboard.Name = .general,
+        imageIndex: ClipboardImageIndex = ClipboardImageIndex(),
+        frontmostApplication: @escaping () -> (id: String?, name: String?) = {
+            let app = NSWorkspace.shared.frontmostApplication
+            return (app?.bundleIdentifier, app?.localizedName)
+        },
         convertEntry: @escaping ClipboardEntryConversion = { build in
             await Task.detached(priority: .utility, operation: build).value
         }
@@ -398,6 +424,13 @@ final class ClipboardHistory: ObservableObject {
         self.pasteboard = pasteboard
         self.generalPasteboardName = generalPasteboardName
         self.convertEntry = convertEntry
+        self.frontmostApplication = frontmostApplication
+        imageSearchEnabled = defaults.object(forKey: Self.imageSearchKey) as? Bool ?? true
+        self.imageIndex = imageIndex
+        pinSettings = ClipboardPinSettings(defaults: defaults)
+        let limit = defaults.integer(forKey: Self.historyLimitKey)
+        historyLimit = Self.historyLimits.contains(limit) ? limit : ClipboardHistoryState.limit
+        excludedApplications = defaults.dictionary(forKey: Self.exclusionsKey) as? [String: String] ?? [:]
         self.defaults = defaults
         pasteOnReturn = defaults.object(forKey: Self.pasteOnReturnKey) as? Bool ?? true
         self.diagnostics = diagnostics
@@ -410,12 +443,14 @@ final class ClipboardHistory: ObservableObject {
             ? .held(ClipboardCaptureHolds(isPaused: true))
             : .watching(handledChangeCount: pasteboard.changeCount)
         entries = []
+        imageIndex.didUpdate = { [weak self] in self?.objectWillChange.send() }
         initialLoadTask = Task { [weak self, sharedStore] in
             do {
                 let loaded = try await sharedStore.load()
                 guard !Task.isCancelled, let self else { return }
                 self.state.merge(loaded)
-                self.entries = self.state.entries
+                self.didLoadHistory = true
+                self.publishHistory()
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.diagnostics.record(.failure(
@@ -426,6 +461,15 @@ final class ClipboardHistory: ObservableObject {
                 self.persistenceError = String(
                     localized: "Couldn’t load clipboard history. Try again."
                 )
+            }
+        }
+        if pasteboard.name == .general {
+            deactivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard let id = application?.bundleIdentifier else { return }
+                MainActor.assumeIsolated { self?.applicationDidDeactivate(id) }
             }
         }
         pollingTimer.timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
@@ -448,6 +492,7 @@ final class ClipboardHistory: ObservableObject {
     }
 
     deinit {
+        if let deactivationObserver { NSWorkspace.shared.notificationCenter.removeObserver(deactivationObserver) }
         initialLoadTask?.cancel()
         persistenceScheduleTask?.cancel()
         if case .capturing(let attempt) = capture { attempt.task.cancel() }
@@ -458,6 +503,44 @@ final class ClipboardHistory: ObservableObject {
            Date().timeIntervalSince(syncRequest.lastRequestedAt) > 15 {
             requestSync()
         }
+        captureChange(immediately: pasteboard.name != generalPasteboardName)
+    }
+
+    func setSkipsNextCopy(_ enabled: Bool) {
+        guard !isPaused, enabled != skipsNextCopy else { return }
+        if !enabled, !isCaptureHeld { consumeSkippedCopy(ifChangedTo: pasteboard.changeCount) }
+        skipAfterChangeCount = enabled ? pasteboard.changeCount : nil
+    }
+
+    func setExcludedApplication(_ id: String, name: String?) {
+        guard !id.isEmpty, excludedApplications[id] != name else { return }
+        // Invalidate any read or conversion started under the previous rules.
+        if !isCaptureHeld {
+            let count = pasteboard.changeCount
+            consumeSkippedCopy(ifChangedTo: count)
+            capture = .watching(handledChangeCount: count)
+        }
+        excludedApplications[id] = name
+        defaults.set(excludedApplications, forKey: Self.exclusionsKey)
+    }
+
+    func applicationDidDeactivate(_ id: String) {
+        // A copy made just before the user switches apps can precede the next poll.
+        guard excludedApplications[id] != nil, !isCaptureHeld else { return }
+        let count = pasteboard.changeCount
+        consumeSkippedCopy(ifChangedTo: count)
+        capture = .watching(handledChangeCount: count)
+    }
+
+    @discardableResult
+    private func consumeSkippedCopy(ifChangedTo count: Int) -> Bool {
+        guard let previous = skipAfterChangeCount, previous != count else { return false }
+        skipAfterChangeCount = nil
+        capture = .watching(handledChangeCount: count)
+        return true
+    }
+
+    private func captureChange(immediately: Bool) {
         let changeCount = pasteboard.changeCount
         let handledChangeCount: Int
         switch capture {
@@ -469,11 +552,16 @@ final class ClipboardHistory: ObservableObject {
             guard attempt.changeCount != changeCount else { return }
             handledChangeCount = attempt.handledChangeCount
         }
-        guard changeCount != handledChangeCount else { return }
-        if pasteboard.name == generalPasteboardName {
-            beginDeferredCapture(of: changeCount, handledChangeCount: handledChangeCount)
+        guard changeCount != handledChangeCount, !consumeSkippedCopy(ifChangedTo: changeCount) else { return }
+        let source = frontmostApplication()
+        if let id = source.id, excludedApplications[id] != nil {
+            capture = .watching(handledChangeCount: changeCount)
+            return
+        }
+        if immediately {
+            captureImmediately(changeCount: changeCount, sourceApplication: source.name)
         } else {
-            captureImmediately()
+            beginDeferredCapture(of: changeCount, handledChangeCount: handledChangeCount, sourceApplication: source.name)
         }
     }
 
@@ -489,7 +577,7 @@ final class ClipboardHistory: ObservableObject {
             await initialLoadTask?.value
             guard !isHistoryRetired else { return }
             state.clearUnpinned()
-            entries = state.entries
+            publishHistory()
             persist(
                 errorMessage: String(localized: "Couldn’t clear clipboard history. Try again."),
                 operation: "clipboard.clear"
@@ -578,7 +666,7 @@ final class ClipboardHistory: ObservableObject {
             }
             guard syncPhase == run else { return }
             state.merge(updated)
-            entries = state.entries
+            publishHistory()
             pendingUploadIDs.subtract(updated.entries.map(\.id))
             syncError = nil
         } catch is CancellationError { }
@@ -662,19 +750,19 @@ final class ClipboardHistory: ObservableObject {
                     handoff = .settingAside(id: current, isRetired: true, captures: captures)
                 }
                 state = ClipboardHistoryState()
-                entries = []
+                publishHistory()
             })
         } catch {
             // A reset that failed before removing the binding still blocks the new generation.
             if isHistoryRetired, let kept = try? await sharedStore.load() {
                 state = kept
-                entries = state.entries
+                publishHistory()
             }
             throw error
         }
         if isHistoryRetired {
             state = try await sharedStore.load()
-            entries = state.entries
+            publishHistory()
         }
         syncError = nil
     }
@@ -688,9 +776,51 @@ final class ClipboardHistory: ObservableObject {
         await save()
     }
 
+    func setImageSearchEnabled(_ enabled: Bool) {
+        imageSearchEnabled = enabled
+        defaults.set(enabled, forKey: Self.imageSearchKey)
+        imageIndex.update(enabled ? entries : [])
+    }
+
+    func imageText(for entry: ClipboardEntry) -> String {
+        imageIndex.text(for: entry)
+    }
+
+    func setHistoryLimit(_ limit: Int) {
+        guard Self.historyLimits.contains(limit), historyLimit != limit else { return }
+        defaults.set(limit, forKey: Self.historyLimitKey)
+        historyLimit = limit
+        publishHistory()
+    }
+
+    func assignShortcut(_ number: Int?, to id: UUID) {
+        guard let entry = entry(id: id) else { return }
+        pinSettings.assign(number, to: entry)
+        pinSettings.save(to: defaults)
+    }
+
+    private func publishHistory(willPersist: Bool = false) {
+        let trimmed = state.limitUnpinned(to: historyLimit)
+        entries = state.entries
+        if imageSearchEnabled { imageIndex.update(entries) }
+        if didLoadHistory, !pinSettings.assignments.isEmpty {
+            var updated = pinSettings
+            updated.reconcile(entries)
+            if updated != pinSettings {
+                pinSettings = updated
+                updated.save(to: defaults)
+            }
+        }
+        if trimmed {
+            pendingUploadIDs.formIntersection(entries.map(\.id))
+            if !willPersist { persist() }
+        }
+    }
+
     func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }
         defaults.set(paused, forKey: Self.pausedDefaultsKey)
+        if paused { skipAfterChangeCount = nil }
         var holds = captureHolds
         holds.isPaused = paused
         setCaptureHolds(holds)
@@ -752,7 +882,7 @@ final class ClipboardHistory: ObservableObject {
 
     func captureNow(from pasteboard: NSPasteboard) {
         guard pasteboard.name == self.pasteboard.name else { return }
-        captureImmediately()
+        captureChange(immediately: true)
     }
 
     func entry(id: UUID) -> ClipboardEntry? {
@@ -784,9 +914,8 @@ final class ClipboardHistory: ObservableObject {
         if case .held = capture { true } else { false }
     }
 
-    private func beginDeferredCapture(of changeCount: Int, handledChangeCount: Int) {
+    private func beginDeferredCapture(of changeCount: Int, handledChangeCount: Int, sourceApplication: String?) {
         let id = UUID()
-        let sourceApplication = NSWorkspace.shared.frontmostApplication?.localizedName
         let task = Task { [weak self] in
             guard let self else { return }
             await readDeferredCapture(id, sourceApplication: sourceApplication)
@@ -801,7 +930,7 @@ final class ClipboardHistory: ObservableObject {
 
     private func readDeferredCapture(_ id: UUID, sourceApplication: String?) async {
         guard case .capturing(var attempt) = capture, attempt.id == id else { return }
-        let snapshot = captureReader.capture(changeCount: attempt.changeCount)
+        let snapshot = captureReader.capture(changeCount: attempt.changeCount, excluding: excludedApplications)
         guard let snapshot, pasteboard.changeCount == attempt.changeCount else {
             capture = .watching(handledChangeCount: attempt.changeCount)
             return
@@ -811,11 +940,8 @@ final class ClipboardHistory: ObservableObject {
         await finishCapture(id, snapshot: snapshot, sourceApplication: sourceApplication)
     }
 
-    private func captureImmediately() {
-        guard !isCaptureHeld else { return }
-        let changeCount = pasteboard.changeCount
-        let sourceApplication = NSWorkspace.shared.frontmostApplication?.localizedName
-        guard let snapshot = captureReader.capture(changeCount: changeCount) else {
+    private func captureImmediately(changeCount: Int, sourceApplication: String?) {
+        guard let snapshot = captureReader.capture(changeCount: changeCount, excluding: excludedApplications) else {
             capture = .watching(handledChangeCount: changeCount)
             return
         }
@@ -883,7 +1009,7 @@ final class ClipboardHistory: ObservableObject {
     private func addToMemory(_ entry: ClipboardEntry) -> Bool {
         guard !isHistoryRetired else { return false }
         state.insert(entry)
-        entries = state.entries
+        publishHistory(willPersist: true)
         if let inserted = entries.first(where: { $0.hasSamePayload(as: entry) }), inserted.isSyncEligible {
             pendingUploadIDs.insert(inserted.id)
         }
@@ -908,7 +1034,7 @@ final class ClipboardHistory: ObservableObject {
         do {
             let persisted = try await sharedStore.merge(state)
             state.merge(persisted)
-            entries = state.entries
+            publishHistory()
             onChange?()
         } catch {
             diagnostics.record(.failure(
@@ -940,7 +1066,7 @@ final class ClipboardHistory: ObservableObject {
     func delete(id: UUID) {
         guard !isHistoryRetired else { return }
         state.delete(id: id)
-        entries = state.entries
+        publishHistory()
         persist(
             errorMessage: String(localized: "Couldn’t delete this clipboard entry. Try again."),
             operation: "clipboard.delete"
@@ -952,7 +1078,7 @@ final class ClipboardHistory: ObservableObject {
             try await queueHistoryWrite { [self] in
                 let updated = try await sharedStore.togglePinned(id: id)
                 state.merge(updated)
-                entries = state.entries
+                publishHistory()
                 pendingUploadIDs.insert(id)
                 onChange?()
             }.value
@@ -990,7 +1116,7 @@ final class ClipboardHistory: ObservableObject {
         try await queueHistoryWrite { [self] in
             let loaded = try await sharedStore.merge(state)
             state.merge(loaded)
-            entries = state.entries
+            publishHistory()
             persistenceError = nil
             return entries
         }.value
@@ -1022,7 +1148,7 @@ final class ClipboardHistory: ObservableObject {
             try await queueHistoryWrite { [self] in
                 let updated = try await sharedStore.performCLI(action, isPaused: isPaused)
                 state.merge(updated)
-                entries = state.entries
+                publishHistory()
                 persistenceError = nil
                 if case .setPinned(let id, _, _) = action { pendingUploadIDs.insert(id) }
                 onChange?()

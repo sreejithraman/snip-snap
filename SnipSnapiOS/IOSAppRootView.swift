@@ -183,6 +183,24 @@ struct IOSAppRootView: View {
                             }
                         }
                     )
+                case .clipboardPreview(let id):
+                    NavigationStack {
+                        Group {
+                            if let entry = session.clipboard.entries.first(where: { $0.id == id }) {
+                                ClipboardPreviewContent(entry: entry, files: session.clipboard.previewFileURLs(for: entry))
+                                    .id(entry.fingerprint)
+                            } else {
+                                ContentUnavailableView("Entry unavailable", systemImage: "clipboard")
+                            }
+                        }
+                        .navigationTitle("Clipboard Preview")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { sheet = nil }
+                            }
+                        }
+                    }
                 case .recoveryCenter:
                     RecoveryCenterView(model: model)
                 case .recoverSnip(let id):

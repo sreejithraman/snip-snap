@@ -17,6 +17,8 @@ enum PanelDialogID: Equatable {
     case editList(UUID)
     case backupImport
     case clearClipboardHistory
+    case clipboardPreview
+    case deleteClipboardEntry(UUID)
     case deleteList(UUID)
     case error
 }

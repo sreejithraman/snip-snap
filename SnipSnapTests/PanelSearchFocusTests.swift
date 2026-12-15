@@ -313,6 +313,39 @@ extension PanelTests {
     }
 
     @MainActor
+    func testClipboardFilterPreviewsWithoutCopyingAndPinShortcutsIgnoreTheFilter() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let pin = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("cedar pine".utf8))
+        ])], pinnedAt: .now)
+        XCTAssertTrue(history.restore(pin))
+        history.assignShortcut(3, to: pin.id)
+        let recent = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(history.restore(recent))
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        let preview = try panelKeyEvent("y", keyCode: 16, modifiers: .command, in: fixture)
+        let before = fixture.pasteboard.changeCount
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: preview))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        fixture.coordinator.dismissPanelDialog(id: .clipboardPreview)
+        _ = try await clipboardEditor(in: fixture)
+        let shortcut = try panelKeyEvent("3", keyCode: 20, modifiers: [.command, .option], in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: shortcut))
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "cedar pine")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        await history.flushPersistence()
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)

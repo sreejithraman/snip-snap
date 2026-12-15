@@ -28,8 +28,7 @@ system-wide capture, Shift shortcuts and direct paste can work.
 - Press Left Shift twice to capture selected text.
 - Press Right Shift twice to open your snips.
 - Save text and files, sort them into lists, and find them fast.
-- Keep up to 100 clipboard items, or pause and clear clipboard history at any
-  time.
+- Keep recent clipboard entries, pin favorites, and pause or skip capture.
 
 Everything stays in a small panel where you can edit, copy, or drag snips back
 into your work.
@@ -41,6 +40,23 @@ pastes into the previous app, Option-Return copies, and Option-Shift-Return
 pastes plain text. The Copy button keeps the panel open. Choose the default
 Return action in Settings → Clipboard. Without Accessibility access or a
 destination app, Return copies so you can paste with Command-V.
+
+Use View options to show text, links, images or files. Press Command-Y for
+a full preview, Command-P to pin or unpin the selection, or Option-Command-Delete
+to review a deletion. Assign Option-Command-1 through 9 to pins from their
+shortcut menu. Command-1 through 9 still copy the visible rows.
+
+Use History actions → Skip Next Copy for a one-time pause. In Settings →
+Clipboard, exclude apps, choose a recent history limit of 10, 25, 50 or 100,
+or turn off image text recognition. Recognition runs locally on your Mac and
+keeps the extracted text in memory. App exclusions check the frontmost app
+and the source reported by the clipboard. Pause capture for background copies
+whose source is unknown.
+
+Pins stay until you remove them. Local files have their own history limit.
+Lowering a limit can remove old unpinned entries on synced devices.
+On iPhone and iPad, tap Paste to capture an entry, use View options to filter
+by type, and tap the eye to preview it.
 
 ## Command-line access
 

@@ -152,14 +152,29 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
         return Array(byPayload.values)
     }
 
-    private mutating func applyRetentionBudgets(to normalized: [ClipboardEntry]) {
-        let syncEligibleEntries = Self.trimmed(Self.ordered(normalized.filter(\.isSyncEligible)))
-        let localOnlyEntries = Self.trimmed(Self.ordered(normalized.filter { !$0.isSyncEligible }))
+    /// Shorter history limits use the same independent budgets and pin protection as normal trimming.
+    @discardableResult
+    public mutating func limitUnpinned(to count: Int, at date: Date = Date()) -> Bool {
+        guard count > 0, count < Self.limit else { return false }
+        let previousCount = entries.count
+        applyRetentionBudgets(to: entries, maximumCount: count, trimmedAt: date)
+        return entries.count != previousCount
+    }
+
+    private mutating func applyRetentionBudgets(
+        to normalized: [ClipboardEntry],
+        maximumCount: Int = limit,
+        trimmedAt: Date? = nil
+    ) {
+        let syncEligibleEntries = Self.trimmed(Self.ordered(normalized.filter(\.isSyncEligible)), maximumCount: maximumCount)
+        let localOnlyEntries = Self.trimmed(Self.ordered(normalized.filter { !$0.isSyncEligible }), maximumCount: maximumCount)
         entries = Self.ordered(syncEligibleEntries + localOnlyEntries)
         let retainedIDs = Set(entries.map(\.id))
-        let trimDate = normalized.map(\.capturedAt).max() ?? .distantPast
+        let trimDate = trimmedAt ?? normalized.map(\.capturedAt).max() ?? .distantPast
         for entry in normalized where !retainedIDs.contains(entry.id) {
-            for id in [entry.id] + entry.duplicateIDs { retentionTombstones[id] = max(retentionTombstones[id] ?? .distantPast, trimDate) }
+            for id in [entry.id] + entry.duplicateIDs {
+                retentionTombstones[id] = max(retentionTombstones[id] ?? .distantPast, trimDate, entry.modifiedAt)
+            }
         }
     }
 

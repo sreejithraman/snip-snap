@@ -48,7 +48,9 @@ struct ClipboardListView: View {
     }
 
     var body: some View {
-        let entries = ClipboardSelection.filter(model.clipboardViewOptions.apply(to: history.entries), by: query)
+        let entries = ClipboardSelection.filter(
+            model.clipboardViewOptions.apply(to: history.entries), by: query, additionalText: history.imageText
+        )
         let app = target
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -105,15 +107,46 @@ struct ClipboardListView: View {
                     .padding(.vertical, PanelListMetrics.verticalContentInset)
                 } header: {
                     PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
-                        Button(history.isPaused ? "Resume" : "Pause") {
-                            history.setPaused(!history.isPaused)
+                        if model.clipboardViewOptions.contentType != .all {
+                            Button {
+                                model.clipboardViewOptions.contentType = .all
+                            } label: {
+                                Label(model.clipboardViewOptions.contentType.title, systemImage: "xmark.circle.fill")
+                            }
+                            .help("Clear content type filter")
+                            .accessibilityLabel("Clear \(model.clipboardViewOptions.contentType.title) filter")
                         }
                         if history.isSyncing { ProgressView().controlSize(.small) }
                         if history.syncError != nil {
-                            Button("Retry clipboard sync") { Task { await history.syncNow() } }
+                            Button("Retry clipboard sync", systemImage: "arrow.clockwise") {
+                                Task { await history.syncNow() }
+                            }
+                            .labelStyle(.iconOnly)
                         }
-                        Button("Clear unpinned history") { showingClearConfirmation = true }
+                        if history.skipsNextCopy {
+                            Button("Cancel skip") { history.setSkipsNextCopy(false) }
+                                .help("The next copy will be skipped. Click to cancel.")
+                        } else {
+                            Button(history.isPaused ? "Resume" : "Pause") {
+                                history.setPaused(!history.isPaused)
+                            }
+                        }
+                        Menu("History actions", systemImage: "ellipsis.circle") {
+                            Button(history.skipsNextCopy ? "Cancel Skip" : "Skip Next Copy",
+                                   systemImage: "forward.end") {
+                                history.setSkipsNextCopy(!history.skipsNextCopy)
+                            }
+                            .disabled(history.isPaused)
+                            Divider()
+                            Button("Clear unpinned history", systemImage: "trash", role: .destructive) {
+                                showingClearConfirmation = true
+                            }
                             .disabled(!history.entries.contains { !$0.isPinned })
+                        }
+                        .labelStyle(.iconOnly)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("History actions")
                     }
                     .background { PanelDragBlockingRegion(controller: dragSessionController) }
                 }
@@ -141,6 +174,9 @@ struct ClipboardListView: View {
     private var emptyState: some View {
         if !query.isEmpty {
             ContentUnavailableView.search(text: query)
+        } else if model.clipboardViewOptions.contentType != .all {
+            ContentUnavailableView("No matching entries", systemImage: "line.3.horizontal.decrease",
+                                   description: Text("Try another content type in View options."))
         } else if model.clipboardViewOptions.onlyPinned {
             ContentUnavailableView("No pinned entries", systemImage: "pin",
                                    description: Text("Pin a clipboard entry to keep it here."))
@@ -163,6 +199,9 @@ struct ClipboardListView: View {
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
             query: query,
+            history: history,
+            preview: { preview(entry) },
+            activeListName: model.activeList.name,
             isSelected: selection.id == entry.id,
             onSelect: {
                 selection.select(entry.id)
@@ -182,7 +221,7 @@ struct ClipboardListView: View {
         } pin: {
             Task { await history.togglePinned(id: entry.id) }
         } delete: {
-            history.delete(id: entry.id)
+            confirmDeletion(of: entry)
         }
         .background {
             SnipListWindowFrameReader { frame, _ in
@@ -196,6 +235,10 @@ struct ClipboardListView: View {
         let primary = ClipboardAction.primary(pasteOnReturn: history.pasteOnReturn, canPaste: app != nil)
         let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? String(localized: "Paste")
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
+            Button("Preview", systemImage: "eye") { preview(entry) }
+                .labelStyle(.iconOnly)
+                .help("Preview (⌘Y)")
+                .accessibilityIdentifier("clipboard-preview")
             if entry.supportsPlainText {
                 Button("Plain text") {
                     perform(.plainText(canPaste: app != nil), entry.id, app)
@@ -225,6 +268,45 @@ struct ClipboardListView: View {
         .padding(.horizontal, PanelListMetrics.horizontalContentInset)
         .padding(.vertical, SnipSnapSpacing.relatedContent)
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
+    }
+
+    private func preview(_ entry: ClipboardEntry) {
+        guard isInteractive else { return }
+        if entry.plainText.isEmpty, entry.standaloneImageRepresentations.isEmpty {
+            let files = history.resolvedEntry(entry).fileURLs
+            if let file = files.first {
+                onPreviewAttachments(files, file)
+                return
+            }
+        }
+        coordinator.presentPanelDialog(id: .clipboardPreview, title: String(localized: "Clipboard Preview")) {
+            focusedTarget = .clipboard
+        } content: {
+            ClipboardPreviewDialog(history: history, entryID: entry.id) {
+                coordinator.dismissPanelDialog(id: .clipboardPreview)
+            }
+        }
+    }
+
+    private func confirmDeletion(of entry: ClipboardEntry) {
+        let dialog = PanelDialogID.deleteClipboardEntry(entry.id)
+        coordinator.presentPanelDialog(id: dialog, title: String(localized: "Delete clipboard entry")) {
+            focusedTarget = .clipboard
+        } content: {
+            PanelConfirmationDialog(
+                title: entry.isPinned ? String(localized: "Delete pinned entry?") : String(localized: "Delete clipboard entry?"),
+                message: history.syncIsActive && entry.isSyncEligible
+                    ? String(localized: "This removes the entry from all synced devices.")
+                    : String(localized: "This removes the entry from this Mac."),
+                confirmTitle: String(localized: "Delete"),
+                isDestructive: true,
+                onConfirm: {
+                    history.delete(id: entry.id)
+                    coordinator.dismissPanelDialog(id: dialog)
+                },
+                onCancel: { coordinator.dismissPanelDialog(id: dialog) }
+            )
+        }
     }
 
     private func perform(_ action: ClipboardAction, _ id: UUID, _ app: NSRunningApplication?) {
@@ -257,6 +339,20 @@ struct ClipboardListView: View {
                 let message = String(localized: "\(index + 1) of \(entries.count), \(title)")
                 AccessibilityNotification.Announcement(message).post()
             }
+        case .copyPin(let number):
+            guard let id = history.pinSettings.assignments[number],
+                  let entry = history.entry(id: id), entry.isPinned else { return false }
+            if !event.isARepeat, model.placeClipboardEntry(entry) {
+                model.showSnackbarUnlessActionable(.copied(count: 1))
+            }
+        case .preview, .togglePin, .delete:
+            guard !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) else { return true }
+            switch command {
+            case .preview: preview(entry)
+            case .togglePin: Task { await history.togglePinned(id: entry.id) }
+            case .delete: confirmDeletion(of: entry)
+            default: break
+            }
         case .perform(let action):
             guard !event.isARepeat, let id = selection.id, entries.contains(where: { $0.id == id }) else { return true }
             coordinator.performClipboardAction(action, entryID: id, destination: app)
@@ -284,6 +380,9 @@ struct ClipboardEntryRow: View {
     let copiedPulse: ClipboardCopyPulse?
     let onPreviewAttachments: ([URL], URL) -> Void
     var query = ""
+    var history: ClipboardHistory?
+    var preview: (() -> Void)?
+    var activeListName: String?
     var isSelected = false
     var onSelect: (() -> Void)?
     var paste: (() -> Void)?
@@ -334,7 +433,7 @@ struct ClipboardEntryRow: View {
             )
         } main: {
             ItemRowContent {
-                let match = ClipboardMatch(entry: entry, query: query)
+                let match = ClipboardMatch(entry: entry, query: query, additionalText: history?.imageText(for: entry) ?? "")
                 ItemRowText(
                     content: match.content,
                     accessibilityIdentifier: "clipboard-text-\(entry.id)"
@@ -349,6 +448,7 @@ struct ClipboardEntryRow: View {
                 if !liveAttachmentPreviewItems.isEmpty {
                     AttachmentPreviewStrip(
                         items: liveAttachmentPreviewItems,
+                        onPreviewImage: preview,
                         onPreview: { item in
                             guard let url = item.url else { return }
                             onPreviewAttachments(entry.fileURLs, url)
@@ -359,6 +459,10 @@ struct ClipboardEntryRow: View {
                 }
             } metadata: {
                 ClipboardEntryMetadata(entry: entry)
+                if let number = history?.pinSettings.number(for: entry.id) {
+                    Text("⌥⌘\(number)").appFont(.caption2).foregroundStyle(.secondary)
+                        .accessibilityLabel("Copy pin with Option-Command-\(number)")
+                }
                 if let syncStatus, entry.isSyncEligible {
                     Text(syncStatus).appFont(.caption2).foregroundStyle(.secondary)
                     if syncStatus == String(localized: "Upload failed"), let retrySync {
@@ -396,7 +500,13 @@ struct ClipboardEntryRow: View {
                 }
                 Divider()
             }
-            Button("Add to Active List", action: save)
+            if let preview { Button("Preview", systemImage: "eye", action: preview) }
+            if let activeListName {
+                Button("Add to \(activeListName)", systemImage: "plus", action: save)
+            } else {
+                Button("Add to Active List", action: save)
+            }
+            if entry.isPinned, let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
             if let pin { Button(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin", action: pin) }
             if let delete { Button("Delete", role: .destructive, action: delete) }
         }
@@ -523,7 +633,7 @@ struct ClipboardMatch {
     let content: SnipTextContent
     let excerpt: AttributedString?
 
-    init(entry: ClipboardEntry, query: String) {
+    init(entry: ClipboardEntry, query: String, additionalText: String = "") {
         let text = entry.text.isEmpty ? String(localized: "Clipboard item") : entry.text
         let needle = query
         guard !needle.isEmpty else {
@@ -540,7 +650,7 @@ struct ClipboardMatch {
             return
         }
         content = .literal(text)
-        let fields = [entry.text] + entry.fileURLs.map(\.lastPathComponent)
+        let fields = [entry.text] + entry.fileURLs.map(\.lastPathComponent) + [additionalText]
         guard let searchable = fields.first(where: { $0.localizedStandardContains(needle) }),
               let range = searchable.localizedStandardRange(of: needle) else {
             excerpt = nil

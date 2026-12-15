@@ -85,20 +85,24 @@ struct AttachmentPreviewItem: Identifiable {
 struct AttachmentPreviewStrip: View {
     let items: [AttachmentPreviewItem]
     private let onPreview: ((AttachmentPreviewItem) -> Void)?
+    private let onPreviewImage: (() -> Void)?
     private let onRemove: ((AttachmentPreviewItem) -> Void)?
 
     init(
         items: [AttachmentPreviewItem],
+        onPreviewImage: (() -> Void)? = nil,
         onPreview: @escaping (AttachmentPreviewItem) -> Void,
         onRemove: ((AttachmentPreviewItem) -> Void)? = nil
     ) {
         self.items = items
+        self.onPreviewImage = onPreviewImage
         self.onPreview = onPreview
         self.onRemove = onRemove
     }
 
     init(items: [AttachmentPreviewItem]) {
         self.items = items
+        onPreviewImage = nil
         onPreview = nil
         onRemove = nil
     }
@@ -127,7 +131,8 @@ struct AttachmentPreviewStrip: View {
         ZStack(alignment: .topTrailing) {
             AttachmentPreviewTile(
                 item: item,
-                onPreview: onPreview
+                onPreview: onPreview,
+                onPreviewImage: onPreviewImage
             )
 
             if let onRemove, item.url != nil {
@@ -155,6 +160,7 @@ struct AttachmentPreviewStrip: View {
 private struct AttachmentPreviewTile: View {
     let item: AttachmentPreviewItem
     let onPreview: ((AttachmentPreviewItem) -> Void)?
+    let onPreviewImage: (() -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @State private var thumbnail: NSImage?
@@ -191,8 +197,16 @@ private struct AttachmentPreviewTile: View {
                     }
             }
         case let .image(_, image):
-            AttachmentPreviewArtwork(image: image, fillsTile: true)
-                .accessibilityLabel(item.fileName)
+            if let onPreviewImage {
+                Button(action: onPreviewImage) {
+                    AttachmentPreviewArtwork(image: image, fillsTile: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview clipboard image")
+            } else {
+                AttachmentPreviewArtwork(image: image, fillsTile: true)
+                    .accessibilityLabel(item.fileName)
+            }
         }
     }
 

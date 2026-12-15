@@ -32,13 +32,24 @@ enum ClipboardKey: Equatable {
     case move(Int)
     case perform(ClipboardAction)
     case cancel
+    case preview
+    case togglePin
+    case copyPin(Int)
+    case delete
 
     init?(code: UInt16, modifiers: NSEvent.ModifierFlags, pasteOnReturn: Bool, canPaste: Bool) {
         let flags = modifiers.intersection([.command, .control, .option, .shift])
+        if flags == [.command, .option], let number = CommandNumberLayout.number(fromKeyCode: code) {
+            self = .copyPin(number)
+            return
+        }
         switch (Int(code), flags) {
         case (kVK_UpArrow, []): self = .move(-1)
         case (kVK_DownArrow, []): self = .move(1)
         case (kVK_Escape, []): self = .cancel
+        case (kVK_ANSI_Y, .command): self = .preview
+        case (kVK_ANSI_P, .command): self = .togglePin
+        case (kVK_Delete, [.command, .option]): self = .delete
         case (kVK_Return, _), (kVK_ANSI_KeypadEnter, _):
             switch flags {
             case []:
@@ -72,10 +83,15 @@ struct ClipboardSelection {
         id = entries[min(max(0, index + delta), entries.count - 1)].id
     }
 
-    static func filter(_ entries: [ClipboardEntry], by query: String) -> [ClipboardEntry] {
+    static func filter(
+        _ entries: [ClipboardEntry], by query: String,
+        additionalText: (ClipboardEntry) -> String = { _ in "" }
+    ) -> [ClipboardEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return entries }
-        return entries.filter { $0.searchText.localizedStandardContains(needle) }
+        return entries.filter {
+            $0.searchText.localizedStandardContains(needle) || additionalText($0).localizedStandardContains(needle)
+        }
     }
 }
 

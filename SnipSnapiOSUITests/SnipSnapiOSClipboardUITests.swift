@@ -184,6 +184,30 @@ extension SnipSnapiOSUITests {
         add(screenshot)
     }
 
+    func testClipboardFilterAndPreviewLeaveCapturedTextAlone() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        try requireCompactSelector(in: app)
+        let phrase = "Season with mint"
+        createSnip(phrase, in: app)
+        try visibleTouchCenter(of: row(named: phrase, in: app), in: app).press(forDuration: 1)
+        app.buttons["copy-snip"].tap()
+        app.buttons["clipboard-tab"].tap()
+        app.buttons["paste-to-clipboard"].tap()
+        let preview = app.buttons.matching(NSPredicate(format: "label == %@", "Preview " + phrase)).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        app.buttons["workflow-options"].tap()
+        app.buttons["Links"].tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 3))
+        app.buttons["clear-clipboard-content-type"].tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        preview.tap()
+        XCTAssertTrue(app.navigationBars["Clipboard Preview"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts[phrase].exists)
+        app.navigationBars["Clipboard Preview"].buttons["Done"].tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+    }
+
     func testSidebarClipboardPasteCapturesCopiedText() throws {
         continueAfterFailure = false
         let app = launchApp()
