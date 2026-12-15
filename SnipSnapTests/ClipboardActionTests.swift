@@ -183,6 +183,37 @@ extension ClipboardHistoryTests {
         await context.history.flushPersistence()
     }
 
+    private func openClipboard(
+        history: ClipboardHistory, defaults: UserDefaults,
+        hasAccess: @escaping () -> Bool = { true },
+        posted: XCTestExpectation? = nil
+    ) async throws -> (
+        AppModel, AppCoordinator, NSWindow, ApplicationFocusRecorder, NSRunningApplication
+    ) {
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults, clipboardHistory: history)
+        let previous = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+        })
+        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
+        var focus = recorder.focus
+        let pid = previous.processIdentifier
+        focus.postPaste = { processID in
+            guard let posted else { XCTFail("Unexpected paste"); return false }
+            XCTAssertEqual(processID, pid)
+            posted.fulfill()
+            return true
+        }
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: defaults),
+            isAccessibilityTrusted: hasAccess, applicationFocus: focus
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        coordinator.toggleClipboard()
+        return (model, coordinator, panel, recorder, previous)
+    }
+
     func testUnavailableFileKeepsPanelOpenAndLeavesClipboardUntouched() async throws {
         let fileName = UUID().uuidString + ".png"
         let entry = ClipboardEntry(
@@ -193,21 +224,13 @@ extension ClipboardHistoryTests {
             pinnedAt: Date(), ownedFiles: [.init(name: fileName, relativePath: fileName)]
         )
         let context = try makeContext(persistedEntries: [entry])
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
-                             clipboardHistory: context.history)
-        await context.history.waitForInitialLoad()
-        let recorder = ApplicationFocusRecorder(frontmostApplication: nil)
-        let coordinator = AppCoordinator(
-            model: model, shortcutSettings: ShortcutSettings(defaults: context.defaults),
-            isAccessibilityTrusted: { true }, applicationFocus: recorder.focus
+        let (model, coordinator, panel, _, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults
         )
-        let panel = NSWindow()
-        coordinator.attachPanelWindow(panel)
-        coordinator.toggleClipboard()
         defer { coordinator.hidePanel() }
         writeText("Untouched", to: context.pasteboard)
         let before = context.pasteboard.changeCount
-        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: nil)
+        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(context.pasteboard.changeCount, before)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "Untouched")
@@ -216,26 +239,13 @@ extension ClipboardHistoryTests {
 
     func testRevokedAccessFallsBackToPlainCopyAndDismissesWithoutPosting() async throws {
         let context = try makeContext()
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
-                             clipboardHistory: context.history)
-        await context.history.waitForInitialLoad()
+        var allowed = true
+        let (model, coordinator, panel, recorder, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults, hasAccess: { allowed }
+        )
         var entry = clipboardEntry("Mint")
         entry.items[0].representations.append(.init(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<b>Mint</b>".utf8)))
         XCTAssertTrue(context.history.restore(entry))
-        let previous = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
-            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
-        })
-        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
-        var focus = recorder.focus
-        focus.postPaste = { _ in XCTFail("Accessibility was revoked"); return false }
-        var allowed = true
-        let coordinator = AppCoordinator(
-            model: model, shortcutSettings: ShortcutSettings(defaults: context.defaults),
-            isAccessibilityTrusted: { allowed }, applicationFocus: focus
-        )
-        let panel = NSWindow()
-        coordinator.attachPanelWindow(panel)
-        coordinator.toggleClipboard()
         model.clipboardFilter = "mint"
         allowed = false
         coordinator.performClipboardAction(.pastePlainText, entryID: entry.id, destination: previous)
@@ -251,33 +261,15 @@ extension ClipboardHistoryTests {
     func testPasteRestoresPreviousAppAndDeliversTheSelectedEntry() async throws {
         let context = try makeContext()
         let entry = clipboardEntry("mint basil")
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
-                             clipboardHistory: context.history)
-        await context.history.waitForInitialLoad()
+        let posted = expectation(description: "Paste to the previous application")
+        let (_, coordinator, panel, recorder, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults, posted: posted
+        )
         XCTAssertTrue(context.history.restore(entry))
         XCTAssertTrue(context.history.restore(clipboardEntry("cedar pine")))
-        let previous = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
-            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
-        })
-        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
-        var focus = recorder.focus
-        let posted = expectation(description: "Paste to the previous application")
-        let pid = previous.processIdentifier
-        focus.postPaste = { processID in
-            XCTAssertEqual(processID, pid)
-            posted.fulfill()
-            return true
-        }
-        let coordinator = AppCoordinator(
-            model: model, shortcutSettings: ShortcutSettings(defaults: context.defaults),
-            isAccessibilityTrusted: { true }, applicationFocus: focus
-        )
-        let panel = NSWindow()
-        coordinator.attachPanelWindow(panel)
-        coordinator.toggleClipboard()
         coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
         await fulfillment(of: [posted], timeout: 2)
-        XCTAssertEqual(recorder.requests, [.snipSnap, .application(pid)])
+        XCTAssertEqual(recorder.requests, [.snipSnap, .application(previous.processIdentifier)])
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
         await context.history.flushPersistence()
