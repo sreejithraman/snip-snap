@@ -105,6 +105,10 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     await network.setQuotaExceeded(false)
     await account.refresh()
     XCTAssertEqual(account.settings.state, .failed(.iCloudStorageFull))
+    XCTAssertTrue(account.canSyncNow)
+    await account.settings.performExplicitSync {
+      XCTAssertFalse(account.canSyncNow)
+    }
     let recovered = await account.refresh(retry: true)
     XCTAssertTrue(recovered)
     XCTAssertEqual(account.settings.state, .ready)

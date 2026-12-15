@@ -161,6 +161,9 @@ actor CloudWebSession: CloudWebRequesting {
   private func withStore<Value>(_ operation: () throws -> Value) throws -> Value {
     do { return try operation() }
     catch let error as CKError where error.code == .accountTemporarilyUnavailable {
+      // A lock can interrupt either the ownership check or the token write.
+      // Recheck the stored identity with Apple after unlock. Removal stays final.
+      if authorization == .blocked { authorization = .unchecked }
       throw CKError(.accountTemporarilyUnavailable)
     } catch { throw CKError(.notAuthenticated) }
   }
@@ -189,15 +192,8 @@ actor CloudWebSession: CloudWebRequesting {
   private func persist(_ token: String, replacing: Bool) throws {
     let saved = Saved(account: account, token: token, revision: UUID())
     authorization = .blocked
-    do {
-      try withStore { try login.store.save(JSONEncoder().encode(saved), for: key, replacing: replacing) }
-      authorization = .verified(saved.revision)
-    } catch let error as CKError where error.code == .accountTemporarilyUnavailable {
-      // Revalidate the durable credential with Apple after unlock. Never
-      // keep a token in memory as a substitute for an inaccessible Keychain.
-      authorization = .unchecked
-      throw error
-    }
+    try withStore { try login.store.save(JSONEncoder().encode(saved), for: key, replacing: replacing) }
+    authorization = .verified(saved.revision)
   }
 
   func verify() async throws {

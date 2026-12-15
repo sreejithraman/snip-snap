@@ -101,4 +101,22 @@ final class CloudWebKeychainTests: XCTestCase {
     XCTAssertEqual(calls.map(\.token), ["t0", "t0"])
     XCTAssertTrue(calls.last?.request.url?.path.hasSuffix("/changes/zone") == true)
   }
+
+  func testLockDuringReconnectRechecksTheStoredAccountAfterUnlock() async throws {
+    let store = WebStore()
+    let network = WebNetwork()
+    let session = try await installedSession(network, store)
+    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    let credential = try await webLogin(network, store).authenticate(token: "unsaved")
+    store.locked.withLock { $0 = true }
+    await expectWebError(.accountTemporarilyUnavailable) { try await session.install(credential) }
+
+    store.locked.withLock { $0 = false }
+    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    await network.reply(200, "{}")
+    _ = try await session.request(.changes, body: Data())
+    let calls = await network.calls
+    XCTAssertEqual(calls.map(\.token), ["t0", "unsaved", "t0", "t0"])
+    XCTAssertTrue(calls.dropFirst(2).first?.request.url?.path.hasSuffix("/public/users/caller") == true)
+  }
 }

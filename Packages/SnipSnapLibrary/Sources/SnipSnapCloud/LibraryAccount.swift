@@ -39,7 +39,7 @@ public final class LibraryAccount: Identifiable {
   public var canSyncNow: Bool {
     guard connected, !needsSignIn, settings.state != .failed(.iCloudDataReset),
           settings.state != .failed(.iCloudAccountChanged) else { return false }
-    return settings.canSyncNow || settings.canRetryFailedSync || settings.canEnable
+    return settings.canSyncNow || settings.canEnable
   }
 
   init(
