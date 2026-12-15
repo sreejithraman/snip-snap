@@ -453,7 +453,7 @@ struct ClipboardListView: View {
             let editor = event.window?.firstResponder as? NSTextView
             let field = editor?.delegate as? NSTextField
             let editingFilter = editor?.isFieldEditor == true && field?.placeholderString == PanelHeaderView.clipboardFilterPrompt
-            guard command == .cancel, selection.isSelecting || editingFilter else { return false }
+            guard editingFilter || (command == .cancel && selection.isSelecting) else { return false }
         }
         let entries = results.entries
         if results.isPending {
