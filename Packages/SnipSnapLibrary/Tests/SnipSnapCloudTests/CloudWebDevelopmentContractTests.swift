@@ -1,6 +1,7 @@
 #if DEBUG
 import CloudKit
 import Foundation
+import SnipSnapCore
 @testable import SnipSnapCloud
 import XCTest
 
@@ -26,6 +27,50 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     XCTAssertTrue(remaining.isEmpty)
     try await reader.remove()
     XCTAssertEqual(store.count, 0)
+  }
+
+  func testFailedSendStillRefreshesFetchedSnipsAndKeepsTheErrorUntilRetry() async throws {
+    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
+    let network = TestDatabase(collection: collection)
+    let login = try CloudWebLogin(container: "iCloud.example", environment: "development",
+      apiToken: "fixture", bundleID: "example", network: network, store: WebStore())
+    let reader = login.session(id: UUID(), account: collection.account)
+    let writer = login.session(id: UUID(), account: collection.account)
+    try await reader.install(login.authenticate(token: "reader"))
+    try await writer.install(login.authenticate(token: "writer"))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try LibraryAccount(
+      entry: .init(id: UUID(), account: collection.account, name: "Reader"), rootURL: root,
+      cacheRootURL: nil, shareImports: nil, client: reader, control: collection.control,
+      fixedDescriptor: collection.descriptor
+    )
+    defer { account.disconnect() }
+    await account.refresh()
+    let ready = await account.refresh()
+    XCTAssertTrue(ready)
+    try await collection.exercise(write: true, client: writer)
+    let library = account.assembly.library
+    _ = try await library.perform(.add(content: "Unsent", origin: .quickEntry, source: nil,
+      listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    var visible: Set<String> = []
+    account.onReload = { _ in
+      if let snapshot = try? await library.checkedSnapshot(sortedBy: .manual) {
+        visible = Set(snapshot.snips.map(\.content))
+      }
+    }
+    await network.setQuotaExceeded(true)
+    let settled = await account.refresh()
+    XCTAssertFalse(settled)
+    XCTAssertEqual(visible, [collection.text, "Unsent"])
+    XCTAssertEqual(account.settings.state, .failed(.iCloudStorageFull))
+    await network.setQuotaExceeded(false)
+    await account.refresh()
+    XCTAssertEqual(account.settings.state, .failed(.iCloudStorageFull))
+    let recovered = await account.refresh(retry: true)
+    XCTAssertTrue(recovered)
+    XCTAssertEqual(account.settings.state, .ready)
   }
 
   func testUnknownRecordIsNotEvidenceOfZoneRemoval() async throws {
@@ -55,6 +100,9 @@ private actor TestDatabase: CloudWebNetworking {
   private var files: [String: Data] = [:]
   var zones: Set<String> { Set(changes.keys) }
   private(set) var downloadCount = 0
+  private var quotaExceeded = false
+
+  func setQuotaExceeded(_ value: Bool) { quotaExceeded = value }
 
   init(collection: CloudWebTestCollection) { self.collection = collection }
 
@@ -71,7 +119,7 @@ private actor TestDatabase: CloudWebNetworking {
         "referenceChecksum": "test", "wrappingKey": "test", "receipt": "test"] as Object])
     }
     guard let data = request.httpBody else {
-      XCTAssertTrue(url.path.hasSuffix("/public/users/current"))
+      XCTAssertTrue(url.path.hasSuffix("/public/users/caller"))
       return try response(["userRecordName": collection.account])
     }
     let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? Object)
@@ -105,6 +153,9 @@ private actor TestDatabase: CloudWebNetworking {
       return try response(["records": [current ?? missing]])
     }
     XCTAssertTrue(url.path.hasSuffix("/records/modify"))
+    if quotaExceeded && record["recordType"] as? String == "Snip" {
+      return try response(["serverErrorCode": "QUOTA_EXCEEDED"], 403)
+    }
     XCTAssertEqual(record["recordChangeTag"] as? String, current?["recordChangeTag"] as? String)
     if operation?["operationType"] as? String == "delete" {
       record["deleted"] = true

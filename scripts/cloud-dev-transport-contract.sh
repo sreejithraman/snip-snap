@@ -16,6 +16,7 @@ web_action="${SNIP_SNAP_WEB_PROBE:-}"
 contract=CloudDevTransportContractTests
 case "$web_action" in
     '') ;;
+    keychain) contract=CloudWebContractTests ;;
     write|verify|cleanup)
         contract=CloudWebContractTests
         if [[ -t 0 ]] || ! IFS= read -r web_api_token || [[ -z "$web_api_token" ]]; then
@@ -43,13 +44,24 @@ report_failure() {
     exit 2
 }
 
+/bin/mkdir -p "$build_cache" "$evidence_root"
+run_dir="$(/usr/bin/mktemp -d "$evidence_root/run.XXXXXX")"
+preflight_arguments=()
+signing_arguments=()
+if [[ -n "$web_action" ]]; then
+    preflight_arguments+=(--web-entitlements "$run_dir/Mac.entitlements")
+    # Xcode applies command-line overrides to the entire scheme. Only the
+    # host app has a profile for these CloudKit and Keychain entitlements.
+    signing_arguments+=(
+        "SNIP_SNAP_WEB_ENTITLEMENTS_SnipSnap=$run_dir/Mac.entitlements"
+        'CODE_SIGN_ENTITLEMENTS=$(SNIP_SNAP_WEB_ENTITLEMENTS_$(TARGET_NAME))'
+    )
+fi
 "$preflight_tool" cloud \
     --scheme SnipSnap \
     --configuration Debug \
-    --destination 'platform=macOS'
+    --destination 'platform=macOS' "${preflight_arguments[@]}"
 
-/bin/mkdir -p "$build_cache" "$evidence_root"
-run_dir="$(/usr/bin/mktemp -d "$evidence_root/run.XXXXXX")"
 cache_lock="$build_cache/.cloud-dev-transport-contract-lock"
 if ! /bin/mkdir "$cache_lock" 2>/dev/null; then
     report_failure "build cache is locked: $cache_lock. Wait for the other run; if it was interrupted, remove the lock only after confirming it has stopped."
@@ -72,7 +84,7 @@ result_summary_error="$run_dir/CloudDevTransportContract-summary-error.log"
 xcodebuild_log="$run_dir/xcodebuild.log"
 local_store_path="$run_dir/local-store/snips.json"
 /bin/mkdir -p "${local_store_path:h}"
-if [[ -n "$web_action" ]]; then
+if [[ -n "$web_action" && "$web_action" != keychain ]]; then
     token_pipe="${local_store_path:h}/api-token"
     /usr/bin/mkfifo -m 600 "$token_pipe"
     ( builtin print -rn -- "$web_api_token" > "$token_pipe" ) &
@@ -92,6 +104,7 @@ TEST_RUNNER_SNIP_SNAP_STORE_PATH="$local_store_path" "$xcodebuild_tool" \
     -derivedDataPath "$build_cache" \
     -resultBundlePath "$result_bundle" \
     CODE_SIGNING_ALLOWED=YES \
+    "${signing_arguments[@]}" \
     SNIP_SNAP_CLOUD_DEV_TRANSPORT_CONTRACT_ENABLED=YES \
     SNIP_SNAP_CLOUDKIT_ENVIRONMENT=Development \
     -only-testing:SnipSnapTests/"$contract" \

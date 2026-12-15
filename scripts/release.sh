@@ -113,6 +113,8 @@ mac_release_entitlements="$(signing_policy_entitlement_path \
     "$repo_dir" "$mac_release_entitlements")"
 [[ -f "$mac_release_entitlements" ]] || \
     fail "copy Config/MacRelease.example.entitlements to the ignored Config/MacRelease.entitlements"
+signing_policy_mac_entitlements "$mac_release_entitlements" "$signing_temp_root/Mac.entitlements"
+mac_release_entitlements="$signing_temp_root/Mac.entitlements"
 typeset -gx SNIP_SNAP_CODE_SIGN_ENTITLEMENTS="$mac_release_entitlements"
 signing_policy_capture_build_settings \
     "$repo_dir" Release 'generic/platform=macOS' "$resolved_settings" \

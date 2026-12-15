@@ -56,17 +56,41 @@ struct CloudWebTestCollection: Codable, Sendable {
     let file = try await handler.prepareSyncedAttachment(attachment.id, for: .export)
     guard try Data(contentsOf: file) == bytes else { throw Failure("Attachment bytes differ") }
     print("Cloud Dev web contract matched text, metadata and all \(bytes.count) bytes")
-    _ = try await library.assembly.library.perform(.delete(ids: [snip.id]), sortedBy: .manual)
-    try await synchronize(library, stage: "Delete")
     let check = CloudWebRecordTransport(client: client,
       namespace: descriptor.namespace(cloudScope: "private", accountLineage: account),
       metadataZone: descriptor.metadataZone)
+    try await check.start(state: nil)
+    let before = try await check.fetch(scope: .all)
+    let metadata = try before.items.compactMap { item -> (CloudRecordID, CloudRecordID)? in
+      guard case .record(let record) = item, record.recordType == CloudAttachmentRecordCodec.metadataRecordType
+      else { return nil }
+      let value = try CloudAttachmentRecordCodec.metadata(
+        from: record, metadataZone: descriptor.metadataZone, payloadZone: descriptor.payloadZone
+      )
+      guard value.attachmentID == attachment.id else { return nil }
+      return (record.id, CloudAttachmentRecordCodec.recordID(value.payloadIdentity))
+    }
+    guard metadata.count == 1, let (metadataID, payloadID) = metadata.first else {
+      throw Failure("Missing published attachment")
+    }
+    _ = try await library.assembly.library.perform(.delete(ids: [snip.id]), sortedBy: .manual)
+    try await synchronize(library, stage: "Delete")
+    for record in [CloudRecordID.snip(snip.id, in: descriptor.metadataZone), metadataID, payloadID] {
+      guard try await check.fetchRecord(record, fields: ["schemaVersion"]) == nil else {
+        throw Failure("Deleted record still present")
+      }
+    }
+    await check.reset()
     try await check.start(state: nil)
     let fetched = try await check.fetch(scope: .all)
     // The default Inbox is a synced list. Deleting its only snip must leave
     // that list intact. No other live metadata belongs in this test collection.
     let inbox = CloudRecordID.list(SnipList.inboxID, in: descriptor.metadataZone)
     guard fetched.zoneEvents.contains(.fetched(descriptor.metadataZone)),
+          fetched.items.contains(where: {
+            if case .record(let record) = $0 { return record.id == inbox }
+            return false
+          }),
           fetched.items.allSatisfy({ item in
             switch item {
             case .deleted: true
@@ -75,15 +99,17 @@ struct CloudWebTestCollection: Codable, Sendable {
             }
           })
     else { throw Failure("Metadata deletion not confirmed") }
+    print("Cloud Dev web contract confirmed deletion of snip, metadata and payload with Inbox retained")
   }
 
   @MainActor
   private func synchronize(_ library: LibraryAccount, stage: String) async throws {
-    await library.refresh()
+    if library.settings.canEnable { await library.refresh() }
+    let settled = await library.refresh()
     if case .failed(let issue) = library.settings.state {
       throw Failure("\(stage) failed (\(issue.diagnosticCode))")
     }
-    guard library.settings.mode == .iCloudSync, library.settings.state == .ready else {
+    guard settled, library.settings.mode == .iCloudSync, library.settings.state == .ready else {
       throw Failure("\(stage) did not settle")
     }
   }
@@ -112,6 +138,20 @@ public enum CloudWebDevelopmentContract {
   public struct Failure: Error, CustomStringConvertible {
     public let description: String
     public init(_ description: String) { self.description = description }
+  }
+
+  /// Exercise Data Protection Keychain in a signed host without a live account.
+  public static func checkKeychain() throws {
+    let key = CloudWebKey(service: "SnipSnap.CloudDev.KeychainTest", id: UUID())
+    let store = CloudWebKeychain()
+    guard try store.read(key) == nil else { throw Failure("Keychain test key already exists") }
+    try store.save(Data([1]), for: key, replacing: false)
+    defer { try? store.remove(key) }
+    guard try store.read(key) == Data([1]) else { throw Failure("Keychain insert failed") }
+    try store.save(Data([2]), for: key, replacing: true)
+    guard try store.read(key) == Data([2]) else { throw Failure("Keychain rotation failed") }
+    try store.remove(key)
+    guard try store.read(key) == nil else { throw Failure("Keychain removal failed") }
   }
 
   @MainActor

@@ -42,8 +42,17 @@ struct CloudWebReply {
   struct Fields: Decodable {
     let serverErrorCode: String?
     let redirectURL: String?
+    struct Identity: Decodable { let userRecordName: String? }
     let userRecordName: String?
+    let users: [Identity]?
     let retryAfter: Double?
+
+    // users/caller returns the identity directly or inside a single-user envelope.
+    var caller: String? {
+      guard let users else { return userRecordName }
+      guard userRecordName == nil, users.count == 1 else { return nil }
+      return users.first?.userRecordName
+    }
   }
 
   let data: Data
@@ -61,11 +70,8 @@ struct CloudWebReply {
     let status = response.statusCode
     if (200..<300).contains(status), let fields, fields.serverErrorCode == nil { return nil }
     if status == 401 || status == 421 { return CKError(.notAuthenticated) }
-    let error = CloudWebFailure.error(fields?.serverErrorCode, status: status)
-    guard error.code == .requestRateLimited || error.code == .serviceUnavailable else { return error }
     let header = response.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
-    guard let delay = fields?.retryAfter ?? header, delay.isFinite, delay >= 0 else { return error }
-    return CKError(error.code, userInfo: [CKErrorRetryAfterKey: delay])
+    return CloudWebFailure.error(fields?.serverErrorCode, status: status, retryAfter: fields?.retryAfter ?? header)
   }
 }
 

@@ -140,6 +140,24 @@ final class ShareAccountRoutingTests: XCTestCase {
     XCTAssertEqual(count, 1)
   }
 
+  func testInterruptedSwitchMakesShareUnavailableUntilTheCommittedSelectionIsRestored() throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let routing = ShareAccountRouting(sharedRootURL: root)
+    let first = UUID()
+    let second = UUID()
+    try routing.select(first)
+    for committedID in [first, second, nil] {
+      try routing.beginSwitch()
+      let extensionRoute = ShareAccountRouting(sharedRootURL: root)
+      XCTAssertThrowsError(try extensionRoute.selected()) {
+        XCTAssertEqual($0 as? ShareImportError, .unavailableAccount)
+      }
+      try routing.select(committedID)
+      XCTAssertEqual(try extensionRoute.selected().id, committedID)
+    }
+  }
+
   private func temporaryRoot() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
   }

@@ -3,7 +3,7 @@ import SnipSnapPersistence
 
 /// A local UUID owns all of a library's paths. Names are for display only.
 /// Removing the name hides the library until the same CloudKit user signs in again.
-struct LibraryAccountIndex: Codable {
+struct LibraryAccountIndex: Codable, Equatable {
   struct Entry: Codable, Equatable, Identifiable {
     let id: UUID
     let account: String
@@ -66,7 +66,6 @@ struct LibraryAccountIndex: Codable {
     case .restricted, .temporarilyUnavailable, .couldNotDetermine:
       throw LibraryAccountIssue.checkDevice
     }
-    guard !account.isEmpty else { throw LibraryAccountIssue.signInFailed }
     if let i = entries.firstIndex(where: { $0.account == account }) {
       guard entries[i].name == nil else { throw LibraryAccountIssue.alreadyAdded }
       guard !entries[i].removingCredential else { throw LibraryAccountIssue.unavailable }
@@ -81,5 +80,5 @@ struct LibraryAccountIndex: Codable {
 
 public enum LibraryAccountIssue: Error, Equatable {
   case invalidName, nameInUse, alreadyAdded, deviceAccount, checkDevice
-  case wrongAccount, signInFailed, unavailable, finishEditing, signOutFailed
+  case wrongAccount, signInFailed, unavailable, finishEditing, signOutFailed, credentialUnavailable
 }

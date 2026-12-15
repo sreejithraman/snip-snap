@@ -22,6 +22,16 @@ struct IOSLibraryView: View {
             shareProcessToken: shareProcessToken
         )
         .id(ObjectIdentifier(session))
+        // A successful switch returns to the library. Sign-out can still fail
+        // after that switch, when the old Settings sheet is already gone.
+        .alert("Couldn’t finish signing out", isPresented: Binding(
+            get: { sessions.accounts.issue == .signOutFailed },
+            set: { if !$0, sessions.accounts.issue == .signOutFailed { sessions.accounts.issue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(LibraryAccountIssue.signOutFailed.message)
+        }
     }
 }
 

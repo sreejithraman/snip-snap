@@ -3,6 +3,7 @@ import Foundation
 /// The device library retains its original paths. Additional libraries use opaque local IDs.
 public struct ShareAccountRouting: Sendable {
   fileprivate enum Route: Codable, Equatable {
+    case switching
     case device(revision: UUID)
     case additional(id: UUID, revision: UUID)
 
@@ -36,6 +37,15 @@ public struct ShareAccountRouting: Sendable {
 
   public init(sharedRootURL: URL) {
     self.sharedRootURL = sharedRootURL
+  }
+
+  /// Invalidate open shares before changing the private index. If the app
+  /// stops here, only the app can restore a destination from its saved index.
+  package func beginSwitch() throws {
+    try coordinate {
+      if try !directoryExists(accountsURL) { try DurableFile.createDirectory(accountsURL) }
+      try DurableFile.write(JSONEncoder().encode(Route.switching), to: routeURL)
+    }
   }
 
   public func select(_ id: UUID?) throws {
@@ -89,6 +99,7 @@ public struct ShareAccountRouting: Sendable {
         throw ShareImportError.unavailableAccount
       }
       let route = try JSONDecoder().decode(Route.self, from: Data(contentsOf: routeURL))
+      guard route != .switching else { throw ShareImportError.unavailableAccount }
       if let id = route.id, try !directoryExists(root(for: id)) {
         throw ShareImportError.unavailableAccount
       }

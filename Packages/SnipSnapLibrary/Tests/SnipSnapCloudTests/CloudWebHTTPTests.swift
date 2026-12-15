@@ -59,7 +59,12 @@ final class CloudWebHTTPTests: XCTestCase {
     let session = try await installedSession(network, WebStore())
     await network.reply(429, #"{"serverErrorCode":"THROTTLED","reason":"private-detail","retryAfter":14}"#)
     await network.reply(503, "private-detail", headers: ["Retry-After": "14"])
-    for code: CKError.Code in [.requestRateLimited, .serviceUnavailable] {
+    await network.reply(503, #"{"serverErrorCode":"ZONE_BUSY","retryAfter":14}"#)
+    await network.reply(503, #"{"serverErrorCode":"ZONE_BUSY"}"#, headers: ["Retry-After": "14"])
+    XCTAssertThrowsError(try CloudWebZone.checkError(["serverErrorCode": "ZONE_BUSY", "retryAfter": 14.0])) {
+      XCTAssertEqual(($0 as? CKError)?.retryAfterSeconds, 14)
+    }
+    for code: CKError.Code in [.requestRateLimited, .serviceUnavailable, .zoneBusy, .zoneBusy] {
       do {
         _ = try await session.request(.changes, body: Data())
         XCTFail("Ignored server backoff")

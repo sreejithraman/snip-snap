@@ -84,12 +84,12 @@ struct LibraryAccountMenu: View {
 
 struct LibraryAccountPresentation {
     enum Confirmation {
-        case signOut(LibraryAccount)
+        case signOut(id: UUID, name: String)
         case resume(LibraryAccount)
 
         @MainActor var title: LocalizedStringKey {
             switch self {
-            case .signOut(let account): "Sign out of \(account.name)?"
+            case .signOut(_, let name): "Sign out of \(name)?"
             case .resume(let account): "Resume sync for \(account.name)?"
             }
         }
@@ -115,9 +115,9 @@ struct LibraryAccountDialogs: ViewModifier {
                 titleVisibility: .visible, presenting: presentation.confirmation
             ) { confirmation in
                 switch confirmation {
-                case .signOut(let account):
+                case .signOut(let id, _):
                     Button("Sign Out", role: .destructive) {
-                        Task { await accounts?.signOut(account.id) }
+                        Task { await accounts?.signOut(id) }
                     }
                 case .resume(let account):
                     Button("Resume Sync") {
@@ -141,10 +141,30 @@ struct LibraryAccountSettings: View {
     @Binding var presentation: LibraryAccountPresentation
 
     var body: some View {
-        if let accounts, accounts.canAdd || !accounts.accounts.isEmpty || accounts.issue != nil {
+        if let accounts, accounts.canAdd || !accounts.accounts.isEmpty || !accounts.unavailableAccounts.isEmpty
+            || accounts.shareUnavailable || accounts.issue != nil {
             Section {
                 ForEach(accounts.accounts) { account in
                     row(account, in: accounts)
+                }
+                ForEach(accounts.unavailableAccounts) { account in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: account.name).lineLimit(2)
+                            Text("Library unavailable").appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Sign Out…", role: .destructive) {
+                            presentation.confirmation = .signOut(id: account.id, name: account.name)
+                        }
+                        .disabled(accounts.isBusy)
+                    }
+                }
+                if accounts.shareUnavailable {
+                    Label("Sharing to Snip Snap is unavailable. Reopen the app to try again.",
+                          systemImage: "exclamationmark.triangle")
+                        .appFont(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 if accounts.canAdd {
                     Button {
@@ -208,7 +228,7 @@ struct LibraryAccountSettings: View {
                     Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
                         Task { await account.retry() }
                     }
-                    .disabled(!account.settings.canSyncNow && !account.settings.canRetryFailedSync)
+                    .disabled(!account.canSyncNow)
                 }
                 if accounts.canAdd {
                     Button("Sign In Again", systemImage: "person.crop.circle") { presentation.editor = .reconnect(account) }
@@ -216,7 +236,7 @@ struct LibraryAccountSettings: View {
                 Button("Rename", systemImage: "pencil") { presentation.editor = .rename(account) }
                 Divider()
                 Button("Sign Out…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    presentation.confirmation = .signOut(account)
+                    presentation.confirmation = .signOut(id: account.id, name: account.name)
                 }
             } label: {
                 Image(systemName: "ellipsis.circle").imageScale(.large)
@@ -244,7 +264,8 @@ extension LibraryAccountIssue {
         case .alreadyAdded: String(localized: "This iCloud account is already in Snip Snap.")
         case .wrongAccount: String(localized: "Sign in with the same Apple Account you used for this library.")
         case .signInFailed: String(localized: "Couldn’t sign in to iCloud. Check your connection and try again.")
-        case .unavailable: String(localized: "Couldn’t open the account. Check the available space on this device and try again.")
+        case .unavailable: String(localized: "Couldn’t open the account. Reopen Snip Snap and try again.")
+        case .credentialUnavailable: String(localized: "Couldn’t save your sign-in to Keychain. Unlock this device and try again.")
         case .finishEditing: String(localized: "Finish editing or saving your changes first.")
         case .signOutFailed: String(localized: "Couldn’t finish signing out. Unlock this device and reopen Snip Snap.")
         }

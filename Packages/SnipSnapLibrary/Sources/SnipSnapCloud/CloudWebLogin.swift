@@ -65,7 +65,7 @@ struct CloudWebLogin: Sendable {
     guard !token.isEmpty else { throw CKError(.notAuthenticated) }
     let reply = try await call(token: token)
     if let failure = reply.failure { throw failure }
-    guard let account = reply.fields?.userRecordName,
+    guard let account = reply.fields?.caller,
           !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw CKError(.notAuthenticated) }
     return CloudWebCredential(account: account, token: reply.rotation ?? token, service: service)
@@ -79,7 +79,7 @@ struct CloudWebLogin: Sendable {
     token: String? = nil, endpoint: CloudWebEndpoint? = nil, body: Data? = nil
   ) async throws -> CloudWebReply {
     guard let apiToken else { throw CKError(.invalidArguments) }
-    let path = endpoint.map { "private/" + $0.rawValue } ?? "public/users/current"
+    let path = endpoint.map { "private/" + $0.rawValue } ?? "public/users/caller"
     var address = base + path + "?ckAPIToken=" + apiToken
     if let token {
       guard let escaped = token.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
@@ -139,11 +139,24 @@ actor CloudWebSession: CloudWebRequesting {
 
   private func removeSerially() throws {
     guard authorization != .removed else { return }
-    if try read() != nil {
-      do { try login.store.remove(key) }
-      catch { throw CKError(.notAuthenticated) }
+    try withStore {
+      guard let data = try login.store.read(key) else { return }
+      // The local UUID owns this Keychain slot. A damaged value cannot
+      // authenticate, but must still be removable when the owner signs out.
+      struct Owner: Decodable { let account: String }
+      if let owner = try? JSONDecoder().decode(Owner.self, from: data), owner.account != account {
+        throw CKError(.notAuthenticated)
+      }
+      try login.store.remove(key)
     }
     authorization = .removed
+  }
+
+  private func withStore<Value>(_ operation: () throws -> Value) throws -> Value {
+    do { return try operation() }
+    catch let error as CKError where error.code == .accountTemporarilyUnavailable {
+      throw CKError(.accountTemporarilyUnavailable)
+    } catch { throw CKError(.notAuthenticated) }
   }
 
   func install(_ credential: CloudWebCredential) async throws {
@@ -159,25 +172,21 @@ actor CloudWebSession: CloudWebRequesting {
   }
 
   private func read() throws -> Saved? {
-    do {
+    try withStore {
       guard let data = try login.store.read(key) else { return nil }
       let saved = try JSONDecoder().decode(Saved.self, from: data)
       guard saved.account == account, !saved.token.isEmpty else { throw CKError(.notAuthenticated) }
       return saved
-    } catch let error as CKError where error.code == .accountTemporarilyUnavailable {
-      throw CKError(.accountTemporarilyUnavailable)
-    } catch { throw CKError(.notAuthenticated) }
+    }
   }
 
   private func persist(_ token: String, replacing: Bool) throws {
     let saved = Saved(account: account, token: token, revision: UUID())
-    do {
+    authorization = .blocked
+    try withStore {
       try login.store.save(JSONEncoder().encode(saved), for: key, replacing: replacing)
-      authorization = .verified(saved.revision)
-    } catch {
-      authorization = .blocked
-      throw CKError(.notAuthenticated)
     }
+    authorization = .verified(saved.revision)
   }
 
   func verify() async throws {

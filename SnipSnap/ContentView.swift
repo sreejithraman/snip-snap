@@ -1,4 +1,5 @@
 import QuickLook
+import SnipSnapCloud
 import SnipSnapCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,6 +23,7 @@ enum StandaloneFileImporter {
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.libraryAccounts) private var accounts
     @EnvironmentObject private var shortcutSettings: ShortcutSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -34,7 +36,6 @@ struct ContentView: View {
     @ObservedObject private var panelDialogs: PanelDialogPresentationState
     @ObservedObject private var fileDropController: PanelFileDropController
     private let syncedContentSettings: SyncedContentSettingsModel?
-    private let syncNow: (@MainActor () async -> Void)?
     private let dragSessionController: PanelDragSessionController
 
     @State private var entryDrafts: [UUID: ComposerDraft] = [:]
@@ -61,12 +62,10 @@ struct ContentView: View {
         coordinator: AppCoordinator,
         fileDropController: PanelFileDropController,
         dragSessionController: PanelDragSessionController,
-        syncedContentSettings: SyncedContentSettingsModel? = nil,
-        syncNow: (@MainActor () async -> Void)? = nil
+        syncedContentSettings: SyncedContentSettingsModel? = nil
     ) {
         self.coordinator = coordinator
         self.syncedContentSettings = syncedContentSettings
-        self.syncNow = syncNow
         _accessibilityPermissions = ObservedObject(
             wrappedValue: coordinator.accessibilityPermissions
         )
@@ -126,7 +125,10 @@ struct ContentView: View {
     }
 
     private var panelLayout: some View {
-        VStack(spacing: SnipSnapSpacing.relatedContent) {
+        let target = coordinator.libraries.panelSyncTarget(
+            for: model, selected: accounts?.selected, deviceSettings: syncedContentSettings
+        )
+        return VStack(spacing: SnipSnapSpacing.relatedContent) {
             PanelHeaderView(
                 model: model,
                 accessibilityPermissions: accessibilityPermissions,
@@ -141,8 +143,8 @@ struct ContentView: View {
                     showingNewList = true
                 },
                 selectAllVisible: selectAllVisible,
-                syncedContentSettings: syncedContentSettings,
-                syncNow: syncNow
+                syncedContentSettings: target.settings,
+                syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
             )
 
             if accessibilityPermissions.isSetupCardVisible {

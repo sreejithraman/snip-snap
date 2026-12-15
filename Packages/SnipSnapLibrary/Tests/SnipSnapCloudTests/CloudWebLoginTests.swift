@@ -14,7 +14,7 @@ final class CloudWebLoginTests: XCTestCase {
     let calls = await network.calls
     XCTAssertEqual(calls.map(\.request.httpMethod), ["GET"])
     XCTAssertEqual(calls.map(\.request.url?.absoluteString), [
-      "https://api.apple-cloudkit.com/database/1/iCloud.example/development/public/users/current?ckAPIToken=api%2B%2F%3D"
+      "https://api.apple-cloudkit.com/database/1/iCloud.example/development/public/users/caller?ckAPIToken=api%2B%2F%3D"
     ])
   }
 
@@ -52,11 +52,18 @@ final class CloudWebLoginTests: XCTestCase {
     XCTAssertFalse(String(reflecting: credential).contains("callback"))
     let calls = await network.calls
     XCTAssertEqual(calls.map(\.request.url?.absoluteString), [
-      "https://api.apple-cloudkit.com/database/1/iCloud.example/production/public/users/current?ckAPIToken=api&ckWebAuthToken=callback%2B%2F%3D%26"
+      "https://api.apple-cloudkit.com/database/1/iCloud.example/production/public/users/caller?ckAPIToken=api&ckWebAuthToken=callback%2B%2F%3D%26"
     ])
-    await network.reply(200, #"{"userRecordName":""}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"wrapped"}]}"#)
+    let wrapped = try await login.authenticate(token: "callback")
+    XCTAssertEqual(wrapped.account, "wrapped")
+    await network.reply(200, #"{"userRecordName":"a","users":[{"userRecordName":"b"}]}"#)
     await expectWebError(.notAuthenticated) { _ = try await login.authenticate(token: "callback") }
-    await network.reply(200, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","userRecordName":"additional"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":""}]}"#)
+    await expectWebError(.notAuthenticated) { _ = try await login.authenticate(token: "callback") }
+    await network.reply(200, #"{"users":[{"userRecordName":"a"},{"userRecordName":"b"}]}"#)
+    await expectWebError(.notAuthenticated) { _ = try await login.authenticate(token: "callback") }
+    await network.reply(200, #"{"serverErrorCode":"AUTHENTICATION_REQUIRED","users":[{"userRecordName":"additional"}]}"#)
     await expectWebError(.notAuthenticated) { _ = try await login.authenticate(token: "callback") }
     await network.reply(401, "no body")
     await expectWebError(.notAuthenticated) { _ = try await login.authenticate(token: "callback") }

@@ -5,12 +5,24 @@ import SnipSnapCore
 import SnipSnapPersistence
 
 /// The original device library has no extra entry, no new store and no token.
-/// The account selector publishes a change only after both routes are durable.
+/// The private index commits the selection. Share is suspended across the commit.
 @MainActor @Observable
 public final class LibraryAccounts {
   public typealias SignIn = @MainActor (URL) async throws -> String
 
   public private(set) var accounts: [LibraryAccount] = []
+  public struct UnavailableAccount: Identifiable {
+    public let id: UUID
+    public let name: String
+  }
+  public var unavailableAccounts: [UnavailableAccount] {
+    let open = Set(accounts.map(\.id))
+    return index.entries.compactMap { entry in
+      guard let name = entry.name, !open.contains(entry.id) else { return nil }
+      return UnavailableAccount(id: entry.id, name: name)
+    }
+  }
+  public private(set) var shareUnavailable = false
   public private(set) var selected: LibraryAccount?
   public var selectedID: UUID? { selected?.id }
   public private(set) var isBusy = false
@@ -39,9 +51,9 @@ public final class LibraryAccounts {
     #endif
   }
 
-  public convenience init(deviceSyncRootURL: URL, attachmentCacheRootURL: URL?, shareRootURL: URL? = nil) {
+  public convenience init(libraryRootURL: URL, attachmentCacheRootURL: URL?, shareRootURL: URL? = nil) {
     self.init(
-      root: deviceSyncRootURL.deletingLastPathComponent().appendingPathComponent("Accounts", isDirectory: true),
+      root: libraryRootURL.appendingPathComponent("Accounts", isDirectory: true),
       cacheRoot: attachmentCacheRootURL, shareRoot: shareRootURL, configuration: .live()
     )
   }
@@ -58,8 +70,7 @@ public final class LibraryAccounts {
     self.cacheRoot = cacheRoot
     routing = shareRoot.map(ShareAccountRouting.init(sharedRootURL:))
     guard configuration != nil else {
-      do { try routing?.select(nil) }
-      catch { issue = .unavailable }
+      publishRoute()
       return
     }
     do {
@@ -71,13 +82,22 @@ public final class LibraryAccounts {
         catch { issue = .unavailable }
       }
       selected = accounts.first { $0.id == index.selectedID }
-      try routing?.select(selectedID)
       available = true
+      publishRoute()
     } catch {
-      // Never rewrite an unreadable index. Don't leave Share pointing at
-      // a library the app couldn't restore.
-      if selected == nil { try? routing?.select(nil) }
+      // A damaged index can't authorize a share, even to the device account.
+      try? routing?.beginSwitch()
       issue = .unavailable
+    }
+  }
+
+  private func publishRoute() {
+    do {
+      try routing?.select(selectedID)
+      shareUnavailable = false
+    } catch {
+      AppDiagnosticRecorder.live.record(.failure(operation: "account.share", error: error, visibility: .background))
+      shareUnavailable = true
     }
   }
 
@@ -111,24 +131,34 @@ public final class LibraryAccounts {
     guard canSwitch() else { throw LibraryAccountIssue.finishEditing }
     var updated = proposed
     updated.selectedID = account?.id
-    try routing?.select(updated.selectedID)
     do {
+      try routing?.beginSwitch()
       try persist(updated)
     } catch {
-      try routing?.select(selectedID)
+      // A file write can fail after its rename. Only the original index
+      // authorizes restoring the old route. Otherwise wait for relaunch.
+      if available { publishRoute() }
       throw error
     }
     if let account, !accounts.contains(where: { $0.id == account.id }) {
       accounts.append(account)
     }
     selected = account
+    publishRoute()
     didSelect(account)
     startPolling()
   }
 
   private func persist(_ updated: LibraryAccountIndex) throws {
-    try updated.save(at: indexURL)
-    index = updated
+    guard available else { throw LibraryAccountIssue.unavailable }
+    do {
+      try updated.save(at: indexURL)
+      index = updated
+    } catch {
+      AppDiagnosticRecorder.live.record(.failure(operation: "account.save", error: error, visibility: .user))
+      available = (try? LibraryAccountIndex.load(at: indexURL)) == index
+      throw error
+    }
   }
 
   public func rename(_ id: UUID, to input: String) {
@@ -153,6 +183,10 @@ public final class LibraryAccounts {
     defer { isBusy = false }
     do {
       guard canSwitch() else { throw LibraryAccountIssue.finishEditing }
+      if index.entries.contains(where: \.removingCredential) {
+        await removePendingCredentials()
+        guard issue == nil else { return }
+      }
       let name = try index.validatedName(input)
       let credential: CloudWebCredential?
       let recordName: String
@@ -186,20 +220,26 @@ public final class LibraryAccounts {
       do {
         if let credential {
           guard let client = account.client else { throw LibraryAccountIssue.unavailable }
-          try await client.install(credential)
+          try await install(credential, in: client)
         }
         try Task.checkCancellation()
         try activate(account, in: updated)
       } catch {
         // Cancelling an editor must not cancel removal of its unused credential.
         if let client = account.client {
-          try await Task { try await finishRemoval(entry.id, client: client) }.value
+          do { try await Task { try await finishRemoval(entry.id, client: client) }.value }
+          catch {
+            AppDiagnosticRecorder.live.record(.failure(operation: "account.sign_out", error: error, visibility: .background))
+          }
         }
         throw error
       }
     } catch is CancellationError {
       return
     } catch {
+      if !(error is LibraryAccountIssue) {
+        AppDiagnosticRecorder.live.record(.failure(operation: "account.open", error: error, visibility: .user))
+      }
       issue = error as? LibraryAccountIssue ?? .unavailable
     }
   }
@@ -216,6 +256,15 @@ public final class LibraryAccounts {
     }
   }
 
+  private func install(_ credential: CloudWebCredential, in client: CloudWebSession) async throws {
+    do { try await client.install(credential) }
+    catch is CancellationError { throw CancellationError() }
+    catch {
+      AppDiagnosticRecorder.live.record(.failure(operation: "account.sign_in", error: error, visibility: .user))
+      throw LibraryAccountIssue.credentialUnavailable
+    }
+  }
+
   public func reconnect(_ id: UUID, signIn: @escaping SignIn) async {
     guard !isBusy, canAdd, let login = configuration?.login,
           let account = accounts.first(where: { $0.id == id }), let client = account.client,
@@ -227,7 +276,7 @@ public final class LibraryAccounts {
       let credential = try await authenticate(login, signIn: signIn)
       try Task.checkCancellation()
       guard credential.account == entry.account else { throw LibraryAccountIssue.wrongAccount }
-      try await client.install(credential)
+      try await install(credential, in: client)
       await account.retry()
     } catch is CancellationError {
       return
@@ -237,21 +286,25 @@ public final class LibraryAccounts {
   }
 
   public func signOut(_ id: UUID) async {
-    guard !isBusy, available, let account = accounts.first(where: { $0.id == id }),
-          account.client != nil || isFixture else { return }
+    guard !isBusy, available,
+          let entry = index.entries.first(where: { $0.id == id && $0.name != nil }) else { return }
+    let account = accounts.first { $0.id == id }
+    let client = account?.client ?? configuration?.login?.session(id: id, account: entry.account)
+    guard client != nil || isFixture else { issue = .signOutFailed; return }
     guard canSignOut(id) else { issue = .finishEditing; return }
     issue = nil
     isBusy = true
     defer { isBusy = false }
     do {
       var updated = index
-      try updated.markForRemoval(id, hasCredential: account.client != nil)
+      try updated.markForRemoval(id, hasCredential: client != nil)
       if selectedID == id { try activate(nil, in: updated) }
       else { try persist(updated) }
-      account.disconnect()
+      account?.disconnect()
       accounts.removeAll { $0.id == id }
       didSignOut(id)
-      if let client = account.client { try await finishRemoval(id, client: client) }
+      await account?.waitForDisconnect()
+      if let client { try await finishRemoval(id, client: client) }
     } catch {
       issue = error as? LibraryAccountIssue ?? .signOutFailed
     }
@@ -267,9 +320,15 @@ public final class LibraryAccounts {
   }
 
   private func finishSignOut() async {
-    guard !isBusy, let login = configuration?.login else { return }
+    guard !isBusy else { return }
     isBusy = true
     defer { isBusy = false }
+    await removePendingCredentials()
+  }
+
+  private func removePendingCredentials() async {
+    guard let login = configuration?.login else { return }
+    if issue == .signOutFailed { issue = nil }
     for entry in index.entries where entry.removingCredential {
       do {
         try await finishRemoval(entry.id, client: login.session(id: entry.id, account: entry.account))
@@ -282,6 +341,7 @@ public final class LibraryAccounts {
   public func foreground() {
     guard available, !inForeground else { return }
     inForeground = true
+    if shareUnavailable { publishRoute() }
     if index.entries.contains(where: \.removingCredential) {
       Task { await finishSignOut() }
     }
@@ -301,7 +361,7 @@ public final class LibraryAccounts {
       while !Task.isCancelled, let selected {
         // Leaving the foreground stops the timer. Keep the in-flight operation
         // bound to the library that started it so its result is still applied.
-        await Task { await selected.refresh() }.value
+        _ = await Task { await selected.refresh() }.value
         let delay = switch selected.settings.state {
         case .failed, .enabling: 90
         default: 30

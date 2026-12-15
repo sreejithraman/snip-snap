@@ -35,6 +35,8 @@ enum AppDiagnosticCodePolicy {
     "sync.cancel_setup", "sync.delete", "sync.disable", "sync.enable", "sync.run",
     "sync.setup", "sync.stop", "sync.snapshot", "sync.provider", "sync.fetch", "sync.send",
     "sync.settlement", "sync.reset",
+    "account.open", "account.save", "account.share", "account.sign_in", "account.sign_out",
+    "account.keychain_read", "account.keychain_save", "account.keychain_remove",
   ]
 
   static let errorCodes: Set<String> = [
@@ -84,7 +86,7 @@ enum AppDiagnosticCodePolicy {
   static func errorCode(_ raw: String) -> String {
     if errorCodes.contains(raw) { return raw }
     let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
-    if parts.count == 2, ["cloudkit", "cocoa", "url", "posix"].contains(parts[0]),
+    if parts.count == 2, ["cloudkit", "cocoa", "url", "posix", "keychain"].contains(parts[0]),
       let number = Int(parts[1]), String(number) == String(parts[1])
     {
       return raw

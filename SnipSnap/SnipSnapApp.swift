@@ -208,6 +208,9 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
 
     /// The token readiness publishes once it adopts the active store's library.
     private func activeCLIScopeToken(for model: AppModel) -> @MainActor () async throws -> String {
+        if model !== deviceModel, let account = accounts.selected {
+            return { AppModel.cliScopeToken(for: try await account.activeRecoveryScope(), accountID: account.id) }
+        }
         guard model === deviceModel, let cloudSyncSession else {
             // Without a cloud session, readiness reloads the same library.
             return { model.cliScopeToken }
@@ -251,7 +254,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         )
         let shareRoot = SnipSnapAppGroupContainer.resolve()?.url
         accounts = LibraryAccounts(
-            deviceSyncRootURL: syncModeRootURL,
+            libraryRootURL: syncModeRootURL.deletingLastPathComponent(),
             attachmentCacheRootURL: attachmentCacheRootURL,
             shareRootURL: shareRoot
         )
@@ -464,15 +467,12 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let rootView = SelectedLibraryView(libraries: coordinator.libraries) {
-            [accounts, coordinator, fileDropController, dragSessionController, syncedContentSettings] model in
+            [coordinator, fileDropController, dragSessionController, syncedContentSettings] model in
             ContentView(
                 coordinator: coordinator,
                 fileDropController: fileDropController,
                 dragSessionController: dragSessionController,
-                syncedContentSettings: accounts.selected?.settings ?? syncedContentSettings,
-                syncNow: {
-                    await model.cloudSyncHandler?.retrySyncWhenPossible()
-                }
+                syncedContentSettings: syncedContentSettings
             )
             .environmentObject(model)
             .id(ObjectIdentifier(model))

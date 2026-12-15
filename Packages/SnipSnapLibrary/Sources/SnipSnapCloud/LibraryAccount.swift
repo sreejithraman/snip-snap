@@ -23,6 +23,7 @@ public final class LibraryAccount: Identifiable {
   @ObservationIgnored public var onReload: (@MainActor @Sendable (SnipSnapCloudActiveLibrary?) async -> Void)?
 
   let client: CloudWebSession?
+  let operationGate = AsyncOperationGate()
   private let session: SnipSnapCloudSyncSession?
   @ObservationIgnored private var scheduled: Task<Void, Never>?
   @ObservationIgnored private var connected = true
@@ -33,6 +34,12 @@ public final class LibraryAccount: Identifiable {
          .failed(.checkingAccount), .enabling(.checkingAccount): true
     default: false
     }
+  }
+
+  public var canSyncNow: Bool {
+    guard connected, !needsSignIn, settings.state != .failed(.iCloudDataReset),
+          settings.state != .failed(.iCloudAccountChanged) else { return false }
+    return settings.canSyncNow || settings.canRetryFailedSync || settings.canEnable
   }
 
   init(
@@ -84,14 +91,13 @@ public final class LibraryAccount: Identifiable {
       makeDescriptor: { fixedDescriptor ?? CloudCollectionDescriptor.fresh(ownerName: CKCurrentUserDefaultName) },
       reservedZones: [control.zone]
     )
-    let gate = AsyncOperationGate()
     let sync = SnipSnapCloudSyncSession(
       synchronize: { try await lifecycle.transferChanges() },
       retry: { try await lifecycle.retrySynchronization() },
       enable: { try await lifecycle.enableICloudSync() },
       activeLibrary: { try await lifecycle.activeLibrary() },
       activeRecoveryScope: { try await lifecycle.activeRecoveryScope() },
-      operationGate: gate
+      operationGate: operationGate
     )
     session = sync
     let launch = SnipSnapCloudAppAssembly.settingsStartupState(
@@ -105,7 +111,7 @@ public final class LibraryAccount: Identifiable {
       try await self?.reloadStore()
     }
     syncHandler = lifecycle.makeCloudSyncHandler(
-      operationGate: gate, syncWhenPossible: { [weak self] in await self?.refresh() },
+      operationGate: operationGate, syncWhenPossible: { [weak self] in await self?.refresh() },
       retrySyncWhenPossible: { [weak self] in await self?.retry() },
       scheduleSyncAfterLocalChange: { [weak self] in self?.schedule() }
     )
@@ -147,6 +153,16 @@ public final class LibraryAccount: Identifiable {
     onReload = nil
   }
 
+  func waitForDisconnect() async {
+    await operationGate.close()
+  }
+
+  public func activeRecoveryScope() async throws -> SnipRecoveryScope? {
+    guard connected else { throw LibraryAccountIssue.unavailable }
+    guard let session else { return recoveryScope }
+    return try await session.activeRecoveryScope()
+  }
+
   public func retry() async {
     await settings.performExplicitSync { await refresh(retry: true) }
   }
@@ -156,25 +172,30 @@ public final class LibraryAccount: Identifiable {
     await settings.enableICloudSync()
   }
 
-  func refresh(retry: Bool = false) async {
-    guard connected, !Task.isCancelled, let session else { return }
-    if !retry, needsSignIn { return }
+  @discardableResult
+  func refresh(retry: Bool = false) async -> Bool {
+    guard connected, !Task.isCancelled, let session else { return false }
+    if !retry, needsSignIn { return false }
     if case .failed(let issue) = settings.state {
       guard issue != .iCloudDataReset, issue != .iCloudAccountChanged,
-            retry || issue.retriesAutomatically else { return }
+            retry || issue.retriesAutomatically else { return false }
     }
     if settings.canEnable {
       await settings.enableICloudSync()
-      return
+      return false
     }
     let start = settings.recordSyncStarted()
     do {
       let result = try await (retry ? session.retrySynchronization() : session.synchronize())
-      guard connected else { return }
+      guard connected else { return false }
       switch result {
-      case .syncCompleted, .contentUpdated:
-        await onReload?(nil)
+      case .syncCompleted:
         settings.recordOutstandingSyncRecovered()
+        await onReload?(nil)
+        return true
+      case .contentUpdated:
+        settings.recordSyncCompleted()
+        await onReload?(nil)
       case .iCloudSyncEnabled, .iCloudSyncSettingUp:
         await result.applyEnableProgress(to: settings, started: start, reload: reloadStore)
       case .iCloudDataReset, .iCloudAccountChanged, .iCloudSignedOut:
@@ -182,14 +203,19 @@ public final class LibraryAccount: Identifiable {
         try await reloadStore()
       case .syncIssue(let issue):
         settings.recordSyncFailure(Self.webIssue(issue))
+        await onReload?(nil)
       case .noChange, .syncScheduled:
         settings.recordSyncCompleted()
       }
     } catch is CancellationError {
       settings.recordSyncCompleted()
     } catch {
-      guard connected else { return }
+      guard connected else { return false }
       settings.recordSyncFailure(Self.issue(for: error))
+      // Fetch commits its batch before the send. An upload error must not
+      // leave a remote edit or deletion hidden behind an advanced cursor.
+      await onReload?(nil)
     }
+    return false
   }
 }

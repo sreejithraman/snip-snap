@@ -491,16 +491,20 @@ for the same container. The token's URL redirect must be
 `https://snip-snap.invalid/cloud-dev`. The test intercepts that navigation in
 a nonpersistent web view and cancels it. No callback server is needed.
 
-Pipe the API token from a credential manager on each run. These commands
-use an authorized 1Password reference in `WEB_API_TOKEN_REF`.
+First run `keychain` to check that the signed app can save, read, rotate,
+and remove a temporary credential. This offline check needs no token or
+Apple sign-in. Pipe the Development API token from a credential manager
+for `write` and `verify`. These examples use an authorized 1Password
+reference in `WEB_API_TOKEN_REF`.
 
 ```sh
 export SNIP_SNAP_RUN_CLOUD_DEV_TRANSPORT_CONTRACT=1
+SNIP_SNAP_WEB_PROBE=keychain ./scripts/cloud-dev-transport-contract.sh
 op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_WEB_PROBE=write ./scripts/cloud-dev-transport-contract.sh
 op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_WEB_PROBE=verify ./scripts/cloud-dev-transport-contract.sh
 ```
 
-Sign in to Apple as the additional account on the first launch. The test
+Sign in to Apple as the additional account during `write`. The test
 checks both identities and uses private control, metadata and payload zones
 with a random prefix. It saves a snip and a binary file through the app's
 sync code. The second launch must restore the session from this Mac's Keychain,

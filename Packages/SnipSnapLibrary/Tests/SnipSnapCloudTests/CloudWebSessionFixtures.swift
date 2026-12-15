@@ -80,6 +80,10 @@ final class WebStore: CloudWebStoring {
   let locked = Mutex(false)
   var count: Int { data.withLock { $0.count } }
 
+  func corruptValues() {
+    data.withLock { values in values = values.mapValues { _ in Data([0]) } }
+  }
+
   func read(_ key: CloudWebKey) throws -> Data? {
     if locked.withLock({ $0 }) { throw CKError(.accountTemporarilyUnavailable) }
     return data.withLock { $0[key] }
@@ -101,7 +105,7 @@ final class WebStore: CloudWebStoring {
 
 func installedSession(_ network: WebNetwork, _ store: WebStore, id: UUID = UUID()) async throws -> CloudWebSession {
   let login = try webLogin(network, store)
-  await network.reply(200, #"{"userRecordName":"additional"}"#)
+  await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
   let credential = try await login.authenticate(token: "t0")
   let session = login.session(id: id, account: credential.account)
   try await session.install(credential)

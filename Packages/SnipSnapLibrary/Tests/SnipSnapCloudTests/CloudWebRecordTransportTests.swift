@@ -77,7 +77,7 @@ final class CloudWebRecordTransportTests: XCTestCase {
         {"recordType":"Snip","recordName":"s-one","recordChangeTag":"t1","fields":{
           "schemaVersion":{"type":"INT64","value":3},"snipID":{"type":"STRING","value":"one"},
           "text":{"type":"STRING","value":"Hello ☁️"},"sourceState":{"type":"INT64","value":0},
-          "orderKey":{"type":"BYTES","value":"gA=="}
+          "orderKey":{"type":"ENCRYPTED_BYTES","value":"gA=="}
         }}
       ]}]}
       """,
@@ -243,6 +243,8 @@ final class CloudWebRecordTransportTests: XCTestCase {
     let changed = try XCTUnwrap(records[1]["fields"] as? [String: [String: Any]])
     XCTAssertEqual(changed["schemaVersion"]?["value"] as? Int, 9)
     XCTAssertTrue(changed["sourceValue"]?["value"] is NSNull)
+    XCTAssertEqual(changed["sourceValue"]?["type"] as? String, "BYTES")
+    XCTAssertEqual(changed["sourceValue"]?["isEncrypted"] as? Bool, true)
     XCTAssertNil(changed["future"])
   }
 
@@ -336,6 +338,9 @@ final class CloudWebRecordTransportTests: XCTestCase {
       #""text":{"type":"STRING","value":"private","isEncrypted":false}"#,
       #""sourceState":{"type":"INT64","value":true}"#,
       #""orderKey":{"type":"BYTES","value":"bad base64"}"#,
+      #""orderKey":{"type":"ENCRYPTED_BYTES","value":"gA==","isEncrypted":false}"#,
+      #""orderKey":{"type":"STRING","value":"gA=="}"#,
+      #""text":{"type":"ENCRYPTED_BYTES","value":"gA=="}"#,
       #""text":{"type":"INT64","value":9}"#,
     ]
     let client = CloudWebTestClient(rows.map { field in

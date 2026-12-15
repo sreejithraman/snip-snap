@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Couldn’t save your sign-in to Keychain. Unlock this device and try again." : {},
+    "Library unavailable" : {},
+    "Sharing to Snip Snap is unavailable. Reopen the app to try again." : {},
     "Resume Sync" : {},
     "Resume Sync…" : {},
     "Resume sync for %@?" : {},
@@ -14,7 +17,8 @@
     "Connecting to iCloud…" : {},
     "Couldn’t check this device’s iCloud account. Try again later." : {},
     "Couldn’t finish signing out. Unlock this device and reopen Snip Snap." : {},
-    "Couldn’t open the account. Check the available space on this device and try again." : {},
+    "Couldn’t finish signing out" : {},
+    "Couldn’t open the account. Reopen Snip Snap and try again." : {},
     "Couldn’t sign in to iCloud. Check your connection and try again." : {},
     "Couldn’t switch accounts" : {},
     "Each account has its own snips, lists and attachments. Clipboard stays with this device’s iCloud account." : {},

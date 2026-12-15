@@ -20,7 +20,7 @@ protocol CloudWebRequesting: Sendable {
 }
 
 enum CloudWebFailure {
-  static func error(_ code: String?, status: Int = 200) -> CKError {
+  static func error(_ code: String?, status: Int = 200, retryAfter: Double? = nil) -> CKError {
     let mapped: CKError.Code = switch code {
     case "AUTHENTICATION_REQUIRED", "AUTHENTICATION_FAILED": .notAuthenticated
     case "ACCESS_DENIED", "NOT_AUTHORIZED": .permissionFailure
@@ -43,6 +43,8 @@ enum CloudWebFailure {
       default: .serverRejectedRequest
       }
     }
-    return CKError(mapped)
+    guard CloudKitRetryPolicy.isTransient(mapped), let retryAfter, retryAfter.isFinite, retryAfter >= 0
+    else { return CKError(mapped) }
+    return CKError(mapped, userInfo: [CKErrorRetryAfterKey: retryAfter])
   }
 }

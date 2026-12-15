@@ -68,15 +68,17 @@ extension AppModel {
     var composerDraftScope: String { composerDrafts.scope }
 
     var cliScopeToken: String {
-        guard let additionalAccountID else { return Self.cliScopeToken(for: recoveryScope) }
-        let scope = Self.draftScope(for: recoveryScope)
-        return SnipCLIScopeToken.token(for: "library:\(additionalAccountID.uuidString):\(scope)")
+        Self.cliScopeToken(for: recoveryScope, accountID: additionalAccountID)
     }
 
     /// The token `cliScopeToken` takes once the model shows the library of `recoveryScope`.
-    static func cliScopeToken(for recoveryScope: SnipRecoveryScope?) -> String {
-        SnipCLIScopeToken.token(for: draftScope(for: recoveryScope))
+    static func cliScopeToken(for recoveryScope: SnipRecoveryScope?, accountID: UUID? = nil) -> String {
+        let scope = draftScope(for: recoveryScope)
+        guard let accountID else { return SnipCLIScopeToken.token(for: scope) }
+        return SnipCLIScopeToken.token(for: "library:\(accountID.uuidString):\(scope)")
     }
+
+    var attachmentSourceScope: SnipRecoveryScope { SnipRecoveryScope(Self.draftScope(for: recoveryScope)) }
 
     static func draftScope(for recoveryScope: SnipRecoveryScope?) -> String {
         recoveryScope?.rawValue ?? "local"

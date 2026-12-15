@@ -11,12 +11,16 @@ final class CloudWebContractTests: XCTestCase {
   @MainActor
   func testAdditionalAccount() async throws {
     let env = ProcessInfo.processInfo.environment
-    guard let action = env["SNIP_SNAP_WEB_PROBE"], ["write", "verify", "cleanup"].contains(action),
+    guard let action = env["SNIP_SNAP_WEB_PROBE"], ["keychain", "write", "verify", "cleanup"].contains(action),
           Bundle.main.object(forInfoDictionaryKey: "SnipSnapCloudDevTransportContractEnabled") as? String == "YES",
           Bundle.main.object(forInfoDictionaryKey: "SnipSnapCloudKitEnvironment") as? String == "Development",
           let container = Bundle.main.object(forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier") as? String,
           let path = env["SNIP_SNAP_STORE_PATH"], path.hasPrefix("/") else {
       throw XCTSkip("Run the signed Cloud Dev web probe.")
+    }
+    if action == "keychain" {
+      try CloudWebDevelopmentContract.checkKeychain()
+      return
     }
     do {
       let pipe = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("api-token")

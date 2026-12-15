@@ -52,10 +52,7 @@ enum CloudWebZone {
 
   static func checkError(_ row: Object) throws {
     guard let code = row["serverErrorCode"] else { return }
-    let error = CloudWebFailure.error(code as? String)
-    guard CloudKitRetryPolicy.isTransient(error.code),
-      let delay = row["retryAfter"] as? Double, delay.isFinite, delay >= 0 else { throw error }
-    throw CKError(error.code, userInfo: [CKErrorRetryAfterKey: delay])
+    throw CloudWebFailure.error(code as? String, retryAfter: row["retryAfter"] as? Double)
   }
 
   static func stopsTransfer(_ error: CKError) -> Bool {

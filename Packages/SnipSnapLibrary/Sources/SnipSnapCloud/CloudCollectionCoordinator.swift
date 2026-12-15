@@ -381,7 +381,7 @@ package actor CloudCollectionCoordinator {
       return try await stopAfterDataReset(in: active)
     }
     if let issue = fetchResult.issue { throw CloudSyncIssueError(issue) }
-    return request == .retry && sendResult == .settled ? .settled(active) : .on(active)
+    return sendResult == .settled ? .settled(active) : .on(active)
   }
 
   /// The control record's collection when it still describes `active`. A missing record, other

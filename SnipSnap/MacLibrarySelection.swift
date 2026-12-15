@@ -19,6 +19,13 @@ final class MacLibrarySelection: ObservableObject {
         model = device
     }
 
+    func panelSyncTarget(
+        for displayed: AppModel, selected: LibraryAccount?, deviceSettings: SyncedContentSettingsModel?
+    ) -> (model: AppModel, settings: SyncedContentSettingsModel?) {
+        guard displayed.restingFocusTarget != .clipboard, let selected else { return (device, deviceSettings) }
+        return (displayed, selected.settings)
+    }
+
     func connect(
         _ accounts: LibraryAccounts,
         canSwitch: @escaping @MainActor () -> Bool,

@@ -91,7 +91,7 @@ struct SnipSnapiOSApp: App {
         )
         syncActionBridge.session = device
         let accounts = LibraryAccounts(
-            deviceSyncRootURL: startup.syncModeRootURL,
+            libraryRootURL: startup.libraryRootURL,
             attachmentCacheRootURL: startup.attachmentCacheRootURL,
             shareRootURL: startup.shareImports == nil ? nil : startup.clipboardRootURL
         )
@@ -173,12 +173,14 @@ struct SnipSnapiOSApp: App {
                 syncModeRootURL: FileManager.default.temporaryDirectory.appendingPathComponent(
                     "SnipSnap-Recovery-UI-Test-SyncMode", isDirectory: true
                 ),
+                libraryRootURL: FileManager.default.temporaryDirectory,
                 clipboardRootURL: FileManager.default.temporaryDirectory,
                 attachmentCacheRootURL: nil
             )
         }
 #endif
         let storeURL: URL
+        let privateLibrary = SnipLibraryLocation.appContainer(applicationSupportURL: .applicationSupportDirectory)
         let syncModeRootURL: URL
         let clipboardRootURL: URL
         let attachmentCacheRootURL: URL?
@@ -202,8 +204,7 @@ struct SnipSnapiOSApp: App {
         if let sharedRootURL = uiTestSharedRootURL ?? SnipSnapAppGroupContainer.resolve()?.url {
             let appGroupLibrary = SnipLibraryLocation.appGroup(sharedRootURL)
             let library = uiTestSharedRootURL == nil
-                ? SnipLibraryLocation.appContainer(applicationSupportURL: .applicationSupportDirectory)
-                    .adopt(from: appGroupLibrary)
+                ? privateLibrary.adopt(from: appGroupLibrary)
                 : appGroupLibrary
             storeURL = library.storeURL
             syncModeRootURL = library.syncModeRootURL
@@ -272,6 +273,7 @@ struct SnipSnapiOSApp: App {
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
                 syncModeRootURL: syncModeRootURL,
+                libraryRootURL: uiTestSharedRootURL ?? privateLibrary.libraryRootURL,
                 clipboardRootURL: clipboardRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL
             )
@@ -294,6 +296,7 @@ struct SnipSnapiOSApp: App {
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
                 syncModeRootURL: syncModeRootURL,
+                libraryRootURL: uiTestSharedRootURL ?? privateLibrary.libraryRootURL,
                 clipboardRootURL: clipboardRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL
             )

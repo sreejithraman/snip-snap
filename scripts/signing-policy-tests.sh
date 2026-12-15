@@ -300,7 +300,15 @@ signed_app="$test_root/Snip Snap.app"
 /bin/mkdir -p "$signed_app/Contents"
 print 'fake profile' > "$signed_app/Contents/embedded.provisionprofile"
 signed_entitlements="$test_root/signed-entitlements.plist"
-/bin/cp "$production_entitlements" "$signed_entitlements"
+signing_policy_mac_entitlements "$production_entitlements" "$signed_entitlements"
+signing_policy_plist_array_contains "$signed_entitlements" keychain-access-groups \
+    '$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)' || fail_test "Missing private Keychain group"
+if /usr/bin/plutil -extract keychain-access-groups raw -o - "$production_entitlements" >/dev/null 2>&1; then
+    fail_test "Changed the caller's entitlements"
+fi
+/usr/bin/plutil -insert 'com\.apple\.application-identifier' \
+    -string PREFIX987.org.example.snipsnap "$signed_entitlements"
+/usr/bin/plutil -replace keychain-access-groups -json '["PREFIX987.org.example.snipsnap"]' "$signed_entitlements"
 signed_profile="$test_root/signed-profile.plist"
 /usr/bin/plutil -create xml1 "$signed_profile"
 /usr/bin/plutil -insert TeamIdentifier -json '["FAKE123456"]' "$signed_profile"
@@ -309,6 +317,7 @@ signed_profile="$test_root/signed-profile.plist"
 /usr/bin/plutil -insert Entitlements -json '{}' "$signed_profile"
 /usr/bin/plutil -insert 'Entitlements.com\.apple\.application-identifier' \
     -string PREFIX987.org.example.snipsnap "$signed_profile"
+/usr/bin/plutil -insert Entitlements.keychain-access-groups -json '["PREFIX987.*"]' "$signed_profile"
 /usr/bin/plutil -insert 'Entitlements.com\.apple\.developer\.icloud-container-identifiers' \
     -json '["iCloud.org.example.snipsnap"]' "$signed_profile"
 /usr/bin/plutil -insert 'Entitlements.com\.apple\.developer\.icloud-services' \
@@ -343,6 +352,9 @@ SNIP_SNAP_FAKE_SIGNED_ENTITLEMENTS="$signed_entitlements" \
 SNIP_SNAP_FAKE_PROFILE="$signed_profile" \
     assert_succeeds signing_policy_verify_production_cloudkit_app \
         "$signed_app" iCloud.org.example.snipsnap FAKE123456 org.example.snipsnap
+/usr/bin/plutil -replace keychain-access-groups -json '["PREFIX987.other"]' "$signed_entitlements"
+assert_fails_with_all "$verify_profile_command" 'private Keychain group'
+/usr/bin/plutil -replace keychain-access-groups -json '["PREFIX987.org.example.snipsnap"]' "$signed_entitlements"
 /usr/bin/plutil -replace 'Entitlements.com\.apple\.developer\.icloud-services' \
     -string CloudDocuments "$signed_profile"
 assert_fails_with_all "$verify_profile_command" 'profile CloudKit service'

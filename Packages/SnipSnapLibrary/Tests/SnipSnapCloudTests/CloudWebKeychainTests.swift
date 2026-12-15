@@ -4,6 +4,16 @@ import XCTest
 @testable import SnipSnapCloud
 
 final class CloudWebKeychainTests: XCTestCase {
+  func testDamagedValueCannotAuthenticateButItsOwnerCanStillSignOut() async throws {
+    let network = WebNetwork()
+    let store = WebStore()
+    let session = try await installedSession(network, store)
+    store.corruptValues()
+    await expectWebError(.notAuthenticated) { try await session.verify() }
+    try await session.remove()
+    XCTAssertEqual(store.count, 0)
+  }
+
   func testRemovalIsPermanentForOldReferencesEvenWhenLibraryIDIsReused() async throws {
     let store = WebStore()
     let network = WebNetwork()
@@ -20,7 +30,7 @@ final class CloudWebKeychainTests: XCTestCase {
     try await old.remove()
     XCTAssertEqual(store.count, 1)
     await expectWebError(.notAuthenticated) { _ = try await old.request(.changes, body: Data()) }
-    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
     let credential = try await webLogin(network, store).authenticate(token: "new")
     await expectWebError(.notAuthenticated) { try await old.install(credential) }
     await network.reply(200, "{}")
@@ -35,7 +45,7 @@ final class CloudWebKeychainTests: XCTestCase {
     let login = try webLogin(network, store)
     let id = UUID()
     let original = try await installedSession(network, store, id: id)
-    await network.reply(200, #"{"userRecordName":"other"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"other"}]}"#)
     let otherCredential = try await login.authenticate(token: "other")
     let other = login.session(id: id, account: "other")
     await expectWebError(.notAuthenticated) { try await other.verify() }
@@ -50,7 +60,7 @@ final class CloudWebKeychainTests: XCTestCase {
     for login in separate {
       let session = login.session(id: id, account: "other")
       await expectWebError(.notAuthenticated) { try await session.install(otherCredential) }
-      await network.reply(200, #"{"userRecordName":"other"}"#)
+      await network.reply(200, #"{"users":[{"userRecordName":"other"}]}"#)
       try await session.install(login.authenticate(token: "separate"))
     }
     let independent = login.session(id: UUID(), account: "other")

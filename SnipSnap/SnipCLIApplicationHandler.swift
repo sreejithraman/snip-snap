@@ -193,7 +193,7 @@ final class SnipCLIApplicationHandler {
             guard confirmed else { throw cliApplicationError("Clearing the attachment cache requires --yes.") }
             try validateCLIApplicationScope(request)
             guard let cloudSyncHandler else { throw cliApplicationError("The iCloud attachment cache is unavailable.") }
-            let sourceScope = model.recoveryScope ?? SnipRecoveryScope("local")
+            let sourceScope = model.attachmentSourceScope
             guard try await cloudSyncHandler.clearDownloadedFiles(ifRevision: revision, in: sourceScope) else {
                 throw cliApplicationError("The state changed. Read its status again and use the latest revision with a new request ID.")
             }
@@ -434,7 +434,7 @@ final class SnipCLIApplicationHandler {
 
     private func cliAttachmentCacheResult(_ request: SnipCLIRequest) async throws -> SnipCLIApplicationResult {
         try validateCLIApplicationScope(request)
-        let sourceScope = model.recoveryScope ?? SnipRecoveryScope("local")
+        let sourceScope = model.attachmentSourceScope
         let snapshot = try await cloudSyncHandler?.downloadedAttachmentCache(in: sourceScope)
         try validateCLIApplicationScope(request)
         var values = ["available": String(cloudSyncHandler != nil), "scope": model.cliScopeToken]

@@ -8,6 +8,28 @@ import SnipSnapCore
 extension AppModelTests {
 #if DEBUG
     @MainActor
+    func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        let deviceSettings = SyncedContentSettingsModel(mode: .iCloudSync)
+        let libraries = MacLibrarySelection(device: device)
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let selected = try XCTUnwrap(accounts.selected)
+        let work = libraries.model
+        XCTAssertFalse(work === device)
+        let list = libraries.panelSyncTarget(for: work, selected: selected, deviceSettings: deviceSettings)
+        XCTAssertTrue(list.model === work)
+        XCTAssertTrue(list.settings === selected.settings)
+        XCTAssertFalse(selected.settings.canSyncNow)
+        work.showClipboard()
+        let clipboard = libraries.panelSyncTarget(for: work, selected: selected, deviceSettings: deviceSettings)
+        XCTAssertTrue(clipboard.model === device)
+        XCTAssertTrue(clipboard.settings === deviceSettings)
+        XCTAssertTrue(deviceSettings.canSyncNow)
+    }
+
+    @MainActor
     func testAccountSwitchPreservesEachLibraryAndBlocksLossOfAnEditOrDraftAttachment() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
         let original = Snip(content: "Device only", origin: .quickEntry)

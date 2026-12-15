@@ -65,12 +65,14 @@ enum CloudWebRecord {
       }
       guard let expected = fieldType(key) else { continue }
       if field["value"] is NSNull, key == "sourceValue" || key == "color" { continue }
-      guard field["type"] == nil || field["type"] as? String == expected else {
+      let isRouting = keys.contains(key)
+      // CloudKit also returns encrypted BYTES with the encryption marker in the type.
+      let encryptedBytes = !isRouting && expected == "BYTES" && field["type"] as? String == "ENCRYPTED_BYTES"
+      guard field["type"] == nil || field["type"] as? String == expected || encryptedBytes else {
         throw CloudTransportError.invalidRecord
       }
       // The server may omit isEncrypted on reads. The schema determines the
       // boundary, including listID and snipID which also appear as user fields.
-      let isRouting = keys.contains(key)
       if let flag = field["isEncrypted"], try CloudWebZone.bool(flag) == isRouting {
         throw CloudTransportError.invalidRecord
       }
@@ -163,7 +165,8 @@ enum CloudWebRecord {
       if let base = draft.base {
         let existing = try base.record().encryptedValues.allKeys()
         for key in draft.removedEncryptedFields where existing.contains(key) {
-          fields[key] = ["isEncrypted": true, "value": NSNull()]
+          guard let type = fieldType(key), !routing.contains(key) else { throw CloudTransportError.invalidRecord }
+          fields[key] = ["type": type, "isEncrypted": true, "value": NSNull()]
         }
       }
       if let receipt { fields[CloudWebAsset.field] = ["value": receipt] }

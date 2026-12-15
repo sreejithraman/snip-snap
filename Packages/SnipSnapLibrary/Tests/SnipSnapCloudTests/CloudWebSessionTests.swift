@@ -9,7 +9,7 @@ final class CloudWebSessionTests: XCTestCase {
     let network = WebNetwork()
     let login = try webLogin(network, store)
     let id = UUID()
-    await network.reply(200, #"{"userRecordName":"additional"}"#,
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#,
       headers: ["X-Apple-CloudKit-Web-Auth-Token": "initial"])
     let credential = try await login.authenticate(token: "callback")
     XCTAssertEqual(store.count, 0)
@@ -17,7 +17,7 @@ final class CloudWebSessionTests: XCTestCase {
     XCTAssertEqual(store.count, 1)
 
     let restored = try webLogin(network, store).session(id: id, account: "additional")
-    await network.reply(200, #"{"userRecordName":"additional"}"#, headers: ["X-Apple-CloudKit-Session": "restored"])
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#, headers: ["X-Apple-CloudKit-Session": "restored"])
     await network.reply(200, #"{"records":[]}"#)
     let body = Data(#"{"operations":[]}"#.utf8)
     let returned = try await restored.request(.modifyRecords, body: body)
@@ -25,8 +25,8 @@ final class CloudWebSessionTests: XCTestCase {
     let calls = await network.calls
     XCTAssertEqual(calls.map(\.token), ["callback", "initial", "restored"])
     XCTAssertEqual(calls.map(\.request.url?.path), [
-      "/database/1/iCloud.example/development/public/users/current",
-      "/database/1/iCloud.example/development/public/users/current",
+      "/database/1/iCloud.example/development/public/users/caller",
+      "/database/1/iCloud.example/development/public/users/caller",
       "/database/1/iCloud.example/development/private/records/modify",
     ])
     XCTAssertEqual(calls.map(\.request.httpBody), [nil, nil, body])
@@ -51,7 +51,7 @@ final class CloudWebSessionTests: XCTestCase {
     }
     await network.reply(429, #"{"serverErrorCode":"THROTTLED"}"#, headers: ["X-Apple-CloudKit-Session": "t13"])
     await expectWebError(.requestRateLimited) { _ = try await session.request(.changes, body: Data()) }
-    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
     try await webLogin(network, store).session(id: id, account: "additional").verify()
     let tokens = await network.calls.map(\.token)
     XCTAssertEqual(tokens, ["t0"] + (0...13).map { "t\($0)" })
@@ -64,7 +64,7 @@ final class CloudWebSessionTests: XCTestCase {
     _ = try await installedSession(network, store, id: id)
     let login = try webLogin(network, store)
     let session = login.session(id: id, account: "additional")
-    await network.reply(200, #"{"userRecordName":"other"}"#,
+    await network.reply(200, #"{"users":[{"userRecordName":"other"}]}"#,
       headers: ["X-Apple-CloudKit-Session": "wrong-account"])
     await expectWebError(.notAuthenticated) { _ = try await session.request(.modifyRecords, body: Data()) }
     await expectWebError(.notAuthenticated) { _ = try await session.request(.modifyRecords, body: Data()) }
@@ -72,12 +72,12 @@ final class CloudWebSessionTests: XCTestCase {
     XCTAssertEqual(calls.map(\.token), ["t0", "t0"])
     XCTAssertTrue(calls.allSatisfy { $0.request.httpMethod == "GET" })
 
-    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
     try await login.session(id: id, account: "additional").verify()
-    await network.reply(200, #"{"userRecordName":"other"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"other"}]}"#)
     let wrong = try await login.authenticate(token: "other-token")
     await expectWebError(.notAuthenticated) { try await session.install(wrong) }
-    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#)
     try await session.install(login.authenticate(token: "reauthenticated"))
     await network.reply(200, "{}")
     _ = try await session.request(.changes, body: Data())
@@ -109,7 +109,7 @@ final class CloudWebSessionTests: XCTestCase {
     let stall = CloudKitCallStall()
     defer { stall.release() }
     await network.stallNextRequest(stall)
-    await network.reply(200, #"{"userRecordName":"additional"}"#, headers: ["X-Apple-CloudKit-Session": "late"])
+    await network.reply(200, #"{"users":[{"userRecordName":"additional"}]}"#, headers: ["X-Apple-CloudKit-Session": "late"])
     let request = Task { try await session.request(.modifyRecords, body: Data()) }
     let entered = await stall.waitUntilEntered(within: .seconds(5))
     XCTAssertTrue(entered)

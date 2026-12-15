@@ -18,7 +18,6 @@ struct CloudWebConfiguration {
     }
     #endif
     guard let container = bundle.object(forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier") as? String,
-          container.hasPrefix("iCloud."), !container.contains("$("),
           let deployment = (bundle.object(forInfoDictionaryKey: "SnipSnapCloudKitEnvironment") as? String)?.lowercased()
     else { return nil }
     #if DEBUG

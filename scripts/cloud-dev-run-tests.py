@@ -75,6 +75,10 @@ if tool == 'xcodebuild':
         signed_team = os.environ.get('FAKE_SIGNED_TEAM', 'FAKE123456')
         ent['com.apple.developer.team-identifier'] = signed_team
         ent['com.apple.application-identifier' if mac else 'application-identifier'] = signed_team + '.' + product
+        if mac:
+            prepared = plistlib.loads(Path(settings['CODE_SIGN_ENTITLEMENTS']).read_bytes())
+            assert prepared['keychain-access-groups'] == ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']
+            ent['keychain-access-groups'] = [signed_team + '.' + product]
         (app / '.signed-entitlements').write_bytes(plistlib.dumps(ent))
         profile = info_dir / ('embedded.provisionprofile' if mac else 'embedded.mobileprovision')
         profile_ent = dict(ent)

@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import Security
+import SnipSnapCore
 
 struct CloudWebKey: Hashable, Sendable {
   let service: String
@@ -14,6 +15,17 @@ protocol CloudWebStoring: Sendable {
 }
 
 struct CloudWebKeychain: CloudWebStoring {
+  private func check(_ status: OSStatus, operation: StaticString) throws {
+    guard status != errSecSuccess else { return }
+    AppDiagnosticRecorder.live.record(.failure(
+      operation: operation, errorCode: "keychain.\(status)", visibility: .background
+    ))
+    if status == errSecInteractionNotAllowed || status == errSecNotAvailable {
+      throw CKError(.accountTemporarilyUnavailable)
+    }
+    throw CKError(.notAuthenticated)
+  }
+
   private func query(_ key: CloudWebKey) -> [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
@@ -30,10 +42,8 @@ struct CloudWebKeychain: CloudWebStoring {
     var result: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &result)
     if status == errSecItemNotFound { return nil }
-    if status == errSecInteractionNotAllowed || status == errSecNotAvailable {
-      throw CKError(.accountTemporarilyUnavailable)
-    }
-    guard status == errSecSuccess, let value = result as? Data else { throw CKError(.notAuthenticated) }
+    try check(status, operation: "account.keychain_read")
+    guard let value = result as? Data else { throw CKError(.notAuthenticated) }
     return value
   }
 
@@ -49,11 +59,11 @@ struct CloudWebKeychain: CloudWebStoring {
       let item = query(key).merging(attributes) { _, new in new }
       status = SecItemAdd(item as CFDictionary, nil)
     }
-    guard status == errSecSuccess else { throw CKError(.notAuthenticated) }
+    try check(status, operation: "account.keychain_save")
   }
 
   func remove(_ key: CloudWebKey) throws {
     let status = SecItemDelete(query(key) as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else { throw CKError(.notAuthenticated) }
+    if status != errSecItemNotFound { try check(status, operation: "account.keychain_remove") }
   }
 }
