@@ -408,6 +408,7 @@ extension PanelTests {
     func testClipboardRangeOpensMergeWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
         for text in ["mint tea", "mint basil"] {
             let entry = ClipboardEntry(items: [ClipboardEntry.textPayload(text)])
             XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
@@ -419,17 +420,34 @@ extension PanelTests {
         let before = fixture.pasteboard.changeCount
         let down = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.shift, .function, .numericPad], in: fixture)
         fixture.panel.sendEvent(down)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        // A refresh with identical matches briefly publishes no actionable rows.
+        let unrelated = ClipboardEntry(items: [ClipboardEntry.textPayload(String(repeating: "x", count: 600_000))])
+        XCTAssertTrue(history.restore(unrelated))
+        let options = fixture.model.clipboardViewOptions
+        XCTAssertTrue(history.search("mint", options: options).isPending)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while history.search("mint", options: options).isPending, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(history.search("mint", options: options).entries.count, 2)
+        try await Task.sleep(for: .milliseconds(100))
+        let afterRefresh = fixture.pasteboard.changeCount
+        XCTAssertNotEqual(before, afterRefresh)
         let merge = try panelKeyEvent("m", keyCode: 46, modifiers: [.command, .shift], in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: merge))
         XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
         fixture.coordinator.dismissPanelDialog(id: .mergeClipboardText)
         _ = try await clipboardEditor(in: fixture)
         let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        try await Task.sleep(for: .milliseconds(50))
         fixture.panel.sendEvent(escape)
         XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        _ = try await clipboardEditor(in: fixture)
         fixture.panel.sendEvent(escape)
         XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
-        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        XCTAssertEqual(fixture.pasteboard.changeCount, afterRefresh)
         XCTAssertTrue(fixture.panel.isVisible)
         await fixture.model.clipboardHistory.flushPersistence()
     }

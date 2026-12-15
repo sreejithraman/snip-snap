@@ -358,21 +358,24 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         // Device B still has the independent copy whose ID lost the deduplication tie.
         let copies = [entry("original", pinned: true), entry("original")].sorted { $0.id.uuidString < $1.id.uuidString }
         try await b.store.insert(copies[1])
-        var local = ClipboardHistoryState(entries: copies)
-        var edited = try #require(local.entries.first)
-        #expect(edited.isPinned)
-        #expect(edited.duplicateIDs.contains(copies[1].id))
-        let replacement = entry("edited")
-        edited.items = replacement.items
-        edited.plainText = replacement.plainText
-        edited.modifiedAt = edited.modifiedAt.addingTimeInterval(1)
-        local.replace(edited)
+        let local = ClipboardHistoryState(entries: copies)
+        let original = try #require(local.entries.first)
+        #expect(original.isPinned)
+        #expect(original.duplicateIDs.contains(copies[1].id))
         try await a.store.save(local)
+        let result = try await a.store.editText(of: original, to: "edited")
+        let edited = try #require(result.entries.first)
         try await a.run()
+        var offline = entry("original")
+        offline.modifiedAt = edited.modifiedAt.addingTimeInterval(1)
+        offline.capturedAt = offline.modifiedAt
+        try await b.store.insert(offline)
         let received = try await b.run()
         #expect(received.entries.map(\.text) == ["edited"])
         #expect(received.entries.first?.pinnedAt == edited.pinnedAt)
+        #expect(received.entries.first?.textEditedAt == edited.textEditedAt)
         #expect(try await a.run().entries.map(\.id) == [edited.id])
+        #expect(try await ClipboardClient(reopening: b, cloud).run().entries.map(\.text) == ["edited"])
 
         try await b.store.delete(id: copies[1].id)
         try await b.run()

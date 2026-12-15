@@ -55,10 +55,17 @@ struct ClipboardListView: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 entryList(results, app: app)
-                    .onChange(of: entries.map(\.id)) { _, ids in
+                    .onChange(of: results.isPending ? nil : entries.map(ClipboardEntryReference.init)) { _, rows in
                         guard isInteractive else { return }
-                        updateNumberedRows(ids)
-                        selection.reconcile(entries, searching: !query.isEmpty)
+                        updateNumberedRows(rows?.map(\.id) ?? [])
+                        if !results.isPending, selection.choices.contains(where: { history.resolve($0) == nil }) {
+                            selection.beginSelecting()
+                            model.showSnackbarUnlessActionable(AppToast(
+                                systemImage: "exclamationmark.triangle",
+                                message: String(localized: "A selected entry changed. Select the entries again.")
+                            ))
+                        }
+                        selection.reconcile(results.isPending ? nil : entries, searching: !query.isEmpty)
                     }
                     .onChange(of: query) { _, _ in
                         selection.reconcile(entries, searching: !query.isEmpty, reset: true)
@@ -87,7 +94,7 @@ struct ClipboardListView: View {
                 PanelListKeyTarget(acceptsFieldEditor: true) { event in
                     // The field editor can change before the next SwiftUI update.
                     guard filter == query else { return false }
-                    return handleKey(event, entries: entries, app: app)
+                    return handleKey(event, results: results, app: app)
                 }
             }
         }
@@ -138,7 +145,7 @@ struct ClipboardListView: View {
                             }
                             .disabled(entries.isEmpty)
                             if selection.isSelecting, app != nil {
-                                let chosen = chosenEntries(in: entries)
+                                let chosen = selection.selectedEntries(in: entries)
                                 Button("Copy in Order", systemImage: "doc.on.doc") {
                                     startSequence(chosen, app: nil)
                                 }
@@ -206,6 +213,7 @@ struct ClipboardListView: View {
 
     private func entryRow(_ entry: ClipboardEntry, app: NSRunningApplication?, results: ClipboardSearchResults) -> some View {
         let key = CommandNumberTarget.clipboardEntry(entry.id)
+        let position = selection.position(of: entry)
         return ClipboardEntryRow(
             entry: history.resolvedEntry(entry),
             dragSessionController: dragSessionController,
@@ -219,17 +227,16 @@ struct ClipboardListView: View {
             namePin: entry.isPinned ? { namePin(entry) } : nil,
             history: history,
             preview: { preview(entry) },
-            isSelected: selection.isSelecting ? selection.orderedIDs.contains(entry.id) : selection.id == entry.id,
+            isSelected: selection.isSelecting ? position != nil : selection.id == entry.id,
             isFocusedRow: selection.id == entry.id,
             isSelecting: selection.isSelecting,
-            selectionNumber: selection.orderedIDs.firstIndex(of: entry.id).map { $0 + 1 },
-            onSelect: {
-                let flags = NSApp.currentEvent?.modifierFlags ?? []
+            selectionNumber: position,
+            onSelect: { flags in
                 if flags.contains(.command) { commandNumberPicker.noteNonDigitCommandKey() }
                 if flags.contains(.shift) {
                     selection.extend(to: entry.id, in: results.entries)
                 } else {
-                    selection.select(entry.id, toggle: flags.contains(.command))
+                    selection.select(entry, toggle: flags.contains(.command))
                 }
                 focusedTarget = .clipboard
             },
@@ -257,18 +264,12 @@ struct ClipboardListView: View {
         .onDisappear { commandNumberPicker.setRowFrame(key, frame: nil, owner: commandNumberOwner) }
     }
 
-    private func chosenEntries(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
-        let visible = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-        let selected = selection.orderedIDs.compactMap { visible[$0] }
-        return selected.count == selection.orderedIDs.count ? selected : []
-    }
-
     private func multipleActions(_ entries: [ClipboardEntry], app: NSRunningApplication?) -> some View {
-        let chosen = chosenEntries(in: entries)
-        let textOnly = chosen.allSatisfy(\.supportsPlainText)
+        let chosen = selection.selectedEntries(in: entries)
+        let textOnly = chosen.allSatisfy(\.containsOnlyText)
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button("Done") { selection.endSelecting() }.help("Stop selecting (Esc)")
-            Text("\(chosen.count) selected")
+            Text("\(selection.choices.count) selected")
                 .appFont(.caption)
                 .lineLimit(1)
                 .help("Click entries in order, or use Shift and the arrow keys.")
@@ -292,12 +293,11 @@ struct ClipboardListView: View {
     }
 
     private func startSequence(_ entries: [ClipboardEntry], app: NSRunningApplication?) {
-        guard entries.count > 1 else { return }
         if coordinator.startClipboardSequence(entries, destination: app) { selection.endSelecting() }
     }
 
     private func merge(_ entries: [ClipboardEntry], app: NSRunningApplication?) {
-        guard entries.count > 1, entries.allSatisfy(\.supportsPlainText) else { return }
+        guard entries.count > 1, entries.allSatisfy(\.containsOnlyText) else { return }
         coordinator.presentPanelDialog(
             id: .mergeClipboardText, title: String(localized: "Merge Text"), onDismiss: {}
         ) {
@@ -306,11 +306,12 @@ struct ClipboardListView: View {
                 pasteTitle: app?.localizedName.map { String(localized: "Paste in \($0)") },
                 close: { coordinator.dismissPanelDialog(id: .mergeClipboardText) }
             ) { entry, action in
-                coordinator.dismissPanelDialog(id: .mergeClipboardText)
+                coordinator.dismissPanelDialog(id: .mergeClipboardText, restoringParent: !action.pastes)
                 if action.pastes {
-                    coordinator.performClipboardAction(action, entry: entry, destination: app)
-                    selection.endSelecting()
-                } else if model.placeClipboardEntry(entry) {
+                    if coordinator.performClipboardAction(action, entry: entry, destination: app, origin: .merge) {
+                        selection.endSelecting()
+                    }
+                } else if model.writeClipboardEntry(entry, feedback: .silent, asPlainText: false, origin: .merge) != nil {
                     selection.endSelecting()
                     model.showSnackbarUnlessActionable(.copiedText())
                 }
@@ -439,28 +440,35 @@ struct ClipboardListView: View {
         }
     }
 
-    private func handleKey(_ event: NSEvent, entries: [ClipboardEntry], app: NSRunningApplication?) -> Bool {
-        guard isInteractive, focusedTarget == .clipboard, model.isShowingClipboard,
+    private func handleKey(_ event: NSEvent, results: ClipboardSearchResults, app: NSRunningApplication?) -> Bool {
+        guard isInteractive, model.isShowingClipboard,
               !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
               let command = ClipboardKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
                 characters: event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters,
                 pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
-              ) else { return false }
+              ), focusedTarget == .clipboard || (command == .cancel && selection.isSelecting) else { return false }
+        let entries = results.entries
+        if results.isPending {
+            switch command {
+            case .cancel, .copyPin: break
+            default: return true
+            }
+        }
         switch command {
         case .move(let delta), .extend(let delta):
             let previous = selection.id
             selection.move(delta, in: entries, extending: command == .extend(delta))
             if selection.id != previous { announceSelection(in: entries) }
         case .toggleSelection:
-            if !event.isARepeat, let id = selection.id {
-                selection.select(id, toggle: true)
+            if !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) {
+                selection.select(entry, toggle: true)
                 announceSelection(in: entries)
             }
         case .merge, .pasteInOrder:
             guard selection.isSelecting else { return false }
             if !event.isARepeat {
-                let chosen = chosenEntries(in: entries)
+                let chosen = selection.selectedEntries(in: entries)
                 if command == .merge { merge(chosen, app: app) }
                 else { startSequence(chosen, app: app) }
             }
@@ -480,8 +488,8 @@ struct ClipboardListView: View {
             }
         case .perform(let action):
             if selection.isSelecting {
-                if !event.isARepeat, let id = selection.id {
-                    selection.select(id)
+                if !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) {
+                    selection.select(entry)
                     announceSelection(in: entries)
                 }
                 return true
@@ -490,9 +498,14 @@ struct ClipboardListView: View {
             coordinator.performClipboardAction(action, entryID: id, destination: app)
         case .cancel:
             guard !event.isARepeat else { return true }
-            if selection.isSelecting { selection.endSelecting() }
-            else if model.clipboardFilter.isEmpty { coordinator.hidePanel() }
-            else { model.clipboardFilter = "" }
+            if selection.isSelecting {
+                selection.endSelecting()
+                focusedTarget = .clipboard
+            } else if model.clipboardFilter.isEmpty {
+                coordinator.hidePanel()
+            } else {
+                model.clipboardFilter = ""
+            }
         }
         return true
     }
@@ -504,8 +517,8 @@ struct ClipboardListView: View {
         let title = history.pinSettings.names[entry.id] ?? String(entry.clipboardTitle.prefix(80))
         var message = String(localized: "\(index + 1) of \(entries.count), \(title)")
         if selection.isSelecting {
-            let state = selection.orderedIDs.firstIndex(of: entry.id).map {
-                String(localized: "Selected, position \($0 + 1)")
+            let state = selection.position(of: entry).map {
+                String(localized: "Selected, position \($0)")
             } ?? String(localized: "Not selected")
             message += ". " + state
         }
@@ -538,7 +551,7 @@ struct ClipboardEntryRow: View {
     var isFocusedRow = false
     var isSelecting = false
     var selectionNumber: Int?
-    var onSelect: (() -> Void)?
+    var onSelect: ((NSEvent.ModifierFlags) -> Void)?
     var paste: (() -> Void)?
     var plainTextAction: (() -> Void)?
     var filePreviewRevision = 0
@@ -659,11 +672,13 @@ struct ClipboardEntryRow: View {
                 adapter: dragAdapter
             )
         }
-        .simultaneousGesture(TapGesture().onEnded { onSelect?() }, isEnabled: onSelect != nil)
+        .simultaneousGesture(TapGesture().onEnded {
+            onSelect?(NSApp.currentEvent?.modifierFlags ?? [])
+        }, isEnabled: onSelect != nil)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions {
             if isSelecting, let onSelect {
-                Button(isSelected ? "Deselect" : "Select", action: onSelect)
+                Button(isSelected ? "Deselect" : "Select") { onSelect([]) }
             }
         }
         .contextMenu {

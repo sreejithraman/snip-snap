@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 
 extension ClipboardEntry {
     @MainActor
-    func write(to pasteboard: NSPasteboard, asPlainText: Bool) -> Int? {
-        let changeCount = pasteboard.changeCount
+    func write(to pasteboard: NSPasteboard, asPlainText: Bool, ifChangeCountIs changeCount: Int) -> Int? {
+        guard pasteboard.changeCount == changeCount else { return nil }
         let previous = PasteboardSnapshotStore.snapshot(pasteboard)
         let pasteboardItems: [NSPasteboardItem]
         if asPlainText {
@@ -333,6 +333,10 @@ typealias ClipboardEntryConversion = @Sendable (
     _ build: @escaping @Sendable () -> ClipboardEntry
 ) async -> ClipboardEntry
 
+enum ClipboardWriteOrigin {
+    case history, merge
+}
+
 @MainActor
 final class ClipboardHistory: ObservableObject {
     nonisolated static let backgroundProcessingThreshold = 256 * 1_024
@@ -355,6 +359,9 @@ final class ClipboardHistory: ObservableObject {
     @Published private(set) var excludedApplications: [String: String]
     @Published private var skipAfterChangeCount: Int?
     var skipsNextCopy: Bool { skipAfterChangeCount != nil }
+    var recordsMergedText: Bool {
+        !isCaptureHeld && !skipsNextCopy && Bundle.main.bundleIdentifier.flatMap { excludedApplications[$0] } == nil
+    }
     private let frontmostApplication: () -> (id: String?, name: String?)
     private nonisolated(unsafe) var deactivationObserver: NSObjectProtocol?
     private static let exclusionsKey = "clipboardExcludedApplications"
@@ -837,7 +844,7 @@ final class ClipboardHistory: ObservableObject {
 
     func editText(of original: ClipboardEntry, to text: String) async throws {
         try await queueHistoryWrite { [self] in
-            guard !isHistoryRetired, entry(id: original.id)?.fingerprint == original.fingerprint else {
+            guard !isHistoryRetired, isCurrent(original) else {
                 throw ClipboardEditError.changed
             }
             let updated = try await sharedStore.editText(of: original, to: text)
@@ -932,7 +939,11 @@ final class ClipboardHistory: ObservableObject {
         restoreWithChangeCount(entry, asPlainText: false) != nil
     }
 
-    func restoreWithChangeCount(_ entry: ClipboardEntry, asPlainText: Bool) -> Int? {
+    func restoreWithChangeCount(
+        _ entry: ClipboardEntry, asPlainText: Bool, origin: ClipboardWriteOrigin = .history,
+        ifChangeCountIs expected: Int? = nil
+    ) -> Int? {
+        let beforeResolving = expected ?? pasteboard.changeCount
         let resolved = resolvedEntry(entry)
         if !entry.ownedFiles.isEmpty,
            !resolved.fileURLs.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) {
@@ -944,7 +955,17 @@ final class ClipboardHistory: ObservableObject {
             persistenceError = String(localized: "This file isn’t on this Mac. Find the original file and copy it again.")
             return nil
         }
-        guard let changeCount = resolved.write(to: pasteboard, asPlainText: asPlainText) else { return nil }
+        guard let changeCount = resolved.write(
+            to: pasteboard, asPlainText: asPlainText, ifChangeCountIs: beforeResolving
+        ) else { return nil }
+        // Merging creates a new copy. Restoring existing history leaves Skip Next Copy armed.
+        if origin == .merge, !recordsMergedText {
+            if !isCaptureHeld {
+                consumeSkippedCopy(ifChangedTo: changeCount)
+                resumeAfterInternalChange(changeCount)
+            }
+            return changeCount
+        }
         if !isCaptureHeld { resumeAfterInternalChange(changeCount) }
         var copied = entry
         copied.capturedAt = Date()
@@ -956,6 +977,15 @@ final class ClipboardHistory: ObservableObject {
     func captureNow(from pasteboard: NSPasteboard) {
         guard pasteboard.name == self.pasteboard.name else { return }
         captureChange(immediately: true)
+    }
+
+    func resolve(_ reference: ClipboardEntryReference) -> ClipboardEntry? {
+        guard let current = entry(id: reference.id), current.fingerprint == reference.fingerprint else { return nil }
+        return current
+    }
+
+    func isCurrent(_ entry: ClipboardEntry) -> Bool {
+        resolve(ClipboardEntryReference(entry)) != nil
     }
 
     func entry(id: UUID) -> ClipboardEntry? {

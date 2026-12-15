@@ -61,6 +61,78 @@ final class ClipboardHistoryStateTests: XCTestCase {
         XCTAssertTrue(a.entries.isEmpty)
     }
 
+    func testAnOfflineCopyAndPinDoNotUndoAnEditAndAnExplicitUnpinStillWorks() throws {
+        var original = entry("original", time: 1)
+        original.pinnedAt = nil
+        var edited = ClipboardHistoryState(entries: [original])
+        var offline = edited
+        try edited.editText(of: original, to: "revised", at: Date(timeIntervalSince1970: 2))
+        let pinDate = Date(timeIntervalSince1970: 4)
+        offline.setPinned(true, id: original.id, at: pinDate)
+        let oldCopy = entry("original", time: 5)
+        offline.insert(oldCopy)
+        let saved = edited
+        edited.merge(offline)
+        offline.merge(saved)
+        XCTAssertEqual(edited, offline)
+        let merged = try XCTUnwrap(edited.entries.first)
+        XCTAssertEqual(merged.text, "revised")
+        XCTAssertEqual(merged.pinnedAt, pinDate)
+        XCTAssertEqual(merged.capturedAt, oldCopy.capturedAt)
+        XCTAssertEqual(merged.textEditedAt, Date(timeIntervalSince1970: 2))
+
+        let data = try JSONEncoder().encode(edited)
+        var reloaded = try JSONDecoder().decode(ClipboardHistoryState.self, from: data)
+        reloaded.setPinned(false, id: original.id, at: Date(timeIntervalSince1970: 6))
+        reloaded.merge(offline)
+        XCTAssertEqual(reloaded.entries.map(\.text), ["revised"])
+        XCTAssertFalse(try XCTUnwrap(reloaded.entries.first).isPinned)
+    }
+
+    func testLatestExplicitEditWinsEvenWhenOlderTextWasCopiedMoreRecently() throws {
+        let original = entry("before", time: 1)
+        var first = ClipboardHistoryState(entries: [original])
+        var second = first
+        try first.editText(of: original, to: "first edit", at: Date(timeIntervalSince1970: 2))
+        try second.editText(of: original, to: "second edit", at: Date(timeIntervalSince1970: 3))
+        first.insert(entry("first edit", time: 4))
+        let before = first
+        first.merge(second)
+        second.merge(before)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.entries.map(\.text), ["second edit"])
+    }
+
+    func testSimultaneousPinsAndEditsConvergeRegardlessOfReplayOrder() throws {
+        let ids = [UUID(), UUID()].sorted { $0.uuidString < $1.uuidString }
+        let original = entry("text", id: ids[0], time: 1)
+        let alias = entry("text", id: ids[1], time: 2)
+        var first = ClipboardHistoryState(entries: [original, alias])
+        var second = ClipboardHistoryState(entries: [entry("text", id: ids[0], time: 2)])
+        let date = Date(timeIntervalSince1970: 3)
+        try first.editText(of: original, to: "first", at: date)
+        try second.editText(of: original, to: "second", at: date)
+        let snapshot = first
+        first.merge(second)
+        second.merge(snapshot)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.entries.count, 1)
+        XCTAssertTrue(try XCTUnwrap(first.entries.first).isPinned)
+        second.merge(snapshot)
+        XCTAssertEqual(first, second)
+    }
+
+    func testUneditedLegacyPayloadDecodesAndMultipleTextItemsCanMerge() throws {
+        var text = entry("first", time: 1)
+        text.items.append(ClipboardEntry.textPayload("second"))
+        text.plainText = "first\nsecond"
+        XCTAssertTrue(text.containsOnlyText)
+        XCTAssertFalse(text.canEditClipboardText)
+        let bytes = try JSONEncoder().encode(text)
+        XCTAssertNil(bytes.range(of: Data("textEditedAt".utf8)))
+        XCTAssertEqual(try JSONDecoder().decode(ClipboardEntry.self, from: bytes), text)
+    }
+
     private func entry(_ text: String, id: UUID = UUID(), time: TimeInterval, duplicates: [UUID] = []) -> ClipboardEntry {
         let date = Date(timeIntervalSince1970: time)
         return ClipboardEntry(id: id, capturedAt: date, items: [.init(representations: [

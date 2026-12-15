@@ -2,6 +2,7 @@ import SnipSnapCore
 import SwiftUI
 
 struct ClipboardPinSettings: Equatable {
+    static let nameLimit = 80
     static let numbers = 1...CommandNumberLayout.maxCount
     private static let key = "clipboardPinShortcuts"
     private static let namesKey = "clipboardPinNames"
@@ -11,7 +12,7 @@ struct ClipboardPinSettings: Equatable {
     mutating func name(_ entry: ClipboardEntry, _ name: String) {
         guard entry.isPinned else { return }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        names[entry.id] = value.isEmpty ? nil : String(value.prefix(80))
+        names[entry.id] = value.isEmpty ? nil : String(value.prefix(Self.nameLimit))
     }
 
     init(defaults: UserDefaults) {

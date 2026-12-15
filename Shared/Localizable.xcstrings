@@ -49,6 +49,7 @@
     "This edits history. Copy the entry to use the new text." : {},
     "This entry changed or was removed. Reopen it to edit the latest version." : {},
     "This pin is no longer available." : {},
+    "This copy won’t be added to history." : {},
     "This puts the combined plain text in history. Your history limit still applies." : {},
     "Use 16 MiB of text or less." : {},
     "Use 80 characters or fewer." : {},

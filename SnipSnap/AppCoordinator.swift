@@ -189,7 +189,9 @@ final class AppCoordinator {
         }
         shortcutRecordingSubscription = ShortcutRecordingState.changes.sink { [weak self] isActive in
             MainActor.assumeIsolated {
-                guard let self, self.hasStarted else { return }
+                guard let self else { return }
+                if isActive { self.clipboardSequence?.stop() }
+                guard self.hasStarted else { return }
                 if isActive {
                     self.hotKeys?.unregister()
                     self.hotKeys = nil
@@ -249,12 +251,14 @@ final class AppCoordinator {
 
     func setShortcut(_ trigger: ShortcutTrigger, for action: GlobalHotKeyAction) throws {
         let configuration = try shortcutSettings.candidate(setting: trigger, for: action)
+        if trigger.chord == ClipboardSequencePanel.advanceKey { clipboardSequence?.stop() }
         try installShortcuts(configuration)
         shortcutSettings.save(configuration)
     }
 
     func setShortcut(_ chord: ShortcutKeyChord, for action: AppShortcutAction) throws {
         shortcutSettings.save(try shortcutSettings.candidate(setting: chord, for: action))
+        if chord == ClipboardSequencePanel.advanceKey { clipboardSequence?.stop() }
         refreshAppShortcutMenu()
     }
 
@@ -434,8 +438,8 @@ final class AppCoordinator {
     }
 
     func startClipboardSequence(_ entries: [ClipboardEntry], destination: NSRunningApplication?) -> Bool {
-        guard acceptsClipboardActions, entries.count > 1, let first = entries.first,
-              entries.allSatisfy({ clipboardHistory.entry(id: $0.id)?.fingerprint == $0.fingerprint }) else {
+        guard acceptsClipboardActions, !ShortcutRecordingState.isActive, entries.count > 1, let first = entries.first,
+              entries.allSatisfy(clipboardHistory.isCurrent) else {
             return false
         }
         if let destination {
@@ -452,10 +456,10 @@ final class AppCoordinator {
         hidePanel()
         let sequence = ClipboardSequence(
             entries: entries, history: clipboardHistory, destination: destination,
-            focus: applicationFocus, controls: hasStarted ? ClipboardSequencePanel() : nil,
+            focus: applicationFocus, controls: hasStarted ? ClipboardSequencePanel(settings: shortcutSettings) : nil,
             canPaste: { [weak self] in self?.accessibilityPermissions.hasCurrentAccess == true },
-            write: { [weak self] entry in
-                self?.model.writeClipboardEntry(entry, feedback: .silent, asPlainText: false)
+            write: { [weak self] entry, count in
+                self?.model.writeClipboardEntry(entry, feedback: .silent, asPlainText: false, ifChangeCountIs: count)
             },
             onStop: { [weak self] reason in
                 self?.clipboardSequence = nil
@@ -487,21 +491,22 @@ final class AppCoordinator {
         destination: NSRunningApplication?
     ) {
         guard let entry = clipboardHistory.entry(id: entryID) else { return }
-        performClipboardAction(action, entry: entry, destination: destination)
+        _ = performClipboardAction(action, entry: entry, destination: destination, origin: .history)
     }
 
     func performClipboardAction(
         _ action: ClipboardAction,
         entry: ClipboardEntry,
-        destination: NSRunningApplication?
-    ) {
-        guard acceptsClipboardActions, !action.usesPlainText || entry.supportsPlainText else { return }
+        destination: NSRunningApplication?,
+        origin: ClipboardWriteOrigin
+    ) -> Bool {
+        guard acceptsClipboardActions, !action.usesPlainText || entry.supportsPlainText else { return false }
         let targetMatches = destination == clipboardDestination.application
         let canPaste = action.pastes && targetMatches && destination?.isTerminated == false
             && accessibilityPermissions.refresh()
         guard let changeCount = model.writeClipboardEntry(
-            entry, feedback: .silent, asPlainText: action.usesPlainText
-        ) else { return }
+            entry, feedback: .silent, asPlainText: action.usesPlainText, origin: origin
+        ) else { return false }
         let deadline = ContinuousClock.now + .milliseconds(600)
         hidePanel(restoringPreviousApplication: !action.pastes || targetMatches)
         guard canPaste, let destination else {
@@ -511,7 +516,7 @@ final class AppCoordinator {
                 hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
                          detail: String(localized: "Copied clipboard entry"))
             }
-            return
+            return true
         }
         let generation = panelFocusRequestGeneration
         Task { @MainActor [self] in
@@ -528,6 +533,7 @@ final class AppCoordinator {
                 hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
             }
         }
+        return true
     }
 
     /// CLI completion follows the saved snip, so retries never start a second capture.

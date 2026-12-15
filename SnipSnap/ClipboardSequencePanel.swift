@@ -5,13 +5,16 @@ import SwiftUI
 /// Clicking Next must leave the insertion point in the destination app.
 @MainActor
 final class ClipboardSequencePanel: NSPanel {
+    static let advanceKey = ShortcutKeyChord(keyCode: kVK_Return, modifiers: controlKey | cmdKey, keyLabel: "↩")
+    private let settings: ShortcutSettings
     private var shortcut: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var onAdvance: (() -> Void)?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init() {
+    init(settings: ShortcutSettings) {
+        self.settings = settings
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 390, height: 64),
             styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true
@@ -74,8 +77,15 @@ final class ClipboardSequencePanel: NSPanel {
         super.close()
     }
 
+    static func canUseShortcut(in settings: ShortcutSettings) -> Bool {
+        !ShortcutRecordingState.isActive &&
+            !GlobalHotKeyAction.allCases.contains { settings.configuration.trigger(for: $0).chord == advanceKey } &&
+            !AppShortcutAction.allCases.contains { settings.chord(for: $0) == advanceKey }
+    }
+
     // Register only for the active sequence. The button also works when this shortcut is taken.
     private func installShortcut() {
+        guard Self.canUseShortcut(in: settings) else { return }
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
         let identifier = EventHotKeyID(signature: 0x534E5854, id: 0x534E5854)
         let status = InstallEventHandler(
@@ -90,13 +100,15 @@ final class ClipboardSequencePanel: NSPanel {
                     return OSStatus(eventNotHandledErr)
                 }
                 let panel = Unmanaged<ClipboardSequencePanel>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { panel.onAdvance?() }
+                MainActor.assumeIsolated {
+                    if ClipboardSequencePanel.canUseShortcut(in: panel.settings) { panel.onAdvance?() }
+                }
                 return noErr
             }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler
         )
         guard status == noErr else { return }
         let registered = RegisterEventHotKey(
-            UInt32(kVK_Return), UInt32(controlKey | cmdKey), identifier, GetApplicationEventTarget(), 0, &shortcut
+            Self.advanceKey.keyCode, Self.advanceKey.modifiers, identifier, GetApplicationEventTarget(), 0, &shortcut
         )
         if registered != noErr, let handler {
             RemoveEventHandler(handler)

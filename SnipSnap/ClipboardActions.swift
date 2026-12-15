@@ -54,12 +54,12 @@ enum ClipboardKey: Equatable {
         case (kVK_DownArrow, []): self = .move(1)
         case (kVK_UpArrow, .shift): self = .extend(-1)
         case (kVK_DownArrow, .shift): self = .extend(1)
-        case (kVK_Return, .command): self = .toggleSelection
-        case (kVK_Return, [.command, .shift]): self = .pasteInOrder
         case (kVK_Escape, []): self = .cancel
         case (kVK_Delete, [.command, .option]): self = .delete
         case (kVK_Return, _), (kVK_ANSI_KeypadEnter, _):
             switch flags {
+            case .command: self = .toggleSelection
+            case [.command, .shift]: self = .pasteInOrder
             case []:
                 self = .perform(.primary(pasteOnReturn: pasteOnReturn, canPaste: canPaste))
             case .option:
@@ -79,21 +79,46 @@ enum ClipboardKey: Equatable {
     }
 }
 
+/// Selection and delivery refer to the content the user saw, even if the same ID is edited.
+struct ClipboardEntryReference: Hashable, Sendable {
+    let id: UUID
+    let fingerprint: String
+
+    init(_ entry: ClipboardEntry) {
+        id = entry.id
+        fingerprint = entry.fingerprint
+    }
+}
+
 struct ClipboardSelection {
     private(set) var id: UUID?
     private(set) var isSelecting = false
-    private(set) var orderedIDs: [UUID] = []
+    private(set) var choices: [ClipboardEntryReference] = []
     private var anchor: UUID?
-    private var beforeRange: [UUID]?
+    private var beforeRange: [ClipboardEntryReference]?
 
-    /// New captures can move rows. Never substitute a different entry into a selection.
-    mutating func reconcile(_ entries: [ClipboardEntry], searching: Bool, reset: Bool = false) {
-        if reset || entries.isEmpty { endSelecting() }
+    func position(of entry: ClipboardEntry) -> Int? {
+        choices.firstIndex(of: ClipboardEntryReference(entry)).map { $0 + 1 }
+    }
+
+    func selectedEntries(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        let visible = Dictionary(uniqueKeysWithValues: entries.map { (ClipboardEntryReference($0), $0) })
+        let resolved = choices.compactMap { visible[$0] }
+        return resolved.count == choices.count ? resolved : []
+    }
+
+    /// An in-flight refresh has no actionable rows, but it must not exit selection mode.
+    mutating func reconcile(_ entries: [ClipboardEntry]?, searching: Bool, reset: Bool = false) {
+        if reset { endSelecting() }
+        guard let entries else {
+            if reset { id = nil }
+            return
+        }
         if isSelecting {
-            let live = Set(entries.map(\.id))
-            orderedIDs.removeAll { !live.contains($0) }
+            let live = Set(entries.map(ClipboardEntryReference.init))
+            choices.removeAll { !live.contains($0) }
             beforeRange?.removeAll { !live.contains($0) }
-            if let anchor, !live.contains(anchor) { self.anchor = nil }
+            if let anchor, !entries.contains(where: { $0.id == anchor }) { self.anchor = nil }
         }
         if !reset, let id, entries.contains(where: { $0.id == id }) { return }
         let recent = searching ? nil : entries.first { !$0.isPinned }
@@ -103,26 +128,28 @@ struct ClipboardSelection {
     }
 
     mutating func beginSelecting() {
+        endSelecting()
         isSelecting = true
     }
 
     mutating func endSelecting() {
         isSelecting = false
-        orderedIDs = []
+        choices = []
         anchor = id
         beforeRange = nil
     }
 
-    mutating func select(_ id: UUID, toggle: Bool = false) {
-        self.id = id
-        anchor = id
+    mutating func select(_ entry: ClipboardEntry, toggle: Bool = false) {
+        id = entry.id
+        anchor = entry.id
         beforeRange = nil
         guard toggle || isSelecting else { return }
         isSelecting = true
-        if let index = orderedIDs.firstIndex(of: id) {
-            orderedIDs.remove(at: index)
+        let choice = ClipboardEntryReference(entry)
+        if let index = choices.firstIndex(of: choice) {
+            choices.remove(at: index)
         } else {
-            orderedIDs.append(id)
+            choices.append(choice)
         }
     }
 
@@ -132,12 +159,12 @@ struct ClipboardSelection {
         isSelecting = true
         self.id = id
         anchor = entries[start].id
-        if beforeRange == nil { beforeRange = orderedIDs }
-        orderedIDs = beforeRange ?? []
-        let retained = Set(orderedIDs)
+        if beforeRange == nil { beforeRange = choices }
+        choices = beforeRange ?? []
+        let retained = Set(choices)
         for index in stride(from: start, through: end, by: start <= end ? 1 : -1) {
-            let item = entries[index].id
-            if !retained.contains(item) { orderedIDs.append(item) }
+            let item = ClipboardEntryReference(entries[index])
+            if !retained.contains(item) { choices.append(item) }
         }
     }
 
@@ -186,6 +213,7 @@ enum ClipboardPasteDelivery {
             let active = frontmost()
             if active == target {
                 if modifiersReleased() {
+                    guard isCurrent() else { return .superseded }
                     guard clipboardUnchanged() else { return .clipboardChanged }
                     guard ContinuousClock.now < deadline else { return .unavailable }
                     return post(target) ? .posted : .unavailable

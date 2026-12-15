@@ -25,7 +25,7 @@ enum ClipboardSeparator: CaseIterable {
     }
 
     func merge(_ entries: [ClipboardEntry]) -> String? {
-        guard entries.count > 1, entries.allSatisfy(\.supportsPlainText) else { return nil }
+        guard entries.count > 1, entries.allSatisfy(\.containsOnlyText) else { return nil }
         var remaining = ClipboardHistoryState.representationByteLimit - separator.utf8.count * (entries.count - 1)
         for entry in entries {
             guard entry.plainText.utf8.count <= remaining else { return nil }
@@ -45,7 +45,7 @@ struct ClipboardMergeDialog: View {
 
     var body: some View {
         let merged = separator.merge(entries)
-        let unchanged = entries.allSatisfy { history.entry(id: $0.id)?.fingerprint == $0.fingerprint }
+        let unchanged = entries.allSatisfy(history.isCurrent)
         VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
             Text("Merge Text").appFont(.headline)
             Picker("Separate with", selection: $separator) {
@@ -66,7 +66,9 @@ struct ClipboardMergeDialog: View {
                 if preview.endIndex != merged.endIndex {
                     Text("Preview shortened. Copy and Paste include the full text.").appFont(.caption)
                 }
-                Text("This puts the combined plain text in history. Your history limit still applies.")
+                Text(history.recordsMergedText
+                     ? "This puts the combined plain text in history. Your history limit still applies."
+                     : "This copy won’t be added to history.")
                     .appFont(.caption)
             } else {
                 Text("Select text entries totaling 16 MiB or less.")
@@ -91,7 +93,7 @@ struct ClipboardMergeDialog: View {
     }
 
     private func finish(_ merged: String, action: ClipboardAction) {
-        guard entries.allSatisfy({ history.entry(id: $0.id)?.fingerprint == $0.fingerprint }) else { return }
+        guard entries.allSatisfy(history.isCurrent) else { return }
         perform(ClipboardEntry(items: [ClipboardEntry.textPayload(merged)]), action)
     }
 }

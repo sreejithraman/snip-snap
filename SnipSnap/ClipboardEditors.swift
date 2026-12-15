@@ -8,6 +8,10 @@ struct ClipboardPinEditor: View {
     @State private var name = ""
     @FocusState private var focused: Bool
 
+    private var nameIsTooLong: Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).count > ClipboardPinSettings.nameLimit
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
             Text("Name Pin").appFont(.headline)
@@ -20,14 +24,14 @@ struct ClipboardPinEditor: View {
                 Text("Names are searchable on this Mac. Leave blank to remove the name.")
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
-                if name.count > 80 { Text("Use 80 characters or fewer.") }
+                if nameIsTooLong { Text("Use 80 characters or fewer.") }
             }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
                 AppPrimaryActionButton(action: save) { Text("Save") }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(name.count > 80 || history.entry(id: entryID)?.isPinned != true)
+                    .disabled(nameIsTooLong || history.entry(id: entryID)?.isPinned != true)
             }
         }
         .padding(SnipSnapSpacing.paneContentInset)
@@ -38,7 +42,7 @@ struct ClipboardPinEditor: View {
     }
 
     private func save() {
-        guard name.count <= 80, history.namePin(name, id: entryID) else { return }
+        guard !nameIsTooLong, history.namePin(name, id: entryID) else { return }
         close()
     }
 }

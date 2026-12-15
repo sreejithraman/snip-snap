@@ -7,29 +7,12 @@ final class ClipboardSequence {
         case finished, cancelled, changed, unavailable, writeFailed, expired
     }
 
-    /// Queue only identities. Deleting an entry must also remove the ability to paste it.
-    private struct Item {
-        let id: UUID
-        let fingerprint: String
-
-        init(_ entry: ClipboardEntry) {
-            id = entry.id
-            fingerprint = entry.fingerprint
-        }
-
-        @MainActor
-        func resolve(in history: ClipboardHistory) -> ClipboardEntry? {
-            guard let current = history.entry(id: id), current.fingerprint == fingerprint else { return nil }
-            return current
-        }
-    }
-
-    private let items: [Item]
+    private let items: [ClipboardEntryReference]
     private let history: ClipboardHistory
     private let destination: NSRunningApplication?
     private let focus: ApplicationFocus
     private let canPaste: () -> Bool
-    private let write: (ClipboardEntry) -> Int?
+    private let write: (ClipboardEntry, Int) -> Int?
     private let onStop: (Stop) -> Void
     private let controls: ClipboardSequencePanel?
     private var work: Task<Void, Never>?
@@ -41,8 +24,8 @@ final class ClipboardSequence {
 
     init(entries: [ClipboardEntry], history: ClipboardHistory, destination: NSRunningApplication?,
          focus: ApplicationFocus, controls: ClipboardSequencePanel?, canPaste: @escaping () -> Bool,
-         write: @escaping (ClipboardEntry) -> Int?, onStop: @escaping (Stop) -> Void) {
-        items = entries.map(Item.init)
+         write: @escaping (ClipboardEntry, Int) -> Int?, onStop: @escaping (Stop) -> Void) {
+        items = entries.map(ClipboardEntryReference.init)
         self.history = history
         self.destination = destination
         self.focus = focus
@@ -79,11 +62,13 @@ final class ClipboardSequence {
     func advance() {
         guard isWaiting, !stopped else { return }
         guard let expiresAt, ContinuousClock.now < expiresAt else { return stop(.expired) }
-        guard canContinue(), let entry = items[index + 1].resolve(in: history) else { return stop(.changed) }
+        guard canContinue(), let entry = history.resolve(items[index + 1]) else { return stop(.changed) }
         isWaiting = false
         work?.cancel()
         controls?.hide()
-        guard let count = write(entry) else { return stop(.writeFailed) }
+        guard let count = write(entry, changeCount) else {
+            return stop(history.pasteboardChangeCount == changeCount ? .writeFailed : .changed)
+        }
         index += 1
         deliver(count, deadline: .now + .milliseconds(600))
     }
@@ -95,7 +80,7 @@ final class ClipboardSequence {
             guard let self else { return }
             let result = await focus.paste(
                 to: destination, history: history, changeCount: count, deadline: deadline,
-                isCurrent: { !self.stopped && self.items[self.index].resolve(in: self.history) != nil },
+                isCurrent: { !self.stopped && self.entriesAreCurrent(from: self.index) },
                 canPaste: canPaste
             )
             switch result {
@@ -106,16 +91,21 @@ final class ClipboardSequence {
         }
     }
 
+    private func entriesAreCurrent(from start: Int) -> Bool {
+        let current = Set(history.entries.map(ClipboardEntryReference.init))
+        return items[start...].allSatisfy(current.contains)
+    }
+
     private func canContinue() -> Bool {
         guard !stopped, history.pasteboardChangeCount == changeCount,
-              items.dropFirst(index + 1).allSatisfy({ $0.resolve(in: history) != nil }) else { return false }
+              entriesAreCurrent(from: index + 1) else { return false }
         guard let destination else { return true }
         return !destination.isTerminated && focus.frontmostApplication() == destination && canPaste()
     }
 
     private func waitForNext() {
-        guard canContinue() else { return stop(.changed) }
         guard index + 1 < items.count else { return stop(.finished) }
+        guard canContinue() else { return stop(.changed) }
         isWaiting = true
         controls?.show(
             completed: index + 1, total: items.count, destination: destination,

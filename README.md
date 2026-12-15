@@ -66,12 +66,13 @@ Use Command-click or Command-Return to pick individual entries, or hold Shift
 and click or press an arrow key to select a range. The numbers on the rows show
 the order. Return toggles a row while selecting. Escape ends selection.
 
-- **Merge** previews text with your choice of separator and adds the result
-  to history when you copy or paste. Files and images stay separate.
+- **Merge** previews plain text with your choice of separator. Copying or
+  pasting adds the result to history when capture is enabled. Pause and Skip
+  Next Copy also apply here. Files and images stay separate.
 - **Paste in Order** pastes the first item into the previous app. Move to the
   next field and choose Paste Next, or press Control-Command-Return while the
-  shortcut is shown. Switching apps, copying something else, reopening the panel
-  or waiting two minutes stops automatic pasting.
+  shortcut is shown. Switching apps, copying something else, reopening the panel,
+  recording a shortcut or waiting two minutes stops automatic pasting.
 - **Copy in Order** lets you paste each item with Command-V, then choose Copy
   Next. Find it in History actions while selecting. Without Accessibility access,
   it appears in place of Paste in Order.

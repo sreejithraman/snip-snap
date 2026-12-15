@@ -76,6 +76,10 @@ extension ClipboardHistoryTests {
         XCTAssertNil(key(.shift))
         XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: .numericPad,
                                     pasteOnReturn: true, canPaste: true), .perform(.paste))
+        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: [.numericPad, .command],
+                                    pasteOnReturn: true, canPaste: true), .toggleSelection)
+        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: [.numericPad, .shift, .command],
+                                    pasteOnReturn: true, canPaste: true), .pasteInOrder)
     }
 
     func testPasteKeyFollowsTheCommandLayoutWithoutChangingInputSources() throws {
@@ -204,6 +208,7 @@ extension ClipboardHistoryTests {
     private func openClipboard(
         history: ClipboardHistory, defaults: UserDefaults,
         hasAccess: @escaping () -> Bool = { true },
+        modifiersReleased: @escaping @MainActor @Sendable () -> Bool = { true },
         posted: XCTestExpectation? = nil
     ) async throws -> (
         AppModel, AppCoordinator, NSWindow, ApplicationFocusRecorder, NSRunningApplication
@@ -215,6 +220,7 @@ extension ClipboardHistoryTests {
         })
         let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
         var focus = recorder.focus
+        focus.pasteModifiersReleased = modifiersReleased
         let pid = previous.processIdentifier
         focus.postPaste = { processID in
             guard let posted else { XCTFail("Unexpected paste"); return false }
@@ -306,6 +312,94 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(recorder.requests, [.snipSnap])
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
+        await context.history.flushPersistence()
+    }
+
+    func testMergedTextRespectsPauseSkipAndExclusionsWithoutSkippingTheNextExternalCopy() async throws {
+        let context = try makeContext()
+        let history = context.history
+        let (model, coordinator, panel, _, _) = try await openClipboard(
+            history: history, defaults: context.defaults, hasAccess: { false }
+        )
+        let original = clipboardEntry("keep")
+        XCTAssertTrue(history.restore(original))
+        history.setPaused(true)
+        XCTAssertFalse(history.recordsMergedText)
+        XCTAssertNotNil(model.writeClipboardEntry(clipboardEntry("paused"), feedback: .silent,
+                                                  asPlainText: false, origin: .merge))
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "paused")
+        history.setPaused(false)
+        history.poll()
+        let ownID = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        history.setExcludedApplication(ownID, name: "Tests")
+        XCTAssertFalse(history.recordsMergedText)
+        XCTAssertNotNil(model.writeClipboardEntry(clipboardEntry("excluded"), feedback: .silent,
+                                                  asPlainText: false, origin: .merge))
+        history.poll()
+        history.setExcludedApplication(ownID, name: nil)
+        history.setSkipsNextCopy(true)
+        XCTAssertFalse(history.recordsMergedText)
+        XCTAssertTrue(coordinator.performClipboardAction(.paste, entry: clipboardEntry("skipped"),
+                                                         destination: nil, origin: .merge))
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "skipped")
+        XCTAssertFalse(history.skipsNextCopy)
+        history.poll()
+        XCTAssertEqual(history.entries.map(\.id), [original.id])
+        writeText("visible", to: context.pasteboard)
+        history.poll()
+        XCTAssertTrue(history.recordsMergedText)
+        XCTAssertNotNil(model.writeClipboardEntry(clipboardEntry("merged"), feedback: .silent,
+                                                  asPlainText: false, origin: .merge))
+        history.poll()
+        await history.flushPersistence()
+        let saved = try await ClipboardHistoryStore(url: context.storeURL).load()
+        XCTAssertEqual(saved.entries.map(\.text), ["merged", "visible", "keep"])
+    }
+
+    func testSequenceShortcutYieldsToConfiguredShortcutsAndRecording() async throws {
+        let context = try makeContext()
+        let (_, coordinator, panel, _, _) = try await openClipboard(history: context.history, defaults: context.defaults)
+        let settings = coordinator.shortcutSettings
+        XCTAssertTrue(ClipboardSequencePanel.canUseShortcut(in: settings))
+        let defaults = settings.configuration
+        var conflict = defaults
+        conflict.toggleClipboard = .keyChord(ClipboardSequencePanel.advanceKey)
+        settings.save(conflict)
+        XCTAssertFalse(ClipboardSequencePanel.canUseShortcut(in: settings))
+        settings.save(defaults)
+        let entries = ["first", "second"].map(clipboardEntry)
+        for entry in entries { XCTAssertTrue(context.history.restore(entry)) }
+        XCTAssertTrue(coordinator.startClipboardSequence(entries, destination: nil))
+        XCTAssertFalse(panel.isVisible)
+        let queue = try XCTUnwrap(coordinator.clipboardSequence)
+        let recorder = NSObject()
+        ShortcutRecordingState.begin(recorder)
+        defer { ShortcutRecordingState.end(recorder) }
+        XCTAssertFalse(ClipboardSequencePanel.canUseShortcut(in: settings))
+        XCTAssertNil(coordinator.clipboardSequence)
+        queue.advance()
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "first")
+        await context.history.flushPersistence()
+    }
+
+    func testSequenceRechecksUndeliveredEntriesWhileWaitingForModifiers() async throws {
+        let context = try makeContext()
+        var held = true
+        var checked = false
+        let (_, coordinator, panel, _, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults,
+            modifiersReleased: { checked = true; return !held }
+        )
+        let entries = ["first", "second", "third"].map(clipboardEntry)
+        for entry in entries { XCTAssertTrue(context.history.restore(entry)) }
+        XCTAssertTrue(coordinator.startClipboardSequence(entries, destination: previous))
+        XCTAssertFalse(panel.isVisible)
+        try await waitUntil { checked }
+        context.history.delete(id: entries[2].id)
+        held = false
+        try await waitUntil { coordinator.clipboardSequence == nil }
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "first")
         await context.history.flushPersistence()
     }
 
