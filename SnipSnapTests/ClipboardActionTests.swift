@@ -240,6 +240,7 @@ extension ClipboardHistoryTests {
 
     func testIgnoringAnInternalWriteStillCapturesANewerCopy() async throws {
         let context = try makeContext()
+        await context.history.waitForInitialLoad()
         writeText("Additional library", to: context.pasteboard)
         let internalChange = context.pasteboard.changeCount
         writeText("New external copy", to: context.pasteboard)

@@ -20,6 +20,7 @@ struct PanelHeaderView: View {
 
     private let searchControlInset: CGFloat = 8
     private let compactSearchWidth: CGFloat = 128
+    private let minimumExpandedSearchWidth: CGFloat = 116
 
     private var sideControlsWidth: CGFloat {
         let count = (model.isSearchExpanded ? 1 : 2)
@@ -80,10 +81,11 @@ struct PanelHeaderView: View {
     }
 
     private var filteringClipboard: Bool { model.isShowingClipboard && !model.isSearchExpanded }
+    private var showsSearchField: Bool { model.isShowingClipboard || model.isSearchExpanded }
 
     private var searchControl: some View {
         HStack(spacing: 0) {
-            if filteringClipboard || model.isSearchExpanded {
+            if showsSearchField {
                 Button {
                     if filteringClipboard { expandSearch() } else { focusedTarget = .search }
                 } label: {
@@ -152,7 +154,10 @@ struct PanelHeaderView: View {
                 .accessibilityIdentifier("global-search-expand")
             }
         }
-        .frame(maxWidth: model.isSearchExpanded || filteringClipboard ? .infinity : compactSearchWidth)
+        .frame(
+            minWidth: showsSearchField ? minimumExpandedSearchWidth : nil,
+            maxWidth: showsSearchField ? .infinity : compactSearchWidth
+        )
         .frame(height: PanelControlMetrics.floatingRowHeight)
         .panelGlassSurface(
             in: Capsule(),

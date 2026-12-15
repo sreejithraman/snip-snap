@@ -82,6 +82,8 @@ selection. Changing the content type keeps only visible selections.
   Next. Find it in History actions while selecting. Without Accessibility access,
   it appears in place of Paste in Order.
 
+Switching libraries stops both Paste in Order and Copy in Order.
+
 Right-click a pin to give it a searchable name on this Mac. Edit Text changes
 a single text entry in history, including on synced devices when enabled. Copy
 it to use your changes. Saving a formatted entry as plain text removes its
