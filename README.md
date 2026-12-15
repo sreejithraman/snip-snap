@@ -21,7 +21,7 @@ brew install --cask sreejithraman/tap/snip-snap
 ```
 
 Snip Snap needs macOS 26 or later. Grant Accessibility access when asked so
-system-wide capture and Shift shortcuts can work.
+system-wide capture, Shift shortcuts and direct paste can work.
 
 ## Keep snips ready
 
@@ -33,6 +33,14 @@ system-wide capture and Shift shortcuts can work.
 
 Everything stays in a small panel where you can edit, copy, or drag snips back
 into your work.
+
+## Reuse a clipboard entry
+
+Open Clipboard, type to filter, and use ↑ or ↓ to select an entry. Return
+pastes into the previous app, Option-Return copies, and Option-Shift-Return
+pastes plain text. The Copy button keeps the panel open. Choose the default
+Return action in Settings → Clipboard. Without Accessibility access or a
+destination app, Return copies so you can paste with Command-V.
 
 ## Command-line access
 

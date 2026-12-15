@@ -81,7 +81,10 @@ final class SnipSnapPanel: NSPanel {
         guard event.type == .keyDown,
               presentedModalWindow == nil,
               let responder = firstResponder as? NSView,
-              !(responder is NSTextView) else { return false }
-        return listKeyTarget?.handleKeyDown(event) ?? false
+              let listKeyTarget else { return false }
+        if let editor = responder as? NSTextView {
+            guard listKeyTarget.acceptsFieldEditor, !editor.hasMarkedText() else { return false }
+        }
+        return listKeyTarget.handleKeyDown(event)
     }
 }

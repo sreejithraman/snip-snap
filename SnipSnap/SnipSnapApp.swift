@@ -107,6 +107,9 @@ private struct AppSettingsContent: View {
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
 
+            ClipboardSettingsView()
+                .tabItem { Label("Clipboard", systemImage: "clipboard") }
+
             ShortcutSettingsView(coordinator: coordinator)
                 .environmentObject(shortcutSettings)
                 .tabItem { Label("Shortcuts", systemImage: "keyboard") }

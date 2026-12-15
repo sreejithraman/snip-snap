@@ -835,21 +835,25 @@ struct SnipListView: View {
 
 }
 
-private struct PanelListKeyTarget: NSViewRepresentable {
+struct PanelListKeyTarget: NSViewRepresentable {
+    var acceptsFieldEditor = false
     let handleKeyDown: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> PanelListKeyTargetView {
         let view = PanelListKeyTargetView()
+        view.acceptsFieldEditor = acceptsFieldEditor
         view.handleKeyDown = handleKeyDown
         return view
     }
 
     func updateNSView(_ view: PanelListKeyTargetView, context: Context) {
+        view.acceptsFieldEditor = acceptsFieldEditor
         view.handleKeyDown = handleKeyDown
     }
 }
 
 final class PanelListKeyTargetView: NSView {
+    var acceptsFieldEditor = false
     var handleKeyDown: (NSEvent) -> Bool = { _ in false }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {

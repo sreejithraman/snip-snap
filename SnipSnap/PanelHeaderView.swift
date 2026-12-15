@@ -6,6 +6,7 @@ struct PanelHeaderView: View {
     @ObservedObject var accessibilityPermissions: AccessibilityPermissionController
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     @Binding var showingViewOptions: Bool
+    @Binding var clipboardQuery: String
     let closePanel: () -> Void
     let expandSearch: () -> Void
     let collapseSearch: () -> Void
@@ -37,7 +38,7 @@ struct PanelHeaderView: View {
             .help("Close panel")
             .accessibilityLabel("Close panel")
             .accessibilityIdentifier("panel-close")
-            .frame(width: sideControlsWidth, alignment: .leading)
+            .frame(width: filteringClipboard ? PanelControlMetrics.floatingRowHeight : sideControlsWidth, alignment: .leading)
 
             searchControl
                 .frame(maxWidth: .infinity)
@@ -66,45 +67,57 @@ struct PanelHeaderView: View {
         .background { PanelDragRegion() }
     }
 
+    private var filteringClipboard: Bool { model.isShowingClipboard && !model.isSearchExpanded }
+
     private var searchControl: some View {
         HStack(spacing: 0) {
-            if model.isSearchExpanded {
+            if filteringClipboard || model.isSearchExpanded {
                 Button {
-                    focusedTarget = .search
+                    if filteringClipboard { expandSearch() } else { focusedTarget = .search }
                 } label: {
-                    searchIcon
-                        .contentShape(Rectangle())
+                    searchIcon.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(model.editingID != nil)
                 .padding(.leading, searchControlInset)
-                .accessibilityLabel("Focus search")
+                .help(filteringClipboard ? "Search all lists and Clipboard (⌘F)" : "Focus search")
+                .accessibilityLabel(filteringClipboard ? "Search all lists and Clipboard" : "Focus search")
                 .accessibilityIdentifier("global-search-expand")
 
-                TextField("Search", text: $model.query)
+                TextField(filteringClipboard ? "Filter Clipboard" : "Search",
+                          text: filteringClipboard ? $clipboardQuery : $model.query)
                     .textFieldStyle(.plain)
                     .appFont(.body)
                     .foregroundStyle(SnipSnapColors.textPrimary)
-                    .focused($focusedTarget, equals: .search)
+                    .focused($focusedTarget, equals: filteringClipboard ? .clipboard : .search)
                     .disabled(model.editingID != nil)
-                    .accessibilityLabel("Search all lists and Clipboard")
-                    .accessibilityIdentifier("global-search-field")
+                    .accessibilityLabel(filteringClipboard ? "Filter Clipboard" : "Search all lists and Clipboard")
+                    .accessibilityIdentifier(filteringClipboard ? "clipboard-filter" : "global-search-field")
 
-                Button(action: collapseSearch) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(SnipSnapColors.textSecondary)
-                        .frame(
-                            width: PanelControlMetrics.floatingRowHeight - searchControlInset,
-                            height: PanelControlMetrics.floatingRowHeight
-                        )
-                        .contentShape(Rectangle())
+                if !filteringClipboard || !clipboardQuery.isEmpty {
+                    Button {
+                        if filteringClipboard {
+                            clipboardQuery = ""
+                            focusedTarget = .clipboard
+                        } else {
+                            collapseSearch()
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(SnipSnapColors.textSecondary)
+                            .frame(
+                                width: PanelControlMetrics.floatingRowHeight - searchControlInset,
+                                height: PanelControlMetrics.floatingRowHeight
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.editingID != nil)
+                    .padding(.trailing, searchControlInset)
+                    .accessibilityLabel(filteringClipboard ? "Clear Clipboard filter" : "Close search")
+                    .accessibilityIdentifier(filteringClipboard ? "clipboard-filter-clear" : "global-search-close")
                 }
-                .buttonStyle(.plain)
-                .disabled(model.editingID != nil)
-                .padding(.trailing, searchControlInset)
-                .accessibilityLabel("Close search")
-                .accessibilityIdentifier("global-search-close")
             } else {
                 Button(action: expandSearch) {
                     HStack(spacing: 0) {
@@ -123,7 +136,7 @@ struct PanelHeaderView: View {
                 .accessibilityIdentifier("global-search-expand")
             }
         }
-        .frame(maxWidth: model.isSearchExpanded ? .infinity : compactSearchWidth)
+        .frame(maxWidth: model.isSearchExpanded || filteringClipboard ? .infinity : compactSearchWidth)
         .frame(height: PanelControlMetrics.floatingRowHeight)
         .panelGlassSurface(
             in: Capsule(),

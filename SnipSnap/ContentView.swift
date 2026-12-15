@@ -44,6 +44,7 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
+    @State private var clipboardQuery = ""
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -132,6 +133,7 @@ struct ContentView: View {
                 accessibilityPermissions: accessibilityPermissions,
                 focusedTarget: $focusedTarget,
                 showingViewOptions: $showingViewOptions,
+                clipboardQuery: $clipboardQuery,
                 closePanel: { coordinator.hidePanel() },
                 expandSearch: { expandSearch() },
                 collapseSearch: { collapseSearch() },
@@ -206,6 +208,7 @@ struct ContentView: View {
             if isPresented { sendDestination = nil }
         }
         .onChange(of: model.isShowingClipboard) { _, _ in
+            clipboardQuery = ""
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
@@ -259,6 +262,7 @@ struct ContentView: View {
         case .search:
             expandSearch()
         case .clipboard:
+            clipboardQuery = ""
             focusedTarget = nil
             Task { @MainActor in
                 await Task.yield()
@@ -576,6 +580,8 @@ struct ContentView: View {
         } else if case .clipboard = page {
             ClipboardListView(
                 model: model,
+                coordinator: coordinator,
+                query: $clipboardQuery,
                 dragSessionController: dragSessionController,
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
@@ -1039,6 +1045,9 @@ struct ContentView: View {
         guard model.editingID == nil else { return }
         if model.isSearchExpanded {
             collapseSearch()
+        } else if model.isShowingClipboard && !clipboardQuery.isEmpty {
+            clipboardQuery = ""
+            focusedTarget = .clipboard
         } else if focusedTarget == .inlineEntry {
             let listID = model.activeListID
             let draft = composerDraft(for: listID)

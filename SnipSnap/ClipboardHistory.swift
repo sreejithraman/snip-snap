@@ -7,8 +7,31 @@ import UniformTypeIdentifiers
 
 extension ClipboardEntry {
     @MainActor
-    func write(to pasteboard: NSPasteboard = .general) -> Bool {
+    func write(to pasteboard: NSPasteboard = .general, asPlainText: Bool = false) -> Bool {
+        let changeCount = pasteboard.changeCount
         let previous = PasteboardSnapshotStore.snapshot(pasteboard)
+        let pasteboardItems: [NSPasteboardItem]
+        if asPlainText {
+            let item = NSPasteboardItem()
+            guard supportsPlainText, item.setString(plainText, forType: .string) else { return false }
+            pasteboardItems = [item]
+        } else {
+            guard let original = originalPasteboardItems() else { return false }
+            pasteboardItems = original
+        }
+        guard pasteboard.changeCount == changeCount else { return false }
+        let writeCount = pasteboard.clearContents()
+        guard pasteboard.writeObjects(pasteboardItems) else {
+            if let previous {
+                _ = PasteboardSnapshotStore.restore(previous, to: pasteboard, ifChangeCountIs: writeCount)
+            }
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    private func originalPasteboardItems() -> [NSPasteboardItem]? {
         var pasteboardItems: [NSPasteboardItem] = []
         for payload in items {
             let item = NSPasteboardItem()
@@ -16,7 +39,7 @@ extension ClipboardEntry {
                 guard item.setData(
                     representation.data,
                     forType: NSPasteboard.PasteboardType(representation.type)
-                ) else { return false }
+                ) else { return nil }
             }
             pasteboardItems.append(item)
         }
@@ -45,18 +68,7 @@ extension ClipboardEntry {
                 attachmentURLs: readableFiles
             )
         }
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects(pasteboardItems) else {
-            if let previous {
-                _ = PasteboardSnapshotStore.restore(
-                    previous,
-                    to: pasteboard,
-                    ifChangeCountIs: pasteboard.changeCount
-                )
-            }
-            return false
-        }
-        return true
+        return pasteboardItems
     }
 
     @MainActor
@@ -704,7 +716,13 @@ final class ClipboardHistory: ObservableObject {
             : .held(holds)
     }
 
-    func restore(_ entry: ClipboardEntry) -> Bool {
+    var pasteboardChangeCount: Int { pasteboard.changeCount }
+
+    func restore(_ entry: ClipboardEntry, asPlainText: Bool = false) -> Bool {
+        restoreWithChangeCount(entry, asPlainText: asPlainText) != nil
+    }
+
+    func restoreWithChangeCount(_ entry: ClipboardEntry, asPlainText: Bool) -> Int? {
         let resolved = resolvedEntry(entry)
         if !entry.ownedFiles.isEmpty,
            !resolved.fileURLs.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) {
@@ -714,17 +732,18 @@ final class ClipboardHistory: ObservableObject {
                 visibility: .user
             ))
             persistenceError = String(localized: "This file isn’t on this Mac. Find the original file and copy it again.")
-            return false
+            return nil
         }
-        guard resolved.write(to: pasteboard) else { return false }
+        guard resolved.write(to: pasteboard, asPlainText: asPlainText) else { return nil }
+        let changeCount = pasteboard.changeCount
         if !isCaptureHeld {
-            capture = .watching(handledChangeCount: pasteboard.changeCount)
+            capture = .watching(handledChangeCount: changeCount)
         }
         var copied = entry
         copied.capturedAt = Date()
         copied.modifiedAt = copied.capturedAt
         insert(copied)
-        return true
+        return changeCount
     }
 
     func captureNow(from pasteboard: NSPasteboard) {

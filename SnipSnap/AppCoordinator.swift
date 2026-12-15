@@ -79,10 +79,13 @@ struct ApplicationFocus: Sendable {
     var activateSnipSnap: @MainActor @Sendable () -> Void
     var activate: @MainActor @Sendable (NSRunningApplication) -> Void
 
+    var postPaste: @MainActor @Sendable (pid_t) -> Bool = { _ in false }
+
     static let system = ApplicationFocus(
         frontmostApplication: { NSWorkspace.shared.frontmostApplication },
         activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
-        activate: { _ = $0.activate(options: []) }
+        activate: { _ = $0.activate(options: []) },
+        postPaste: { ClipboardPasteDelivery.postCommandV(to: $0) }
     )
 }
 
@@ -113,7 +116,7 @@ final class AppCoordinator {
     private let panelDialogPresenter = PanelDialogPresenter()
     private var requestedPanelComposerExpansion: CGFloat = 0
     private var appliedPanelComposerExpansion: CGFloat = 0
-    private var previousExternalApplication: NSRunningApplication?
+    let clipboardDestination = ClipboardDestination()
     private var panelFocusRequestGeneration = 0
     private var applicationActivationObserver: NSObjectProtocol?
     private let beginFilePanel: BeginFilePanel
@@ -315,7 +318,7 @@ final class AppCoordinator {
         panelFocusRequestGeneration += 1
         let focusRequestGeneration = panelFocusRequestGeneration
         if let externalApplication = frontmostExternalApplication() {
-            previousExternalApplication = externalApplication
+            clipboardDestination.application = externalApplication
         }
         applicationFocus.activateSnipSnap()
         if panelWindow.isMiniaturized {
@@ -406,12 +409,60 @@ final class AppCoordinator {
         pendingPanelDialogs.removeAll()
         panelWindow?.orderOut(nil)
         if restoringPreviousApplication {
-            if let previousExternalApplication {
+            if let previousExternalApplication = clipboardDestination.application {
                 applicationFocus.activate(previousExternalApplication)
             }
         }
-        previousExternalApplication = nil
+        clipboardDestination.application = nil
         panelDialogs.active = .idle
+    }
+
+    func performClipboardAction(
+        _ action: ClipboardAction,
+        entryID: UUID,
+        destination: NSRunningApplication?
+    ) {
+        guard !panelDialogs.isPresented, model.editingID == nil,
+              model.isShowingClipboard, !model.isSearchExpanded,
+              let entry = clipboardHistory.entry(id: entryID),
+              !action.usesPlainText || entry.supportsPlainText else { return }
+        if action.pastes {
+            guard let destination, destination == clipboardDestination.application,
+                  !destination.isTerminated, accessibilityPermissions.refresh() else {
+                model.presentError(
+                    String(localized: "Can’t paste into that app. Copy the entry and use ⌘V instead."),
+                    operation: "clipboard.paste"
+                )
+                return
+            }
+        }
+        guard let changeCount = model.writeClipboardEntry(
+            entry, feedback: .silent, asPlainText: action.usesPlainText
+        ) else { return }
+        hidePanel()
+        guard action.pastes, let destination else {
+            hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
+                     detail: String(localized: "Copied clipboard entry"))
+            return
+        }
+        let generation = panelFocusRequestGeneration
+        Task { @MainActor [self] in
+            let outcome = await ClipboardPasteDelivery.deliver(
+                to: destination.processIdentifier,
+                frontmost: { applicationFocus.frontmostApplication()?.processIdentifier },
+                isCurrent: { panelFocusRequestGeneration == generation && panelWindow?.isVisible == false },
+                clipboardUnchanged: { clipboardHistory.pasteboardChangeCount == changeCount },
+                canPaste: { !destination.isTerminated && accessibilityPermissions.hasCurrentAccess },
+                post: applicationFocus.postPaste
+            )
+            switch outcome {
+            case .posted, .superseded: break
+            case .clipboardChanged:
+                hud.show(message: String(localized: "Clipboard changed. Paste canceled."), symbol: "exclamationmark.triangle")
+            case .unavailable:
+                hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
+            }
+        }
     }
 
     /// CLI completion follows the saved snip, so retries never start a second capture.
@@ -947,7 +998,7 @@ final class AppCoordinator {
                 return
             }
             Task { @MainActor [weak self] in
-                self?.previousExternalApplication = application
+                self?.clipboardDestination.application = application
             }
         }
     }
