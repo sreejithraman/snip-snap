@@ -72,17 +72,56 @@ def matching_install(state, root, kind, slot):
     return None
 
 
-def candidates(state, max_slot):
-    build = state / 'build'
-    if not local_directory(build):
+def slot_directories(directory, max_slot):
+    if not local_directory(directory):
         return
-    for root in build.iterdir():
+    for root in directory.iterdir():
         match = re.fullmatch(r'([a-z-]+)-([1-9][0-9]*)', root.name)
         if not match:
             continue
         kind, slot = match.groups()
-        if kind not in CONFIGURATIONS or int(slot) > max_slot:
+        if kind in CONFIGURATIONS and int(slot) <= max_slot:
+            yield root, kind, slot
+
+
+def exited(marker, probe):
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    pid = int(marker.read_text())
+    if pid <= 1:
+        return False
+    try:
+        probe(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def release_abandoned_lock(lock):
+    # The simulator's owned-command group can still be writing after its runner exits.
+    owner = lock / 'owner'
+    group = lock / 'active-command'
+    if not local_directory(lock) or not exited(owner, os.kill):
+        return
+    if os.path.lexists(group):
+        if not exited(group, os.killpg):
+            return
+        group.unlink()
+    owner.unlink()
+    lock.rmdir()
+
+
+def candidates(state, max_slot):
+    for lock, _, slot in slot_directories(state / 'locks', max_slot):
+        if os.path.lexists(state / 'claims' / f'slot-{slot}'):
             continue
+        try:
+            release_abandoned_lock(lock)
+        except (OSError, ValueError, OverflowError, RuntimeError) as error:
+            print(f'Could not recover {lock.name}. {error}', file=sys.stderr)
+        if os.path.lexists(lock):
+            print(slot)
+    for root, kind, slot in slot_directories(state / 'build', max_slot):
         try:
             if orphaned(state, root, slot):
                 targets = outputs(root, kind)

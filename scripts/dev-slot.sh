@@ -55,7 +55,7 @@ owned_slot_for_worktree() {
 }
 
 prune_stale_claims() {
-    local n claim_dir owner_file owner current_owner busy lock
+    local n claim_dir owner_file owner current_owner busy
     for n in ${(f)"$(each_slot_number)"}; do
         is_slot_number "$n" || continue
         claim_dir="$claims_dir/slot-$n"
@@ -73,18 +73,11 @@ prune_stale_claims() {
     done
 
     # Also retry builds skipped by an earlier pass, even after their claim is gone.
-    if [[ -d "$state_dir/build" ]]; then
+    if [[ -d "$state_dir/build" || -d "$state_dir/locks" ]]; then
         busy="$(/usr/bin/python3 -I "$script_dir/prune-dev-builds.py" "$state_dir" "$max_slot")" ||
             print -u2 "Could not finish Dev build cleanup. Will retry on the next claim or list."
         busy_slots=(${(f)busy})
     fi
-    # A build can outlive its claim or acquire its lock before creating its output.
-    for lock in "$state_dir"/locks/*slot-*(N); do
-        n="${lock##*-}"
-        if is_slot_number "$n" && (( n <= max_slot )) && [[ ! -d "$claims_dir/slot-$n" ]]; then
-            busy_slots+=("$n")
-        fi
-    done
 }
 
 claim_slot() {

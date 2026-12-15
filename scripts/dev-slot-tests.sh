@@ -114,6 +114,21 @@ fixture_build() {
 }
 if cleanup_slots invalid 2>/dev/null; then exit 1; fi
 [[ ! -e "$cleanup_state" ]]
+mkdir -p "$cleanup_state"/locks/{slot-1,ios-slot-2,cloud-macos-slot-3}
+print -r -- "$$" > "$cleanup_state/locks/slot-1/owner"
+print -r -- "$$" > "$cleanup_state/locks/cloud-macos-slot-3/owner"
+/usr/bin/true &
+exited_pid=$!
+wait "$exited_pid"
+print -r -- "$exited_pid" > "$cleanup_state/locks/ios-slot-2/owner"
+print -r -- "$(ps -o pgid= -p $$)" > "$cleanup_state/locks/ios-slot-2/active-command"
+locked_list="$(cleanup_slots list)"
+for n in 1 2 3; do
+    [[ "$locked_list" == *"Snip Snap Dev $n: still in use"* ]]
+done
+for marker in "$cleanup_state"/locks/*/{owner,active-command}(N); do
+    print -r -- "$exited_pid" > "$marker"
+done
 fixture_build slot-1 Debug "$stale_worktree"
 fixture_build ios-slot-1 Debug-iphonesimulator "$stale_worktree"
 fixture_build ios-device-slot-1 Debug-iphoneos "$stale_worktree"
@@ -142,6 +157,9 @@ mkdir -p "$cleanup_state/build/cloud-macos-slot-9/Build/Products/Debug/$cloud_ap
     "$cleanup_state/apps/cloud-slot-9/.cloud-install.saved/previous.app"
 touch "$cleanup_state/apps/cloud-slot-9/Snip Snap iOS.app/different"
 exec {cloud_file}>"$cleanup_state/apps/cloud-slot-9/$cloud_app/Contents/running"
+cleanup_slots list >/dev/null
+[[ ! -d "$cleanup_state/locks/slot-1" && ! -d "$cleanup_state/locks/ios-slot-2" ]]
+[[ -d "$cleanup_state/locks/cloud-macos-slot-3" ]]
 [[ "$(cleanup_slots claim)" == 1 ]]
 [[ -d "$cleanup_state/trashed/build/slot-1/Build/Products/Debug" ]]
 [[ -d "$cleanup_state/trashed/build/slot-1/ModuleCache.noindex" ]]
