@@ -50,6 +50,8 @@ final class InlineListDraft {
 @Observable
 final class IOSAppModel {
     let session: SavedSnipsSession
+    @ObservationIgnored private var pendingMutations = 0
+    var hasPendingMutation: Bool { pendingMutations > 0 }
     private(set) var libraryRevision = UUID()
     // Nil while replacing the source; libraryRevision names the applied snapshot.
     private(set) var attachmentSourceRevision: UUID? = UUID()
@@ -72,7 +74,30 @@ final class IOSAppModel {
     var pendingImportPreview: SnipImportPreview? { backupImport.preview?.value }
     private(set) var selectedPage: LibraryPage = .list(SnipList.inboxID)
     private(set) var selectionRevision: UInt64 = 0
-    private(set) var lastSelectedListID: UUID
+    private(set) var lastSelectedListID: UUID {
+        didSet {
+            if remembersListSelection {
+                displayDefaults.set(lastSelectedListID.uuidString, forKey: Self.selectedListKey)
+            }
+        }
+    }
+    @ObservationIgnored private var remembersListSelection = false
+    @ObservationIgnored private var listToRestore: UUID?
+    private static let selectedListKey = "snipsnap.ios.selected-list"
+
+    /// Preserve the single-library Inbox default until the user adds an account.
+    func rememberListSelection(_ enabled: Bool, restoring: Bool = false) {
+        guard enabled != remembersListSelection else { return }
+        remembersListSelection = enabled
+        if enabled && restoring {
+            listToRestore = displayDefaults.string(forKey: Self.selectedListKey).flatMap(UUID.init(uuidString:))
+        } else if enabled {
+            displayDefaults.set(lastSelectedListID.uuidString, forKey: Self.selectedListKey)
+        } else {
+            listToRestore = nil
+            displayDefaults.removeObject(forKey: Self.selectedListKey)
+        }
+    }
     var pages: [LibraryPage] { [.clipboard] + lists.map { .list($0.id) } }
     private(set) var editingListID: UUID?
     private struct NewListOrigin {
@@ -161,7 +186,7 @@ final class IOSAppModel {
             reconcileDoneLimitSelection()
         }
     }
-    private let displayDefaults: UserDefaults
+    let displayDefaults: UserDefaults
     private(set) var doneLimit: SnipDoneLimit
     private(set) var doneWindow: SnipDoneWindow
     private(set) var collapsedDoneListIDs: Set<UUID>
@@ -605,13 +630,14 @@ final class IOSAppModel {
     }
 
     func load() async {
-        await withSerializedMutation { await loadUnlocked() }
+        await session.withExclusiveAccess { _ in await loadUnlocked() }
         await refreshAttachmentTransferStates()
     }
 
     func replaceLibrary(
         _ library: any SnipLibrary,
-        recoveryScope: SnipRecoveryScope?
+        recoveryScope: SnipRecoveryScope?,
+        sameAccount: Bool = false
     ) async {
         haptics.invalidatePendingFeedback()
         await withSerializedMutation {
@@ -621,7 +647,9 @@ final class IOSAppModel {
             preparedAttachments.removeAll()
             attachmentPreparations.removeAll()
             clearPendingUndoToast()
-            if let snipEditorDraft { finishInlineSnipEdit(snipEditorDraft) }
+            // A newly connected account may finish setup while its local cache is being edited.
+            // The original edit revision still guards the save in that account.
+            if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
             selectedSnipID = nil
             apply(await session.replaceLibrary(
                 library,
@@ -1243,6 +1271,12 @@ final class IOSAppModel {
         lists = snapshot.lists
         attachmentURLs = snapshot.attachmentURLs
         retainPreparedAttachments(in: snapshot)
+        if let listToRestore {
+            self.listToRestore = nil
+            if selectionRevision == 0, lists.contains(where: { $0.id == listToRestore }) {
+                rememberSelectedList(listToRestore)
+            }
+        }
         if let newListID, !lists.contains(where: { $0.id == newListID }) {
             finishListEditing(id: newListID)
         }
@@ -1273,7 +1307,9 @@ final class IOSAppModel {
     private func withSerializedMutation<Result: Sendable>(
         _ operation: @MainActor @Sendable () async -> Result
     ) async -> Result {
-        await session.withExclusiveAccess { _ in await operation() }
+        pendingMutations += 1
+        defer { pendingMutations -= 1 }
+        return await session.withExclusiveAccess { _ in await operation() }
     }
 
     func scheduleCloudSync() {

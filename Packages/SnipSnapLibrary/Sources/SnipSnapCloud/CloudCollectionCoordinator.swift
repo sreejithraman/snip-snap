@@ -273,7 +273,7 @@ package actor CloudCollectionCoordinator {
   package typealias DescriptorFactory = @Sendable () -> CloudCollectionDescriptor
 
   /// The sync requests of ADR 0028.
-  private enum SyncRequest {
+  enum SyncRequest: Sendable {
     /// Launch, foreground, and edits: check the collection, then let the engine schedule.
     case schedule
     /// A checked fetch, a control re-check, and the only send.
@@ -343,7 +343,7 @@ package actor CloudCollectionCoordinator {
     try await synchronize(.schedule)
   }
 
-  private func synchronize(_ request: SyncRequest) async throws -> CloudCollectionStatus {
+  func synchronize(_ request: SyncRequest) async throws -> CloudCollectionStatus {
     try beginOperation()
     defer { finishOperation() }
     let local = try await localStore.state()

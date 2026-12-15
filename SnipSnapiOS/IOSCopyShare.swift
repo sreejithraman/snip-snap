@@ -379,6 +379,8 @@ final class IOSCopyShareCoordinator {
 
     private(set) var unavailableFilesNotice: IOSUnavailableFilesNotice?
     private(set) var shareRequest: IOSShareRequest?
+    @ObservationIgnored private var pendingPreparations = 0
+    var isBusy: Bool { pendingPreparations > 0 || shareRequest != nil || unavailableFilesNotice != nil }
 
     /// The share sheet can only clear the share request, never replace it.
     var shareSheetRequest: Binding<IOSShareRequest?> {
@@ -577,6 +579,8 @@ final class IOSCopyShareCoordinator {
         model: IOSAppModel,
         use: SyncedAttachmentUse
     ) async -> (payload: IOSCopySharePayload?, failureCode: String?) {
+        pendingPreparations += 1
+        defer { pendingPreparations -= 1 }
         guard let sourceRevision = model.attachmentSourceRevision else { return (nil, nil) }
         let capture = model.captureAttachments(in: snips, allowingDeletion: use == .copy)
         let localURLs = Dictionary(uniqueKeysWithValues: payloadBuilder.uniqueAttachments(in: snips).compactMap {

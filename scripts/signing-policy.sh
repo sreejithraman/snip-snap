@@ -5,6 +5,19 @@ signing_policy_fail() {
     return 1
 }
 
+# Only official archive jobs require the public CloudKit Web Services client
+# identifier. Compare in memory without printing it, even on configuration errors.
+signing_policy_verify_web_client() {
+    [[ -v SNIP_SNAP_CI_WEB_API_TOKEN ]] || return 0
+    local info="$1" client="" deployment=""
+    client="$(/usr/bin/plutil -extract SnipSnapCloudKitWebAPIToken raw -o - "$info" 2>/dev/null)" || client=""
+    deployment="$(/usr/bin/plutil -extract SnipSnapCloudKitEnvironment raw -o - "$info" 2>/dev/null)" || deployment=""
+    if [[ -z "$client" || "$client" != "$SNIP_SNAP_CI_WEB_API_TOKEN" || "$deployment" != Production ]]; then
+        signing_policy_fail "the signed app is missing its Production CloudKit web client configuration"
+        return 1
+    fi
+}
+
 signing_policy_resign_exported_mac_app() {
     local archive_app="$1"
     local exported_app="$2"

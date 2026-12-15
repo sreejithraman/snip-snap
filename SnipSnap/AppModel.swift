@@ -255,6 +255,29 @@ final class AppModel: ObservableObject {
 
     var isCLIInteractionReserved: Bool { cliScopeChangeInProgress || cliMutationInProgress }
 
+    private var pendingLibraryWork = 0
+
+    var canLeaveLibrary: Bool {
+        editingID == nil && pendingEditOpening == nil && pendingImportPreview == nil
+            && !isCLIInteractionReserved && !cliDialogIsPresented()
+            && clipboardWrites.pendingTask == nil && pendingLibraryWork == 0
+    }
+
+    /// Reserve this library before enqueuing work that outlives the view event.
+    func runLibraryTask(_ action: @escaping @MainActor () async -> Void) {
+        pendingLibraryWork += 1
+        Task {
+            defer { pendingLibraryWork -= 1 }
+            await action()
+        }
+    }
+
+    func whileUsingLibrary<Value>(_ action: () async throws -> Value) async rethrows -> Value {
+        pendingLibraryWork += 1
+        defer { pendingLibraryWork -= 1 }
+        return try await action()
+    }
+
     func beginCLIScopeChange() throws {
         guard !isCLIInteractionReserved else { throw SnipLibraryError.modeTransitionInProgress }
         guard editingID == nil, !cliDialogIsPresented() else {
@@ -322,8 +345,9 @@ final class AppModel: ObservableObject {
     let session: SavedSnipsSession
     let attachmentPreparation: AttachmentPreparationCoordinator
     let diagnostics: AppDiagnosticRecorder
-    private var cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private(set) var cloudSyncHandler: (any OptionalCloudSyncHandling)?
     private let defaults: UserDefaults
+    let appearanceDefaults: UserDefaults
     let composerDrafts: ComposerDraftStore
 
     var composerRedirection = ComposerRedirection()
@@ -333,6 +357,8 @@ final class AppModel: ObservableObject {
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
+    let additionalAccountID: UUID?
+    private(set) var recoveryScope: SnipRecoveryScope?
 
     var filteredSnips: [Snip] {
         filteredSnips(in: activeListID)
@@ -431,7 +457,9 @@ final class AppModel: ObservableObject {
     init(
         library: any SnipLibrary,
         defaults: UserDefaults = .standard,
+        appearanceDefaults: UserDefaults? = nil,
         clipboardHistory: ClipboardHistory? = nil,
+        additionalAccountID: UUID? = nil,
         initialError: String? = nil,
         recoveryScope: SnipRecoveryScope? = nil,
         cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
@@ -448,10 +476,13 @@ final class AppModel: ObservableObject {
         publishShareDestinations: (([SnipList]) -> Void)? = nil
     ) {
         self.defaults = defaults
+        self.appearanceDefaults = appearanceDefaults ?? defaults
+        self.additionalAccountID = additionalAccountID
+        self.recoveryScope = recoveryScope
         composerDrafts = ComposerDraftStore(
             defaults: defaults,
             textDefaultsKey: Self.listDraftsDefaultsKey,
-            scope: Self.draftScope(for: recoveryScope)
+            scope: additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
         )
         self.clipboardHistory = clipboardHistory ?? ClipboardHistory()
         activeListID = defaults.string(forKey: Self.activeListDefaultsKey)
@@ -463,7 +494,7 @@ final class AppModel: ObservableObject {
             rawValue: defaults.string(forKey: Self.sortModeDefaultsKey) ?? ""
         ) ?? .chronological
         appearance = AppAppearance(
-            rawValue: defaults.string(forKey: Self.appearanceDefaultsKey) ?? ""
+            rawValue: self.appearanceDefaults.string(forKey: Self.appearanceDefaultsKey) ?? ""
         ) ?? .system
         session = SavedSnipsSession(
             library: library,
@@ -540,9 +571,11 @@ final class AppModel: ObservableObject {
         await withCommandLock {
             clearPendingUndoToast()
             selection = []
-            let newDraftScope = Self.draftScope(for: recoveryScope)
+            // An additional account retains its own drafts during the first
+            // merge of its local library into iCloud.
+            let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
             let scopeChanged = composerDrafts.scope != newDraftScope
-            if recoveryScope == nil || scopeChanged {
+            if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
                 closeInlineEditor()
             }
             let previousListIDs = Set(lists.map(\.id))
@@ -551,6 +584,7 @@ final class AppModel: ObservableObject {
                 recoveryScope: recoveryScope,
                 sortedBy: sortMode
             )
+            self.recoveryScope = recoveryScope
             if scopeChanged {
                 composerDrafts.switchScope(to: newDraftScope)
             }
@@ -705,7 +739,7 @@ final class AppModel: ObservableObject {
     func setAppearance(_ appearance: AppAppearance) {
         guard self.appearance != appearance else { return }
         self.appearance = appearance
-        defaults.set(appearance.rawValue, forKey: Self.appearanceDefaultsKey)
+        appearanceDefaults.set(appearance.rawValue, forKey: Self.appearanceDefaultsKey)
     }
 
     @discardableResult
@@ -951,6 +985,8 @@ final class AppModel: ObservableObject {
     }
 
     func saveClipboardEntry(_ entry: ClipboardEntry) async -> Bool {
+        pendingLibraryWork += 1
+        defer { pendingLibraryWork -= 1 }
         let entry = clipboardHistory.resolvedEntry(entry)
         let materialization: ClipboardSnipMaterialization
         do {
@@ -1062,7 +1098,7 @@ final class AppModel: ObservableObject {
 
     func setDone(_ done: Bool, ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        Task { await setDoneNow(done, ids: ids) }
+        runLibraryTask { await self.setDoneNow(done, ids: ids) }
     }
 
     func setDoneNow(
@@ -1104,7 +1140,7 @@ final class AppModel: ObservableObject {
     }
 
     func toggleDone(id: UUID) {
-        Task { await toggleDoneNow(id: id) }
+        runLibraryTask { await self.toggleDoneNow(id: id) }
     }
 
     func toggleDoneNow(
@@ -1130,7 +1166,7 @@ final class AppModel: ObservableObject {
     }
 
     func setDoneAfterExternalDrop(versions: [UUID: Date]) {
-        Task { await setDoneAfterExternalDropNow(versions: versions) }
+        runLibraryTask { await self.setDoneAfterExternalDropNow(versions: versions) }
     }
 
     func setDoneAfterExternalDropNow(versions: [UUID: Date]) async {
@@ -1343,7 +1379,9 @@ final class AppModel: ObservableObject {
     func withCommandLock<Value: Sendable>(
         _ operation: @MainActor @Sendable () async -> Value
     ) async -> Value {
-        await session.withExclusiveAccess { _ in await operation() }
+        await whileUsingLibrary {
+            await session.withExclusiveAccess { _ in await operation() }
+        }
     }
 
     func scheduleCloudSync() {

@@ -18,6 +18,7 @@ final class SnipCLIApplicationHandler {
     private let model: AppModel
     private let coordinator: AppCoordinator
     private let syncedContentSettings: SyncedContentSettingsModel
+    private let clipboardSyncSettings: SyncedContentSettingsModel
     private let updates: SnipCLIApplicationUpdates
     private let cloudSyncHandler: (any OptionalCloudSyncHandling)?
     private let activeScopeToken: @MainActor () async throws -> String
@@ -27,6 +28,7 @@ final class SnipCLIApplicationHandler {
         model: AppModel,
         coordinator: AppCoordinator,
         syncedContentSettings: SyncedContentSettingsModel,
+        clipboardSyncSettings: SyncedContentSettingsModel? = nil,
         updates: SnipCLIApplicationUpdates,
         cloudSyncHandler: (any OptionalCloudSyncHandling)?,
         activeScopeToken: @escaping @MainActor () async throws -> String,
@@ -35,6 +37,7 @@ final class SnipCLIApplicationHandler {
         self.model = model
         self.coordinator = coordinator
         self.syncedContentSettings = syncedContentSettings
+        self.clipboardSyncSettings = clipboardSyncSettings ?? syncedContentSettings
         self.updates = updates
         self.cloudSyncHandler = cloudSyncHandler
         self.activeScopeToken = activeScopeToken
@@ -85,6 +88,7 @@ final class SnipCLIApplicationHandler {
             }
         case .syncStatus: return receipt(cliSyncResult())
         case .setSync(let enabled, let currentCache, let revision):
+            try requireDeviceLibrary()
             try requireCLIRevision(revision, current: cliSyncResult())
             try model.beginCLIScopeChange()
             defer { model.endCLIScopeChange() }
@@ -105,6 +109,7 @@ final class SnipCLIApplicationHandler {
             }
             return try await syncTransitionReceipt(request, switched: switched)
         case .cancelSyncSetup(let revision):
+            try requireDeviceLibrary()
             try requireCLIRevision(revision, current: cliSyncResult())
             try model.beginCLIScopeChange()
             defer { model.endCLIScopeChange() }
@@ -116,11 +121,12 @@ final class SnipCLIApplicationHandler {
         case .retrySync:
             try model.beginCLIScopeChange()
             defer { model.endCLIScopeChange() }
-            if syncedContentSettings.mode == .localOnly {
+            if model.additionalAccountID == nil && syncedContentSettings.mode == .localOnly {
                 guard syncedContentSettings.canEnable else { throw cliApplicationError(syncedContentSettings.detail) }
                 await syncedContentSettings.enableICloudSync()
             } else {
-                guard syncedContentSettings.canSyncNow, let cloudSyncHandler else {
+                guard syncedContentSettings.canSyncNow || syncedContentSettings.canEnable,
+                      let cloudSyncHandler else {
                     throw cliApplicationError("iCloud sync is busy or unavailable. Check sync status.")
                 }
                 await cloudSyncHandler.retrySyncWhenPossible()
@@ -130,7 +136,7 @@ final class SnipCLIApplicationHandler {
         case .setClipboardSync(let enabled, let revision):
             return try await cliApplicationLocked(request) {
                 try self.requireCLIRevision(revision, current: self.cliClipboardSyncResult())
-                guard !enabled || self.syncedContentSettings.canEnableClipboardSync else {
+                guard !enabled || self.clipboardSyncSettings.canEnableClipboardSync else {
                     throw self.cliApplicationError("Enable iCloud sync and finish setup before enabling clipboard sync.")
                 }
                 self.model.clipboardHistory.setSyncEnabled(enabled)
@@ -187,7 +193,7 @@ final class SnipCLIApplicationHandler {
             guard confirmed else { throw cliApplicationError("Clearing the attachment cache requires --yes.") }
             try validateCLIApplicationScope(request)
             guard let cloudSyncHandler else { throw cliApplicationError("The iCloud attachment cache is unavailable.") }
-            let sourceScope = SnipRecoveryScope(model.composerDraftScope)
+            let sourceScope = model.recoveryScope ?? SnipRecoveryScope("local")
             guard try await cloudSyncHandler.clearDownloadedFiles(ifRevision: revision, in: sourceScope) else {
                 throw cliApplicationError("The state changed. Read its status again and use the latest revision with a new request ID.")
             }
@@ -268,8 +274,14 @@ final class SnipCLIApplicationHandler {
     }
 
     private func validateCLIApplicationScope(_ request: SnipCLIRequest) throws {
-        guard request.scopeToken != nil, request.scopeToken == model.cliScopeToken else {
+        guard coordinator.libraries.model === model, request.scopeToken == model.cliScopeToken else {
             throw SnipCLIRequestError.scopeChanged
+        }
+    }
+
+    private func requireDeviceLibrary() throws {
+        guard model.additionalAccountID == nil else {
+            throw cliApplicationError("Manage additional accounts in iCloud settings.")
         }
     }
 
@@ -375,9 +387,9 @@ final class SnipCLIApplicationHandler {
             "mode": syncedContentSettings.mode == .iCloudSync ? "icloud-sync" : "local-only",
             "state": state, "status": syncedContentSettings.statusTitle,
             "detail": syncedContentSettings.detail,
-            "can-enable": String(syncedContentSettings.canEnable),
-            "can-disable": String(syncedContentSettings.canDisable),
-            "can-cancel-setup": String(syncedContentSettings.canCancelEnable),
+            "can-enable": String(model.additionalAccountID == nil && syncedContentSettings.canEnable),
+            "can-disable": String(model.additionalAccountID == nil && syncedContentSettings.canDisable),
+            "can-cancel-setup": String(model.additionalAccountID == nil && syncedContentSettings.canCancelEnable),
         ])
     }
 
@@ -392,7 +404,7 @@ final class SnipCLIApplicationHandler {
             "active": String(model.clipboardHistory.syncIsActive),
             "syncing": String(model.clipboardHistory.isSyncing),
             "error": model.clipboardHistory.syncError ?? "",
-            "can-enable": String(syncedContentSettings.canEnableClipboardSync),
+            "can-enable": String(clipboardSyncSettings.canEnableClipboardSync),
         ])
     }
 
@@ -422,7 +434,7 @@ final class SnipCLIApplicationHandler {
 
     private func cliAttachmentCacheResult(_ request: SnipCLIRequest) async throws -> SnipCLIApplicationResult {
         try validateCLIApplicationScope(request)
-        let sourceScope = SnipRecoveryScope(model.composerDraftScope)
+        let sourceScope = model.recoveryScope ?? SnipRecoveryScope("local")
         let snapshot = try await cloudSyncHandler?.downloadedAttachmentCache(in: sourceScope)
         try validateCLIApplicationScope(request)
         var values = ["available": String(cloudSyncHandler != nil), "scope": model.cliScopeToken]

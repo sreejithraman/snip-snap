@@ -1,0 +1,132 @@
+#if DEBUG
+import CloudKit
+import Foundation
+@testable import SnipSnapCloud
+import XCTest
+
+@MainActor
+final class CloudWebDevelopmentContractTests: XCTestCase {
+  func testTwoIndependentStoresTransferTextAndFileAndConfirmDeletion() async throws {
+    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
+    let network = TestDatabase(collection: collection)
+    let store = WebStore()
+    let login = try CloudWebLogin(container: "iCloud.example", environment: "development",
+      apiToken: "fixture", bundleID: "example", network: network, store: store)
+    let writer = login.session(id: collection.id, account: collection.account)
+    try await writer.install(login.authenticate(token: "test"))
+    try await collection.exercise(write: true, client: writer)
+
+    let reader = login.session(id: collection.id, account: collection.account)
+    try await reader.verify()
+    try await collection.exercise(write: false, client: reader)
+    let downloads = await network.downloadCount
+    XCTAssertGreaterThan(downloads, 0)
+    try await collection.cleanup(client: reader)
+    let remaining = await network.zones
+    XCTAssertTrue(remaining.isEmpty)
+    try await reader.remove()
+    XCTAssertEqual(store.count, 0)
+  }
+
+  func testUnknownRecordIsNotEvidenceOfZoneRemoval() async throws {
+    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
+    let missingRecord = CloudWebTestClient(Array(repeating: #"{"records":[{"serverErrorCode":"UNKNOWN_ITEM"}]}"#,
+                                                 count: 6))
+    do {
+      try await collection.cleanup(client: missingRecord)
+      XCTFail("Missing record incorrectly confirmed zone deletion")
+    } catch {}
+    let requests = await missingRecord.calls
+    XCTAssertTrue(requests.contains { $0.0 == .lookupRecords })
+    for (_, data) in requests {
+      let body = try XCTUnwrap(String(data: data, encoding: .utf8))
+      XCTAssertTrue(body.contains(collection.prefix))
+      XCTAssertFalse(body.contains("SnipSnapControl"))
+    }
+  }
+}
+
+/// A small private database for the signed runner's account-free check. Each
+/// endpoint checks the run's zone boundary and the server's change tag.
+private actor TestDatabase: CloudWebNetworking {
+  typealias Object = [String: Any]
+  private let collection: CloudWebTestCollection
+  private var changes: [String: [Object]] = [:]
+  private var files: [String: Data] = [:]
+  var zones: Set<String> { Set(changes.keys) }
+  private(set) var downloadCount = 0
+
+  init(collection: CloudWebTestCollection) { self.collection = collection }
+
+  func send(_ request: URLRequest, file: URL?) throws -> (Data, URLResponse) {
+    let url = try XCTUnwrap(request.url)
+    func response(_ body: Object, _ status: Int = 200) throws -> (Data, URLResponse) {
+      (try JSONSerialization.data(withJSONObject: body),
+       HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+    if let file {
+      let bytes = try Data(contentsOf: file)
+      files[url.lastPathComponent] = bytes
+      return try response(["singleFile": ["size": bytes.count, "fileChecksum": "test",
+        "referenceChecksum": "test", "wrappingKey": "test", "receipt": "test"] as Object])
+    }
+    guard let data = request.httpBody else {
+      XCTAssertTrue(url.path.hasSuffix("/public/users/current"))
+      return try response(["userRecordName": collection.account])
+    }
+    let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? Object)
+    let operation = (body["operations"] as? [Object])?.first
+    let target = (body["zones"] as? [Object])?.first ?? (operation?["zone"] as? Object) ?? body
+    let zoneID = try XCTUnwrap(target["zoneID"] as? [String: String])
+    let zone = try XCTUnwrap(zoneID["zoneName"])
+    let allowed = collection.descriptor.zones.union([collection.control.zone])
+    XCTAssertTrue(allowed.contains { $0.name == zone })
+    if url.path.hasSuffix("/zones/modify") {
+      if operation?["operationType"] as? String == "delete" { changes[zone] = nil }
+      else if changes[zone] == nil { changes[zone] = [] }
+      return try response(["zones": [["zoneID": zoneID]]])
+    }
+    guard let history = changes[zone] else { return try response(["serverErrorCode": "ZONE_NOT_FOUND"], 404) }
+    if url.path.hasSuffix("/changes/zone") {
+      let offset = (target["syncToken"] as? String).flatMap(Int.init) ?? 0
+      return try response(["zones": [["zoneID": zoneID, "records": Array(history.dropFirst(offset)),
+        "syncToken": String(history.count), "moreComing": false] as Object]])
+    }
+    let targetRecord = (operation?["record"] as? Object) ?? (body["records"] as? [Object])?.first
+      ?? (body["tokens"] as? [Object])?.first
+    var record = try XCTUnwrap(targetRecord)
+    let name = try XCTUnwrap(record["recordName"] as? String)
+    let current = history.last { $0["recordName"] as? String == name }
+    if url.path.hasSuffix("/assets/upload") {
+      return try response(["tokens": [["url": "https://upload.icloud-content.com/\(name)"]]])
+    }
+    if url.path.hasSuffix("/records/lookup") {
+      let missing: Object = ["recordName": name, "serverErrorCode": "UNKNOWN_ITEM"]
+      return try response(["records": [current ?? missing]])
+    }
+    XCTAssertTrue(url.path.hasSuffix("/records/modify"))
+    XCTAssertEqual(record["recordChangeTag"] as? String, current?["recordChangeTag"] as? String)
+    if operation?["operationType"] as? String == "delete" {
+      record["deleted"] = true
+    } else if record["recordType"] as? String == "AttachmentPayload" {
+      var fields = try XCTUnwrap(record["fields"] as? [String: Object])
+      let bytes = try XCTUnwrap(files[name])
+      fields["payload"] = ["value": ["downloadURL": "https://download.icloud-content.com/\(name)",
+                                     "size": bytes.count] as Object]
+      record["fields"] = fields
+    }
+    record["recordChangeTag"] = String(history.count + 1)
+    changes[zone, default: []].append(record)
+    return try response(["records": [record]])
+  }
+
+  func download(_ request: URLRequest) throws -> (URL, URLResponse) {
+    let url = try XCTUnwrap(request.url)
+    let data = try XCTUnwrap(files[url.lastPathComponent])
+    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try data.write(to: destination)
+    downloadCount += 1
+    return (destination, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+  }
+}
+#endif

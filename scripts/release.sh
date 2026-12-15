@@ -50,6 +50,8 @@ done
 
 verify_release_cloudkit() {
     local archive_app_path="$archive_path/Products/Applications/Snip Snap.app"
+    signing_policy_verify_web_client "$archive_app_path/Contents/Info.plist"
+    signing_policy_verify_web_client "$app_path/Contents/Info.plist"
     signing_policy_verify_production_cloudkit_app \
         "$archive_app_path" "$cloudkit_container_identifier" \
         "$development_team" "$product_bundle_identifier"

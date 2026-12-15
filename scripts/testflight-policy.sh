@@ -177,6 +177,7 @@ testflight_policy_verify_archive() {
         return 1
     fi
 
+    signing_policy_verify_web_client "$app_info" || return 1
     /usr/bin/plutil -lint "$app_path/PrivacyInfo.xcprivacy" >/dev/null 2>&1 || \
         missing+=("valid app privacy manifest")
     /usr/bin/plutil -lint "$share_path/PrivacyInfo.xcprivacy" >/dev/null 2>&1 || \

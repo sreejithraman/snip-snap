@@ -481,6 +481,66 @@ the evidence path on success, failure, and skip. Setup and preflight errors
 appear in the terminal before a run starts. A failed `xcodebuild` keeps its exit status and
 prints the test totals and reported test failure text when it can read them.
 
+### Probe a second iCloud account in Development
+
+This optional Mac test uses two launches of the signed test host. It does
+not change the device account or open a saved library. It needs the signed
+Development setup above, a device iCloud account, a different test account,
+and a [CloudKit Web Services API token](https://developer.apple.com/documentation/cloudkit/obtaining-an-api-token-for-an-icloud-container)
+for the same container. The token's URL redirect must be
+`https://snip-snap.invalid/cloud-dev`. The test intercepts that navigation in
+a nonpersistent web view and cancels it. No callback server is needed.
+
+Pipe the API token from a credential manager on each run. These commands
+use an authorized 1Password reference in `WEB_API_TOKEN_REF`.
+
+```sh
+export SNIP_SNAP_RUN_CLOUD_DEV_TRANSPORT_CONTRACT=1
+op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_WEB_PROBE=write ./scripts/cloud-dev-transport-contract.sh
+op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_WEB_PROBE=verify ./scripts/cloud-dev-transport-contract.sh
+```
+
+Sign in to Apple as the additional account on the first launch. The test
+checks both identities and uses private control, metadata and payload zones
+with a random prefix. It saves a snip and a binary file through the app's
+sync code. The second launch must restore the session from this Mac's Keychain,
+check the account, compare text, metadata and all 8,192 downloaded bytes,
+sync a deletion and confirm cleanup of all three zones and the Keychain
+entries. Keep both test summaries. A pass covers
+two processes on one Mac. It leaves iPhone delivery, background sync, and
+native client compatibility unverified.
+
+Verify encryption separately against the live Development schema. The adapter
+sets `isEncrypted` on encrypted fields and checks that flag when Apple returns
+it. CloudKit can omit this flag on reads. A matching
+value alone cannot prove its storage class. With a fresh Development schema
+export, compare it with the checked-in schema using
+`ruby scripts/cloudkit-schema.rb CloudKit/SnipSnap.ckdb <exported-schema>`.
+
+If interrupted, retry `verify`. If the session expired or setup failed after
+saving it, use `cleanup` in place of `verify` with the same input pipe. It
+requires interactive sign-in to the original test account and only removes
+the recorded test zones and session. Cleanup alone proves no data transfer.
+
+### Connect an additional account on Mac and iPhone
+
+Use the signed Cloud Dev setup above. Provide the same Development API token
+at each launch. The runner passes it to the verified installed app. Ordinary
+contributor builds require no token.
+
+```sh
+op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_CLOUD_DEV_WEB=1 ./scripts/run.sh cloud-mac
+op read "$WEB_API_TOKEN_REF" | SNIP_SNAP_CLOUD_DEV_WEB=1 ./scripts/run.sh cloud-ios-device "$DEVICE_UDID"
+```
+
+These apps use the account's real Development library. In **Settings → iCloud**,
+add the same additional test account on both devices. With the new library
+open, save disposable text and a file on Mac. Compare the text and exported
+file bytes on iPhone. Change both there and check them on Mac after relaunch.
+Delete only the test snip and verify the deletion on iPhone. Record whether
+each transfer arrived automatically or needed **Sync Now**. Switch back and
+check that the device library and clipboard history stayed separate.
+
 ## Make an official release
 
 Set the next planned marketing version in a normal reviewed change:

@@ -89,6 +89,19 @@ Snip Snap needs no sign-in and has no tracking. Snip Snap does not send
 local-only data to CloudKit. Turn on iCloud Sync to sync saved snips and
 attachments.
 
+To use another iCloud account, choose **Add iCloud Account** in Settings
+(in the **iCloud** tab on Mac).
+Give the library a name on this device and sign in with Apple. Use the account
+menu above your snips to switch back to the device library or to another
+account. Each keeps its own snips, lists, attachments and drafts. Clipboard
+history always belongs to the device account.
+
+Add the same account separately on each device. Leave that library open in
+the foreground to receive changes, or choose **Sync Now** from its menu in
+Settings. Signing out hides the library and removes its sign-in from this
+device. Local files and pending edits stay on the device for the next sign-in
+to that account. Signing out leaves iCloud data alone.
+
 With iCloud Sync on, Snip Snap stores saved snips and attachments in your
 private iCloud database. Snip Snap's maintainers cannot inspect your private
 records in CloudKit Console. Apple encrypts synced data in transit and at rest;

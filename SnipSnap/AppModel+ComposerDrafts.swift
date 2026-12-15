@@ -68,7 +68,9 @@ extension AppModel {
     var composerDraftScope: String { composerDrafts.scope }
 
     var cliScopeToken: String {
-        SnipCLIScopeToken.token(for: composerDrafts.scope)
+        guard let additionalAccountID else { return Self.cliScopeToken(for: recoveryScope) }
+        let scope = Self.draftScope(for: recoveryScope)
+        return SnipCLIScopeToken.token(for: "library:\(additionalAccountID.uuidString):\(scope)")
     }
 
     /// The token `cliScopeToken` takes once the model shows the library of `recoveryScope`.

@@ -34,6 +34,24 @@ assert_fails_with_all() {
     done
 }
 
+# Clean checkouts have no web client. Official archives must carry the
+# configured identifier and must never use the Development environment.
+web_info="$test_root/web-client.plist"
+/usr/bin/plutil -create xml1 "$web_info"
+(
+    unset SNIP_SNAP_CI_WEB_API_TOKEN
+    assert_succeeds signing_policy_verify_web_client "$web_info"
+    export SNIP_SNAP_CI_WEB_API_TOKEN=fixture-client
+    assert_fails_with_all 'signing_policy_verify_web_client "$web_info"' "Production CloudKit web client"
+    /usr/bin/plutil -insert SnipSnapCloudKitWebAPIToken -string fixture-client "$web_info"
+    /usr/bin/plutil -insert SnipSnapCloudKitEnvironment -string Development "$web_info"
+    assert_fails_with_all 'signing_policy_verify_web_client "$web_info"' "Production CloudKit web client"
+    /usr/bin/plutil -replace SnipSnapCloudKitEnvironment -string Production "$web_info"
+    assert_succeeds signing_policy_verify_web_client "$web_info"
+    SNIP_SNAP_CI_WEB_API_TOKEN=other-client
+    assert_fails_with_all 'signing_policy_verify_web_client "$web_info"' "Production CloudKit web client"
+)
+
 entitlements="$test_root/Fake.entitlements"
 /usr/bin/plutil -create xml1 "$entitlements"
 /usr/bin/plutil -insert 'com\.apple\.security\.application-groups' \

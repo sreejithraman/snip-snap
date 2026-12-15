@@ -10,7 +10,7 @@ import UIKit
 struct SnipSnapiOSApp: App {
     @UIApplicationDelegateAdaptor(IOSRuntimeTraceDelegate.self) private var runtimeTraceDelegate
     @Environment(\.scenePhase) private var scenePhase
-    private let session: IOSAppSession
+    private let sessions: IOSLibrarySessions
     private let uiTestAttachmentURLs: [URL]
     private let seedsCopyShareFixtures: Bool
     private let shareProcessToken: String?
@@ -75,7 +75,7 @@ struct SnipSnapiOSApp: App {
                 await syncActionBridge.scheduleSyncAfterLocalChange()
             }
         )
-        session = IOSAppSession(
+        let device = IOSAppSession(
             library: startup.library,
             userActions: startup.userActions,
             userActionsFactory: startup.userActionsFactory,
@@ -89,23 +89,46 @@ struct SnipSnapiOSApp: App {
             clipboardSyncRootURL: startup.syncModeRootURL,
             clipboardContainerIdentifier: Bundle.main.object(forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier") as? String
         )
-        syncActionBridge.session = session
+        syncActionBridge.session = device
+        let accounts = LibraryAccounts(
+            deviceSyncRootURL: startup.syncModeRootURL,
+            attachmentCacheRootURL: startup.attachmentCacheRootURL,
+            shareRootURL: startup.shareImports == nil ? nil : startup.clipboardRootURL
+        )
+        sessions = IOSLibrarySessions(device: device, accounts: accounts)
     }
-
-
 
     var body: some Scene {
         WindowGroup {
-            IOSAppRootView(
-                session: session,
+            IOSLibraryView(
+                sessions: sessions,
                 uiTestAttachmentURLs: uiTestAttachmentURLs,
                 seedsCopyShareFixtures: seedsCopyShareFixtures,
                 shareProcessToken: shareProcessToken
             )
+            .environment(\.libraryAccounts, sessions.accounts)
             .appFont(.body)
             .preferredColorScheme(Self.uiTestColorScheme)
+            .task {
+                // A restored additional account still needs native sync and unfinished device saves.
+                let device = sessions.device
+                guard sessions.active !== device else { return }
+                await device.launch {
+                    Task.immediate { await device.composer.resumePendingSnips(model: device.model) }
+                }
+            }
+            .task {
+                for await _ in NotificationCenter.default.notifications(named: SnipSnapCloudNotifications.accountChanged) {
+                    await sessions.device.syncWhenPossible()
+                }
+            }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                sessions.accounts.foreground()
+            } else {
+                sessions.accounts.background()
+            }
             let state: AppRuntimeTrace.State = switch phase {
             case .active: .active
             case .inactive: .inactive

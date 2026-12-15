@@ -260,6 +260,9 @@ final class PanelDragSessionController: NSObject, NSDraggingSource, NSGestureRec
     private var regions: [PanelDragSessionRegionID: Region] = [:]
     private var blockingViews: [UUID: WeakView] = [:]
     private var phase = Phase.idle
+    var isDragging: Bool {
+        if case .dragging = phase { true } else { false }
+    }
     private lazy var panRecognizer: NSPanGestureRecognizer = {
         let recognizer = PanelDragPanGestureRecognizer(
             target: self,
