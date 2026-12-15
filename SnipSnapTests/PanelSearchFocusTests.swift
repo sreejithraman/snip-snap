@@ -377,9 +377,9 @@ extension PanelTests {
         checkResults()
         fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
         // Keep the departing view alive so this checks actual detachment.
-        // Give AppKit a chance to detach the view even after a stalled main-thread wake.
+        // AppKit can detach Search and give a view keyboard focus on separate turns.
         for _ in 0..<200 {
-            guard results.window != nil else { break }
+            if results.window == nil, fixture.panel.firstResponder is NSView { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNil(results.window)
