@@ -418,7 +418,7 @@ final class AppModel: ObservableObject {
         guard !needle.isEmpty else { return [] }
         return clipboardHistory.entries.filter {
             $0.searchText.localizedCaseInsensitiveContains(needle)
-                || clipboardHistory.imageText(for: $0).localizedCaseInsensitiveContains(needle)
+                || clipboardHistory.extraSearchText(for: $0).localizedCaseInsensitiveContains(needle)
         }
     }
 

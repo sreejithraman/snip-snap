@@ -405,6 +405,36 @@ extension PanelTests {
     }
 
     @MainActor
+    func testClipboardRangeOpensMergeWithoutPastingAndEscapeReturnsToTheFilter() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        for text in ["mint tea", "mint basil"] {
+            let entry = ClipboardEntry(items: [ClipboardEntry.textPayload(text)])
+            XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        }
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        let before = fixture.pasteboard.changeCount
+        let down = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.shift, .function, .numericPad], in: fixture)
+        fixture.panel.sendEvent(down)
+        let merge = try panelKeyEvent("m", keyCode: 46, modifiers: [.command, .shift], in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: merge))
+        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
+        fixture.coordinator.dismissPanelDialog(id: .mergeClipboardText)
+        _ = try await clipboardEditor(in: fixture)
+        let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
+        fixture.panel.sendEvent(escape)
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        fixture.panel.sendEvent(escape)
+        XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        XCTAssertTrue(fixture.panel.isVisible)
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)

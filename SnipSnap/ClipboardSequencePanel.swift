@@ -1,0 +1,107 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+
+/// Clicking Next must leave the insertion point in the destination app.
+@MainActor
+final class ClipboardSequencePanel: NSPanel {
+    private var shortcut: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private var onAdvance: (() -> Void)?
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 390, height: 64),
+            styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true
+        )
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        level = .statusBar
+        hidesOnDeactivate = false
+        isMovableByWindowBackground = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    }
+
+    func show(completed: Int, total: Int, destination: NSRunningApplication?,
+              advance: @escaping () -> Void, cancel: @escaping () -> Void) {
+        onAdvance = advance
+        if completed == 1 {
+            installShortcut()
+            if let screen = NSScreen.main {
+                setFrameOrigin(.init(x: screen.visibleFrame.midX - frame.width / 2, y: screen.visibleFrame.minY + 36))
+            }
+        }
+        let paste = destination != nil
+        let hasShortcut = shortcut != nil
+        let detail = destination?.localizedName ?? (paste ? String(localized: "Previous app") : String(localized: "Use ⌘V to paste"))
+        let view = HStack(spacing: SnipSnapSpacing.paneContentInset) {
+            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
+                Text(paste ? "Next \(completed + 1) of \(total)" : "Copied \(completed) of \(total)")
+                    .appFont(.headline)
+                Text(detail).appFont(.caption).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            AppPrimaryActionButton(action: advance) {
+                HStack {
+                    Text(paste ? "Paste Next" : "Copy Next")
+                    if hasShortcut { Text("⌃⌘↩").appFont(.caption) }
+                }
+            }
+            .accessibilityIdentifier("clipboard-next")
+            Button("Cancel", action: cancel)
+        }
+        .padding(.horizontal, SnipSnapSpacing.paneContentInset)
+        .frame(width: frame.width, height: frame.height)
+        .panelGlassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        contentView = NSHostingView(rootView: view)
+        orderFrontRegardless()
+    }
+
+    func hide() {
+        onAdvance = nil
+        orderOut(nil)
+    }
+
+    override func close() {
+        hide()
+        if let shortcut { UnregisterEventHotKey(shortcut) }
+        if let handler { RemoveEventHandler(handler) }
+        shortcut = nil
+        handler = nil
+        super.close()
+    }
+
+    // Register only for the active sequence. The button also works when this shortcut is taken.
+    private func installShortcut() {
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
+        let identifier = EventHotKeyID(signature: 0x534E5854, id: 0x534E5854)
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(), { _, event, context in
+                guard let event, let context else { return OSStatus(eventNotHandledErr) }
+                var key = EventHotKeyID()
+                let result = GetEventParameter(
+                    event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                    nil, MemoryLayout<EventHotKeyID>.size, nil, &key
+                )
+                guard result == noErr, key.signature == 0x534E5854, key.id == 0x534E5854 else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let panel = Unmanaged<ClipboardSequencePanel>.fromOpaque(context).takeUnretainedValue()
+                MainActor.assumeIsolated { panel.onAdvance?() }
+                return noErr
+            }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler
+        )
+        guard status == noErr else { return }
+        let registered = RegisterEventHotKey(
+            UInt32(kVK_Return), UInt32(controlKey | cmdKey), identifier, GetApplicationEventTarget(), 0, &shortcut
+        )
+        if registered != noErr, let handler {
+            RemoveEventHandler(handler)
+            self.handler = nil
+            shortcut = nil
+        }
+    }
+}

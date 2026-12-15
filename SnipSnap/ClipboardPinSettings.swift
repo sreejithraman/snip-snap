@@ -4,11 +4,22 @@ import SwiftUI
 struct ClipboardPinSettings: Equatable {
     static let numbers = 1...CommandNumberLayout.maxCount
     private static let key = "clipboardPinShortcuts"
+    private static let namesKey = "clipboardPinNames"
     private(set) var assignments: [Int: UUID]
+    private(set) var names: [UUID: String] = [:]
+
+    mutating func name(_ entry: ClipboardEntry, _ name: String) {
+        guard entry.isPinned else { return }
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        names[entry.id] = value.isEmpty ? nil : String(value.prefix(80))
+    }
 
     init(defaults: UserDefaults) {
         let saved = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
         assignments = [:]
+        for (key, value) in defaults.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:] {
+            if let id = UUID(uuidString: key) { names[id] = value }
+        }
         for number in Self.numbers {
             if let value = saved[String(number)], let id = UUID(uuidString: value), self.number(for: id) == nil {
                 assignments[number] = id
@@ -29,6 +40,11 @@ struct ClipboardPinSettings: Equatable {
 
     mutating func reconcile(_ entries: [ClipboardEntry]) {
         let pins = entries.filter(\.isPinned)
+        var currentNames: [UUID: String] = [:]
+        for pin in pins {
+            currentNames[pin.id] = names[pin.id] ?? pin.duplicateIDs.compactMap { names[$0] }.first
+        }
+        names = currentNames
         var updated: [Int: UUID] = [:]
         for number in assignments.keys.sorted() {
             guard let id = assignments[number],
@@ -40,6 +56,7 @@ struct ClipboardPinSettings: Equatable {
     }
 
     func save(to defaults: UserDefaults) {
+        defaults.set(Dictionary(uniqueKeysWithValues: names.map { ($0.key.uuidString, $0.value) }), forKey: Self.namesKey)
         defaults.set(Dictionary(uniqueKeysWithValues: assignments.map { (String($0.key), $0.value.uuidString) }),
                      forKey: Self.key)
     }

@@ -60,6 +60,27 @@ Lowering a limit can remove old unpinned entries on synced devices.
 On iPhone and iPad, tap Paste to capture an entry, use View options to filter
 by type, and tap the eye to preview it.
 
+### Work with several entries on Mac
+
+Use Command-click or Command-Return to pick individual entries, or hold Shift
+and click or press an arrow key to select a range. The numbers on the rows show
+the order. Return toggles a row while selecting. Escape ends selection.
+
+- **Merge** previews text with your choice of separator and adds the result
+  to history when you copy or paste. Files and images stay separate.
+- **Paste in Order** pastes the first item into the previous app. Move to the
+  next field and choose Paste Next, or press Control-Command-Return while the
+  shortcut is shown. Switching apps, copying something else, reopening the panel
+  or waiting two minutes stops automatic pasting.
+- **Copy in Order** lets you paste each item with Command-V, then choose Copy
+  Next. Find it in History actions while selecting. Without Accessibility access,
+  it appears in place of Paste in Order.
+
+Right-click a pin to give it a searchable name on this Mac. Edit Text changes
+a single text entry in history, including on synced devices when enabled. Copy
+it to use your changes. Saving a formatted entry as plain text removes its
+formatting.
+
 ## Command-line access
 
 The Homebrew cask installs the `snipsnap` CLI with the app. `add` saves text to

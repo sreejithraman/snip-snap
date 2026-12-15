@@ -16,13 +16,13 @@ extension ClipboardHistoryTests {
         )
         file.plainText = "Quarterly results"
         let entries = [file, text]
-        XCTAssertEqual(ClipboardSelection.filter(entries, by: " FINDer "), [file])
+        XCTAssertEqual(ClipboardSearchResults(entries, query: " FINDer ").entries, [file])
         XCTAssertNil(ClipboardMatch(entry: file, query: "Finder").excerpt)
         XCTAssertEqual(ClipboardMatch(entry: file, query: "Report").excerpt.map { String($0.characters) }, "Report.pdf")
-        XCTAssertEqual(ClipboardSelection.filter(entries, by: "report"), [file])
-        XCTAssertEqual(ClipboardSelection.filter(entries, by: "mint"), [text])
-        XCTAssertEqual(ClipboardSelection.filter(entries, by: "   "), entries)
-        XCTAssertTrue(ClipboardSelection.filter(entries, by: "pine").isEmpty)
+        XCTAssertEqual(ClipboardSearchResults(entries, query: "report").entries, [file])
+        XCTAssertEqual(ClipboardSearchResults(entries, query: "mint").entries, [text])
+        XCTAssertEqual(ClipboardSearchResults(entries, query: "   ").entries, entries)
+        XCTAssertTrue(ClipboardSearchResults(entries, query: "pine").entries.isEmpty)
     }
 
     func testFilterHighlightsAccentsAndShowsLateMatchesInContext() throws {
@@ -71,7 +71,7 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(key([], trusted: false), .perform(.copy))
         XCTAssertEqual(key([.option, .shift]), .perform(.pastePlainText))
         XCTAssertEqual(key([.option, .shift], trusted: false), .perform(.copyPlainText))
-        XCTAssertNil(key(.command))
+        XCTAssertEqual(key(.command), .toggleSelection)
         XCTAssertNil(key(.control))
         XCTAssertNil(key(.shift))
         XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: .numericPad,
@@ -306,6 +306,85 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(recorder.requests, [.snipSnap])
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
+        await context.history.flushPersistence()
+    }
+
+    func testSequenceOnlyPastesWhenRequestedAndUsesTheChosenOrder() async throws {
+        let context = try makeContext()
+        let posted = expectation(description: "One paste per selected entry")
+        posted.expectedFulfillmentCount = 3
+        let (_, coordinator, panel, recorder, previous) = try await openClipboard(
+            history: context.history, defaults: context.defaults, posted: posted
+        )
+        let entries = ["first", "second", "third"].map(clipboardEntry)
+        for entry in entries { XCTAssertTrue(context.history.restore(entry)) }
+        XCTAssertTrue(coordinator.startClipboardSequence([entries[1], entries[2], entries[0]], destination: previous))
+        XCTAssertFalse(panel.isVisible)
+        let queue = try XCTUnwrap(coordinator.clipboardSequence)
+        try await waitUntil { queue.isWaiting }
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "second")
+        queue.advance()
+        queue.advance()
+        try await waitUntil { queue.isWaiting }
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "third")
+        queue.advance()
+        await fulfillment(of: [posted], timeout: 3)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "first")
+        XCTAssertNil(coordinator.clipboardSequence)
+        XCTAssertEqual(recorder.requests, [.snipSnap, .application(previous.processIdentifier)])
+        await context.history.flushPersistence()
+    }
+
+    func testSequenceStopsOnNewCopyTargetChangeOrPanelReopen() async throws {
+        for cause in ["copy", "application", "reopen", "deleted", "cancel", "permission"] {
+            let context = try makeContext()
+            var allowed = true
+            let posted = expectation(description: "Only the first item may paste before \(cause)")
+            let (_, coordinator, panel, _, previous) = try await openClipboard(
+                history: context.history, defaults: context.defaults, hasAccess: { allowed }, posted: posted
+            )
+            let entries = ["first", "second", "third"].map(clipboardEntry)
+            for entry in entries { XCTAssertTrue(context.history.restore(entry)) }
+            XCTAssertTrue(coordinator.startClipboardSequence(entries, destination: previous))
+            XCTAssertFalse(panel.isVisible)
+            let queue = try XCTUnwrap(coordinator.clipboardSequence)
+            try await waitUntil { queue.isWaiting }
+            await fulfillment(of: [posted], timeout: 2)
+            switch cause {
+            case "copy": writeText("newer", to: context.pasteboard)
+            case "application": queue.applicationActivated(.current)
+            case "reopen": coordinator.toggleClipboard()
+            case "deleted": context.history.delete(id: entries[2].id)
+            case "permission": allowed = false
+            default: queue.stop()
+            }
+            let count = context.pasteboard.changeCount
+            queue.advance()
+            XCTAssertNil(coordinator.clipboardSequence, cause)
+            XCTAssertEqual(context.pasteboard.changeCount, count, cause)
+            XCTAssertEqual(context.pasteboard.string(forType: .string), cause == "copy" ? "newer" : "first", cause)
+            coordinator.hidePanel()
+            await context.history.flushPersistence()
+        }
+    }
+
+    func testManualSequenceNeverPostsAndRejectsEditedPendingEntries() async throws {
+        let context = try makeContext()
+        let (_, coordinator, panel, _, _) = try await openClipboard(
+            history: context.history, defaults: context.defaults, hasAccess: { false }
+        )
+        let entries = ["first", "second", "third"].map(clipboardEntry)
+        for entry in entries { XCTAssertTrue(context.history.restore(entry)) }
+        XCTAssertTrue(coordinator.startClipboardSequence(entries, destination: nil))
+        XCTAssertFalse(panel.isVisible)
+        let queue = try XCTUnwrap(coordinator.clipboardSequence)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "first")
+        queue.advance()
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "second")
+        try await context.history.editText(of: entries[2], to: "changed")
+        queue.advance()
+        XCTAssertNil(coordinator.clipboardSequence)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "second")
         await context.history.flushPersistence()
     }
 }

@@ -30,6 +30,10 @@ extension ClipboardEntry {
 /// stays with the field editor.
 enum ClipboardKey: Equatable {
     case move(Int)
+    case extend(Int)
+    case toggleSelection
+    case merge
+    case pasteInOrder
     case perform(ClipboardAction)
     case cancel
     case preview
@@ -48,6 +52,10 @@ enum ClipboardKey: Equatable {
         switch (Int(code), flags) {
         case (kVK_UpArrow, []): self = .move(-1)
         case (kVK_DownArrow, []): self = .move(1)
+        case (kVK_UpArrow, .shift): self = .extend(-1)
+        case (kVK_DownArrow, .shift): self = .extend(1)
+        case (kVK_Return, .command): self = .toggleSelection
+        case (kVK_Return, [.command, .shift]): self = .pasteInOrder
         case (kVK_Escape, []): self = .cancel
         case (kVK_Delete, [.command, .option]): self = .delete
         case (kVK_Return, _), (kVK_ANSI_KeypadEnter, _):
@@ -64,6 +72,7 @@ enum ClipboardKey: Equatable {
             switch (characters?.lowercased(), flags) {
             case ("y", .command): self = .preview
             case ("p", .command): self = .togglePin
+            case ("m", [.command, .shift]): self = .merge
             default: return nil
             }
         }
@@ -72,30 +81,75 @@ enum ClipboardKey: Equatable {
 
 struct ClipboardSelection {
     private(set) var id: UUID?
+    private(set) var isSelecting = false
+    private(set) var orderedIDs: [UUID] = []
+    private var anchor: UUID?
+    private var beforeRange: [UUID]?
 
-    /// Keep the selected identity across captures and pin changes. A new search
-    /// starts at the first match, while opening history prefers recent copies.
+    /// New captures can move rows. Never substitute a different entry into a selection.
     mutating func reconcile(_ entries: [ClipboardEntry], searching: Bool, reset: Bool = false) {
+        if reset || entries.isEmpty { endSelecting() }
+        if isSelecting {
+            let live = Set(entries.map(\.id))
+            orderedIDs.removeAll { !live.contains($0) }
+            beforeRange?.removeAll { !live.contains($0) }
+            if let anchor, !live.contains(anchor) { self.anchor = nil }
+        }
         if !reset, let id, entries.contains(where: { $0.id == id }) { return }
         let recent = searching ? nil : entries.first { !$0.isPinned }
         id = (recent ?? entries.first)?.id
+        anchor = id
+        beforeRange = nil
     }
 
-    mutating func select(_ id: UUID) { self.id = id }
+    mutating func beginSelecting() {
+        isSelecting = true
+    }
 
-    mutating func move(_ delta: Int, in entries: [ClipboardEntry]) {
+    mutating func endSelecting() {
+        isSelecting = false
+        orderedIDs = []
+        anchor = id
+        beforeRange = nil
+    }
+
+    mutating func select(_ id: UUID, toggle: Bool = false) {
+        self.id = id
+        anchor = id
+        beforeRange = nil
+        guard toggle || isSelecting else { return }
+        isSelecting = true
+        if let index = orderedIDs.firstIndex(of: id) {
+            orderedIDs.remove(at: index)
+        } else {
+            orderedIDs.append(id)
+        }
+    }
+
+    mutating func extend(to id: UUID, in entries: [ClipboardEntry]) {
+        guard let start = entries.firstIndex(where: { $0.id == (anchor ?? self.id) }),
+              let end = entries.firstIndex(where: { $0.id == id }) else { return }
+        isSelecting = true
+        self.id = id
+        anchor = entries[start].id
+        if beforeRange == nil { beforeRange = orderedIDs }
+        orderedIDs = beforeRange ?? []
+        let retained = Set(orderedIDs)
+        for index in stride(from: start, through: end, by: start <= end ? 1 : -1) {
+            let item = entries[index].id
+            if !retained.contains(item) { orderedIDs.append(item) }
+        }
+    }
+
+    mutating func move(_ delta: Int, in entries: [ClipboardEntry], extending: Bool = false) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        id = entries[min(max(0, index + delta), entries.count - 1)].id
-    }
-
-    static func filter(
-        _ entries: [ClipboardEntry], by query: String,
-        additionalText: (ClipboardEntry) -> String = { _ in "" }
-    ) -> [ClipboardEntry] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return entries }
-        return entries.filter {
-            $0.searchText.localizedStandardContains(needle) || additionalText($0).localizedStandardContains(needle)
+        let target = entries[min(max(0, index + delta), entries.count - 1)].id
+        if extending {
+            extend(to: target, in: entries)
+        } else {
+            id = target
+            anchor = target
+            beforeRange = nil
         }
     }
 }

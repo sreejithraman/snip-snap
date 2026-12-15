@@ -347,6 +347,38 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try await b.run().entries.map(\.pinnedAt) == [pin.pinnedAt])
     }
 
+    @Test func anEditedPinDoesNotRegainItsOldTextWhenAnOfflineAliasSyncs() async throws {
+        let cloud = ClipboardTestCloud()
+        let a = ClipboardClient(cloud)
+        let b = ClipboardClient(cloud)
+        defer {
+            try? FileManager.default.removeItem(at: a.root)
+            try? FileManager.default.removeItem(at: b.root)
+        }
+        // Device B still has the independent copy whose ID lost the deduplication tie.
+        let copies = [entry("original", pinned: true), entry("original")].sorted { $0.id.uuidString < $1.id.uuidString }
+        try await b.store.insert(copies[1])
+        var local = ClipboardHistoryState(entries: copies)
+        var edited = try #require(local.entries.first)
+        #expect(edited.isPinned)
+        #expect(edited.duplicateIDs.contains(copies[1].id))
+        let replacement = entry("edited")
+        edited.items = replacement.items
+        edited.plainText = replacement.plainText
+        edited.modifiedAt = edited.modifiedAt.addingTimeInterval(1)
+        local.replace(edited)
+        try await a.store.save(local)
+        try await a.run()
+        let received = try await b.run()
+        #expect(received.entries.map(\.text) == ["edited"])
+        #expect(received.entries.first?.pinnedAt == edited.pinnedAt)
+        #expect(try await a.run().entries.map(\.id) == [edited.id])
+
+        try await b.store.delete(id: copies[1].id)
+        try await b.run()
+        #expect(try await a.run().entries.isEmpty)
+    }
+
     @Test func sharedFileSizesSurviveSyncAndUnpinForRetention() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
