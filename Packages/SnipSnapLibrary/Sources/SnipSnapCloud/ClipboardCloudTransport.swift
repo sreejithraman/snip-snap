@@ -23,9 +23,15 @@ package struct ClipboardCloudSnapshot: Sendable {
     package var entries: [UUID: Data]
     package var tombstones: [UUID: Date]
     package var retentionTombstones: [UUID: Date]
+    package var unpinnedThrough: [UUID: Date]
     package var version: Data?
-    package init(entries: [UUID: Data] = [:], tombstones: [UUID: Date] = [:], retentionTombstones: [UUID: Date] = [:], version: Data? = nil) {
-        self.entries = entries; self.tombstones = tombstones; self.retentionTombstones = retentionTombstones; self.version = version
+    package init(entries: [UUID: Data] = [:], tombstones: [UUID: Date] = [:],
+                 retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date] = [:], version: Data? = nil) {
+        self.entries = entries
+        self.tombstones = tombstones
+        self.retentionTombstones = retentionTombstones
+        self.unpinnedThrough = unpinnedThrough
+        self.version = version
     }
 }
 
@@ -70,6 +76,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         var entries: [UUID: ClipboardCloudPayloadReference]
         var tombstones: [UUID: Date]
         var retentionTombstones: [UUID: Date]?
+        var unpinnedThrough: [UUID: Date]?
     }
     private let calls: CloudKitDatabaseCalls
     private let zone: CKRecordZone.ID
@@ -121,7 +128,9 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
             entries[id] = data; cache[recordName] = data; uploaded.insert(recordName)
         }
         return ClipboardCloudSnapshot(entries: entries, tombstones: manifest.tombstones,
-                                      retentionTombstones: manifest.retentionTombstones ?? [:], version: try CloudRecordShadow.archive(record).data)
+                                      retentionTombstones: manifest.retentionTombstones ?? [:],
+                                      unpinnedThrough: manifest.unpinnedThrough ?? [:],
+                                      version: try CloudRecordShadow.archive(record).data)
     }
     package func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
         try cancellation.check()
@@ -141,7 +150,10 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         if let version = snapshot.version { record = try CloudRecordShadow(data: version).record() }
         else { record = ClipboardCloudRecordCodec.manifestRecord(id: CKRecord.ID(recordName: "manifest", zoneID: zone)) }
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        let data = try encoder.encode(Manifest(entries: references, tombstones: snapshot.tombstones, retentionTombstones: snapshot.retentionTombstones))
+        let data = try encoder.encode(Manifest(
+            entries: references, tombstones: snapshot.tombstones,
+            retentionTombstones: snapshot.retentionTombstones, unpinnedThrough: snapshot.unpinnedThrough
+        ))
         let obsolete = fetchedReferences.subtracting(references.values.map(\.recordName))
         do {
             try await saveAsset(data, record: record, policy: .ifServerRecordUnchanged,

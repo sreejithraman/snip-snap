@@ -422,13 +422,17 @@ final class AppCoordinator {
         panelDialogs.active = .idle
     }
 
+    var acceptsClipboardActions: Bool {
+        panelWindow?.isVisible == true && !panelDialogs.isPresented && model.editingID == nil
+            && model.isShowingClipboard && !model.isSearchExpanded
+    }
+
     func performClipboardAction(
         _ action: ClipboardAction,
         entryID: UUID,
         destination: NSRunningApplication?
     ) {
-        guard panelWindow?.isVisible == true, !panelDialogs.isPresented, model.editingID == nil,
-              model.isShowingClipboard, !model.isSearchExpanded,
+        guard acceptsClipboardActions,
               let entry = clipboardHistory.entry(id: entryID),
               !action.usesPlainText || entry.supportsPlainText else { return }
         let targetMatches = destination == clipboardDestination.application
@@ -643,8 +647,7 @@ final class AppCoordinator {
         panelWindow = window
         (window as? SnipSnapPanel)?.canStartClipboardFilter = { [weak self] in
             guard let self else { return false }
-            return model.isShowingClipboard && model.clipboardFilter.isEmpty
-                && !model.isSearchExpanded && model.editingID == nil && !panelDialogs.isPresented
+            return acceptsClipboardActions && model.clipboardFilter.isEmpty
         }
         observePanelUsability(window)
         appliedPanelComposerExpansion = 0

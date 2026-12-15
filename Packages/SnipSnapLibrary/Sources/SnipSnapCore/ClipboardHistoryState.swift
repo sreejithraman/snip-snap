@@ -10,16 +10,24 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
 
     public private(set) var retentionTombstones: [UUID: Date]
 
-    private enum CodingKeys: String, CodingKey { case entries, tombstones, retentionTombstones }
+    /// A trimmed unpin still supersedes the observed pin. A different device can pin it again.
+    public private(set) var unpinnedThrough: [UUID: Date]
+
+    private enum CodingKeys: String, CodingKey { case entries, tombstones, retentionTombstones, unpinnedThrough }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(entries: try values.decode([ClipboardEntry].self, forKey: .entries),
                   tombstones: try values.decodeIfPresent([UUID: Date].self, forKey: .tombstones) ?? [:],
-                  retentionTombstones: try values.decodeIfPresent([UUID: Date].self, forKey: .retentionTombstones) ?? [:])
+                  retentionTombstones: try values.decodeIfPresent([UUID: Date].self, forKey: .retentionTombstones) ?? [:],
+                  unpinnedThrough: try values.decodeIfPresent([UUID: Date].self, forKey: .unpinnedThrough) ?? [:])
     }
 
-    public init(entries: [ClipboardEntry] = [], tombstones: [UUID: Date] = [:], retentionTombstones: [UUID: Date] = [:]) {
-        self.entries = entries; self.tombstones = tombstones; self.retentionTombstones = retentionTombstones
+    public init(entries: [ClipboardEntry] = [], tombstones: [UUID: Date] = [:],
+                retentionTombstones: [UUID: Date] = [:], unpinnedThrough: [UUID: Date] = [:]) {
+        self.entries = entries
+        self.tombstones = tombstones
+        self.retentionTombstones = retentionTombstones
+        self.unpinnedThrough = unpinnedThrough
         normalize()
     }
 
@@ -32,14 +40,21 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     }
 
     public mutating func replace(_ entry: ClipboardEntry) {
-        entries.removeAll { $0.id == entry.id }; entries.append(entry); normalize()
+        if !entry.isPinned, let previous = entries.first(where: { $0.id == entry.id }), let pin = previous.pinnedAt {
+            for id in [previous.id] + previous.duplicateIDs {
+                unpinnedThrough[id] = max(unpinnedThrough[id] ?? .distantPast, pin)
+            }
+        }
+        entries.removeAll { $0.id == entry.id }
+        entries.append(entry)
+        normalize()
     }
 
     public mutating func setPinned(_ pinned: Bool, id: UUID, at date: Date = Date()) {
-        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].isPinned != pinned else { return }
-        entries[index].pinnedAt = pinned ? date : nil
-        entries[index].modifiedAt = date
-        normalize()
+        guard var entry = entries.first(where: { $0.id == id }), entry.isPinned != pinned else { return }
+        entry.pinnedAt = pinned ? date : nil
+        entry.modifiedAt = date
+        replace(entry)
     }
 
     public mutating func delete(id: UUID, at date: Date = Date()) {
@@ -61,6 +76,7 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     public mutating func merge(_ other: ClipboardHistoryState) {
         for (id, date) in other.tombstones { tombstones[id] = max(tombstones[id] ?? .distantPast, date) }
         for (id, date) in other.retentionTombstones { retentionTombstones[id] = max(retentionTombstones[id] ?? .distantPast, date) }
+        unpinnedThrough.merge(other.unpinnedThrough, uniquingKeysWith: max)
         entries.append(contentsOf: other.entries)
         normalize()
     }
@@ -94,6 +110,15 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
 
     private mutating func normalize() {
         propagateExplicitDeletionsAcrossAliases()
+        if !unpinnedThrough.isEmpty {
+            for index in entries.indices {
+                guard let pin = entries[index].pinnedAt else { continue }
+                let ids = [entries[index].id] + entries[index].duplicateIDs
+                if ids.contains(where: { id in unpinnedThrough[id].map { $0 >= pin } ?? false }) {
+                    entries[index].pinnedAt = nil
+                }
+            }
+        }
         let liveEntries = entries.filter(isLive)
         let distinctIdentities = Self.mergingDuplicateIdentities(in: liveEntries)
         let distinctPayloads = Self.mergingDuplicatePayloads(in: distinctIdentities)
@@ -153,7 +178,6 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     }
 
     /// Shorter history limits use the same independent budgets and pin protection as normal trimming.
-    @discardableResult
     public mutating func limitUnpinned(to count: Int, at date: Date = Date()) -> Bool {
         guard count > 0, count < Self.limit else { return false }
         let previousCount = entries.count

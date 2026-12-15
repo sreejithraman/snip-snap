@@ -246,8 +246,13 @@ package enum ClipboardBindingResetStep: Sendable {
                 try checkCurrentRun(run.id, isEnabled: isEnabled)
                 pendingEntryIDs = pending
                 do {
-                    if !pending.isEmpty || outgoing.keys.count != remote.entries.keys.count || shared.tombstones != remote.tombstones || shared.retentionTombstones != remote.retentionTombstones {
-                        let snapshot = ClipboardCloudSnapshot(entries: outgoing, tombstones: shared.tombstones, retentionTombstones: shared.retentionTombstones, version: remote.version)
+                    if !pending.isEmpty || outgoing.count != remote.entries.count
+                        || shared.tombstones != remote.tombstones || shared.retentionTombstones != remote.retentionTombstones
+                        || shared.unpinnedThrough != remote.unpinnedThrough {
+                        let snapshot = ClipboardCloudSnapshot(
+                            entries: outgoing, tombstones: shared.tombstones, retentionTombstones: shared.retentionTombstones,
+                            unpinnedThrough: shared.unpinnedThrough, version: remote.version
+                        )
                         try await performWithRetry(operationName: "clipboard save", owner: run.id) { @MainActor [runID = run.id, cancellation = run.cancellation] in
                             try await self.requireAccount(for: generation)
                             try self.checkCurrentRun(runID, isEnabled: isEnabled)
@@ -470,7 +475,10 @@ package actor ClipboardPayloadWorker {
                     changed.insert(id)
                     return payload
                 }
-                let remoteState = ClipboardHistoryState(entries: decoded.map(\.entry), tombstones: remote.tombstones, retentionTombstones: remote.retentionTombstones)
+                let remoteState = ClipboardHistoryState(
+                    entries: decoded.map(\.entry), tombstones: remote.tombstones,
+                    retentionTombstones: remote.retentionTombstones, unpinnedThrough: remote.unpinnedThrough
+                )
                 try cancellation.check()
                 let local = try await store.merge(remoteState)
                 try cancellation.check()
@@ -487,7 +495,11 @@ package actor ClipboardPayloadWorker {
                 }
                 // Local-only file references do not consume another device's synced history limit.
                 var shared = remoteState
-                shared.merge(ClipboardHistoryState(entries: local.entries.filter { $0.isSyncEligible || remote.entries[$0.id] != nil }, tombstones: local.tombstones, retentionTombstones: local.retentionTombstones))
+                shared.merge(ClipboardHistoryState(
+                    entries: local.entries.filter { $0.isSyncEligible || remote.entries[$0.id] != nil },
+                    tombstones: local.tombstones, retentionTombstones: local.retentionTombstones,
+                    unpinnedThrough: local.unpinnedThrough
+                ))
                 var outgoing: [UUID: Data] = [:]
                 let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
                 for entry in shared.entries {

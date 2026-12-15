@@ -130,14 +130,9 @@ struct IOSClipboardView: View {
                 PageTitleRow(title: String(localized: "Clipboard"))
             }
             if viewState.contentType != .all {
-                Button {
-                    viewState.contentType = .all
-                } label: {
-                    Label(viewState.contentType.title, systemImage: "xmark.circle.fill")
-                }
-                .accessibilityLabel("Clear \(viewState.contentType.title) filter")
-                .accessibilityIdentifier("clear-clipboard-content-type")
-                .listRowSeparator(.hidden)
+                @Bindable var viewState = viewState
+                ClearClipboardTypeButton(selection: $viewState.contentType)
+                    .listRowSeparator(.hidden)
             }
             if let error = model.pasteErrorMessage {
                 Section {
@@ -190,7 +185,8 @@ struct IOSClipboardView: View {
             if entries.isEmpty && model.persistentErrorMessage == nil && model.pasteErrorMessage == nil {
                 CollectionEmptyState(
                     title: emptyTitle,
-                    systemImage: viewState.onlyPinned ? "pin" : "clipboard",
+                    systemImage: viewState.contentType == .all
+                        ? (viewState.onlyPinned ? "pin" : "clipboard") : "line.3.horizontal.decrease",
                     detail: emptyDetail
                 )
                 .accessibilityIdentifier("empty-clipboard")

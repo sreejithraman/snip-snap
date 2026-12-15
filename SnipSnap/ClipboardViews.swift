@@ -108,13 +108,7 @@ struct ClipboardListView: View {
                 } header: {
                     PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
                         if model.clipboardViewOptions.contentType != .all {
-                            Button {
-                                model.clipboardViewOptions.contentType = .all
-                            } label: {
-                                Label(model.clipboardViewOptions.contentType.title, systemImage: "xmark.circle.fill")
-                            }
-                            .help("Clear content type filter")
-                            .accessibilityLabel("Clear \(model.clipboardViewOptions.contentType.title) filter")
+                            ClearClipboardTypeButton(selection: $model.clipboardViewOptions.contentType)
                         }
                         if history.isSyncing { ProgressView().controlSize(.small) }
                         if history.syncError != nil {
@@ -124,7 +118,7 @@ struct ClipboardListView: View {
                             .labelStyle(.iconOnly)
                         }
                         if history.skipsNextCopy {
-                            Button("Cancel skip") { history.setSkipsNextCopy(false) }
+                            Button("Cancel Skip") { history.setSkipsNextCopy(false) }
                                 .help("The next copy will be skipped. Click to cancel.")
                         } else {
                             Button(history.isPaused ? "Resume" : "Pause") {
@@ -132,16 +126,17 @@ struct ClipboardListView: View {
                             }
                         }
                         Menu("History actions", systemImage: "ellipsis.circle") {
-                            Button(history.skipsNextCopy ? "Cancel Skip" : "Skip Next Copy",
-                                   systemImage: "forward.end") {
-                                history.setSkipsNextCopy(!history.skipsNextCopy)
+                            if !history.skipsNextCopy {
+                                Button("Skip Next Copy", systemImage: "forward.end") {
+                                    history.setSkipsNextCopy(true)
+                                }
+                                .disabled(history.isPaused)
+                                Divider()
                             }
-                            .disabled(history.isPaused)
-                            Divider()
                             Button("Clear unpinned history", systemImage: "trash", role: .destructive) {
                                 showingClearConfirmation = true
                             }
-                            .disabled(!history.entries.contains { !$0.isPinned })
+                            .disabled(!entries.contains { !$0.isPinned })
                         }
                         .labelStyle(.iconOnly)
                         .menuIndicator(.hidden)
@@ -201,7 +196,6 @@ struct ClipboardListView: View {
             query: query,
             history: history,
             preview: { preview(entry) },
-            activeListName: model.activeList.name,
             isSelected: selection.id == entry.id,
             onSelect: {
                 selection.select(entry.id)
@@ -272,16 +266,9 @@ struct ClipboardListView: View {
 
     private func preview(_ entry: ClipboardEntry) {
         guard isInteractive else { return }
-        if entry.plainText.isEmpty, entry.standaloneImageRepresentations.isEmpty {
-            let files = history.resolvedEntry(entry).fileURLs
-            if let file = files.first {
-                onPreviewAttachments(files, file)
-                return
-            }
-        }
-        coordinator.presentPanelDialog(id: .clipboardPreview, title: String(localized: "Clipboard Preview")) {
-            focusedTarget = .clipboard
-        } content: {
+        coordinator.presentPanelDialog(
+            id: .clipboardPreview, title: String(localized: "Clipboard Preview"), onDismiss: {}
+        ) {
             ClipboardPreviewDialog(history: history, entryID: entry.id) {
                 coordinator.dismissPanelDialog(id: .clipboardPreview)
             }
@@ -290,9 +277,9 @@ struct ClipboardListView: View {
 
     private func confirmDeletion(of entry: ClipboardEntry) {
         let dialog = PanelDialogID.deleteClipboardEntry(entry.id)
-        coordinator.presentPanelDialog(id: dialog, title: String(localized: "Delete clipboard entry")) {
-            focusedTarget = .clipboard
-        } content: {
+        coordinator.presentPanelDialog(
+            id: dialog, title: String(localized: "Delete clipboard entry"), onDismiss: {}
+        ) {
             PanelConfirmationDialog(
                 title: entry.isPinned ? String(localized: "Delete pinned entry?") : String(localized: "Delete clipboard entry?"),
                 message: history.syncIsActive && entry.isSyncEligible
@@ -383,7 +370,6 @@ struct ClipboardEntryRow: View {
     var query = ""
     var history: ClipboardHistory?
     var preview: (() -> Void)?
-    var activeListName: String?
     var isSelected = false
     var onSelect: (() -> Void)?
     var paste: (() -> Void)?
@@ -502,11 +488,7 @@ struct ClipboardEntryRow: View {
                 Divider()
             }
             if let preview { Button("Preview", systemImage: "eye", action: preview) }
-            if let activeListName {
-                Button("Add to \(activeListName)", systemImage: "plus", action: save)
-            } else {
-                Button("Add to Active List", action: save)
-            }
+            Button("Add to Active List", systemImage: "plus", action: save)
             if entry.isPinned, let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
             if let pin { Button(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin", action: pin) }
             if let delete { Button("Delete", role: .destructive, action: delete) }

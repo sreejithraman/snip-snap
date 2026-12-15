@@ -180,7 +180,8 @@ final class PanelDialogPresenter {
 
         let hostingController = NSHostingController(
             rootView: PanelDialogSurface(
-                content: content, width: id == .clipboardPreview ? 520 : PanelDialogMetrics.width
+                content: content,
+                width: id == .clipboardPreview ? PanelDialogMetrics.clipboardPreviewWidth : PanelDialogMetrics.width
             )
                 .appFont(.body)
         )

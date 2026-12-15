@@ -1,6 +1,7 @@
 import ImageIO
 import QuickLook
 import SnipSnapCore
+import SnipSnapPersistence
 import SwiftUI
 
 extension ClipboardContentType {
@@ -28,10 +29,44 @@ struct ClipboardTypePicker: View {
     }
 }
 
+struct ClearClipboardTypeButton: View {
+    @Binding var selection: ClipboardContentType
+
+    var body: some View {
+        Button { selection = .all } label: {
+            Label(selection.title, systemImage: "xmark.circle.fill")
+        }
+        .help("Clear content type filter")
+        .accessibilityLabel("Clear \(selection.title) filter")
+        .accessibilityIdentifier("clear-clipboard-content-type")
+    }
+}
+
+struct ClipboardPreviewFile: Sendable {
+    let name: String
+    let url: URL?
+
+    @concurrent
+    static func resolve(_ entry: ClipboardEntry, in store: ClipboardFileStore) async -> [Self] {
+        func readable(_ url: URL?) -> URL? {
+            guard let url, url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            return url
+        }
+        if entry.ownedFiles.isEmpty {
+            return entry.fileURLs.map { Self(name: $0.lastPathComponent, url: readable($0)) }
+        }
+        return entry.ownedFiles.map { file in
+            Self(name: file.name, url: readable(try? store.url(for: file)))
+        }
+    }
+}
+
 struct ClipboardPreviewContent: View {
     let entry: ClipboardEntry
-    let files: [URL]
+    let fileStore: ClipboardFileStore
+    let fileRevision: Int
     var recognizedText: String = ""
+    @State private var files: [ClipboardPreviewFile] = []
     @State private var selectedFile: URL?
 
     var body: some View {
@@ -54,13 +89,14 @@ struct ClipboardPreviewContent: View {
                 }
                 ForEach(files.indices, id: \.self) { index in
                     let file = files[index]
-                    Button { selectedFile = file } label: {
-                        Label(file.lastPathComponent, systemImage: "doc")
+                    if let url = file.url {
+                        Button { selectedFile = url } label: {
+                            Label(file.name, systemImage: "doc")
+                        }
+                        .accessibilityHint("Shows a preview of the file")
+                    } else {
+                        Label("\(file.name) is unavailable on this device.", systemImage: "doc.badge.ellipsis")
                     }
-                    .accessibilityHint("Shows a preview of the file")
-                }
-                if files.isEmpty && !entry.fileURLs.isEmpty {
-                    Label("Files are unavailable on this device.", systemImage: "doc.badge.ellipsis")
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
@@ -76,10 +112,15 @@ struct ClipboardPreviewContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
+        .task(id: fileRevision) {
+            let resolved = await ClipboardPreviewFile.resolve(entry, in: fileStore)
+            guard !Task.isCancelled else { return }
+            files = resolved
+        }
 #if os(macOS)
-        .quickLookPreview($selectedFile, in: files)
+        .quickLookPreview($selectedFile, in: files.compactMap(\.url))
 #else
-        .attachmentPreview($selectedFile, in: files)
+        .attachmentPreview($selectedFile, in: files.compactMap(\.url))
 #endif
         .accessibilityIdentifier("clipboard-preview-content")
     }

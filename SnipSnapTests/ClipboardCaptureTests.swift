@@ -1,5 +1,6 @@
 import AppKit
 import SnipSnapCore
+import SnipSnapPersistence
 import XCTest
 @testable import SnipSnap
 
@@ -484,6 +485,28 @@ extension ClipboardHistoryTests {
         XCTAssertFalse(context.history.skipsNextCopy)
     }
 
+    func testSkipSurvivesRestoresAndSuppressedChangesAcrossExclusionUpdates() async throws {
+        let context = try makeContext()
+        let history = context.history
+        history.setExcludedApplication("test.private", name: "Private")
+        history.setSkipsNextCopy(true)
+        XCTAssertTrue(history.restore(clipboardEntry("Restored")))
+        history.applicationDidDeactivate("test.private")
+        XCTAssertTrue(history.skipsNextCopy)
+        let hold = history.beginSuppression()
+        writeText("Suppressed", to: context.pasteboard)
+        history.endSuppression(hold)
+        history.setExcludedApplication("test.private", name: nil)
+        XCTAssertTrue(history.skipsNextCopy)
+        writeText("Skip this", to: context.pasteboard)
+        history.poll()
+        XCTAssertFalse(history.skipsNextCopy)
+        writeText("Allowed", to: context.pasteboard)
+        history.poll()
+        await history.flushPersistence()
+        XCTAssertEqual(history.entries.map(\.text), ["Allowed", "Restored"])
+    }
+
     func testExclusionsCoverFrontmostSourceMarkerAndFastSwitchBeforePoll() async throws {
         let excluded = "test.private"
         let context = try makeContext(frontmostApplication: { ("test.public", "Public") })
@@ -540,17 +563,29 @@ extension ClipboardHistoryTests {
     }
 
     func testPrivateCaptureDoesNotRequestPromisedData() async throws {
-        let context = try makeContext(frontmostApplication: { ("test.private", "Private") })
-        context.history.setExcludedApplication("test.private", name: "Private")
-        let provider = ClipboardPrivateDataProvider()
-        let item = NSPasteboardItem()
-        item.setDataProvider(provider, forTypes: [.string])
-        context.pasteboard.clearContents()
-        XCTAssertTrue(context.pasteboard.writeObjects([item]))
-        context.history.poll()
-        await context.history.flushPersistence()
-        XCTAssertFalse(provider.didRead)
-        XCTAssertTrue(context.history.entries.isEmpty)
+        let context = try makeContext(frontmostApplication: { ("test.active", "Active") })
+        let history = context.history
+        func check(_ rule: String, marker: String? = nil) async {
+            let provider = ClipboardPrivateDataProvider()
+            let item = NSPasteboardItem()
+            item.setDataProvider(provider, forTypes: [.string])
+            if let marker { item.setString(marker, forType: .init("org.nspasteboard.source")) }
+            context.pasteboard.clearContents()
+            XCTAssertTrue(context.pasteboard.writeObjects([item]))
+            history.poll()
+            await history.flushPersistence()
+            XCTAssertFalse(provider.didRead, rule)
+            XCTAssertTrue(history.entries.isEmpty, rule)
+        }
+        history.setPaused(true)
+        await check("Paused")
+        history.setPaused(false)
+        history.setSkipsNextCopy(true)
+        await check("Skip next copy")
+        history.setExcludedApplication("test.private", name: "Private")
+        await check("Source marker", marker: "test.private")
+        history.setExcludedApplication("test.active", name: "Active")
+        await check("Frontmost application")
     }
 
     func testAlternateImageRepresentationsAreAvailableToRestoreAndPreview() async throws {
@@ -586,6 +621,9 @@ extension ClipboardHistoryTests {
         XCTAssertFalse(context.history.entries.contains { $0.id == entries[1].id })
         await context.history.togglePinned(id: entries[0].id)
         await context.history.flushPersistence()
+        XCTAssertFalse(context.history.pendingUploadIDs.contains(entries[0].id))
+        let store = ClipboardHistoryStore(url: context.storeURL)
+        _ = try await store.merge(ClipboardHistoryState(entries: [entries[0]]))
         let reloaded = ClipboardHistory(
             pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL
         )

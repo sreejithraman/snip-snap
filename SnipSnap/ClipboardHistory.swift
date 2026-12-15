@@ -347,7 +347,6 @@ final class ClipboardHistory: ObservableObject {
     private static let historyLimitKey = "clipboardHistoryLimit"
     @Published private(set) var historyLimit: Int
     @Published private(set) var pinSettings: ClipboardPinSettings
-    private var didLoadHistory = false
     private static let imageSearchKey = "clipboardImageSearch"
     @Published private(set) var imageSearchEnabled: Bool
     private let imageIndex: ClipboardImageIndex
@@ -448,9 +447,7 @@ final class ClipboardHistory: ObservableObject {
             do {
                 let loaded = try await sharedStore.load()
                 guard !Task.isCancelled, let self else { return }
-                self.state.merge(loaded)
-                self.didLoadHistory = true
-                self.publishHistory()
+                self.mergeCommittedHistory(loaded)
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.diagnostics.record(.failure(
@@ -515,18 +512,19 @@ final class ClipboardHistory: ObservableObject {
     func setExcludedApplication(_ id: String, name: String?) {
         guard !id.isEmpty, excludedApplications[id] != name else { return }
         // Invalidate any read or conversion started under the previous rules.
-        if !isCaptureHeld {
-            let count = pasteboard.changeCount
-            consumeSkippedCopy(ifChangedTo: count)
-            capture = .watching(handledChangeCount: count)
-        }
+        discardPendingCapture()
         excludedApplications[id] = name
         defaults.set(excludedApplications, forKey: Self.exclusionsKey)
     }
 
     func applicationDidDeactivate(_ id: String) {
         // A copy made just before the user switches apps can precede the next poll.
-        guard excludedApplications[id] != nil, !isCaptureHeld else { return }
+        guard excludedApplications[id] != nil else { return }
+        discardPendingCapture()
+    }
+
+    private func discardPendingCapture() {
+        guard !isCaptureHeld else { return }
         let count = pasteboard.changeCount
         consumeSkippedCopy(ifChangedTo: count)
         capture = .watching(handledChangeCount: count)
@@ -665,8 +663,7 @@ final class ClipboardHistory: ObservableObject {
                 updated = try await synchronizeHistory()
             }
             guard syncPhase == run else { return }
-            state.merge(updated)
-            publishHistory()
+            mergeCommittedHistory(updated)
             pendingUploadIDs.subtract(updated.entries.map(\.id))
             syncError = nil
         } catch is CancellationError { }
@@ -755,14 +752,12 @@ final class ClipboardHistory: ObservableObject {
         } catch {
             // A reset that failed before removing the binding still blocks the new generation.
             if isHistoryRetired, let kept = try? await sharedStore.load() {
-                state = kept
-                publishHistory()
+                mergeCommittedHistory(kept)
             }
             throw error
         }
         if isHistoryRetired {
-            state = try await sharedStore.load()
-            publishHistory()
+            mergeCommittedHistory(try await sharedStore.load())
         }
         syncError = nil
     }
@@ -790,7 +785,7 @@ final class ClipboardHistory: ObservableObject {
         guard Self.historyLimits.contains(limit), historyLimit != limit else { return }
         defaults.set(limit, forKey: Self.historyLimitKey)
         historyLimit = limit
-        publishHistory()
+        if publishHistory() { persist() }
     }
 
     func assignShortcut(_ number: Int?, to id: UUID) {
@@ -799,22 +794,25 @@ final class ClipboardHistory: ObservableObject {
         pinSettings.save(to: defaults)
     }
 
-    private func publishHistory(willPersist: Bool = false) {
+    private func mergeCommittedHistory(_ committed: ClipboardHistoryState) {
+        state.merge(committed)
+        if publishHistory() { persist() }
+        // A failed delete or an account handoff can temporarily hide a pin.
+        var updated = pinSettings
+        updated.reconcile(committed.entries)
+        if updated != pinSettings {
+            pinSettings = updated
+            updated.save(to: defaults)
+        }
+    }
+
+    @discardableResult
+    private func publishHistory() -> Bool {
         let trimmed = state.limitUnpinned(to: historyLimit)
         entries = state.entries
         if imageSearchEnabled { imageIndex.update(entries) }
-        if didLoadHistory, !pinSettings.assignments.isEmpty {
-            var updated = pinSettings
-            updated.reconcile(entries)
-            if updated != pinSettings {
-                pinSettings = updated
-                updated.save(to: defaults)
-            }
-        }
-        if trimmed {
-            pendingUploadIDs.formIntersection(entries.map(\.id))
-            if !willPersist { persist() }
-        }
+        if trimmed { pendingUploadIDs.formIntersection(entries.map(\.id)) }
+        return trimmed
     }
 
     func setPaused(_ paused: Bool) {
@@ -846,9 +844,17 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func setCaptureHolds(_ holds: ClipboardCaptureHolds) {
-        capture = holds.isReleased
-            ? .watching(handledChangeCount: pasteboard.changeCount)
-            : .held(holds)
+        if holds.isReleased {
+            resumeAfterInternalChange(pasteboard.changeCount)
+        } else {
+            capture = .held(holds)
+        }
+    }
+
+    private func resumeAfterInternalChange(_ count: Int) {
+        // An internal restore or a selection-capture handoff does not consume the user's skip.
+        if skipsNextCopy { skipAfterChangeCount = count }
+        capture = .watching(handledChangeCount: count)
     }
 
     var pasteboardChangeCount: Int { pasteboard.changeCount }
@@ -870,9 +876,7 @@ final class ClipboardHistory: ObservableObject {
             return nil
         }
         guard let changeCount = resolved.write(to: pasteboard, asPlainText: asPlainText) else { return nil }
-        if !isCaptureHeld {
-            capture = .watching(handledChangeCount: changeCount)
-        }
+        if !isCaptureHeld { resumeAfterInternalChange(changeCount) }
         var copied = entry
         copied.capturedAt = Date()
         copied.modifiedAt = copied.capturedAt
@@ -1009,7 +1013,7 @@ final class ClipboardHistory: ObservableObject {
     private func addToMemory(_ entry: ClipboardEntry) -> Bool {
         guard !isHistoryRetired else { return false }
         state.insert(entry)
-        publishHistory(willPersist: true)
+        publishHistory()
         if let inserted = entries.first(where: { $0.hasSamePayload(as: entry) }), inserted.isSyncEligible {
             pendingUploadIDs.insert(inserted.id)
         }
@@ -1033,8 +1037,7 @@ final class ClipboardHistory: ObservableObject {
     ) async {
         do {
             let persisted = try await sharedStore.merge(state)
-            state.merge(persisted)
-            publishHistory()
+            mergeCommittedHistory(persisted)
             onChange?()
         } catch {
             diagnostics.record(.failure(
@@ -1077,9 +1080,8 @@ final class ClipboardHistory: ObservableObject {
         do {
             try await queueHistoryWrite { [self] in
                 let updated = try await sharedStore.togglePinned(id: id)
-                state.merge(updated)
-                publishHistory()
-                pendingUploadIDs.insert(id)
+                mergeCommittedHistory(updated)
+                if entry(id: id) != nil { pendingUploadIDs.insert(id) }
                 onChange?()
             }.value
         } catch {
@@ -1115,8 +1117,7 @@ final class ClipboardHistory: ObservableObject {
     func checkedCLISnapshot() async throws -> [ClipboardEntry] {
         try await queueHistoryWrite { [self] in
             let loaded = try await sharedStore.merge(state)
-            state.merge(loaded)
-            publishHistory()
+            mergeCommittedHistory(loaded)
             persistenceError = nil
             return entries
         }.value
@@ -1147,10 +1148,9 @@ final class ClipboardHistory: ObservableObject {
         case .setPinned, .delete, .clear:
             try await queueHistoryWrite { [self] in
                 let updated = try await sharedStore.performCLI(action, isPaused: isPaused)
-                state.merge(updated)
-                publishHistory()
+                mergeCommittedHistory(updated)
                 persistenceError = nil
-                if case .setPinned(let id, _, _) = action { pendingUploadIDs.insert(id) }
+                if case .setPinned(let id, _, _) = action, entry(id: id) != nil { pendingUploadIDs.insert(id) }
                 onChange?()
             }.value
         default:

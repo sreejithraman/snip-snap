@@ -187,8 +187,11 @@ struct IOSAppRootView: View {
                     NavigationStack {
                         Group {
                             if let entry = session.clipboard.entries.first(where: { $0.id == id }) {
-                                ClipboardPreviewContent(entry: entry, files: session.clipboard.previewFileURLs(for: entry))
-                                    .id(entry.fingerprint)
+                                ClipboardPreviewContent(
+                                    entry: entry, fileStore: session.clipboard.files,
+                                    fileRevision: session.clipboard.filePreviewRevision
+                                )
+                                .id(entry.fingerprint)
                             } else {
                                 ContentUnavailableView("Entry unavailable", systemImage: "clipboard")
                             }

@@ -6,6 +6,25 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
+    func testPreviewKeepsOriginalNamesAndMatchesOnlyReadableFilesToTheirButtons() async throws {
+        let context = try makeContext()
+        let store = context.history.ownedFileStore
+        let files: [ClipboardOwnedFile] = [
+            .init(name: "Pending.pdf", relativePath: "one/pending.pdf"),
+            .init(name: "Invalid.pdf", relativePath: "../outside"),
+            .init(name: "Report.pdf", relativePath: "two/unique-prefix-Report.pdf")
+        ]
+        var entry = clipboardEntry("three files")
+        entry.ownedFiles = files
+        try store.importOwnedFile(files[2], data: Data([5]))
+        let previews = await ClipboardPreviewFile.resolve(entry, in: store)
+        XCTAssertEqual(previews.map(\.name), ["Pending.pdf", "Invalid.pdf", "Report.pdf"])
+        XCTAssertEqual(previews.map(\.url), [nil, nil, try store.url(for: files[2])])
+        try store.importOwnedFile(files[0], data: Data([1]))
+        let refreshed = await ClipboardPreviewFile.resolve(entry, in: store)
+        XCTAssertEqual(refreshed.map(\.url), [try store.url(for: files[0]), nil, try store.url(for: files[2])])
+    }
+
     func testPinShortcutsSurviveRelaunchRejectCollisionsAndFollowMergedPins() async throws {
         var first = clipboardEntry("pinned first")
         var second = clipboardEntry("pinned second")
@@ -37,6 +56,32 @@ extension ClipboardHistoryTests {
         reloaded.delete(id: second.id)
         await reloaded.flushPersistence()
         XCTAssertTrue(reloaded.pinSettings.assignments.isEmpty)
+    }
+
+    func testShortcutCleanupWaitsForACommittedDeleteAndRecoversAfterALoadFailure() async throws {
+        var pin = clipboardEntry("persisted pin")
+        pin.pinnedAt = Date()
+        let context = try makeContext(persistedEntries: [pin])
+        await context.history.waitForInitialLoad()
+        context.history.assignShortcut(6, to: pin.id)
+        let original = try Data(contentsOf: context.storeURL)
+        try Data("unreadable".utf8).write(to: context.storeURL)
+        context.history.delete(id: pin.id)
+        await context.history.flushPersistence()
+        XCTAssertNotNil(context.history.persistenceError)
+        XCTAssertEqual(ClipboardPinSettings(defaults: context.defaults).number(for: pin.id), 6)
+
+        let reloaded = ClipboardHistory(
+            pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL
+        )
+        await reloaded.waitForInitialLoad()
+        try original.write(to: context.storeURL)
+        _ = try await reloaded.checkedCLISnapshot()
+        XCTAssertTrue(reloaded.entry(id: pin.id)?.isPinned == true)
+        XCTAssertEqual(reloaded.pinSettings.number(for: pin.id), 6)
+        reloaded.delete(id: pin.id)
+        await reloaded.flushPersistence()
+        XCTAssertNil(ClipboardPinSettings(defaults: context.defaults).number(for: pin.id))
     }
 
     func testPinShortcutsAndPreviewLeaveCommandNumbersAndTextEditingAlone() {

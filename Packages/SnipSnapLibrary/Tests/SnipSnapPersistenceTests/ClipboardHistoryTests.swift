@@ -72,6 +72,30 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertFalse(active.entries[0].isPinned)
     }
 
+    func testTrimmedUnpinSurvivesReplayButAnotherOfflinePinSurvivesCleanup() throws {
+        let pin = text("old", time: 1, pinned: 2)
+        let other = text("new", time: 3)
+        let stale = ClipboardHistoryState(entries: [pin, other])
+        var unpinned = stale
+        unpinned.setPinned(false, id: pin.id, at: Date(timeIntervalSince1970: 5))
+        XCTAssertTrue(unpinned.limitUnpinned(to: 1, at: Date(timeIntervalSince1970: 6)))
+        let saved = try JSONEncoder().encode(unpinned)
+        var reloaded = try JSONDecoder().decode(ClipboardHistoryState.self, from: saved)
+        reloaded.merge(stale)
+        XCTAssertEqual(reloaded.entries, [other])
+        var offline = stale
+        offline.merge(unpinned)
+        XCTAssertEqual(offline, reloaded)
+
+        // This pin was made independently after the pin the user removed.
+        var later = pin
+        later.modifiedAt = Date(timeIntervalSince1970: 4)
+        later.pinnedAt = later.modifiedAt
+        reloaded.merge(ClipboardHistoryState(entries: [later]))
+        XCTAssertEqual(reloaded.entries.map(\.id), [pin.id, other.id])
+        XCTAssertEqual(reloaded.entries.first?.pinnedAt, later.pinnedAt)
+    }
+
     func testDeleteAliasRemovesCanonicalEntryAndStaleCopies() {
         let first = text("same")
         let second = text("same")

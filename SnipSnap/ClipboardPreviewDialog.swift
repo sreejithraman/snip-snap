@@ -18,7 +18,8 @@ struct ClipboardPreviewDialog: View {
             Divider()
             if let entry = history.entry(id: entryID) {
                 ClipboardPreviewContent(
-                    entry: entry, files: history.resolvedEntry(entry).fileURLs, recognizedText: history.imageText(for: entry)
+                    entry: entry, fileStore: history.ownedFileStore, fileRevision: history.filePreviewRevision,
+                    recognizedText: history.imageText(for: entry)
                 )
                     .id(entry.fingerprint)
             } else {
