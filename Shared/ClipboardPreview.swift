@@ -244,7 +244,7 @@ extension ClipboardTextDocument: UIViewRepresentable {
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.font = AppTypography.nativeFont(size: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        view.font = AppTypography.preferredFont(.body, compatibleWith: view.traitCollection)
         view.adjustsFontForContentSizeCategory = true
         view.textColor = .label
         return view
