@@ -240,6 +240,43 @@ extension PanelTests {
     }
 
     @MainActor
+    func testClipboardFilterAndGlobalSearchUseSeparateFieldEditorsAndRespectMarkedText() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let entry = ClipboardEntry(items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.model.showClipboard()
+        let filter = try XCTUnwrap(waitForTextField(in: fixture.hostingView, placeholder: "Filter Clipboard"))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(filter))
+        let editor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        editor.setMarkedText("m", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        let before = fixture.pasteboard.changeCount
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+        XCTAssertTrue(fixture.panel.isVisible)
+        editor.unmarkText()
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        fixture.coordinator.focusPanelSearch()
+        try await Task.sleep(for: .milliseconds(250))
+        let search = try XCTUnwrap(findTextField(in: fixture.hostingView, placeholder: "Search"))
+        let globalEditor = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue((globalEditor.delegate as AnyObject?) === search)
+        XCTAssertEqual(globalEditor.string, "")
+        replaceText(in: globalEditor, with: "basil")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.query, "basil")
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertEqual(fixture.model.clipboardSearchMatches.map(\.id), [entry.id])
+        await fixture.model.clipboardHistory.flushPersistence()
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)
@@ -322,7 +359,9 @@ extension PanelTests {
         )
         coordinator.attachPanelWindow(panel)
         panel.makeKeyAndOrderFront(nil)
-        let fixture = HostedPanelFixture(model: model, panel: panel, hostingView: hostingView, pasteboard: pasteboard)
+        let fixture = HostedPanelFixture(
+            model: model, coordinator: coordinator, panel: panel, hostingView: hostingView, pasteboard: pasteboard
+        )
         try await Task.sleep(for: .milliseconds(100))
         return fixture
     }
@@ -447,6 +486,7 @@ extension PanelTests {
 @MainActor
 private struct HostedPanelFixture {
     let model: AppModel
+    let coordinator: AppCoordinator
     let panel: SnipSnapPanel
     let hostingView: NSView
     let pasteboard: NSPasteboard

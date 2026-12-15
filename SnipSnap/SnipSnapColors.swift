@@ -8,6 +8,7 @@ enum SnipSnapColors {
     static let textError = AnyShapeStyle(Color(nsColor: .systemRed))
     static let doneStrikethrough = Color.secondary
 
+    static let searchMatch = Color(nsColor: .findHighlightColor).opacity(0.35)
     static let selectionEdge = Color.primary.opacity(0.50)
     static let compactSubduedFill = Color.primary.opacity(0.05)
     static let dropTargetFill = Color.primary.opacity(0.08)

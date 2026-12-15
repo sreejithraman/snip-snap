@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct ClipboardSettingsView: View {
-    @AppStorage("clipboardPasteOnReturn") private var pasteOnReturn = true
+    @ObservedObject var history: ClipboardHistory
 
     var body: some View {
         Form {
             Section {
-                Picker("Return in Clipboard", selection: $pasteOnReturn) {
+                Picker("Return in Clipboard", selection: $history.pasteOnReturn) {
                     Text("Paste in previous app").tag(true)
                     Text("Copy").tag(false)
                 }

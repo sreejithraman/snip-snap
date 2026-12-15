@@ -79,13 +79,15 @@ struct ApplicationFocus: Sendable {
     var activateSnipSnap: @MainActor @Sendable () -> Void
     var activate: @MainActor @Sendable (NSRunningApplication) -> Void
 
+    var pasteModifiersReleased: @MainActor @Sendable () -> Bool = { true }
     var postPaste: @MainActor @Sendable (pid_t) -> Bool = { _ in false }
 
     static let system = ApplicationFocus(
         frontmostApplication: { NSWorkspace.shared.frontmostApplication },
         activateSnipSnap: { NSApp.activate(ignoringOtherApps: true) },
         activate: { _ = $0.activate(options: []) },
-        postPaste: { ClipboardPasteDelivery.postCommandV(to: $0) }
+        pasteModifiersReleased: { ClipboardPasteDelivery.modifiersReleased() },
+        postPaste: { ApplicationCommandKey.post(kVK_ANSI_V, to: $0) }
     )
 }
 
@@ -317,6 +319,7 @@ final class AppCoordinator {
         if case .hiding = panelDialogs.active { return }
         panelFocusRequestGeneration += 1
         let focusRequestGeneration = panelFocusRequestGeneration
+        if model.isShowingClipboard { accessibilityPermissions.refresh() }
         if let externalApplication = frontmostExternalApplication() {
             clipboardDestination.application = externalApplication
         }
@@ -408,8 +411,9 @@ final class AppCoordinator {
         dismissPendingPanelDialogs()
         pendingPanelDialogs.removeAll()
         panelWindow?.orderOut(nil)
+        if !model.clipboardFilter.isEmpty { model.clipboardFilter = "" }
         if restoringPreviousApplication {
-            if let previousExternalApplication = clipboardDestination.application {
+            if let previousExternalApplication = clipboardDestination.application, !previousExternalApplication.isTerminated {
                 applicationFocus.activate(previousExternalApplication)
             }
         }
@@ -422,27 +426,25 @@ final class AppCoordinator {
         entryID: UUID,
         destination: NSRunningApplication?
     ) {
-        guard !panelDialogs.isPresented, model.editingID == nil,
+        guard panelWindow?.isVisible == true, !panelDialogs.isPresented, model.editingID == nil,
               model.isShowingClipboard, !model.isSearchExpanded,
               let entry = clipboardHistory.entry(id: entryID),
               !action.usesPlainText || entry.supportsPlainText else { return }
-        if action.pastes {
-            guard let destination, destination == clipboardDestination.application,
-                  !destination.isTerminated, accessibilityPermissions.refresh() else {
-                model.presentError(
-                    String(localized: "Can’t paste into that app. Copy the entry and use ⌘V instead."),
-                    operation: "clipboard.paste"
-                )
-                return
-            }
-        }
+        let targetMatches = destination == clipboardDestination.application
+        let canPaste = action.pastes && targetMatches && destination?.isTerminated == false
+            && accessibilityPermissions.refresh()
         guard let changeCount = model.writeClipboardEntry(
             entry, feedback: .silent, asPlainText: action.usesPlainText
         ) else { return }
-        hidePanel()
-        guard action.pastes, let destination else {
-            hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
-                     detail: String(localized: "Copied clipboard entry"))
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        hidePanel(restoringPreviousApplication: !action.pastes || targetMatches)
+        guard canPaste, let destination else {
+            if action.pastes {
+                hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
+            } else {
+                hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
+                         detail: String(localized: "Copied clipboard entry"))
+            }
             return
         }
         let generation = panelFocusRequestGeneration
@@ -453,7 +455,9 @@ final class AppCoordinator {
                 isCurrent: { panelFocusRequestGeneration == generation && panelWindow?.isVisible == false },
                 clipboardUnchanged: { clipboardHistory.pasteboardChangeCount == changeCount },
                 canPaste: { !destination.isTerminated && accessibilityPermissions.hasCurrentAccess },
-                post: applicationFocus.postPaste
+                post: applicationFocus.postPaste,
+                deadline: deadline,
+                modifiersReleased: applicationFocus.pasteModifiersReleased
             )
             switch outcome {
             case .posted, .superseded: break
@@ -997,7 +1001,7 @@ final class AppCoordinator {
                   application.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
                 return
             }
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.clipboardDestination.application = application
             }
         }

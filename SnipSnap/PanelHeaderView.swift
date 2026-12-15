@@ -6,7 +6,6 @@ struct PanelHeaderView: View {
     @ObservedObject var accessibilityPermissions: AccessibilityPermissionController
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     @Binding var showingViewOptions: Bool
-    @Binding var clipboardQuery: String
     let closePanel: () -> Void
     let expandSearch: () -> Void
     let collapseSearch: () -> Void
@@ -85,7 +84,7 @@ struct PanelHeaderView: View {
                 .accessibilityIdentifier("global-search-expand")
 
                 TextField(filteringClipboard ? "Filter Clipboard" : "Search",
-                          text: filteringClipboard ? $clipboardQuery : $model.query)
+                          text: filteringClipboard ? $model.clipboardFilter : $model.query)
                     .textFieldStyle(.plain)
                     .appFont(.body)
                     .foregroundStyle(SnipSnapColors.textPrimary)
@@ -93,11 +92,12 @@ struct PanelHeaderView: View {
                     .disabled(model.editingID != nil)
                     .accessibilityLabel(filteringClipboard ? "Filter Clipboard" : "Search all lists and Clipboard")
                     .accessibilityIdentifier(filteringClipboard ? "clipboard-filter" : "global-search-field")
+                    .id(filteringClipboard)
 
-                if !filteringClipboard || !clipboardQuery.isEmpty {
+                if !filteringClipboard || !model.clipboardFilter.isEmpty {
                     Button {
                         if filteringClipboard {
-                            clipboardQuery = ""
+                            model.clipboardFilter = ""
                             focusedTarget = .clipboard
                         } else {
                             collapseSearch()

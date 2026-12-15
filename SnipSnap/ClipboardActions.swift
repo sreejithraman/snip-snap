@@ -11,6 +11,10 @@ enum ClipboardAction {
     var pastes: Bool { self == .paste || self == .pastePlainText }
     var usesPlainText: Bool { self == .pastePlainText || self == .copyPlainText }
 
+    static func plainText(canPaste: Bool) -> Self {
+        canPaste ? .pastePlainText : .copyPlainText
+    }
+
     static func primary(pasteOnReturn: Bool, canPaste: Bool) -> Self {
         pasteOnReturn && canPaste ? .paste : .copy
     }
@@ -42,7 +46,7 @@ enum ClipboardKey: Equatable {
             case .option:
                 self = .perform(.primary(pasteOnReturn: !pasteOnReturn, canPaste: canPaste))
             case [.option, .shift]:
-                self = .perform(canPaste ? .pastePlainText : .copyPlainText)
+                self = .perform(.plainText(canPaste: canPaste))
             default: return nil
             }
         default: return nil
@@ -98,18 +102,22 @@ enum ClipboardPasteDelivery {
         clipboardUnchanged: () -> Bool,
         canPaste: () -> Bool,
         post: (pid_t) -> Bool,
-        timeout: Duration = .milliseconds(600)
+        deadline: ContinuousClock.Instant,
+        modifiersReleased: () -> Bool = { true }
     ) async -> Result {
-        let deadline = ContinuousClock.now + timeout
         while !Task.isCancelled, isCurrent() {
             guard clipboardUnchanged() else { return .clipboardChanged }
-            guard canPaste() else { return .unavailable }
+            guard canPaste(), ContinuousClock.now < deadline else { return .unavailable }
             let active = frontmost()
             if active == target {
-                return post(target) ? .posted : .unavailable
+                if modifiersReleased() {
+                    guard clipboardUnchanged() else { return .clipboardChanged }
+                    guard ContinuousClock.now < deadline else { return .unavailable }
+                    return post(target) ? .posted : .unavailable
+                }
+            } else if active != nil && active != ProcessInfo.processInfo.processIdentifier {
+                return .unavailable
             }
-            guard active == nil || active == ProcessInfo.processInfo.processIdentifier,
-                  ContinuousClock.now < deadline else { return .unavailable }
             do {
                 try await Task.sleep(for: .milliseconds(12))
             } catch { return .superseded }
@@ -117,15 +125,8 @@ enum ClipboardPasteDelivery {
         return .superseded
     }
 
-    static func postCommandV(to processID: pid_t) -> Bool {
-        guard let source = CGEventSource(stateID: .combinedSessionState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
-        else { return false }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.postToPid(processID)
-        up.postToPid(processID)
-        return true
+    static func modifiersReleased() -> Bool {
+        CGEventSource.flagsState(.combinedSessionState)
+            .intersection([.maskShift, .maskAlternate, .maskControl]).isEmpty
     }
 }

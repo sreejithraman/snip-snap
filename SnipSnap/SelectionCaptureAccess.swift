@@ -62,6 +62,29 @@ struct SelectionCaptureDependencies: Sendable {
     )
 }
 
+enum ApplicationCommandKey {
+    static func post(_ key: Int, to processID: pid_t) -> Bool {
+        guard let source = CGEventSource(stateID: .combinedSessionState),
+              let keyDown = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: CGKeyCode(key),
+                keyDown: true
+              ),
+              let keyUp = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: CGKeyCode(key),
+                keyDown: false
+              ) else {
+            return false
+        }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.postToPid(processID)
+        keyUp.postToPid(processID)
+        return true
+    }
+}
+
 private final class LiveSelectionSourceAccess: SelectionSourceAccess {
     var isTrusted: Bool {
         AXIsProcessTrusted()
@@ -140,24 +163,7 @@ private final class LiveSelectionSourceAccess: SelectionSourceAccess {
     }
 
     func postCopy(to processID: pid_t) -> Bool {
-        guard let source = CGEventSource(stateID: .combinedSessionState),
-              let keyDown = CGEvent(
-                keyboardEventSource: source,
-                virtualKey: CGKeyCode(kVK_ANSI_C),
-                keyDown: true
-              ),
-              let keyUp = CGEvent(
-                keyboardEventSource: source,
-                virtualKey: CGKeyCode(kVK_ANSI_C),
-                keyDown: false
-              ) else {
-            return false
-        }
-        keyDown.flags = .maskCommand
-        keyUp.flags = .maskCommand
-        keyDown.postToPid(processID)
-        keyUp.postToPid(processID)
-        return true
+        ApplicationCommandKey.post(kVK_ANSI_C, to: processID)
     }
 
     private static func stringAttribute(

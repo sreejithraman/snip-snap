@@ -44,7 +44,6 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
-    @State private var clipboardQuery = ""
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -98,6 +97,7 @@ struct ContentView: View {
             close: model.closeSnackbar,
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
+                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.floatingRowHeight : 0)
                 + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
@@ -133,7 +133,6 @@ struct ContentView: View {
                 accessibilityPermissions: accessibilityPermissions,
                 focusedTarget: $focusedTarget,
                 showingViewOptions: $showingViewOptions,
-                clipboardQuery: $clipboardQuery,
                 closePanel: { coordinator.hidePanel() },
                 expandSearch: { expandSearch() },
                 collapseSearch: { collapseSearch() },
@@ -208,7 +207,7 @@ struct ContentView: View {
             if isPresented { sendDestination = nil }
         }
         .onChange(of: model.isShowingClipboard) { _, _ in
-            clipboardQuery = ""
+            model.clipboardFilter = ""
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
@@ -262,7 +261,7 @@ struct ContentView: View {
         case .search:
             expandSearch()
         case .clipboard:
-            clipboardQuery = ""
+            model.clipboardFilter = ""
             focusedTarget = nil
             Task { @MainActor in
                 await Task.yield()
@@ -581,7 +580,6 @@ struct ContentView: View {
             ClipboardListView(
                 model: model,
                 coordinator: coordinator,
-                query: $clipboardQuery,
                 dragSessionController: dragSessionController,
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
@@ -1045,8 +1043,8 @@ struct ContentView: View {
         guard model.editingID == nil else { return }
         if model.isSearchExpanded {
             collapseSearch()
-        } else if model.isShowingClipboard && !clipboardQuery.isEmpty {
-            clipboardQuery = ""
+        } else if model.isShowingClipboard && !model.clipboardFilter.isEmpty {
+            model.clipboardFilter = ""
             focusedTarget = .clipboard
         } else if focusedTarget == .inlineEntry {
             let listID = model.activeListID

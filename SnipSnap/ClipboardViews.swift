@@ -5,7 +5,6 @@ import SwiftUI
 struct ClipboardListView: View {
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
-    @Binding var query: String
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
@@ -15,7 +14,8 @@ struct ClipboardListView: View {
     @ObservedObject private var history: ClipboardHistory
     @ObservedObject private var destination: ClipboardDestination
     @ObservedObject private var permissions: AccessibilityPermissionController
-    @AppStorage("clipboardPasteOnReturn") private var pasteOnReturn = true
+    private var pasteOnReturn: Bool { history.pasteOnReturn }
+    private var query: String { model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var selection = ClipboardSelection()
     @State private var commandNumberOwner = CommandNumberOwner()
     @State private var hasScrolledFromTop = false
@@ -23,7 +23,6 @@ struct ClipboardListView: View {
     init(
         model: AppModel,
         coordinator: AppCoordinator,
-        query: Binding<String>,
         dragSessionController: PanelDragSessionController,
         commandNumberPicker: CommandNumberPicker,
         focusedTarget: FocusState<PanelFocusTarget?>.Binding,
@@ -33,7 +32,6 @@ struct ClipboardListView: View {
     ) {
         self.model = model
         self.coordinator = coordinator
-        _query = query
         self.dragSessionController = dragSessionController
         self.commandNumberPicker = commandNumberPicker
         _focusedTarget = focusedTarget
@@ -56,7 +54,7 @@ struct ClipboardListView: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 entryList(entries, app: app)
-                    .onChange(of: entries.map(\.id), initial: true) { _, ids in
+                    .onChange(of: entries.map(\.id)) { _, ids in
                         guard isInteractive else { return }
                         updateNumberedRows(ids)
                         selection.reconcile(entries, searching: !query.isEmpty)
@@ -88,6 +86,9 @@ struct ClipboardListView: View {
                     handleKey(event, entries: entries, app: app)
                 }
             }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            if destination.application?.isTerminated == true { destination.application = nil }
         }
         .onDisappear { commandNumberPicker.releaseOwner(commandNumberOwner) }
     }
@@ -171,7 +172,7 @@ struct ClipboardListView: View {
             },
             paste: app == nil ? nil : { perform(.paste, entry.id, app) },
             plainTextAction: entry.supportsPlainText ? {
-                perform(app == nil ? .copyPlainText : .pastePlainText, entry.id, app)
+                perform(.plainText(canPaste: app != nil), entry.id, app)
             } : nil,
             filePreviewRevision: history.filePreviewRevision,
             syncStatus: history.status(for: entry),
@@ -199,7 +200,7 @@ struct ClipboardListView: View {
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             if entry.supportsPlainText {
                 Button("Plain text") {
-                    perform(app == nil ? .copyPlainText : .pastePlainText, entry.id, app)
+                    perform(.plainText(canPaste: app != nil), entry.id, app)
                 }
                 .help(app == nil ? "Copy as Plain Text (⌥⇧↩)" : "Paste as Plain Text (⌥⇧↩)")
                 .accessibilityLabel(app == nil ? "Copy as Plain Text" : "Paste as Plain Text")
@@ -229,8 +230,13 @@ struct ClipboardListView: View {
     }
 
     private func perform(_ action: ClipboardAction, _ id: UUID, _ app: NSRunningApplication?) {
-        guard isInteractive else { return }
-        coordinator.performClipboardAction(action, entryID: id, destination: app)
+        guard isInteractive, !coordinator.panelDialogs.isPresented else { return }
+        if action.pastes {
+            coordinator.performClipboardAction(action, entryID: id, destination: app)
+        } else if let entry = history.entry(id: id) {
+            _ = model.writeClipboardEntry(entry, feedback: .notify, asPlainText: action.usesPlainText)
+            focusedTarget = .clipboard
+        }
     }
 
     private func handleKey(_ event: NSEvent, entries: [ClipboardEntry], app: NSRunningApplication?) -> Bool {
@@ -245,10 +251,10 @@ struct ClipboardListView: View {
             selection.move(delta, in: entries)
         case .perform(let action):
             guard !event.isARepeat, let id = selection.id, entries.contains(where: { $0.id == id }) else { return true }
-            perform(action, id, app)
+            coordinator.performClipboardAction(action, entryID: id, destination: app)
         case .cancel:
             guard !event.isARepeat else { return true }
-            if query.isEmpty { coordinator.hidePanel() } else { query = "" }
+            if model.clipboardFilter.isEmpty { coordinator.hidePanel() } else { model.clipboardFilter = "" }
         }
         return true
     }
@@ -360,15 +366,17 @@ struct ClipboardEntryRow: View {
                 adapter: dragAdapter
             )
         }
-        .simultaneousGesture(TapGesture().onEnded { onSelect?() })
+        .simultaneousGesture(TapGesture().onEnded { onSelect?() }, isEnabled: onSelect != nil)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .contextMenu {
-            Button("Copy", action: performCopy)
-            if let paste { Button("Paste", action: paste) }
-            if let plainTextAction {
-                Button(paste == nil ? "Copy as Plain Text" : "Paste as Plain Text", action: plainTextAction)
+            if onSelect != nil {
+                Button("Copy", action: performCopy)
+                if let paste { Button("Paste", action: paste) }
+                if let plainTextAction {
+                    Button(paste == nil ? "Copy as Plain Text" : "Paste as Plain Text", action: plainTextAction)
+                }
+                Divider()
             }
-            Divider()
             Button("Add to Active List", action: save)
             if let pin { Button(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin", action: pin) }
             if let delete { Button("Delete", role: .destructive, action: delete) }
@@ -504,7 +512,7 @@ struct ClipboardMatch {
             excerpt = nil
             return
         }
-        if text.utf8.count <= SnipTextPreview.characterLimit,
+        if !entry.text.isEmpty, text.utf8.count <= SnipTextPreview.characterLimit,
            let range = text.localizedStandardRange(of: needle),
            text[..<range.lowerBound].count < 55,
            !text[..<range.lowerBound].contains(where: \.isNewline) {
@@ -526,7 +534,7 @@ struct ClipboardMatch {
 
     private static func highlight(_ text: Substring, _ match: Range<String.Index>) -> AttributedString {
         var marked = AttributedString(text[match])
-        marked.backgroundColor = Color.accentColor.opacity(0.22)
+        marked.backgroundColor = SnipSnapColors.searchMatch
         marked.inlinePresentationIntent = .stronglyEmphasized
         return AttributedString(text[..<match.lowerBound]) + marked + AttributedString(text[match.upperBound...])
     }

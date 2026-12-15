@@ -80,7 +80,7 @@ extension ClipboardHistoryTests {
         var entry = clipboardEntry("Mint")
         let html = Data("<b>Mint</b>".utf8)
         entry.items[0].representations.append(.init(type: NSPasteboard.PasteboardType.html.rawValue, data: html))
-        XCTAssertTrue(context.history.restore(entry, asPlainText: true))
+        XCTAssertNotNil(context.history.restoreWithChangeCount(entry, asPlainText: true))
         XCTAssertEqual(context.pasteboard.string(forType: .string), "Mint")
         XCTAssertNil(context.pasteboard.data(forType: .html))
         XCTAssertNil(context.pasteboard.data(forType: .rtf))
@@ -97,7 +97,7 @@ extension ClipboardHistoryTests {
         let context = try makeContext()
         let mixed = clipboardEntry("caption", byteCount: 256)
         let before = context.pasteboard.changeCount
-        XCTAssertFalse(context.history.restore(mixed, asPlainText: true))
+        XCTAssertNil(context.history.restoreWithChangeCount(mixed, asPlainText: true))
         XCTAssertEqual(context.pasteboard.changeCount, before)
     }
 
@@ -108,7 +108,7 @@ extension ClipboardHistoryTests {
         let outcome = await ClipboardPasteDelivery.deliver(
             to: target, frontmost: { frontmost.removeFirst() }, isCurrent: { true },
             clipboardUnchanged: { true }, canPaste: { true },
-            post: { posted.append($0); return true }
+            post: { posted.append($0); return true }, deadline: .now + .seconds(1)
         )
         XCTAssertEqual(outcome, .posted)
         XCTAssertEqual(posted, [target])
@@ -120,20 +120,132 @@ extension ClipboardHistoryTests {
             active: pid_t? = 1234,
             current: Bool = true,
             unchanged: Bool = true,
-            allowed: Bool = true
+            allowed: Bool = true,
+            deadline: ContinuousClock.Instant = .now + .seconds(1)
         ) async {
             let outcome = await ClipboardPasteDelivery.deliver(
                 to: 1234, frontmost: { active }, isCurrent: { current },
                 clipboardUnchanged: { unchanged }, canPaste: { allowed },
-                post: { _ in XCTFail("Unexpected paste"); return true }, timeout: .zero
+                post: { _ in XCTFail("Unexpected paste"); return true }, deadline: deadline
             )
             XCTAssertEqual(outcome, expected)
         }
         await check(.unavailable, active: 5678)
-        await check(.unavailable, active: nil)
+        await check(.unavailable, active: nil, deadline: .now)
+        await check(.unavailable, deadline: .now)
         await check(.superseded, current: false)
         await check(.clipboardChanged, unchanged: false)
         await check(.unavailable, allowed: false)
+    }
+
+    func testPasteWaitsForHeldModifiersAndRechecksClipboardBeforePosting() async {
+        var held = true
+        var unchanged = true
+        let outcome = await ClipboardPasteDelivery.deliver(
+            to: 1234, frontmost: { 1234 }, isCurrent: { true },
+            clipboardUnchanged: { unchanged }, canPaste: { true },
+            post: { _ in XCTFail("A newer copy must not be pasted"); return false },
+            deadline: .now + .seconds(1),
+            modifiersReleased: {
+                if held { held = false; return false }
+                unchanged = false
+                return true
+            }
+        )
+        XCTAssertEqual(outcome, .clipboardChanged)
+    }
+
+    func testClipboardReturnSettingIsLocalAndPersists() throws {
+        let context = try makeContext()
+        XCTAssertTrue(context.history.pasteOnReturn)
+        context.history.pasteOnReturn = false
+        let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
+        XCTAssertFalse(reloaded.pasteOnReturn)
+        XCTAssertEqual(ClipboardAction.primary(pasteOnReturn: reloaded.pasteOnReturn, canPaste: true), .copy)
+    }
+
+    func testWriteReturnsItsOwnChangeCountAndPendingPasteDoesNotSuppressANewerCopy() async throws {
+        let context = try makeContext()
+        await context.history.waitForInitialLoad()
+        let entry = clipboardEntry("Selected")
+        let ownership = try XCTUnwrap(context.history.restoreWithChangeCount(entry, asPlainText: false))
+        XCTAssertEqual(ownership, context.pasteboard.changeCount)
+        writeText("Newer", to: context.pasteboard)
+        let outcome = await ClipboardPasteDelivery.deliver(
+            to: 1234, frontmost: { 1234 }, isCurrent: { true },
+            clipboardUnchanged: { context.pasteboard.changeCount == ownership }, canPaste: { true },
+            post: { _ in XCTFail("A newer copy must not be pasted"); return false },
+            deadline: .now + .seconds(1)
+        )
+        XCTAssertEqual(outcome, .clipboardChanged)
+        context.history.poll()
+        XCTAssertEqual(context.history.entries.map(\.text), ["Newer", "Selected"])
+        await context.history.flushPersistence()
+    }
+
+    func testUnavailableFileKeepsPanelOpenAndLeavesClipboardUntouched() async throws {
+        let fileName = UUID().uuidString + ".png"
+        let entry = ClipboardEntry(
+            items: [.init(representations: [.init(
+                type: NSPasteboard.PasteboardType.fileURL.rawValue,
+                data: Data("file:///tmp/\(fileName)".utf8)
+            )])],
+            pinnedAt: Date(), ownedFiles: [.init(name: fileName, relativePath: fileName)]
+        )
+        let context = try makeContext(persistedEntries: [entry])
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: context.history)
+        await context.history.waitForInitialLoad()
+        let recorder = ApplicationFocusRecorder(frontmostApplication: nil)
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: context.defaults),
+            isAccessibilityTrusted: { true }, applicationFocus: recorder.focus
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        coordinator.toggleClipboard()
+        defer { coordinator.hidePanel() }
+        writeText("Untouched", to: context.pasteboard)
+        let before = context.pasteboard.changeCount
+        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: nil)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(context.pasteboard.changeCount, before)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "Untouched")
+        XCTAssertNotNil(model.latestFailure)
+    }
+
+    func testRevokedAccessFallsBackToPlainCopyAndDismissesWithoutPosting() async throws {
+        let context = try makeContext()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: context.history)
+        await context.history.waitForInitialLoad()
+        var entry = clipboardEntry("Mint")
+        entry.items[0].representations.append(.init(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<b>Mint</b>".utf8)))
+        XCTAssertTrue(context.history.restore(entry))
+        let previous = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+        })
+        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
+        var focus = recorder.focus
+        focus.postPaste = { _ in XCTFail("Accessibility was revoked"); return false }
+        var allowed = true
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: context.defaults),
+            isAccessibilityTrusted: { allowed }, applicationFocus: focus
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        coordinator.toggleClipboard()
+        model.clipboardFilter = "mint"
+        allowed = false
+        coordinator.performClipboardAction(.pastePlainText, entryID: entry.id, destination: previous)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(coordinator.accessibilityPermissions.isGranted)
+        XCTAssertTrue(model.clipboardFilter.isEmpty)
+        XCTAssertEqual(context.pasteboard.string(forType: .string), "Mint")
+        XCTAssertNil(context.pasteboard.data(forType: .html))
+        XCTAssertEqual(recorder.requests, [.snipSnap, .application(previous.processIdentifier)])
+        await context.history.flushPersistence()
     }
 
     func testPasteRestoresPreviousAppAndDeliversTheSelectedEntry() async throws {
