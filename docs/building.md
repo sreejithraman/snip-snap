@@ -142,6 +142,14 @@ With no local signing setup, this command uses ad hoc signing. The Dev app
 uses local data and receives no CloudKit entitlement. macOS may ask for a new
 Accessibility grant after the app changes.
 
+Each worktree gets a numbered Dev slot. Claiming a slot or running
+`./scripts/dev-slot.sh list` moves unused Mac, iOS and Cloud Dev build products
+and compiler caches to the Mac's Trash. Cleanup requires an unclaimed slot and
+Xcode metadata pointing to a worktree that no longer exists. It skips locked
+builds and open files, and keeps app data, package checkouts, test results,
+logs and recovery backups. An identical installed Cloud Dev copy also moves
+to Trash. This leaves apps on devices and simulators alone.
+
 For a stable developer-signed identity, copy the example once:
 
 ```sh
