@@ -156,6 +156,34 @@ final class CommandNumberPickerTests: XCTestCase {
         XCTAssertEqual(picker.target(forNumber: 1), visibleTarget)
     }
 
+    func testRapidSearchExitRestoresClipboardNumbersEvenWhenResultsDetachLater() async {
+        let picker = CommandNumberPicker(revealDelay: .zero)
+        let page = CommandNumberOwner()
+        let results = CommandNumberOwner()
+        let clip = CommandNumberTarget.clipboardEntry(uuid(0))
+        let other = CommandNumberTarget.clipboardEntry(uuid(1))
+        picker.setOrderedTargets([other, clip], owner: page)
+        picker.setViewport(CGRect(x: 0, y: 0, width: 100, height: 100), owner: page)
+        picker.setRowFrame(clip, frame: CGRect(x: 0, y: 0, width: 100, height: 40), owner: page)
+        picker.handleCommand(isDown: true)
+        await waitForReveal(picker)
+        XCTAssertEqual(picker.target(forNumber: 1), clip)
+
+        picker.setScope(nil) // Search has no query yet.
+        XCTAssertNil(picker.target(forNumber: 1))
+        XCTAssertTrue(picker.numbers.isEmpty)
+        picker.setOrderedTargets([other], owner: results, scope: .search)
+        picker.setScope(.search)
+        XCTAssertEqual(picker.target(forNumber: 1), other)
+        picker.setScope(.page)
+        picker.setOrderedTargets([other], owner: results, scope: .search)
+        XCTAssertEqual(picker.target(forNumber: 1), clip)
+        picker.releaseOwner(results)
+        XCTAssertEqual(picker.displayedNumber(for: clip), 1)
+        XCTAssertEqual(picker.target(forNumber: 1), clip)
+        XCTAssertNil(picker.target(forNumber: 2))
+    }
+
     func testReleasingDepartingOwnerPreservesTheActiveOwnerFrame() {
         let picker = CommandNumberPicker()
         let departingOwner = CommandNumberOwner()
