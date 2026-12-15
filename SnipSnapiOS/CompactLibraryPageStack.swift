@@ -33,7 +33,8 @@ struct CompactLibraryPageStack: View {
         var pagePanMayStart = false
     }
     let model: IOSAppModel
-    let clipboard: IOSClipboardModel
+    let device: IOSAppSession
+    private var clipboard: IOSClipboardModel { device.clipboard }
     let clipboardViewState: ClipboardViewState
     let copyShare: IOSCopyShareCoordinator
     @Binding var sheet: AppSheet?
@@ -136,8 +137,8 @@ struct CompactLibraryPageStack: View {
                     model: clipboard,
                     libraryModel: model,
                     copyShare: copyShare,
-                    syncedContentSettings: libraryActions.syncedContentSettings,
-                    syncNow: libraryActions.syncNow,
+                    syncedContentSettings: device.syncedContentSettings,
+                    syncNow: { await device.retrySyncWhenPossible() },
                     sheet: $sheet,
                     settings: { sheet = .settings },
                     isActivePage: isActivePage,
@@ -213,8 +214,8 @@ struct CompactLibraryPageStack: View {
         case .clipboard:
             ClipboardActionsMenu(
                 model: clipboard, libraryModel: model,
-                syncedContentSettings: libraryActions.syncedContentSettings,
-                syncNow: libraryActions.syncNow, settings: { sheet = .settings },
+                syncedContentSettings: device.syncedContentSettings,
+                syncNow: { await device.retrySyncWhenPossible() }, settings: { sheet = .settings },
                 anchorsDevelopmentBadge: libraryActions.anchorsDevelopmentBadge
             )
         case .list:

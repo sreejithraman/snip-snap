@@ -61,7 +61,7 @@ module CIChanges
     scripts/ios-simulator-policy-tests.sh scripts/ios-target-policy-tests.sh
     scripts/ios-test-selection-tests.sh scripts/ios-test-selection.rb scripts/local-share-fixture.py
     scripts/localization-policy-tests.sh scripts/mac-test-signing-tests.sh
-    scripts/owned-command-tests.sh scripts/promote-release.sh scripts/publish-beta.sh
+    scripts/owned-command-tests.sh scripts/promote-release.sh scripts/prune-dev-builds.py scripts/publish-beta.sh
     scripts/release-automation-tests.sh scripts/release-automation.sh scripts/release-build-number.sh
     scripts/release-matrix-tests-tests.sh scripts/release-matrix-tests.sh scripts/release-notes-tests.rb
     scripts/release-notes.rb scripts/release-policy-tests.sh scripts/release-policy.sh

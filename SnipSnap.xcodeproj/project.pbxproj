@@ -31,6 +31,7 @@
 		10000000000000000000000B /* SnipSnapPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013 /* SnipSnapPanel.swift */; };
 		10000000000000000000000C /* AppCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014 /* AppCoordinator.swift */; };
 		E40000000000000000000001 /* PanelDialogPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000002 /* PanelDialogPresenter.swift */; };
+		C129A0EBEC55E197B7D7EC54 /* MacLibrarySelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE1A8B2F2607616354C9D980 /* MacLibrarySelection.swift */; };
 		10000000000000000000000D /* CaptureHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015 /* CaptureHUD.swift */; };
 		10000000000000000000000E /* SnipCardRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000016 /* SnipCardRow.swift */; };
 		100000000000000000000011 /* SnipListModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019 /* SnipListModels.swift */; };
@@ -125,6 +126,7 @@
 		CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000003 /* CommandNumberPickerTests.swift */; };
 		10000000000000000000002D /* PreviewImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000036 /* PreviewImageCache.swift */; };
 		10000000000000000000002E /* ComposerDraftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000037 /* ComposerDraftStore.swift */; };
+		5ABBA0521CDD218E57E69DE3 /* LibraryAccountSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 452BD542DD12D128CC06175B /* LibraryAccountSignIn.swift */; };
 		100000000000000000000030 /* AttachmentPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000039 /* AttachmentPreview.swift */; };
 		100000000000000000000031 /* SnipDragExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000003A /* SnipDragExport.swift */; };
 		D11000000000000000000001 /* SnipPasteboardExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12000000000000000000001 /* SnipPasteboardExport.swift */; };
@@ -136,9 +138,11 @@
 		100000000000000000000037 /* SnipListIconCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000040 /* SnipListIconCatalog.swift */; };
 		100000000000000000000038 /* PanelCardInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000041 /* PanelCardInteraction.swift */; };
 		100000000000000000000039 /* SyncedContentSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000042 /* SyncedContentSettingsView.swift */; };
+		68F7158400E00BDA3F6D933D /* LibraryAccountViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A64F524A261183401CC5FF6 /* LibraryAccountViews.swift */; };
 		AB1000000000000000000001 /* UpdateChannelSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB2000000000000000000001 /* UpdateChannelSettings.swift */; };
 		AB1000000000000000000002 /* UpdateChannelSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB2000000000000000000002 /* UpdateChannelSettingsTests.swift */; };
 		10000000000000000000003A /* CloudDevTransportContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000043 /* CloudDevTransportContractTests.swift */; };
+		1C0000000000000000000002 /* CloudWebContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C0000000000000000000002 /* CloudWebContractTests.swift */; };
 		10000000000000000000003B /* ComposerDraftStore+ScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000044 /* ComposerDraftStore+ScreenCapture.swift */; };
 		B10000000000000000000001 /* AccessibilityPermissionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000001 /* AccessibilityPermissionController.swift */; };
 		B10000000000000000000002 /* PanelContentCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* PanelContentCard.swift */; };
@@ -155,6 +159,7 @@
 		D00000000000000000000023 /* SnipSnapPersistence in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000013 /* SnipSnapPersistence */; };
 		E10000000000000000000001 /* SnipSnapiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000001 /* SnipSnapiOSApp.swift */; };
 		E10000000000000000000040 /* IOSAppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000040 /* IOSAppSession.swift */; };
+		493471EEDAEC8441980B0421 /* IOSLibrarySessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF181D6A3F3DDA9388AC5992 /* IOSLibrarySessions.swift */; };
 		E10000000000000000000041 /* IOSUITestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000041 /* IOSUITestSupport.swift */; };
 		E10000000000000000000002 /* IOSAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000002 /* IOSAppModel.swift */; };
 		2C90411003160A0DE9032B45 /* IOSAppModel+Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */; };
@@ -181,6 +186,7 @@
 		E1000000000000000000000A /* SnipSnapPersistence in Frameworks */ = {isa = PBXBuildFile; productRef = EF0000000000000000000002 /* SnipSnapPersistence */; };
 		E1000000000000000000000E /* SnipSnapCloud in Frameworks */ = {isa = PBXBuildFile; productRef = EF0000000000000000000004 /* SnipSnapCloud */; };
 		E1000000000000000000000B /* IOSAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000009 /* IOSAppModelTests.swift */; };
+		ACBDD0F019B1DA890194806C /* IOSLibrarySessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2ADCE3B552180CB2AD97A0 /* IOSLibrarySessionsTests.swift */; };
 		F8A1D64C09284B9B91D17A01 /* IOSCopyShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8A1D64C09284B9B91D17A02 /* IOSCopyShareTests.swift */; };
 		C260D1A60000000000000001 /* ShareExtensionDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C260D1A60000000000000002 /* ShareExtensionDiagnosticsTests.swift */; };
 		C260D1A60000000000000003 /* ShareExtensionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* ShareExtensionModel.swift */; };
@@ -202,6 +208,7 @@
 		E1000000000000000000002C /* ComposerTextInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000000000000000000002C /* ComposerTextInput.swift */; };
 		E10000000000000000000023 /* AttachmentImageViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000023 /* AttachmentImageViewer.swift */; };
 		E10000000000000000000021 /* SyncedContentSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000021 /* SyncedContentSettingsView.swift */; };
+		85A3FE524CD1DC9F4DBF76D0 /* LibraryAccountViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A64F524A261183401CC5FF6 /* LibraryAccountViews.swift */; };
 		F10000000000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001 /* ShareViewController.swift */; };
 		F10000000000000000000002 /* ShareExtensionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* ShareExtensionModel.swift */; };
 		F10000000000000000000003 /* ShareExtensionInputLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* ShareExtensionInputLoader.swift */; };
@@ -214,6 +221,7 @@
 		E10000000000000000000042 /* IOSHapticFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000042 /* IOSHapticFeedback.swift */; };
 		E10000000000000000000033 /* CompactLibraryControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000033 /* CompactLibraryControls.swift */; };
 		E10000000000000000000034 /* ComposerDraftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000037 /* ComposerDraftStore.swift */; };
+		31E06E728D7DF23E559D6620 /* LibraryAccountSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 452BD542DD12D128CC06175B /* LibraryAccountSignIn.swift */; };
 		E10000000000000000000036 /* SnipListIconCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000040 /* SnipListIconCatalog.swift */; };
 		E10000000000000000000037 /* SnipListIconPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000036 /* SnipListIconPicker.swift */; };
 		E10000000000000000000035 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000035 /* PrivacyInfo.xcprivacy */; };
@@ -374,6 +382,7 @@
 		200000000000000000000013 /* SnipSnapPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapPanel.swift; sourceTree = "<group>"; };
 		200000000000000000000014 /* AppCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCoordinator.swift; sourceTree = "<group>"; };
 		E40000000000000000000002 /* PanelDialogPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelDialogPresenter.swift; sourceTree = "<group>"; };
+		EE1A8B2F2607616354C9D980 /* MacLibrarySelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLibrarySelection.swift; sourceTree = "<group>"; };
 		200000000000000000000015 /* CaptureHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureHUD.swift; sourceTree = "<group>"; };
 		200000000000000000000016 /* SnipCardRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipCardRow.swift; sourceTree = "<group>"; };
 		200000000000000000000019 /* SnipListModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListModels.swift; sourceTree = "<group>"; };
@@ -469,6 +478,7 @@
 		CA2000000000000000000003 /* CommandNumberPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPickerTests.swift; sourceTree = "<group>"; };
 		200000000000000000000036 /* PreviewImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewImageCache.swift; sourceTree = "<group>"; };
 		200000000000000000000037 /* ComposerDraftStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerDraftStore.swift; sourceTree = "<group>"; };
+		452BD542DD12D128CC06175B /* LibraryAccountSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAccountSignIn.swift; sourceTree = "<group>"; };
 		A20000000000000000000001 /* SnipSnapTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapTheme.swift; sourceTree = "<group>"; };
 		AC2000000000000000000001 /* SnipListAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListAppearance.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
@@ -490,9 +500,11 @@
 		200000000000000000000040 /* SnipListIconCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListIconCatalog.swift; sourceTree = "<group>"; };
 		200000000000000000000041 /* PanelCardInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelCardInteraction.swift; sourceTree = "<group>"; };
 		200000000000000000000042 /* SyncedContentSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncedContentSettingsView.swift; sourceTree = "<group>"; };
+		5A64F524A261183401CC5FF6 /* LibraryAccountViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAccountViews.swift; sourceTree = "<group>"; };
 		AB2000000000000000000001 /* UpdateChannelSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChannelSettings.swift; sourceTree = "<group>"; };
 		AB2000000000000000000002 /* UpdateChannelSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChannelSettingsTests.swift; sourceTree = "<group>"; };
 		200000000000000000000043 /* CloudDevTransportContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDevTransportContractTests.swift; sourceTree = "<group>"; };
+		2C0000000000000000000002 /* CloudWebContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWebContractTests.swift; sourceTree = "<group>"; };
 		200000000000000000000044 /* ComposerDraftStore+ScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ComposerDraftStore+ScreenCapture.swift"; sourceTree = "<group>"; };
 		B20000000000000000000001 /* AccessibilityPermissionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityPermissionController.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* PanelContentCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelContentCard.swift; sourceTree = "<group>"; };
@@ -507,6 +519,7 @@
 		D00000000000000000000004 /* Local.example.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.example.xcconfig; sourceTree = "<group>"; };
 		E20000000000000000000001 /* SnipSnapiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapiOSApp.swift; sourceTree = "<group>"; };
 		E20000000000000000000040 /* IOSAppSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppSession.swift; sourceTree = "<group>"; };
+		AF181D6A3F3DDA9388AC5992 /* IOSLibrarySessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSLibrarySessions.swift; sourceTree = "<group>"; };
 		E20000000000000000000041 /* IOSUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSUITestSupport.swift; sourceTree = "<group>"; };
 		E20000000000000000000002 /* IOSAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppModel.swift; sourceTree = "<group>"; };
 		90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IOSAppModel+Attachments.swift"; sourceTree = "<group>"; };
@@ -530,6 +543,7 @@
 		E20000000000000000000007 /* PreviewSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewSupport.swift; sourceTree = "<group>"; };
 		E20000000000000000000008 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E20000000000000000000009 /* IOSAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppModelTests.swift; sourceTree = "<group>"; };
+		CA2ADCE3B552180CB2AD97A0 /* IOSLibrarySessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSLibrarySessionsTests.swift; sourceTree = "<group>"; };
 		F8A1D64C09284B9B91D17A02 /* IOSCopyShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSCopyShareTests.swift; sourceTree = "<group>"; };
 		C260D1A60000000000000002 /* ShareExtensionDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtensionDiagnosticsTests.swift; sourceTree = "<group>"; };
 		B1B000000000000000000101 /* CompactLibraryPageStack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompactLibraryPageStack.swift; sourceTree = "<group>"; };
@@ -724,6 +738,7 @@
 				20000000000000000000001B /* PasteboardSnapshotStore.swift */,
 				200000000000000000000014 /* AppCoordinator.swift */,
 				E40000000000000000000002 /* PanelDialogPresenter.swift */,
+				EE1A8B2F2607616354C9D980 /* MacLibrarySelection.swift */,
 				B20000000000000000000001 /* AccessibilityPermissionController.swift */,
 				200000000000000000000015 /* CaptureHUD.swift */,
 				200000000000000000000011 /* ShortcutModel.swift */,
@@ -846,6 +861,7 @@
 				B20000000000000000000004 /* ClipboardEntryDragExportTests.swift */,
 				CA2000000000000000000003 /* CommandNumberPickerTests.swift */,
 				200000000000000000000043 /* CloudDevTransportContractTests.swift */,
+				2C0000000000000000000002 /* CloudWebContractTests.swift */,
 			);
 			path = SnipSnapTests;
 			sourceTree = "<group>";
@@ -891,6 +907,8 @@
 				A20000000000000000000002 /* AppIcon.icon */,
 				A20000000000000000000005 /* AppIconDev.icon */,
 				200000000000000000000037 /* ComposerDraftStore.swift */,
+				452BD542DD12D128CC06175B /* LibraryAccountSignIn.swift */,
+				5A64F524A261183401CC5FF6 /* LibraryAccountViews.swift */,
 				A20000000000000000000004 /* Localizable.xcstrings */,
 				A20000000000000000000003 /* SnipCompletionLanguage.swift */,
 				A20000000000000000000001 /* SnipSnapTheme.swift */,
@@ -912,6 +930,7 @@
 			children = (
 				E20000000000000000000001 /* SnipSnapiOSApp.swift */,
 				E20000000000000000000040 /* IOSAppSession.swift */,
+				AF181D6A3F3DDA9388AC5992 /* IOSLibrarySessions.swift */,
 				E20000000000000000000041 /* IOSUITestSupport.swift */,
 				E20000000000000000000002 /* IOSAppModel.swift */,
 				90135CB91739A54A4D645C78 /* IOSAppModel+Attachments.swift */,
@@ -961,6 +980,7 @@
 			isa = PBXGroup;
 			children = (
 				E20000000000000000000009 /* IOSAppModelTests.swift */,
+				CA2ADCE3B552180CB2AD97A0 /* IOSLibrarySessionsTests.swift */,
 				C2610A260000000000000201 /* IOSAttachmentTestSupport.swift */,
 				C2610A260000000000000200 /* IOSCloudTestSupport.swift */,
 				C2610A260000000000000010 /* IOSModelTestSupport.swift */,
@@ -1308,6 +1328,7 @@
 				100000000000000000000013 /* PasteboardSnapshotStore.swift in Sources */,
 				10000000000000000000000C /* AppCoordinator.swift in Sources */,
 				E40000000000000000000001 /* PanelDialogPresenter.swift in Sources */,
+				C129A0EBEC55E197B7D7EC54 /* MacLibrarySelection.swift in Sources */,
 				B10000000000000000000001 /* AccessibilityPermissionController.swift in Sources */,
 				10000000000000000000000D /* CaptureHUD.swift in Sources */,
 				100000000000000000000009 /* ShortcutModel.swift in Sources */,
@@ -1319,6 +1340,7 @@
 				100000000000000000000038 /* PanelCardInteraction.swift in Sources */,
 				B10000000000000000000002 /* PanelContentCard.swift in Sources */,
 				100000000000000000000039 /* SyncedContentSettingsView.swift in Sources */,
+				68F7158400E00BDA3F6D933D /* LibraryAccountViews.swift in Sources */,
 				AB1000000000000000000001 /* UpdateChannelSettings.swift in Sources */,
 				100000000000000000000034 /* PanelResizeSurface.swift in Sources */,
 				100000000000000000000036 /* PanelMultilineTextInput.swift in Sources */,
@@ -1358,6 +1380,7 @@
 				CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */,
 				10000000000000000000002D /* PreviewImageCache.swift in Sources */,
 				10000000000000000000002E /* ComposerDraftStore.swift in Sources */,
+				5ABBA0521CDD218E57E69DE3 /* LibraryAccountSignIn.swift in Sources */,
 				A10000000000000000000005 /* SnipCompletionLanguage.swift in Sources */,
 				A1000000000000000000000F /* AgentSnipContextLabel.swift in Sources */,
 				AF1000000000000000000001 /* SFSymbolNames.swift in Sources */,
@@ -1448,6 +1471,7 @@
 				B10000000000000000000004 /* ClipboardEntryDragExportTests.swift in Sources */,
 				CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */,
 				10000000000000000000003A /* CloudDevTransportContractTests.swift in Sources */,
+				1C0000000000000000000002 /* CloudWebContractTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1457,6 +1481,7 @@
 			files = (
 				E10000000000000000000001 /* SnipSnapiOSApp.swift in Sources */,
 				E10000000000000000000040 /* IOSAppSession.swift in Sources */,
+				493471EEDAEC8441980B0421 /* IOSLibrarySessions.swift in Sources */,
 				E10000000000000000000041 /* IOSUITestSupport.swift in Sources */,
 				E10000000000000000000002 /* IOSAppModel.swift in Sources */,
 				2C90411003160A0DE9032B45 /* IOSAppModel+Attachments.swift in Sources */,
@@ -1485,6 +1510,7 @@
 				E1000000000000000000002C /* ComposerTextInput.swift in Sources */,
 				E10000000000000000000023 /* AttachmentImageViewer.swift in Sources */,
 				E10000000000000000000021 /* SyncedContentSettingsView.swift in Sources */,
+				85A3FE524CD1DC9F4DBF76D0 /* LibraryAccountViews.swift in Sources */,
 				E10000000000000000000030 /* IOSCopyShare.swift in Sources */,
 				E100000000000000000000F2 /* IOSClipboardView.swift in Sources */,
 				E100000000000000000000F1 /* IOSClipboardModel.swift in Sources */,
@@ -1495,6 +1521,7 @@
 				A91000000000000000000003 /* ListPageMotion.swift in Sources */,
 				A91000000000000000000002 /* ListLens.metal in Sources */,
 				E10000000000000000000034 /* ComposerDraftStore.swift in Sources */,
+				31E06E728D7DF23E559D6620 /* LibraryAccountSignIn.swift in Sources */,
 				A10000000000000000000006 /* SnipCompletionLanguage.swift in Sources */,
 				A10000000000000000000010 /* AgentSnipContextLabel.swift in Sources */,
 				AF1000000000000000000002 /* SFSymbolNames.swift in Sources */,
@@ -1521,6 +1548,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E1000000000000000000000B /* IOSAppModelTests.swift in Sources */,
+				ACBDD0F019B1DA890194806C /* IOSLibrarySessionsTests.swift in Sources */,
 				CFA100000000000000000008 /* AppTypographyTests.swift in Sources */,
 				CFA10000000000000000000A /* GlassMenuTransitionProbe.swift in Sources */,
 				C2610B260000000000000201 /* IOSAttachmentTestSupport.swift in Sources */,

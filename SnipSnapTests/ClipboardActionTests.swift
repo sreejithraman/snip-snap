@@ -238,6 +238,18 @@ extension ClipboardHistoryTests {
         return (model, coordinator, panel, recorder, previous)
     }
 
+    func testIgnoringAnInternalWriteStillCapturesANewerCopy() async throws {
+        let context = try makeContext()
+        writeText("Additional library", to: context.pasteboard)
+        let internalChange = context.pasteboard.changeCount
+        writeText("New external copy", to: context.pasteboard)
+        context.history.ignoreCopy(on: context.pasteboard, changeCount: internalChange)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.plainText), ["New external copy"])
+        await context.history.flushPersistence()
+    }
+
     func testUnavailableFileKeepsPanelOpenAndLeavesClipboardUntouched() async throws {
         let fileName = UUID().uuidString + ".png"
         let entry = ClipboardEntry(
@@ -457,7 +469,7 @@ extension ClipboardHistoryTests {
     }
 
     func testSequenceStopsOnNewCopyTargetChangeOrPanelReopen() async throws {
-        for cause in ["copy", "application", "reopen", "deleted", "cancel", "permission"] {
+        for cause in ["copy", "application", "reopen", "library", "deleted", "cancel", "permission"] {
             let context = try makeContext()
             var allowed = true
             let posted = expectation(description: "Only the first item may paste before \(cause)")
@@ -475,6 +487,7 @@ extension ClipboardHistoryTests {
             case "copy": writeText("newer", to: context.pasteboard)
             case "application": queue.applicationActivated(.current)
             case "reopen": coordinator.toggleClipboard()
+            case "library": coordinator.libraryDidChange()
             case "deleted": context.history.delete(id: entries[2].id)
             case "permission": allowed = false
             default: queue.stop()

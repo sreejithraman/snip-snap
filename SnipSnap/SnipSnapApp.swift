@@ -51,31 +51,50 @@ struct SnipSnapApp: App {
 
     var body: some Scene {
         Settings {
-            AppSettingsContent(
-                model: appDelegate.model,
-                shortcutSettings: appDelegate.shortcutSettings,
-                syncedContentSettings: appDelegate.syncedContentSettings,
-                coordinator: appDelegate.coordinator,
-                cloudSyncHandler: appDelegate.cloudSyncHandler,
-                updateChannelSettings: appDelegate.updateChannelSettings,
-                updaterController: appDelegate.updateSettingsVisible
-                    ? appDelegate.updaterController
-                    : nil,
-                diagnostics: diagnosticSettings
-            )
+            SelectedLibraryView(libraries: appDelegate.coordinator.libraries) { model in
+                AppSettingsContent(
+                    model: model,
+                    shortcutSettings: appDelegate.shortcutSettings,
+                    syncedContentSettings: appDelegate.syncedContentSettings,
+                    coordinator: appDelegate.coordinator,
+                    cloudSyncHandler: appDelegate.cloudSyncHandler,
+                    updateChannelSettings: appDelegate.updateChannelSettings,
+                    updaterController: appDelegate.updateSettingsVisible
+                        ? appDelegate.updaterController
+                        : nil,
+                    diagnostics: diagnosticSettings
+                )
+            }
+            .environment(\.libraryAccounts, appDelegate.accounts)
             .appFont(.body)
         }
         .defaultSize(width: 560, height: 500)
         .windowResizability(.contentSize)
         .commands {
-            SnipCommands(
-                applicationModel: appDelegate.model,
+            SelectedLibraryCommands(
+                libraries: appDelegate.coordinator.libraries,
                 coordinator: appDelegate.coordinator
             )
             if appDelegate.updateChecksEnabled {
                 UpdateCommands(updaterController: appDelegate.updaterController)
             }
         }
+    }
+}
+
+private struct SelectedLibraryView<Content: View>: View {
+    @ObservedObject var libraries: MacLibrarySelection
+    @ViewBuilder let content: (AppModel) -> Content
+
+    var body: some View { content(libraries.model) }
+}
+
+private struct SelectedLibraryCommands: Commands {
+    @ObservedObject var libraries: MacLibrarySelection
+    let coordinator: AppCoordinator
+
+    var body: some Commands {
+        SnipCommands(applicationModel: libraries.model, coordinator: coordinator)
     }
 }
 
@@ -148,7 +167,8 @@ private struct AppSettingsContent: View {
 
 @MainActor
 final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
-    let model: AppModel
+    let accounts: LibraryAccounts
+    private var deviceModel: AppModel { coordinator.libraries.device }
     let shortcutSettings: ShortcutSettings
     let syncedContentSettings: SyncedContentSettingsModel
     let cloudSyncSession: SnipSnapCloudSyncSession?
@@ -170,28 +190,31 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     private let cliRequests: SnipCLIRequestStore
     private let cliLifecycle: SnipCLIAppLifecycle
     private let shareListCatalogPublisher: ShareListCatalogPublisher?
-    private lazy var cliApplicationHandler: SnipCLIApplicationHandler = {
+    private func cliApplicationHandler(for model: AppModel) -> SnipCLIApplicationHandler {
         let updater = updaterController
         let checksEnabled = updateChecksEnabled
         return SnipCLIApplicationHandler(
             model: model, coordinator: coordinator,
-            syncedContentSettings: syncedContentSettings,
+            syncedContentSettings: accounts.selected?.settings ?? syncedContentSettings,
+            clipboardSyncSettings: syncedContentSettings,
             updates: SnipCLIApplicationUpdates(
                 settings: updateChannelSettings, settingsVisible: updateSettingsVisible,
                 canCheckForUpdates: { checksEnabled && updater.updater.canCheckForUpdates },
                 checkForUpdates: { updater.checkForUpdates(nil) },
                 resetUpdateCycle: { updater.updater.resetUpdateCycleAfterShortDelay() }
             ),
-            cloudSyncHandler: cloudSyncHandler,
-            activeScopeToken: activeCLIScopeToken(),
+            cloudSyncHandler: model.cloudSyncHandler,
+            activeScopeToken: activeCLIScopeToken(for: model),
             panel: { [weak self] in self?.mainPanel }
         )
-    }()
+    }
 
     /// The token readiness publishes once it adopts the active store's library.
-    private func activeCLIScopeToken() -> @MainActor () async throws -> String {
-        let model = model
-        guard let cloudSyncSession else {
+    private func activeCLIScopeToken(for model: AppModel) -> @MainActor () async throws -> String {
+        if model !== deviceModel, let account = accounts.selected {
+            return { AppModel.cliScopeToken(for: try await account.activeRecoveryScope(), accountID: account.id) }
+        }
+        guard model === deviceModel, let cloudSyncSession else {
             // Without a cloud session, readiness reloads the same library.
             return { model.cliScopeToken }
         }
@@ -232,8 +255,14 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             attachmentCacheRootURL: attachmentCacheRootURL,
             initializeSyncModeStore: initializeSyncModeStore
         )
-        let shareListCatalogPublisher = SnipSnapAppGroupContainer.resolve().map {
-            ShareListCatalogPublisher(imports: ShareImportStore(sharedRootURL: $0.url))
+        let shareRoot = SnipSnapAppGroupContainer.resolve()?.url
+        accounts = LibraryAccounts(
+            libraryRootURL: syncModeRootURL.deletingLastPathComponent(),
+            attachmentCacheRootURL: attachmentCacheRootURL,
+            shareRootURL: shareRoot
+        )
+        let shareListCatalogPublisher = shareRoot.map {
+            ShareListCatalogPublisher(imports: ShareImportStore(sharedRootURL: $0))
         }
         let model = AppModel(
             library: assembly.library,
@@ -299,7 +328,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()
-        self.model = model
+        coordinator = AppCoordinator(model: model, shortcutSettings: shortcutSettings)
+        let libraries = coordinator.libraries
         self.shareListCatalogPublisher = shareListCatalogPublisher
         self.shortcutSettings = shortcutSettings
         self.updateChannelSettings = updateChannelSettings
@@ -316,7 +346,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         updateSettingsVisible = updateChecksEnabled
 #endif
         let reloadActiveLibrary: SyncedContentSettingsModel.CompletionAction = {
-            try await cliLifecycle.refresh()
+            try await libraries.refreshDevice(using: cliLifecycle)
         }
         let performSync: @MainActor @Sendable (Bool) async -> Void = { retry in
             guard let session = cloudServices.syncSession else { return }
@@ -407,12 +437,21 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             updaterDelegate: updateChannelSettings,
             userDriverDelegate: nil
         )
-        coordinator = AppCoordinator(model: model, shortcutSettings: shortcutSettings)
         if cloudSyncSession != nil {
             syncedContentSettings.setEnableCompletionAction(reloadActiveLibrary)
             syncedContentSettings.setDisableCompletionAction(reloadActiveLibrary)
         }
         super.init()
+        libraries.connect(accounts, canSwitch: { [weak self] in
+            guard let self else { return false }
+            return !isFlushingBeforeTermination && coordinator.selectionCapturesInFlight == 0
+                && !fileDropController.isTargeted && !dragSessionController.isDragging
+        }, didSwitch: { [weak coordinator] in
+            coordinator?.libraryDidChange()
+        }, scopeChanged: { [weak self] in
+            guard let self else { return }
+            Task { await self.reloadActiveLibrary(refreshDevice: false) }
+        })
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -431,18 +470,20 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
             return
         }
-        let rootView = ContentView(
+        let rootView = SelectedLibraryView(libraries: coordinator.libraries) {
+            [coordinator, fileDropController, dragSessionController, syncedContentSettings] model in
+            ContentView(
                 coordinator: coordinator,
                 fileDropController: fileDropController,
                 dragSessionController: dragSessionController,
-                syncedContentSettings: syncedContentSettings,
-                syncNow: { [cloudSyncHandler] in
-                    await cloudSyncHandler?.retrySyncWhenPossible()
-                }
+                syncedContentSettings: syncedContentSettings
             )
-                .appFont(.body)
-                .environmentObject(model)
-                .environmentObject(shortcutSettings)
+            .environmentObject(model)
+            .id(ObjectIdentifier(model))
+        }
+        .appFont(.body)
+        .environment(\.libraryAccounts, accounts)
+        .environmentObject(shortcutSettings)
         let hostingView = PanelFileDropHostingView(
             rootView: rootView,
             controller: fileDropController,
@@ -456,12 +497,13 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         )
         coordinator.attachPanelWindow(panel)
         coordinator.start()
+        accounts.foreground()
         // Start before this method returns: activation refreshes must join the startup check.
         let cliStartup = cliLifecycle.start(prepare: { [self] in
             guard let cloudSyncSession else { return }
             do {
                 if let issue = try await cloudSyncSession.checkActiveAccount().syncStopIssue {
-                    await model.clipboardHistory.resetCloudAccount()
+                    await deviceModel.clipboardHistory.resetCloudAccount()
                     syncedContentSettings.recordSyncStopped(issue)
                 }
             } catch {
@@ -470,15 +512,17 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 syncedContentSettings.recordSyncFailure(SnipSnapCloudSyncIssueMapper.issue(for: error))
             }
         }, reconcile: { [self] in
-            if let cloudSyncSession {
-                let active = try await cloudSyncSession.activeLibrary()
-                await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
-            } else {
-                await model.reload()
+            let token = try await coordinator.libraries.reconcileCLI {
+                if let cloudSyncSession {
+                    let active = try await cloudSyncSession.activeLibrary()
+                    await deviceModel.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+                } else {
+                    await deviceModel.reload()
+                }
+                shareListCatalogPublisher?.enqueue(deviceModel.lists, force: true)
             }
-            shareListCatalogPublisher?.enqueue(model.lists, force: true)
             try await cliRequests.pruneAbandoned()
-            return model.cliScopeToken
+            return token
         }, scheduleSync: { [cloudLifecycleHooks] in
             await cloudLifecycleHooks.run()
         })
@@ -488,7 +532,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             } catch is CancellationError {
                 // Normal termination cancels an unfinished startup check.
             } catch {
-                if !isFlushingBeforeTermination { model.presentError(error, operation: "cli.readiness") }
+                if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
             }
         }
         if let cloudSyncSession {
@@ -541,40 +585,50 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard mainPanel != nil else { return }
+        accounts.foreground()
         Task { await self.reloadActiveLibrary() }
     }
 
-    private func reloadActiveLibrary() async {
+    func applicationDidResignActive(_ notification: Notification) {
+        accounts.background()
+    }
+
+    private func reloadActiveLibrary(refreshDevice: Bool = true) async {
         guard !isFlushingBeforeTermination else { return }
         do {
-            try await cliLifecycle.refresh()
+            if refreshDevice {
+                try await coordinator.libraries.refreshDevice(using: cliLifecycle)
+            } else {
+                try await cliLifecycle.refresh()
+            }
         } catch is CancellationError {
         } catch {
-            if !isFlushingBeforeTermination { model.presentError(error, operation: "cli.readiness") }
+            if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
         }
     }
 
     private func restoreCLIAvailabilityIfNeeded() async {
         let ready = try? await cliRequests.appReadiness()
-        guard ready?.scopeToken != model.cliScopeToken else { return }
+        guard ready?.scopeToken != coordinator.libraries.model.cliScopeToken else { return }
         await reloadActiveLibrary()
     }
 
     private func processPendingCLIRequests() async {
         guard !isFlushingBeforeTermination else { return }
         await cliRequests.processPending { [self] request in
-            guard request.scopeToken != nil else { throw SnipCLIRequestError.scopeChanged }
-            if case .extended(.application(let action)) = request.action {
-                guard request.scopeToken == model.cliScopeToken else {
-                    throw SnipCLIRequestError.scopeChanged
+            let model = coordinator.libraries.model
+            guard request.scopeToken == model.cliScopeToken else { throw SnipCLIRequestError.scopeChanged }
+            return try await model.whileUsingLibrary {
+                if case .extended(.application(let action)) = request.action {
+                    return try await cliApplicationHandler(for: model).handle(request, action: action)
                 }
-                return try await cliApplicationHandler.handle(request, action: action)
+                return try await model.handleCLIRequest(request)
             }
-            return try await model.handleCLIRequest(request)
         }
     }
 
     private func handleAutomaticSyncResult(_ result: SnipSnapCloudSyncResult) async {
+        let model = deviceModel
         switch result {
         case .contentUpdated:
             await model.reload()
@@ -607,6 +661,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isFlushingBeforeTermination else { return .terminateLater }
         isFlushingBeforeTermination = true
+        accounts.background()
         cliLifecycle.beginTermination()
         if let cloudAccountObserver {
             NotificationCenter.default.removeObserver(cloudAccountObserver)
@@ -618,9 +673,9 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         cliCleanupTask = nil
         coordinator.savePanelWindowFrame(using: AppWindowDefaults.frameAutosaveName)
         Task { @MainActor [self] in
-            await model.endCLIAppSession(cliLifecycle)
-            model.flushComposerDrafts()
-            await model.clipboardHistory.flushPersistence()
+            await coordinator.libraries.model.endCLIAppSession(cliLifecycle)
+            coordinator.libraries.model.flushComposerDrafts()
+            await deviceModel.clipboardHistory.flushPersistence()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -683,7 +738,9 @@ private struct SnipCommands: Commands {
     }
 
     // The AppKit panel is hosted outside the Settings scene's focused-value tree.
-    private var model: AppModel? { commandFocus.isActive ? applicationModel : nil }
+    private var model: AppModel? {
+        commandFocus.isActive && coordinator.libraries.model === applicationModel ? applicationModel : nil
+    }
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -735,6 +792,7 @@ private struct SnipCommands: Commands {
 }
 
 private struct BackupSettingsView: View {
+    @Environment(\.libraryAccounts) private var accounts
     @ObservedObject var model: AppModel
     @ObservedObject private var panelDialogs: PanelDialogPresentationState
     let coordinator: AppCoordinator
@@ -756,7 +814,13 @@ private struct BackupSettingsView: View {
                     .accessibilityIdentifier("create-backup")
                 }
             } header: {
-                Text("Backups")
+                HStack {
+                    Text("Backups")
+                    if let accounts, !accounts.accounts.isEmpty {
+                        Text(accounts.selected?.name ?? LibraryAccountMenu.deviceName)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             } footer: {
                 Text("Save all your snips, lists, and attachments to a backup folder.")
             }
@@ -783,15 +847,16 @@ private struct BackupActions {
     let coordinator: AppCoordinator
 
     func importBackup() {
-        guard model.editingID == nil else { return }
+        guard coordinator.libraries.model === model, model.editingID == nil else { return }
         let panel = BackupImportOpenPanel.makePanel()
         coordinator.presentOpenPanel(panel) { urls in
             guard let url = urls?.first else { return }
-            Task { @MainActor in await model.previewBackupImport(from: url) }
+            model.runLibraryTask { await model.previewBackupImport(from: url) }
         }
     }
 
     func createBackup() {
+        guard coordinator.libraries.model === model else { return }
         let panel = NSSavePanel()
         panel.title = String(localized: "Create Backup")
         panel.prompt = String(localized: "Create Backup")
@@ -799,7 +864,7 @@ private struct BackupActions {
         panel.canCreateDirectories = true
         coordinator.presentSavePanel(panel) { url in
             guard let url else { return }
-            Task { @MainActor in
+            model.runLibraryTask {
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
                 do {

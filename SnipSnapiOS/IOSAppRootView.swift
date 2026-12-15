@@ -5,6 +5,36 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Give each library fresh navigation, sheets, row identities and focus while keeping the
+/// scene's device sync tasks alive through every switch.
+struct IOSLibraryView: View {
+    let sessions: IOSLibrarySessions
+    let uiTestAttachmentURLs: [URL]
+    let seedsCopyShareFixtures: Bool
+    let shareProcessToken: String?
+
+    var body: some View {
+        let session = sessions.active
+        IOSAppRootView(
+            session: session,
+            uiTestAttachmentURLs: session === sessions.device ? uiTestAttachmentURLs : [],
+            seedsCopyShareFixtures: session === sessions.device && seedsCopyShareFixtures,
+            shareProcessToken: shareProcessToken
+        )
+        .id(ObjectIdentifier(session))
+        // A successful switch returns to the library. Sign-out can still fail
+        // after that switch, when the old Settings sheet is already gone.
+        .alert("Couldn’t finish signing out", isPresented: Binding(
+            get: { sessions.accounts.issue == .signOutFailed },
+            set: { if !$0, sessions.accounts.issue == .signOutFailed { sessions.accounts.issue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(LibraryAccountIssue.signOutFailed.message)
+        }
+    }
+}
+
 struct IOSAppRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -16,7 +46,7 @@ struct IOSAppRootView: View {
     @State private var diagnosticSettings = AppDiagnosticSettingsModel()
     @State private var newMoveListName = ""
     @FocusState private var isMoveListNameFocused: Bool
-    @State private var copyShare = IOSCopyShareCoordinator()
+    private var copyShare: IOSCopyShareCoordinator { session.copyShare }
     @State private var compactComposerStorage: CompactComposerStorage
     @State private var listPageMotionState = ListPageMotionState()
     @State private var edgeCreation = ListEdgeCreationRequest()
@@ -35,16 +65,21 @@ struct IOSAppRootView: View {
         uiTestAttachmentURLs: [URL] = [],
         seedsCopyShareFixtures: Bool = false,
         shareProcessToken: String? = nil,
-        composerStorage: CompactComposerStorage = CompactComposerStorage(),
+        composerStorage: CompactComposerStorage? = nil,
         clipboardViewState: ClipboardViewState = ClipboardViewState()
     ) {
+        if session !== session.device {
+            _savedSortMode = AppStorage(
+                wrappedValue: SnipSortMode.chronological.rawValue, "snip-sort-mode", store: session.model.displayDefaults
+            )
+        }
 #if DEBUG
-        if let store = ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_STORE"] {
+        if session === session.device, let store = ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_STORE"] {
             _savedSortMode = AppStorage(wrappedValue: SnipSortMode.chronological.rawValue, "snip-sort-mode-\(store)")
         }
 #endif
         self.session = session
-        _compactComposerStorage = State(initialValue: composerStorage)
+        _compactComposerStorage = State(initialValue: composerStorage ?? session.composer)
         _clipboardViewState = State(initialValue: clipboardViewState)
         self.uiTestAttachmentURLs = uiTestAttachmentURLs
         self.seedsCopyShareFixtures = seedsCopyShareFixtures
@@ -98,6 +133,7 @@ struct IOSAppRootView: View {
             model.haptics.invalidatePendingFeedback()
             if destination == .settings {
                 settingsBackupLifetime = IOSSettingsBackupLifetime()
+                session.settingsBackupLifetime = settingsBackupLifetime
                 settingsBackupLifetime.begin()
             }
         }
@@ -169,17 +205,17 @@ struct IOSAppRootView: View {
                 switch destination {
                 case .settings:
                     SyncedContentSettingsView(
-                        model: session.syncedContentSettings,
+                        model: session.device.syncedContentSettings,
                         clipboard: session.clipboard,
                         haptics: model.haptics,
                         library: model,
                         backupLifetime: settingsBackupLifetime,
                         diagnostics: diagnosticSettings,
                         retryAction: {
-                            if session.syncedContentSettings.mode == .localOnly {
-                                await session.syncedContentSettings.enableICloudSync()
+                            if session.device.syncedContentSettings.mode == .localOnly {
+                                await session.device.syncedContentSettings.enableICloudSync()
                             } else {
-                                await session.retrySyncWhenPossible()
+                                await session.device.retrySyncWhenPossible()
                             }
                         }
                     )
@@ -297,11 +333,13 @@ struct IOSAppRootView: View {
                 Task.immediate { await compactComposerStorage.resumePendingSnips(model: model) }
             }
 #if DEBUG
-            await model.seedAgentSnipsUITestFixtureIfRequested()
-            await seedGatheringFixtureIfRequested()
-            await seedLongListFixtureIfRequested()
-            await seedClipboardFixtureIfRequested()
-            await seedRailListsFixtureIfRequested()
+            if session === session.device {
+                await model.seedAgentSnipsUITestFixtureIfRequested()
+                await seedGatheringFixtureIfRequested()
+                await seedLongListFixtureIfRequested()
+                await seedClipboardFixtureIfRequested()
+                await seedRailListsFixtureIfRequested()
+            }
 #endif
             if seedsCopyShareFixtures, model.snips.isEmpty {
                 await seedCopyShareFixtures()
@@ -318,19 +356,13 @@ struct IOSAppRootView: View {
             }
 #endif
         }
-        .task {
-            for await _ in NotificationCenter.default.notifications(
-                named: SnipSnapCloudNotifications.accountChanged
-            ) {
-                await session.syncWhenPossible()
-            }
-        }
         .task(id: scenePhase) { await pollClipboardWhileActive() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
                 Task {
                     await session.foreground()
+                    if session !== session.device { await session.device.foreground() }
                 }
             case .background, .inactive:
                 session.clipboard.stop()
@@ -402,7 +434,7 @@ struct IOSAppRootView: View {
             GeometryReader { proxy in
                 CompactLibraryPageStack(
                     model: model,
-                    clipboard: session.clipboard,
+                    device: session.device,
                     clipboardViewState: clipboardViewState,
                     copyShare: copyShare,
                     sheet: $sheet,
@@ -515,8 +547,8 @@ struct IOSAppRootView: View {
                         model: session.clipboard,
                         libraryModel: model,
                         copyShare: copyShare,
-                        syncedContentSettings: session.syncedContentSettings,
-                        syncNow: { await session.retrySyncWhenPossible() },
+                        syncedContentSettings: session.device.syncedContentSettings,
+                        syncNow: { await session.device.retrySyncWhenPossible() },
                         sheet: $sheet,
                         settings: { sheet = .settings },
                         viewState: clipboardViewState

@@ -124,8 +124,7 @@ struct CloudFullBatchPlanner {
           ) == false
         } == true
         guard accepted.isDeferred || missingDependency else { continue }
-        let shadow = try CloudRecordShadow(data: accepted.shadowData)
-        results.append(.record(try CloudKitRecordMapper.snapshot(shadow.record())))
+        results.append(.record(try CloudFullSyncPersistence.snapshot(accepted)))
       }
       // A fresh complete inventory can omit deleted records rather than returning
       // tombstones. Retire absent accepted snips through the normal deletion reducer.
@@ -145,8 +144,7 @@ struct CloudFullBatchPlanner {
       for accepted in allAccepted where Self.hasStoredDeleteConflict(accepted.reference, in: stored.conflicts) {
         let id = CloudFullSyncPersistence.recordID(accepted.identity)
         guard !plannedIDs.contains(id), !blockedReplayIDs.contains(id) else { continue }
-        let shadow = try CloudRecordShadow(data: accepted.shadowData)
-        results.append(.record(try CloudKitRecordMapper.snapshot(shadow.record())))
+        results.append(.record(try CloudFullSyncPersistence.snapshot(accepted)))
         replannedDeleteConflictIDs.insert(id)
       }
     }
@@ -257,7 +255,7 @@ struct CloudFullBatchPlanner {
         || failedBatchIDs.contains(CloudFullSyncPersistence.recordID(accepted.identity)))
       && !blockedReplayIDs.contains(CloudFullSyncPersistence.recordID(accepted.identity))
     {
-      let snapshot = try CloudKitRecordMapper.snapshot(CloudRecordShadow(data: accepted.shadowData).record())
+      let snapshot = try CloudFullSyncPersistence.snapshot(accepted)
       if let item = try Self.recordItem(
         snapshot, namespaceKey: namespaceKey, local: local, accepted: byReference,
         conflicts: stored.conflicts,

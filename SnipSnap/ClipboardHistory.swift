@@ -967,7 +967,7 @@ final class ClipboardHistory: ObservableObject {
             }
             return changeCount
         }
-        if !isCaptureHeld { resumeAfterInternalChange(changeCount) }
+        ignoreCopy(on: pasteboard, changeCount: changeCount)
         var copied = entry
         copied.capturedAt = Date()
         copied.modifiedAt = copied.capturedAt
@@ -987,6 +987,12 @@ final class ClipboardHistory: ObservableObject {
 
     func isCurrent(_ entry: ClipboardEntry) -> Bool {
         resolve(ClipboardEntryReference(entry)) != nil
+    }
+
+    /// Skip the write we just made without releasing a pause or suppression.
+    func ignoreCopy(on pasteboard: NSPasteboard, changeCount: Int) {
+        guard pasteboard.name == self.pasteboard.name, !isCaptureHeld else { return }
+        resumeAfterInternalChange(changeCount)
     }
 
     func entry(id: UUID) -> ClipboardEntry? {

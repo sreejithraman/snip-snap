@@ -12,7 +12,7 @@ extension AppModel {
     @discardableResult
     func copySnipsAndMarkDone(_ snips: [Snip]) -> Bool {
         guard !snips.isEmpty else { return false }
-        Task { await copySnipsAndMarkDoneNow(snips) }
+        runLibraryTask { _ = await self.copySnipsAndMarkDoneNow(snips) }
         return true
     }
 
@@ -219,12 +219,16 @@ extension AppModel {
         let objects = export.pasteboardWriters()
         let writeChangeCount = pasteboard.clearContents()
         let copied = pasteboard.writeObjects(objects)
+        if additionalAccountID != nil {
+            // Even a partially written pasteboard must stay out of device history.
+            clipboardHistory.ignoreCopy(on: pasteboard, changeCount: writeChangeCount)
+        }
         if copied {
             export.retainStagedResources(
                 untilPasteboardChanges: pasteboard,
                 from: writeChangeCount
             )
-            clipboardHistory.captureNow(from: pasteboard)
+            if additionalAccountID == nil { clipboardHistory.captureNow(from: pasteboard) }
         } else {
             presentError(
                 String(localized: "Couldn’t copy that content. Try again."),
