@@ -132,7 +132,7 @@ public final class LibraryAccounts {
     var updated = proposed
     updated.selectedID = account?.id
     do {
-      try routing?.beginSwitch()
+      try routing?.beginSwitch(returningToDevice: account == nil)
       try persist(updated)
     } catch {
       // A file write can fail after its rename. Only the original index
@@ -183,10 +183,8 @@ public final class LibraryAccounts {
     defer { isBusy = false }
     do {
       guard canSwitch() else { throw LibraryAccountIssue.finishEditing }
-      if index.entries.contains(where: \.removingCredential) {
-        await removePendingCredentials()
-        guard issue == nil else { return }
-      }
+      await removePendingCredentials()
+      guard issue == nil else { return }
       let name = try index.validatedName(input)
       let credential: CloudWebCredential?
       let recordName: String

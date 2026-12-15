@@ -276,9 +276,9 @@ package actor CloudCollectionCoordinator {
   enum SyncRequest: Sendable {
     /// Launch, foreground, and edits: check the collection, then let the engine schedule.
     case schedule
-    /// A checked fetch, a control re-check, and the only send.
+    /// Fetch, recheck control, send and report whether all work settled.
     case transfer
-    /// Try Again: prepare user-recoverable failures, transfer, and report settled work.
+    /// Try Again also prepares failures that need an explicit user action.
     case retry
   }
 

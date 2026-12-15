@@ -104,7 +104,6 @@ struct CloudWebTestCollection: Codable, Sendable {
 
   @MainActor
   private func synchronize(_ library: LibraryAccount, stage: String) async throws {
-    if library.settings.canEnable { await library.refresh() }
     let settled = await library.refresh()
     if case .failed(let issue) = library.settings.state {
       throw Failure("\(stage) failed (\(issue.diagnosticCode))")

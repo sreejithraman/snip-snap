@@ -30,12 +30,20 @@ final class LibraryAccountsTests: XCTestCase {
     let active = Task { try await gate.withLease { await stall.enter() } }
     let entered = await stall.waitUntilEntered(within: .seconds(5))
     XCTAssertTrue(entered)
-    let queued = Task { try await gate.withLease { XCTFail("Retired work ran") } }
+    let cancelled = TaskEndMark()
+    let queued = Task {
+      do { try await gate.withLease { XCTFail("Retired work ran") } }
+      catch is CancellationError { cancelled.set() }
+    }
+    let waiting = await poll(within: .seconds(5)) { @Sendable in await gate.waitingCount == 1 }
+    XCTAssertTrue(waiting, "Work must be queued before sign-out")
     let signOut = Task { await libraries.signOut(previous.id) }
-    do {
-      try await queued.value
-      XCTFail("Expected the gate to stop queued work")
-    } catch is CancellationError {}
+    let stopped = await cancelled.wait(within: .seconds(5))
+    guard stopped else {
+      queued.cancel()
+      return XCTFail("The gate did not cancel waiting work before draining")
+    }
+    try await queued.value
     XCTAssertTrue(libraries.isBusy)
     await libraries.add(name: "Studio", signIn: unexpectedLogin)
     XCTAssertNil(libraries.selected)
@@ -52,10 +60,7 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testSeparateStoresSurviveRenameSwitchAndRelaunch() async throws {
-    let shared = root.appendingPathComponent("Shared", isDirectory: true)
-    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-    let routing = ShareAccountRouting(sharedRootURL: shared)
-    let libraries = LibraryAccounts(testRootURL: root, shareRootURL: shared)
+    let (libraries, routing) = try sharedLibraries()
     XCTAssertNil(libraries.selectedID)
     XCTAssertTrue(libraries.accounts.isEmpty)
 
@@ -251,18 +256,13 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testOpeningOneUnavailableLibraryDoesNotHideOtherLibrariesOrRedirectAQueuedShare() async throws {
-    let shared = root.appendingPathComponent("Shared", isDirectory: true)
-    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-    let routing = ShareAccountRouting(sharedRootURL: shared)
-    let libraries = LibraryAccounts(testRootURL: root, shareRootURL: shared)
+    let (libraries, routing) = try sharedLibraries()
     await libraries.add(name: "One", signIn: unexpectedLogin)
     let damaged = try XCTUnwrap(libraries.selected)
     await libraries.add(name: "Two", signIn: unexpectedLogin)
     try await addSnip("still available", to: XCTUnwrap(libraries.selected))
     let previous = try routing.selected().id
-    let saved = root.appendingPathComponent("held")
-    try FileManager.default.moveItem(at: damaged.rootURL, to: saved)
-    try Data([0]).write(to: damaged.rootURL)
+    try damage(damaged)
     let restored = LibraryAccounts(testRootURL: root, shareRootURL: shared)
     XCTAssertEqual(restored.issue, .unavailable)
     XCTAssertEqual(restored.accounts.map(\.name), ["Two"])
@@ -277,10 +277,7 @@ final class LibraryAccountsTests: XCTestCase {
   }
 
   func testFailureToCommitASelectionNeverRedirectsAnOpenShare() async throws {
-    let shared = root.appendingPathComponent("Shared", isDirectory: true)
-    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-    let routing = ShareAccountRouting(sharedRootURL: shared)
-    let libraries = LibraryAccounts(testRootURL: root, shareRootURL: shared)
+    let (libraries, routing) = try sharedLibraries()
     await libraries.add(name: "First", signIn: unexpectedLogin)
     let first = try XCTUnwrap(libraries.selectedID)
     await libraries.add(name: "Second", signIn: unexpectedLogin)
@@ -308,14 +305,39 @@ final class LibraryAccountsTests: XCTestCase {
     XCTAssertEqual(try routing.selected().id, second)
   }
 
+  func testSignOutOfSelectedLibraryWhenSharedRoutingIsBlockedByAFile() async throws {
+    let libraries = try webAccounts()
+    await signIn(to: libraries)
+    let id = try XCTUnwrap(libraries.selectedID)
+    try createSharedDirectory()
+    let blocker = shared.appendingPathComponent("ShareAccounts")
+    try Data([0]).write(to: blocker)
+
+    let restored = try webAccounts(shareRoot: shared)
+    XCTAssertEqual(restored.selectedID, id)
+    XCTAssertTrue(restored.shareUnavailable)
+    await restored.signOut(id)
+    XCTAssertNil(restored.issue)
+    XCTAssertNil(restored.selectedID)
+    XCTAssertTrue(restored.accounts.isEmpty)
+    XCTAssertEqual(store.count, 0)
+    let routing = ShareAccountRouting(sharedRootURL: shared)
+    XCTAssertThrowsError(try routing.selected())
+    XCTAssertTrue(try webAccounts(shareRoot: shared).accounts.isEmpty)
+
+    try FileManager.default.removeItem(at: blocker)
+    restored.foreground()
+    defer { restored.background() }
+    XCTAssertFalse(restored.shareUnavailable)
+    XCTAssertNil(try routing.selected().id)
+  }
+
   func testSignOutOfDamagedLibraryFinishesEvenIfShareAndKeychainAreUnavailableAtLaunch() async throws {
     let libraries = try webAccounts()
     await signIn(to: libraries)
     let damaged = try XCTUnwrap(libraries.selected)
-    try FileManager.default.moveItem(at: damaged.rootURL, to: root.appendingPathComponent("held"))
-    try Data([0]).write(to: damaged.rootURL)
-    let shared = root.appendingPathComponent("Shared")
-    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+    try damage(damaged)
+    try createSharedDirectory()
     try Data([0]).write(to: shared.appendingPathComponent("ShareAccounts"))
     let reopened = try webAccounts(shareRoot: shared)
     XCTAssertTrue(reopened.accounts.isEmpty)
@@ -337,6 +359,22 @@ final class LibraryAccountsTests: XCTestCase {
     XCTAssertEqual(entry.id, damaged.id)
     XCTAssertFalse(entry.removingCredential)
     XCTAssertNil(entry.name)
+  }
+
+  private var shared: URL { root.appendingPathComponent("Shared", isDirectory: true) }
+
+  private func createSharedDirectory() throws {
+    try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+  }
+
+  private func sharedLibraries() throws -> (LibraryAccounts, ShareAccountRouting) {
+    try createSharedDirectory()
+    return (LibraryAccounts(testRootURL: root, shareRootURL: shared), ShareAccountRouting(sharedRootURL: shared))
+  }
+
+  private func damage(_ library: LibraryAccount) throws {
+    try FileManager.default.moveItem(at: library.rootURL, to: root.appendingPathComponent("held"))
+    try Data([0]).write(to: library.rootURL)
   }
 
   private func unexpectedLogin(_ url: URL) async throws -> String {
@@ -365,7 +403,9 @@ final class LibraryAccountsTests: XCTestCase {
   private func retryRemoval(in libraries: LibraryAccounts, remaining: Int) async throws {
     libraries.foreground()
     defer { libraries.background() }
-    for _ in 0..<100 where store.count != remaining || libraries.isBusy {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.count != remaining || libraries.isBusy {
+      guard ContinuousClock.now < deadline else { return XCTFail("Pending credential removal did not finish") }
       try await Task.sleep(for: .milliseconds(10))
     }
   }

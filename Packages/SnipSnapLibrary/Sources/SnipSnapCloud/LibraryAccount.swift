@@ -170,6 +170,7 @@ public final class LibraryAccount: Identifiable {
   public func resumeAfterReset() async {
     guard connected, settings.state == .failed(.iCloudDataReset) else { return }
     await settings.enableICloudSync()
+    if settings.mode == .iCloudSync, settings.state == .ready { await refresh() }
   }
 
   @discardableResult
@@ -182,12 +183,24 @@ public final class LibraryAccount: Identifiable {
     }
     if settings.canEnable {
       await settings.enableICloudSync()
-      return false
+      guard connected, !Task.isCancelled, settings.mode == .iCloudSync, settings.state == .ready else { return false }
+    }
+    func transfer() async throws -> SnipSnapCloudSyncResult {
+      try await (retry ? session.retrySynchronization() : session.synchronize())
     }
     let start = settings.recordSyncStarted()
     do {
-      let result = try await (retry ? session.retrySynchronization() : session.synchronize())
+      var result = try await transfer()
       guard connected else { return false }
+      // A resumed setup can finish the store swap instead of fetching and
+      // sending. A web account has no engine to send those edits later.
+      if result == .iCloudSyncEnabled {
+        guard await result.applyEnableProgress(to: settings, started: start, reload: reloadStore),
+              connected, !Task.isCancelled, settings.state == .ready else { return false }
+        _ = settings.recordSyncStarted()
+        result = try await transfer()
+        guard connected else { return false }
+      }
       switch result {
       case .syncCompleted:
         settings.recordOutstandingSyncRecovered()

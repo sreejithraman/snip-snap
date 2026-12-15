@@ -14,6 +14,22 @@ final class CloudWebKeychainTests: XCTestCase {
     XCTAssertEqual(store.count, 0)
   }
 
+  func testVerifiedSignInCanReplaceDamagedDataInTheOwnedSlot() async throws {
+    let store = WebStore()
+    let network = WebNetwork()
+    let session = try await installedSession(network, store)
+    store.corruptValues()
+    await expectWebError(.notAuthenticated) { try await session.verify() }
+    await network.reply(200, #"{"userRecordName":"additional"}"#)
+    let credential = try await webLogin(network, store).authenticate(token: "reconnected")
+    try await session.install(credential)
+    XCTAssertEqual(store.count, 1)
+    await network.reply(200, "{}")
+    _ = try await session.request(.changes, body: Data())
+    let calls = await network.calls
+    XCTAssertEqual(calls.map(\.token), ["t0", "reconnected", "reconnected"])
+  }
+
   func testRemovalIsPermanentForOldReferencesEvenWhenLibraryIDIsReused() async throws {
     let store = WebStore()
     let network = WebNetwork()

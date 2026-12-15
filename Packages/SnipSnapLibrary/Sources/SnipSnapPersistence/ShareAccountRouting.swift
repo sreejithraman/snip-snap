@@ -41,8 +41,15 @@ public struct ShareAccountRouting: Sendable {
 
   /// Invalidate open shares before changing the private index. If the app
   /// stops here, only the app can restore a destination from its saved index.
-  package func beginSwitch() throws {
+  package func beginSwitch(returningToDevice: Bool = false) throws {
     try coordinate {
+      // A regular file here already prevents the extension from publishing.
+      // It is safe to return to the device library, even if that file goes
+      // away later. Other I/O errors may hide a still-usable destination.
+      if returningToDevice,
+         (try? FileManager.default.attributesOfItem(atPath: accountsURL.path)[.type] as? FileAttributeType) == .typeRegular {
+        return
+      }
       if try !directoryExists(accountsURL) { try DurableFile.createDirectory(accountsURL) }
       try DurableFile.write(JSONEncoder().encode(Route.switching), to: routeURL)
     }

@@ -134,19 +134,28 @@ actor CloudWebRecordTransport: CloudRecordTransport {
       else { throw CloudTransportError.invalidRecord }
       for row in rows {
         let id = try CloudWebRecord.id(row, zone: metadataZone, account: namespace.accountLineage)
-        if changes[id] == nil { order.append(id) }
+        let change: CloudFetchItemResult
         do {
           try CloudWebZone.checkError(row)
+          if try row["deleted"].map(CloudWebZone.bool) == true {
+            change = .deleted(id)
+          } else if let type = row["recordType"] as? String, CloudWebZone.validName(type),
+                    CloudWebRecord.routingKeys(for: type) == nil {
+            // A newer client may own other record types. Never construct a
+            // CKRecord for one or apply an earlier version of the same ID.
+            if changes.removeValue(forKey: id) != nil { order.removeAll { $0 == id } }
+            continue
+          } else {
+            change = .record(try snapshot(row, id: id))
+          }
+        } catch CloudTransportError.invalidRecord {
+          change = .failed(id, .invalidRecord)
         } catch let error as CKError {
           if CloudWebZone.stopsTransfer(error) { throw error }
-          changes[id] = .failed(id, CloudKitRecordTransport.failure(error))
-          continue
+          change = .failed(id, CloudKitRecordTransport.failure(error))
         }
-        if try row["deleted"].map(CloudWebZone.bool) == true {
-          changes[id] = .deleted(id)
-        } else {
-          changes[id] = .record(try snapshot(row, id: id))
-        }
+        if changes[id] == nil { order.append(id) }
+        changes[id] = change
       }
       cursor = next
       if try !CloudWebZone.bool(page["moreComing"]) { break }

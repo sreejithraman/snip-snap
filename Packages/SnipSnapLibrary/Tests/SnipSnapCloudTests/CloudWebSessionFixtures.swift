@@ -90,6 +90,7 @@ final class WebStore: CloudWebStoring {
   }
 
   func save(_ value: Data, for key: CloudWebKey, replacing: Bool) throws {
+    if locked.withLock({ $0 }) { throw CKError(.accountTemporarilyUnavailable) }
     if failWrites.withLock({ $0 }) { throw CocoaError(.fileWriteUnknown) }
     try data.withLock {
       guard ($0[key] != nil) == replacing else { throw CocoaError(.fileWriteUnknown) }

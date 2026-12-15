@@ -10,14 +10,14 @@ enum CloudWebRecord {
     return try CloudWebZone.encode(request)
   }
 
-  private static func routingKeys(for type: String) throws -> Set<String> {
+  static func routingKeys(for type: String) -> Set<String>? {
     switch type {
     case "Snip": ["schemaVersion", "snipID"]
     case "List": ["schemaVersion", "listID"]
     case CloudAttachmentRecordCodec.metadataRecordType, CloudWebAsset.type: ["schemaVersion"]
     case CloudCollectionControlCodec.recordType:
       ["schemaVersion", "generation", "metadataZoneName", "metadataZoneOwner", "payloadZoneName", "payloadZoneOwner"]
-    default: throw CloudTransportError.invalidRecord
+    default: nil
     }
   }
 
@@ -54,7 +54,7 @@ enum CloudWebRecord {
     var routing: [String: CloudFieldValue] = [:]
     var encrypted: [String: CloudFieldValue] = [:]
     var assets: Set<String> = []
-    let keys = try routingKeys(for: type)
+    guard let keys = routingKeys(for: type) else { throw CloudTransportError.invalidRecord }
     for (key, field) in fields where desiredFields?.contains(key) ?? true {
       if type == CloudWebAsset.type, key == CloudWebAsset.field {
         guard let asset = field["value"] as? Object, try CloudWebZone.integer(asset["size"]) >= 0 else {
@@ -151,8 +151,8 @@ enum CloudWebRecord {
     let action: String
     switch operation {
     case .save(let draft):
-      let routing = try routingKeys(for: draft.recordType)
-      guard routing.isSuperset(of: draft.routingFields.keys),
+      guard let routing = routingKeys(for: draft.recordType),
+        routing.isSuperset(of: draft.routingFields.keys),
         routing.isDisjoint(with: draft.encryptedFields.keys) else { throw CloudTransportError.invalidRecord }
       let mapped = try CloudKitRecordMapper.record(for: draft)
       action = draft.base == nil ? "create" : "update"

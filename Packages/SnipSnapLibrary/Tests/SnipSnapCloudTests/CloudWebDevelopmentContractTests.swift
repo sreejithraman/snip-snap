@@ -29,6 +29,44 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     XCTAssertEqual(store.count, 0)
   }
 
+  func testOneRetryAfterSetupFailureUploadsLocalTextAndFileWithoutPolling() async throws {
+    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
+    let network = TestDatabase(collection: collection)
+    let login = try CloudWebLogin(container: "iCloud.example", environment: "development",
+      apiToken: "fixture", bundleID: "example", network: network, store: WebStore())
+    let writer = login.session(id: UUID(), account: collection.account)
+    try await writer.install(login.authenticate(token: "writer"))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let account = try LibraryAccount(
+      entry: .init(id: UUID(), account: collection.account, name: "Writer"), rootURL: root,
+      cacheRootURL: nil, shareImports: nil, client: writer, control: collection.control,
+      fixedDescriptor: collection.descriptor
+    )
+    defer { account.disconnect() }
+
+    await network.setQuotaExceeded(true)
+    await account.refresh()
+    XCTAssertEqual(account.settings.mode, .localOnly)
+    XCTAssertEqual(account.settings.state, .failed(.iCloudStorageFull))
+    XCTAssertTrue(account.canSyncNow)
+    let url = root.appendingPathComponent("attachment.bin")
+    try collection.bytes.write(to: url)
+    _ = try await account.assembly.library.perform(.add(
+      content: collection.text, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+      attachmentURLs: [url], requestID: collection.id, now: Date()
+    ), sortedBy: .manual)
+
+    await network.setQuotaExceeded(false)
+    await account.retry()
+    XCTAssertEqual(account.settings.mode, .iCloudSync)
+    XCTAssertEqual(account.settings.state, .ready)
+    let reader = login.session(id: UUID(), account: collection.account)
+    try await reader.install(login.authenticate(token: "reader"))
+    try await collection.exercise(write: false, client: reader)
+  }
+
   func testFailedSendStillRefreshesFetchedSnipsAndKeepsTheErrorUntilRetry() async throws {
     let collection = CloudWebTestCollection(id: UUID(), account: "additional")
     let network = TestDatabase(collection: collection)
@@ -47,7 +85,6 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
       fixedDescriptor: collection.descriptor
     )
     defer { account.disconnect() }
-    await account.refresh()
     let ready = await account.refresh()
     XCTAssertTrue(ready)
     try await collection.exercise(write: true, client: writer)
@@ -130,6 +167,9 @@ private actor TestDatabase: CloudWebNetworking {
     let allowed = collection.descriptor.zones.union([collection.control.zone])
     XCTAssertTrue(allowed.contains { $0.name == zone })
     if url.path.hasSuffix("/zones/modify") {
+      if quotaExceeded && zone == collection.control.zone.name {
+        return try response(["serverErrorCode": "QUOTA_EXCEEDED"], 403)
+      }
       if operation?["operationType"] as? String == "delete" { changes[zone] = nil }
       else if changes[zone] == nil { changes[zone] = [] }
       return try response(["zones": [["zoneID": zoneID]]])

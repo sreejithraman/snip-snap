@@ -83,6 +83,7 @@ final class CloudWebRecordTransportTests: XCTestCase {
       """,
       """
       {"zones":[{"zoneID":{"zoneName":"library"},"moreComing":false,"syncToken":"last","records":[
+        {"recordType":"FutureType","recordName":"future","recordChangeTag":"v1","fields":{}},
         {"recordName":"old","deleted":true}
       ]}]}
       """,
@@ -349,16 +350,19 @@ final class CloudWebRecordTransportTests: XCTestCase {
         "recordType":"Snip","recordName":"s-one","recordChangeTag":"bad","fields":{
           "schemaVersion":{"type":"INT64","value":3},\(field)
         }
-      }],"moreComing":false,"syncToken":"bad"}]}
+      },{"recordName":"old","deleted":true}],"moreComing":false,"syncToken":"bad"}]}
       """
     })
     let transport = fixture.transport(client)
     try await transport.start(state: nil)
     for _ in rows {
-      do {
-        _ = try await transport.fetch(scope: .all)
-        XCTFail("Accepted a malformed or unencrypted row")
-      } catch CloudTransportError.invalidRecord {}
+      let batch = try await transport.fetch(scope: .all)
+      XCTAssertEqual(batch.items, [
+        .failed(CloudRecordID(zone: fixture.descriptor.metadataZone, name: "s-one"), .invalidRecord),
+        .deleted(CloudRecordID(zone: fixture.descriptor.metadataZone, name: "old")),
+      ])
+      XCTAssertNil(batch.engineState)
+      try await transport.confirmApplied(batch.id)
     }
     let event = await transport.pendingEvent()
     XCTAssertNil(event)

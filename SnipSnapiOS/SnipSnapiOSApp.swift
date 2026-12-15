@@ -181,6 +181,7 @@ struct SnipSnapiOSApp: App {
 #endif
         let storeURL: URL
         let privateLibrary = SnipLibraryLocation.appContainer(applicationSupportURL: .applicationSupportDirectory)
+        let libraryRootURL: URL
         let syncModeRootURL: URL
         let clipboardRootURL: URL
         let attachmentCacheRootURL: URL?
@@ -206,6 +207,7 @@ struct SnipSnapiOSApp: App {
             let library = uiTestSharedRootURL == nil
                 ? privateLibrary.adopt(from: appGroupLibrary)
                 : appGroupLibrary
+            libraryRootURL = library.libraryRootURL
             storeURL = library.storeURL
             syncModeRootURL = library.syncModeRootURL
             clipboardRootURL = sharedRootURL
@@ -222,6 +224,7 @@ struct SnipSnapiOSApp: App {
             }
 #endif
         } else {
+            libraryRootURL = privateLibrary.libraryRootURL
             storeURL = SwiftDataSnipLibrary.defaultStoreURL()
             syncModeRootURL = storeURL.deletingLastPathComponent()
                 .appendingPathComponent("SyncMode", isDirectory: true)
@@ -273,7 +276,7 @@ struct SnipSnapiOSApp: App {
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
                 syncModeRootURL: syncModeRootURL,
-                libraryRootURL: uiTestSharedRootURL ?? privateLibrary.libraryRootURL,
+                libraryRootURL: libraryRootURL,
                 clipboardRootURL: clipboardRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL
             )
@@ -296,7 +299,7 @@ struct SnipSnapiOSApp: App {
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
                 syncModeRootURL: syncModeRootURL,
-                libraryRootURL: uiTestSharedRootURL ?? privateLibrary.libraryRootURL,
+                libraryRootURL: libraryRootURL,
                 clipboardRootURL: clipboardRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL
             )

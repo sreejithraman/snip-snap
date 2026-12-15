@@ -100,6 +100,31 @@ final class CloudWebSessionTests: XCTestCase {
     }
   }
 
+  func testLockDuringRotationRequiresFreshIdentityCheckAfterUnlock() async throws {
+    let store = WebStore()
+    let network = WebNetwork()
+    let session = try await installedSession(network, store)
+    let stall = CloudKitCallStall()
+    defer { stall.release() }
+    await network.reply(200, "{}", headers: ["X-Apple-CloudKit-Session": "not-saved"])
+    await network.stallNextRequest(stall)
+    let change = Task { try await session.request(.changes, body: Data()) }
+    let entered = await stall.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(entered)
+    store.locked.withLock { $0 = true }
+    stall.release()
+    await expectWebError(.accountTemporarilyUnavailable) { _ = try await change.value }
+    await expectWebError(.accountTemporarilyUnavailable) { _ = try await session.request(.changes, body: Data()) }
+
+    store.locked.withLock { $0 = false }
+    await network.reply(200, #"{"userRecordName":"additional"}"#, headers: ["X-Apple-CloudKit-Session": "renewed"])
+    await network.reply(200, "{}")
+    _ = try await session.request(.changes, body: Data())
+    let calls = await network.calls
+    XCTAssertEqual(calls.map(\.token), ["t0", "t0", "t0", "renewed"])
+    XCTAssertTrue(calls.dropFirst(2).first?.request.url?.path.hasSuffix("/public/users/caller") == true)
+  }
+
   func testCancelledSignOutStillBlocksAResumingIdentityCheck() async throws {
     let network = WebNetwork()
     let store = WebStore()

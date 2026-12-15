@@ -139,17 +139,23 @@ actor CloudWebSession: CloudWebRequesting {
 
   private func removeSerially() throws {
     guard authorization != .removed else { return }
-    try withStore {
-      guard let data = try login.store.read(key) else { return }
-      // The local UUID owns this Keychain slot. A damaged value cannot
-      // authenticate, but must still be removable when the owner signs out.
-      struct Owner: Decodable { let account: String }
+    if try hasOwnedEntry() {
+      try withStore { try login.store.remove(key) }
+    }
+    authorization = .removed
+  }
+
+  // The local UUID owns this slot. A damaged value cannot authenticate, but
+  // the verified owner can replace or remove it. Preserve a different owner.
+  private func hasOwnedEntry() throws -> Bool {
+    struct Owner: Decodable { let account: String }
+    return try withStore {
+      guard let data = try login.store.read(key) else { return false }
       if let owner = try? JSONDecoder().decode(Owner.self, from: data), owner.account != account {
         throw CKError(.notAuthenticated)
       }
-      try login.store.remove(key)
+      return true
     }
-    authorization = .removed
   }
 
   private func withStore<Value>(_ operation: () throws -> Value) throws -> Value {
@@ -168,7 +174,7 @@ actor CloudWebSession: CloudWebRequesting {
     guard canConnect else { throw CKError(.invalidArguments) }
     authorization = .blocked
     guard credential.account == account, credential.service == key.service else { throw CKError(.notAuthenticated) }
-    try persist(credential.token, replacing: read() != nil)
+    try persist(credential.token, replacing: hasOwnedEntry())
   }
 
   private func read() throws -> Saved? {
@@ -183,10 +189,15 @@ actor CloudWebSession: CloudWebRequesting {
   private func persist(_ token: String, replacing: Bool) throws {
     let saved = Saved(account: account, token: token, revision: UUID())
     authorization = .blocked
-    try withStore {
-      try login.store.save(JSONEncoder().encode(saved), for: key, replacing: replacing)
+    do {
+      try withStore { try login.store.save(JSONEncoder().encode(saved), for: key, replacing: replacing) }
+      authorization = .verified(saved.revision)
+    } catch let error as CKError where error.code == .accountTemporarilyUnavailable {
+      // Revalidate the durable credential with Apple after unlock. Never
+      // keep a token in memory as a substitute for an inaccessible Keychain.
+      authorization = .unchecked
+      throw error
     }
-    authorization = .verified(saved.revision)
   }
 
   func verify() async throws {
