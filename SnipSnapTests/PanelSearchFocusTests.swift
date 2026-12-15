@@ -487,6 +487,29 @@ extension PanelTests {
     }
 
     @MainActor
+    func testEscapeClearsClipboardFilterAsSoonAsItsFieldEditorReturns() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        replaceText(in: editor, with: "mint")
+        try await Task.sleep(for: .milliseconds(100))
+        let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
+        let before = fixture.pasteboard.changeCount
+        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
+        XCTAssertTrue(fixture.panel.makeFirstResponder(field))
+        let restored = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        XCTAssertTrue((restored.delegate as AnyObject?) === field)
+        fixture.panel.sendEvent(escape)
+        XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
+        XCTAssertTrue(fixture.panel.isVisible)
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+    }
+
+    @MainActor
     func testListSelectionHandlesConsecutiveKeysInOrder() async throws {
         let snips = [3.0, 2.0, 1.0].map { time in
             Snip(createdAt: Date(timeIntervalSince1970: time), content: "Snip \(time)", origin: .quickEntry)

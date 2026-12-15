@@ -136,10 +136,8 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
                   let withdrawn = unpinnedThrough[entries[index].pinOriginID], withdrawn >= pin else { continue }
             entries[index].pinnedAt = nil
         }
-        let liveEntries = entries.filter(isLive)
-        let distinctIdentities = Self.mergingDuplicateIdentities(in: liveEntries)
-        let recaptures = Self.copiesAfterEditing(liveEntries, merged: distinctIdentities).filter(isLive)
-        let distinctPayloads = Self.mergingDuplicatePayloads(in: distinctIdentities + recaptures)
+        let distinctIdentities = mergingDuplicateIdentities(in: entries.filter(isLive))
+        let distinctPayloads = Self.mergingDuplicatePayloads(in: distinctIdentities)
         applyRetentionBudgets(to: distinctPayloads)
     }
 
@@ -167,25 +165,27 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
             && (entry.isPinned || ids.allSatisfy { entry.modifiedAt > (retentionTombstones[$0] ?? .distantPast) })
     }
 
-    private static func mergingDuplicateIdentities(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
-        var byID: [UUID: ClipboardEntry] = [:]
-        for entry in entries {
-            byID[entry.id] = byID[entry.id].map { combined($0, entry) } ?? entry
-        }
-        guard byID.values.contains(where: { !$0.duplicateIDs.isEmpty }) else { return Array(byID.values) }
-
+    private func mergingDuplicateIdentities(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
         // An edited entry and an older copy from another device can still represent
         // the same pin even though their text (and therefore fingerprints) differs.
         var owners: [UUID: UUID] = [:]
         var groups: [UUID: ClipboardEntry] = [:]
-        for entry in byID.values.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+        for entry in entries.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             var current = entry
             for id in [entry.id] + entry.duplicateIDs {
                 guard let owner = owners[id], let prior = groups.removeValue(forKey: owner) else { continue }
-                current = combined(prior, current)
+                current = Self.combined(prior, current)
             }
             groups[current.id] = current
             for id in [current.id] + current.duplicateIDs { owners[id] = current.id }
+        }
+        if groups.values.contains(where: { $0.textEditedAt != nil }) {
+            for original in entries {
+                guard let owner = owners[original.id], let winner = groups[owner],
+                      let copy = original.recapture(after: winner),
+                      owners[copy.id] == nil, isLive(copy) else { continue }
+                groups[copy.id] = copy
+            }
         }
         return Array(groups.values)
     }

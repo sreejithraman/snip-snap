@@ -447,7 +447,14 @@ struct ClipboardListView: View {
                 code: event.keyCode, modifiers: event.modifierFlags,
                 characters: event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters,
                 pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
-              ), focusedTarget == .clipboard || (command == .cancel && selection.isSelecting) else { return false }
+              ) else { return false }
+        if focusedTarget != .clipboard {
+            // AppKit may restore the filter editor before SwiftUI updates FocusState.
+            let editor = event.window?.firstResponder as? NSTextView
+            let field = editor?.delegate as? NSTextField
+            let editingFilter = editor?.isFieldEditor == true && field?.placeholderString == PanelHeaderView.clipboardFilterPrompt
+            guard command == .cancel, selection.isSelecting || editingFilter else { return false }
+        }
         let entries = results.entries
         if results.isPending {
             switch command {

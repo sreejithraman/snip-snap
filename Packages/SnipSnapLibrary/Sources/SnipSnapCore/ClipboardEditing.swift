@@ -55,32 +55,18 @@ public extension ClipboardHistoryState {
     }
 }
 
-extension ClipboardHistoryState {
-    /// An offline device folds a new copy into its unedited row. Recover that later
-    /// capture separately, without transferring the edit's pin or deletion aliases.
-    static func copiesAfterEditing(_ originals: [ClipboardEntry], merged: [ClipboardEntry]) -> [ClipboardEntry] {
-        guard merged.contains(where: { $0.textEditedAt != nil }) else { return [] }
-        var owners: [UUID: ClipboardEntry] = [:]
-        for entry in merged {
-            owners[entry.id] = entry
-            for alias in entry.duplicateIDs { owners[alias] = entry }
-        }
-        return originals.compactMap { original in
-            guard let winner = owners[original.id], let editedAt = winner.textEditedAt,
-                  original.capturedAt > editedAt, !winner.hasSamePayload(as: original),
-                  original.canEditClipboardText else { return nil }
-            let id = original.recaptureID
-            guard owners[id] == nil else { return nil }
-            return ClipboardEntry(id: id, capturedAt: original.capturedAt,
-                                  sourceApplication: original.sourceApplication, items: original.items,
-                                  plainText: original.plainText, sourceDeviceName: original.sourceDeviceName)
-        }
+extension ClipboardEntry {
+    /// A device that hasn't seen an edit folds a later copy into the original row.
+    /// Recover that copy without transferring the edited row's pin or deletion aliases.
+    func recapture(after winner: ClipboardEntry) -> ClipboardEntry? {
+        guard let editedAt = winner.textEditedAt, capturedAt > editedAt,
+              !winner.hasSamePayload(as: self), canEditClipboardText else { return nil }
+        return ClipboardEntry(id: recaptureID, capturedAt: capturedAt, sourceApplication: sourceApplication,
+                              items: items, plainText: plainText, sourceDeviceName: sourceDeviceName)
     }
-}
 
-private extension ClipboardEntry {
     /// The same capture gets one identity across devices, relaunches and stale replays.
-    var recaptureID: UUID {
+    private var recaptureID: UUID {
         let key = "snipsnap-recapture|\(fingerprint)|\(capturedAt.timeIntervalSinceReferenceDate.bitPattern)"
         let hash = SHA256.hash(data: Data(key.utf8))
         var bytes = hash.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
