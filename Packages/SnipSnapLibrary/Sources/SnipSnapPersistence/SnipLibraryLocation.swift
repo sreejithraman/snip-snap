@@ -8,11 +8,14 @@ import SnipSnapCore
 /// (`0xdead10cc`). Only the main app opens these stores (ADR 0016), so they belong in its own
 /// container; the Share extension keeps using the App Group for pending imports.
 public struct SnipLibraryLocation: Equatable, Sendable {
+  /// Stable home for new libraries, even if a legacy directory cannot move.
+  public let libraryRootURL: URL
   public let storeURL: URL
   public let syncModeRootURL: URL
 
   public static func appGroup(_ containerURL: URL) -> Self {
     Self(
+      libraryRootURL: containerURL,
       storeURL: ShareImportStore.storeURL(in: containerURL),
       syncModeRootURL: containerURL.appendingPathComponent("SyncMode", isDirectory: true))
   }
@@ -20,6 +23,7 @@ public struct SnipLibraryLocation: Equatable, Sendable {
   public static func appContainer(applicationSupportURL: URL) -> Self {
     let root = applicationSupportURL.appendingPathComponent("Snip Snap Library", isDirectory: true)
     return Self(
+      libraryRootURL: root,
       storeURL: root.appendingPathComponent("Local", isDirectory: true)
         .appendingPathComponent("snips.store", isDirectory: false),
       syncModeRootURL: root.appendingPathComponent("SyncMode", isDirectory: true))
@@ -35,6 +39,7 @@ public struct SnipLibraryLocation: Equatable, Sendable {
       source.storeURL.deletingLastPathComponent(), into: storeURL.deletingLastPathComponent(),
       diagnostics: diagnostics)
     return Self(
+      libraryRootURL: libraryRootURL,
       storeURL: storeDirectory.appendingPathComponent(storeURL.lastPathComponent, isDirectory: false),
       syncModeRootURL: Self.adopt(
         source.syncModeRootURL, into: syncModeRootURL, diagnostics: diagnostics))

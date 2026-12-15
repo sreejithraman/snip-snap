@@ -24,7 +24,9 @@ extension CloudFullSyncPersistence {
     try CloudFullRecordCodec.list(from: snapshot(entity))
   }
 
-  private static func snapshot(_ entity: CloudAcceptedEntity) throws -> CloudRecordSnapshot {
+  // Replanning must retain the accepted archive and comparison token verbatim.
+  // A freshly archived CKRecord can lose transport-specific change tags.
+  static func snapshot(_ entity: CloudAcceptedEntity) throws -> CloudRecordSnapshot {
     let shadow = try shadow(entity)
     let decoded = try CloudKitRecordMapper.snapshot(shadow.record())
     return CloudRecordSnapshot(

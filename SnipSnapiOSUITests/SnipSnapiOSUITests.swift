@@ -35,6 +35,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         storeName: String = "ui-\(UUID().uuidString)",
         withAttachments: Bool = false,
         withRecovery: Bool = false,
+        withAccounts: Bool = false,
         withSyncedContent: Bool = false,
         withSyncEnable: Bool = false,
         withLimitAttachments: Bool = false,
@@ -67,6 +68,7 @@ final class SnipSnapiOSUITests: XCTestCase {
         app.launchEnvironment["SNIP_SNAP_UI_TEST_STORE"] = storeName
         if withAttachments { app.launchEnvironment["SNIP_SNAP_UI_TEST_ATTACHMENTS"] = "1" }
         if withRecovery { app.launchEnvironment["SNIP_SNAP_UI_TEST_RECOVERY"] = "1" }
+        if withAccounts { app.launchEnvironment["SNIP_SNAP_UI_TEST_ACCOUNTS"] = "1" }
         if withSyncedContent {
             app.launchEnvironment["SNIP_SNAP_UI_TEST_SYNC_SETTINGS"] = "1"
         }

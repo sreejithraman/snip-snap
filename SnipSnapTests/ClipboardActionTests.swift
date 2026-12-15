@@ -232,6 +232,18 @@ extension ClipboardHistoryTests {
         return (model, coordinator, panel, recorder, previous)
     }
 
+    func testIgnoringAnInternalWriteStillCapturesANewerCopy() async throws {
+        let context = try makeContext()
+        writeText("Additional library", to: context.pasteboard)
+        let internalChange = context.pasteboard.changeCount
+        writeText("New external copy", to: context.pasteboard)
+        context.history.ignoreCopy(on: context.pasteboard, changeCount: internalChange)
+        context.history.poll()
+        await context.history.waitForPendingCapture()
+        XCTAssertEqual(context.history.entries.map(\.plainText), ["New external copy"])
+        await context.history.flushPersistence()
+    }
+
     func testUnavailableFileKeepsPanelOpenAndLeavesClipboardUntouched() async throws {
         let fileName = UUID().uuidString + ".png"
         let entry = ClipboardEntry(

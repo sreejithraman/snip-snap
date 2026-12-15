@@ -7,8 +7,10 @@ import UIKit
 import SwiftUI
 
 struct SyncedContentSettingsView: View {
+    @State private var accountPresentation = LibraryAccountPresentation()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.libraryAccounts) private var accounts
     @ScaledMetric(relativeTo: .body) private var settingsIconWidth: CGFloat = 24
     @Bindable var model: SyncedContentSettingsModel
     var clipboard: IOSClipboardModel?
@@ -37,7 +39,7 @@ struct SyncedContentSettingsView: View {
                     .accessibilityIdentifier("haptics-toggle")
                 }
 
-                Section("iCloud") {
+                Section(accounts?.accounts.isEmpty == false ? LibraryAccountMenu.deviceName : String(localized: "iCloud")) {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(isOn: syncEnabled) {
                             settingsLabel("Sync with iCloud", systemImage: "icloud")
@@ -99,8 +101,10 @@ struct SyncedContentSettingsView: View {
                     }
                 }
 
+                LibraryAccountSettings(presentation: $accountPresentation)
+
                 if let library {
-                    Section("Backups") {
+                    Section {
                         Button(action: createBackup) {
                             HStack {
                                 settingsLabel("Create Backup…", systemImage: "square.and.arrow.up")
@@ -131,6 +135,15 @@ struct SyncedContentSettingsView: View {
                                 Button("Details") {
                                     showSettingsErrorDetails(backupFailure)
                                 }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Backups")
+                            if let accounts, !accounts.accounts.isEmpty {
+                                Spacer()
+                                Text(verbatim: accounts.selected?.name ?? LibraryAccountMenu.deviceName)
+                                    .textCase(nil)
                             }
                         }
                     }
@@ -169,6 +182,7 @@ struct SyncedContentSettingsView: View {
                 }
             }
         }
+        .modifier(LibraryAccountDialogs(presentation: $accountPresentation))
         .sheet(item: sharedBackup, onDismiss: { backupLifetime.finishSharingBackup() }) { export in
             IOSBackupExportPicker(url: export.url)
         }

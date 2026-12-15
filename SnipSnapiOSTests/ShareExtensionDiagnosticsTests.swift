@@ -146,6 +146,81 @@ final class ShareExtensionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(pending, 1, "A published share must be durable in the pending-import inbox")
     }
 
+    func testShareUsesSelectedLibraryAndRemembersEachDestinationIndependently() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = scopedDefaults()
+        let routing = ShareAccountRouting(sharedRootURL: root)
+        let account = UUID()
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "list.bullet", position: 1)
+        // Even a list ID that exists in both libraries must not carry over.
+        try await routing.imports(for: nil).publishAvailableLists([.inbox, work])
+        try routing.select(account)
+        try await routing.imports(for: account).publishAvailableLists([.inbox, work])
+        let context = DiagnosticExtensionContext()
+        let share = ShareExtensionModel(extensionContext: context, sharedRootURL: root, defaults: defaults)
+        await share.load()
+        XCTAssertEqual(share.lists, [.inbox, work])
+        share.destinationListID = work.id
+        share.content = "Shared into Work"
+        await share.save()
+        XCTAssertTrue(context.completed)
+        let pending = await routing.imports(for: account).pendingImportCount()
+        XCTAssertEqual(pending, 1)
+
+        try routing.select(nil)
+        let device = ShareExtensionModel(extensionContext: DiagnosticExtensionContext(),
+            sharedRootURL: root, defaults: defaults)
+        await device.load()
+        XCTAssertEqual(device.destinationListID, SnipList.inboxID)
+        let devicePending = await routing.imports(for: nil).pendingImportCount()
+        XCTAssertEqual(devicePending, 0)
+        try routing.select(account)
+        let reopened = ShareExtensionModel(extensionContext: DiagnosticExtensionContext(),
+            sharedRootURL: root, defaults: defaults)
+        await reopened.load()
+        XCTAssertEqual(reopened.destinationListID, work.id)
+    }
+
+    func testSwitchAfterShareOpensBlocksSaveAndKeepsBothQueuesEmpty() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let routing = ShareAccountRouting(sharedRootURL: root)
+        let account = UUID()
+        try routing.select(account)
+        let context = DiagnosticExtensionContext()
+        let events = ExtensionDiagnosticEvents()
+        let share = ShareExtensionModel(extensionContext: context, sharedRootURL: root,
+            defaults: scopedDefaults(), diagnostics: events.recorder)
+        try routing.select(nil)
+        await share.load()
+        share.content = "Keep this private"
+        await share.save()
+        XCTAssertEqual(share.phase, .failed(ShareImportError.unavailableAccount.localizedDescription))
+        XCTAssertFalse(context.completed)
+        XCTAssertEqual(events.values.map(\.operation), ["share.extension_save"])
+        for id in [account, nil] {
+            let count = await routing.imports(for: id).pendingImportCount()
+            XCTAssertEqual(count, 0)
+        }
+    }
+
+    func testCorruptSelectionBlocksExtensionBeforeProviderIntake() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try ShareAccountRouting(sharedRootURL: root).select(UUID())
+        try Data("{}".utf8).write(to: root.appendingPathComponent("ShareAccounts/selected.json"))
+        let events = ExtensionDiagnosticEvents()
+        let share = ShareExtensionModel(extensionContext: DiagnosticExtensionContext(), sharedRootURL: root,
+            diagnostics: events.recorder, makeStaging: { url in
+                XCTFail("Never stage a share until its destination is known")
+                return try ShareImportStagingArea(sharedRootURL: url)
+            })
+        await share.load()
+        XCTAssertEqual(share.phase, .failed(ShareImportError.unavailableAccount.localizedDescription))
+        XCTAssertEqual(events.values.map(\.operation), ["share.extension_startup"])
+    }
+
     func testSaveFailureWhoseTaskIsCancelledReturnsToEditing() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

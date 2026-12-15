@@ -459,7 +459,7 @@ struct SnipListView: View {
             } else {
                 drag = next
             }
-            Task { @MainActor in
+            model.runLibraryTask {
                 _ = await model.move(
                     ids: move.ids,
                     to: move.listID,
@@ -704,7 +704,7 @@ struct SnipListView: View {
 
     private func edit(_ id: UUID) {
         focusedTarget = nil
-        Task { @MainActor in
+        model.runLibraryTask {
             let opened = await model.beginEditing(id)
             if !opened && model.editingID == nil && focusedTarget == nil {
                 focusedTarget = model.restingFocusTarget

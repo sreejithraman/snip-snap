@@ -1,3 +1,4 @@
+import SnipSnapCloud
 import SwiftUI
 import UIKit
 
@@ -19,6 +20,7 @@ enum PageToolbarSymbol {
 /// A page's view options and library actions, at the bar's trailing edge. While the list
 /// editor is open they recede: secondary tint, no glass.
 struct PageControlsGroup<ViewOptions: View, LibraryActions: View>: ToolbarContent {
+    @Environment(\.libraryAccounts) private var accounts
     let recedes: Bool
     let viewOptions: ViewOptions
     let libraryActions: LibraryActions?
@@ -26,6 +28,11 @@ struct PageControlsGroup<ViewOptions: View, LibraryActions: View>: ToolbarConten
     private var tint: Color { recedes ? Color.secondary : SnipSnapTheme.controlTint }
 
     var body: some ToolbarContent {
+        if accounts?.accounts.isEmpty == false {
+            ToolbarItem(placement: .topBarLeading) {
+                LibraryAccountMenu()
+            }
+        }
         ToolbarItemGroup(placement: .topBarTrailing) {
             viewOptions.tint(tint)
             if let libraryActions {

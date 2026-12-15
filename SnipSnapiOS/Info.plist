@@ -34,6 +34,8 @@
 	<string>$(SNIP_SNAP_IOS_PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>SnipSnapCloudKitContainerIdentifier</key>
 	<string>$(SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER)</string>
+	<key>SnipSnapCloudKitWebAPIToken</key>
+	<string>$(SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN)</string>
 	<key>SnipSnapCloudKitEnvironment</key>
 	<string>$(SNIP_SNAP_CLOUDKIT_ENVIRONMENT)</string>
 	<key>UIApplicationSceneManifest</key>
