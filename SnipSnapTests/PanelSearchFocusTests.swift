@@ -24,15 +24,17 @@ extension PanelTests {
         let clipboardURL = try storeURL()
             .deletingLastPathComponent()
             .appendingPathComponent("clipboard.json")
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode([clipboardEntry]).write(to: clipboardURL, options: .atomic)
+        try await ClipboardHistoryStore(url: clipboardURL).save(ClipboardHistoryState(entries: [clipboardEntry]))
 
         let pasteboard = NSPasteboard(
             name: .init("world.sree.snipsnap.panel-search-tests.\(UUID().uuidString)")
         )
         let defaultsName = "Snip SnapPanelSearchTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
+        defer {
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: defaultsName)
+        }
         let history = ClipboardHistory(
             pasteboard: pasteboard,
             defaults: defaults,
@@ -47,6 +49,8 @@ extension PanelTests {
         )
         _ = await model.add(content: "shared search term", origin: .quickEntry)
         model.query = "shared search term"
+        XCTAssertEqual(model.filteredSnips.count, 1)
+        XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [clipboardEntry.id])
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
             coordinator: AppCoordinator(model: model, shortcutSettings: settings),
