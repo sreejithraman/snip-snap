@@ -530,7 +530,7 @@ struct SnipListView: View {
             .focused($focusedTarget, equals: .list)
             .accessibilityHidden(true)
             .background {
-                PanelListKeyTarget { event in
+                PanelListKeyTarget(slot: commandNumberScope == .search ? \.searchKeyTarget : \.listKeyTarget) { event in
                     handleSelectionKey(event, proxy: proxy)
                 }
             }
@@ -544,10 +544,12 @@ struct SnipListView: View {
     }
 
     private func handleSelectionKey(_ event: NSEvent, proxy: ScrollViewProxy) -> Bool {
-        guard focusedTarget == .list,
+        let isVisible = commandNumberScope == .search
+            ? model.hasActiveQuery
+            : !model.isSearchExpanded && !model.isShowingClipboard
+        guard isVisible, focusedTarget == .list,
               model.editingID == nil,
-              model.activeListID == displayedListID,
-              !(model.isSearchExpanded || model.isShowingClipboard) || model.hasActiveQuery else {
+              model.activeListID == displayedListID else {
             return false
         }
         // Dispatch selection from AppKit before SwiftUI enters its key update.
@@ -826,7 +828,7 @@ struct SnipListView: View {
 }
 
 struct PanelListKeyTarget: NSViewRepresentable {
-    var slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?> = \.listKeyTarget
+    let slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?>
     let handleKeyDown: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> PanelListKeyTargetView {

@@ -5,8 +5,9 @@ import SnipSnapCore
 final class SnipSnapPanel: NSPanel {
     private(set) var restoredSavedFrame = false
     private weak var presentedModalWindow: NSWindow?
-    // Search can mount and unmount its list while the Clipboard view stays in the window.
+    // Search can appear and disappear while the underlying page stays mounted.
     weak var listKeyTarget: PanelListKeyTargetView?
+    weak var searchKeyTarget: PanelListKeyTargetView?
     weak var clipboardKeyTarget: PanelListKeyTargetView?
     var canStartClipboardFilter: () -> Bool = { false }
 
@@ -109,6 +110,8 @@ final class SnipSnapPanel: NSPanel {
             guard !editor.hasMarkedText() else { return false }
             return clipboardKeyTarget?.handleKeyDown(event) == true
         }
-        return clipboardKeyTarget?.handleKeyDown(event) == true || listKeyTarget?.handleKeyDown(event) == true
+        return clipboardKeyTarget?.handleKeyDown(event) == true
+            || searchKeyTarget?.handleKeyDown(event) == true
+            || listKeyTarget?.handleKeyDown(event) == true
     }
 }
