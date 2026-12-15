@@ -85,16 +85,16 @@ struct ClipboardMergeDialog: View {
             }
         } actions: {
             Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
-            if unchanged, let merged {
+            if unchanged, merged != nil {
                 if let pasteTitle {
-                    Button { finish(merged, action: .paste) } label: {
+                    Button { finish(.paste) } label: {
                         ClipboardPasteLabel(title: pasteTitle)
                     }
                     .accessibilityLabel(pasteTitle)
                     .help(pasteTitle)
                     .layoutPriority(-1)
                 }
-                AppPrimaryActionButton(action: { finish(merged, action: .copy) }) {
+                AppPrimaryActionButton(action: { finish(.copy) }) {
                     Text("Copy Merged Text")
                 }
                 .keyboardShortcut(.defaultAction)
@@ -102,8 +102,9 @@ struct ClipboardMergeDialog: View {
         }
     }
 
-    private func finish(_ merged: String, action: ClipboardAction) {
-        guard entries.allSatisfy(history.isCurrent) else { return }
+    private func finish(_ action: ClipboardAction) {
+        // AppKit can retain the original Return action after the picker changes the preview.
+        guard entries.allSatisfy(history.isCurrent), let merged = separator.merge(entries) else { return }
         perform(ClipboardEntry(items: [ClipboardEntry.textPayload(merged)]), action)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import SnipSnapCore
 import SnipSnapPersistence
+import SwiftUI
 import XCTest
 @testable import SnipSnap
 
@@ -108,6 +109,52 @@ extension ClipboardHistoryTests {
         XCTAssertFalse(selection.isSelecting)
         XCTAssertTrue(selection.choices.isEmpty)
         XCTAssertNil(selection.id)
+    }
+
+    func testMergeReturnCopiesTheSeparatorChosenAfterOpening() async throws {
+        let entries = [clipboardEntry("Ginger syrup"), clipboardEntry("Mint basil")]
+        let context = try makeContext(persistedEntries: entries)
+        await context.history.waitForInitialLoad()
+        var copies: [String] = []
+        let dialog = ClipboardMergeDialog(history: context.history, entries: entries, pasteTitle: nil, close: {}) {
+            entry, action in
+            XCTAssertEqual(action, .copy)
+            copies.append(entry.plainText)
+        }
+        // Expose the real picker as an AppKit control without opening a tracking menu.
+        let host = NSHostingView(rootView: dialog.pickerStyle(.segmented)
+            .frame(width: PanelDialogMetrics.clipboardContentWidth))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func picker(in view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl { return control }
+            for child in view.subviews {
+                if let control = picker(in: child) { return control }
+            }
+            return nil
+        }
+        try await waitUntil { picker(in: host) != nil }
+        let control = try XCTUnwrap(picker(in: host))
+        let commas = try XCTUnwrap((0..<control.segmentCount).first {
+            control.label(forSegment: $0) == ClipboardSeparator.commas.title
+        })
+        XCTAssertNotEqual(control.selectedSegment, commas)
+        control.selectedSegment = commas
+        XCTAssertTrue(control.sendAction(control.action, to: control.target))
+        await Task.yield()
+        host.layoutSubtreeIfNeeded()
+
+        let enter = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertTrue(host.performKeyEquivalent(with: enter))
+        try await waitUntil { !copies.isEmpty }
+        XCTAssertEqual(copies, ["Ginger syrup, Mint basil"])
     }
 
     func testMergeRejectsAttachmentsAndLeavesTheOriginalRepresentationsUntouched() {
