@@ -121,7 +121,8 @@ extension ClipboardHistoryTests {
             XCTAssertEqual(action, .copy)
             copies.append(entry.plainText)
         }
-        // Expose the real picker as an AppKit control without opening a tracking menu.
+
+        // A segmented picker drives the same selection without opening a menu.
         let host = NSHostingView(rootView: dialog.pickerStyle(.segmented)
             .frame(width: PanelDialogMetrics.clipboardContentWidth))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
@@ -130,29 +131,26 @@ extension ClipboardHistoryTests {
         window.contentView = host
         window.orderFront(nil)
         defer { window.close() }
-        func picker(in view: NSView) -> NSSegmentedControl? {
-            if let control = view as? NSSegmentedControl { return control }
-            for child in view.subviews {
-                if let control = picker(in: child) { return control }
-            }
-            return nil
-        }
-        try await waitUntil { picker(in: host) != nil }
-        let control = try XCTUnwrap(picker(in: host))
-        let commas = try XCTUnwrap((0..<control.segmentCount).first {
-            control.label(forSegment: $0) == ClipboardSeparator.commas.title
-        })
-        XCTAssertNotEqual(control.selectedSegment, commas)
-        control.selectedSegment = commas
-        XCTAssertTrue(control.sendAction(control.action, to: control.target))
-        await Task.yield()
         host.layoutSubtreeIfNeeded()
 
+        func picker(in view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl { return control }
+            return view.subviews.lazy.compactMap { picker(in: $0) }.first
+        }
+        let control = try XCTUnwrap(picker(in: host))
         let enter = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
         ))
-        XCTAssertTrue(host.performKeyEquivalent(with: enter))
+
+        let labels = (0..<control.segmentCount).map { control.label(forSegment: $0) }
+        XCTAssertEqual(control.selectedSegment, labels.firstIndex(of: ClipboardSeparator.lines.title))
+        control.selectedSegment = try XCTUnwrap(labels.firstIndex(of: ClipboardSeparator.commas.title))
+        XCTAssertTrue(control.sendAction(control.action, to: control.target))
+        XCTAssertTrue(copies.isEmpty)
+
+        // Deliver Return immediately, before SwiftUI can replace the original shortcut.
+        guard host.performKeyEquivalent(with: enter) else { return XCTFail("Merge Text did not handle Return") }
         try await waitUntil { !copies.isEmpty }
         XCTAssertEqual(copies, ["Ginger syrup, Mint basil"])
     }
