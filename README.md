@@ -48,6 +48,9 @@ asks before deleting the selected entry. Right-click a pin to assign a shortcut
 under Copy Pin Shortcut. In Clipboard, Option-Command-1 through 9 copy assigned
 pins and Command-1 through 9 copy visible rows.
 
+Long text is selectable in the preview. For very long lines, use the section
+menu or arrows to read the full entry. Copy on the row still copies all of it.
+
 Use History actions → Skip Next Copy for a one-time pause. In Settings →
 Clipboard, exclude apps, choose a recent history limit of 10, 25, 50 or 100,
 or turn off image text recognition. Recognition runs locally on your Mac and

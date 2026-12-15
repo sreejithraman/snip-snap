@@ -11,6 +11,33 @@ import XCTest
 
 @MainActor
 final class ClipboardRowPreviewTests: XCTestCase {
+    func testLongPreviewKeepsASelectableReadOnlyDocumentThroughTheLastLine() async throws {
+        let text = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 3_000) + "最後"
+        let entry = ClipboardEntry(items: [], plainText: text)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let content = ClipboardPreviewContent(entry: entry, fileStore: ClipboardFileStore(rootURL: root), fileRevision: 0)
+        let window = try mountTransitionWindow(content)
+        defer { window.isHidden = true }
+        func document(in view: UIView) -> UITextView? {
+            if let text = view as? UITextView { return text }
+            for child in view.subviews {
+                if let text = document(in: child) { return text }
+            }
+            return nil
+        }
+        let ready = await TestReadiness.wait { document(in: window)?.text == text }
+        XCTAssertTrue(ready)
+        let view = try XCTUnwrap(document(in: window))
+        XCTAssertFalse(view.isEditable)
+        XCTAssertTrue(view.isSelectable)
+        view.selectedRange = NSRange(text.startIndex..., in: text)
+        XCTAssertEqual(view.selectedRange.length, text.utf16.count)
+        view.scrollRangeToVisible((text as NSString).range(of: "最後"))
+        let scrolled = await TestReadiness.wait { view.contentOffset.y > 0 }
+        XCTAssertTrue(scrolled)
+        XCTAssertEqual(view.text, text)
+    }
+
     func testInlineImageRowReusesThumbnailsAfterRefreshAndCopiesOriginalBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

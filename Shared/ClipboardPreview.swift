@@ -70,43 +70,51 @@ struct ClipboardPreviewContent: View {
     @State private var selectedFile: URL?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
-                if !entry.plainText.isEmpty {
+        Group {
+            if entry.plainText.utf8.count > ClipboardPreviewText.inlineLimit,
+               entry.fileURLs.isEmpty, entry.standaloneImageRepresentations.isEmpty {
+                VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
                     ClipboardPreviewText(text: entry.plainText)
+                    Divider()
+                    metadata
                 }
-                let images = entry.standaloneImageRepresentations
-                ForEach(images.indices, id: \.self) { index in
-                    ClipboardPreviewImage(data: images[index].data, number: index + 1)
-                }
-                if !recognizedText.isEmpty && recognizedText != entry.plainText {
-                    Text("Text in Image").appFont(.headline)
-                    ClipboardPreviewText(text: recognizedText)
-                }
-                ForEach(files.indices, id: \.self) { index in
-                    let file = files[index]
-                    if let url = file.url {
-                        Button { selectedFile = url } label: {
-                            Label(file.name, systemImage: "doc")
+                .padding()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
+                        if !entry.plainText.isEmpty {
+                            previewText(entry.plainText)
                         }
-                        .accessibilityHint("Shows a preview of the file")
-                    } else {
-                        Label("\(file.name) is unavailable on this device.", systemImage: "doc.badge.ellipsis")
+                        let images = entry.standaloneImageRepresentations
+                        if !images.isEmpty {
+                            LazyVStack(spacing: SnipSnapSpacing.paneContentInset) {
+                                ForEach(images.indices, id: \.self) { index in
+                                    ClipboardPreviewImage(data: images[index].data, number: index + 1)
+                                }
+                            }
+                        }
+                        if !recognizedText.isEmpty && recognizedText != entry.plainText {
+                            Text("Text in Image").appFont(.headline)
+                            previewText(recognizedText)
+                        }
+                        ForEach(files.indices, id: \.self) { index in
+                            let file = files[index]
+                            if let url = file.url {
+                                Button { selectedFile = url } label: {
+                                    Label(file.name, systemImage: "doc")
+                                }
+                                .accessibilityHint("Shows a preview of the file")
+                            } else {
+                                Label("\(file.name) is unavailable on this device.", systemImage: "doc.badge.ellipsis")
+                            }
+                        }
+                        Divider()
+                        metadata
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
-                    let source = [entry.sourceApplication, entry.sourceDeviceName]
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !source.isEmpty { Text(verbatim: source).bold() }
-                    Text(entry.capturedAt.formatted(date: .abbreviated, time: .standard))
-                    Text(Int64(entry.retentionByteCount), format: .byteCount(style: .file))
-                }
-                .appFont(.caption)
-                .foregroundStyle(.primary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
         }
         .task(id: fileRevision) {
             let resolved = await ClipboardPreviewFile.resolve(entry, in: fileStore)
@@ -120,57 +128,133 @@ struct ClipboardPreviewContent: View {
 #endif
         .accessibilityIdentifier("clipboard-preview-content")
     }
+
+    @ViewBuilder
+    private func previewText(_ text: String) -> some View {
+        if text.utf8.count <= ClipboardPreviewText.inlineLimit {
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        } else {
+            ClipboardPreviewText(text: text).frame(height: 280)
+        }
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
+            let source = [entry.sourceApplication, entry.sourceDeviceName]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            if !source.isEmpty { Text(verbatim: source).bold() }
+            Text(entry.capturedAt.formatted(date: .abbreviated, time: .standard))
+            Text(Int64(entry.retentionByteCount), format: .byteCount(style: .file))
+        }
+        .appFont(.caption)
+        .foregroundStyle(.primary)
+    }
 }
 
+/// TextKit lays out one paragraph at a time. Very long unbroken runs (e.g. minified
+/// JSON) can stall either platform, so let the user step through them without truncation.
 struct ClipboardPreviewText: View {
+    static let inlineLimit = 4_096
     let text: String
-    @State private var chunks: [Substring] = []
-    nonisolated private static let chunkSize = 4_096
+    @State private var section = 0
 
     var body: some View {
-        if text.utf8.count <= Self.chunkSize {
-            selectableText(text[...])
+        let sections = Self.sections(in: text)
+        if sections.count == 1 {
+            ClipboardTextDocument(text: text)
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if chunks.isEmpty { ProgressView() }
-                ForEach(chunks.indices, id: \.self) { index in
-                    // The next Text already starts on its own line.
-                    let chunk = chunks[index]
-                    let wrapsAtNewline = index + 1 < chunks.count && chunk.last?.isNewline == true
-                    selectableText(wrapsAtNewline ? chunk.dropLast() : chunk)
+            let current = min(section, sections.count - 1)
+            VStack {
+                HStack {
+                    Picker("Preview section", selection: $section) {
+                        ForEach(sections.indices, id: \.self) { index in
+                            Text("Section \(index + 1) of \(sections.count)")
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    Spacer()
+                    Button("Previous section", systemImage: "chevron.up") { section = current - 1 }
+                        .disabled(current == 0)
+                    Button("Next section", systemImage: "chevron.down") { section = current + 1 }
+                        .disabled(current == sections.count - 1)
                 }
-            }
-            .task(id: text) {
-                let result = await Self.split(text)
-                if !Task.isCancelled { chunks = result }
+                .labelStyle(.iconOnly)
+#if os(iOS)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+#endif
+                ClipboardTextDocument(text: String(sections[current])).id(current)
             }
         }
     }
 
-    private func selectableText(_ content: Substring) -> some View {
-        Text(verbatim: String(content))
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-    }
-
-    // Keep the full text available without laying out a multi-megabyte log in one Text view.
-    @concurrent
-    static func split(_ text: String) async -> [Substring] {
-        var result: [Substring] = []
-        var remaining = text[...]
-        while !remaining.isEmpty {
-            guard !Task.isCancelled else { return [] }
-            let prefix = remaining.prefix(chunkSize)
-            var end = prefix.endIndex
-            if end < remaining.endIndex, let newline = prefix.suffix(512).lastIndex(where: \.isNewline) {
-                end = text.index(after: newline)
-            }
-            result.append(remaining[..<end])
-            remaining = remaining[end...]
+    static func sections(in text: String) -> [Substring] {
+        let bytes = text.utf8
+        var start = bytes.startIndex
+        var sections: [Substring] = []
+        var hasLongLine = false
+        while var end = bytes.index(start, offsetBy: 65_536, limitedBy: bytes.endIndex) {
+            if !hasLongLine, !bytes[start..<end].contains(0x0A) { hasLongLine = true }
+            // Keep emoji, combining marks and CRLF pairs together.
+            while String.Index(end, within: text) == nil { bytes.formIndex(after: &end) }
+            sections.append(text[start..<end])
+            start = end
         }
-        return result
+        guard hasLongLine else { return [text[...]] }
+        if start < bytes.endIndex { sections.append(text[start...]) }
+        return sections
     }
 }
+
+private struct ClipboardTextDocument {
+    let text: String
+}
+
+#if os(macOS)
+extension ClipboardTextDocument: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.isRichText = false
+            view.drawsBackground = false
+            view.textContainerInset = .zero
+            view.textContainer?.lineFragmentPadding = 0
+            view.font = AppTypography.nativeFont(size: NSFont.preferredFont(forTextStyle: .body).pointSize)
+            view.textColor = .labelColor
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if let view = scroll.documentView as? NSTextView, view.string != text { view.string = text }
+    }
+}
+#else
+extension ClipboardTextDocument: UIViewRepresentable {
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView(usingTextLayoutManager: true)
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.font = AppTypography.nativeFont(size: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .label
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
+    }
+}
+#endif
 
 private struct ClipboardPreviewImage: View {
     let data: Data

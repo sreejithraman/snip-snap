@@ -1,6 +1,10 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Next section" : {},
+    "Preview section" : {},
+    "Previous section" : {},
+    "Section %lld of %lld" : {},
     "%lld × %lld pixels" : {},
     "Add Application…" : {},
     "All types" : {},
