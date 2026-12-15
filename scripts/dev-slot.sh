@@ -7,6 +7,7 @@ state_dir="${SNIP_SNAP_DEV_STATE_DIR:-$HOME/Library/Application Support/Snip Sna
 claims_dir="$state_dir/claims"
 preferred_slot_count=4
 max_slot=1000
+typeset -a busy_slots
 worktree_dir="${SNIP_SNAP_DEV_WORKTREE:-$(git -C "$repo_dir" rev-parse --show-toplevel)}"
 
 usage() {
@@ -54,7 +55,7 @@ owned_slot_for_worktree() {
 }
 
 prune_stale_claims() {
-    local n claim_dir owner_file owner current_owner
+    local n claim_dir owner_file owner current_owner busy
     for n in ${(f)"$(each_slot_number)"}; do
         is_slot_number "$n" || continue
         claim_dir="$claims_dir/slot-$n"
@@ -70,10 +71,16 @@ prune_stale_claims() {
         rm -f "$owner_file"
         rmdir "$claim_dir" 2>/dev/null || true
     done
+
+    # Also retry builds skipped by an earlier pass, even after their claim is gone.
+    if [[ -d "$state_dir/build" ]]; then
+        busy="$(/usr/bin/python3 -I "$script_dir/prune-dev-builds.py" "$state_dir" "$max_slot")" ||
+            print -u2 "Could not finish Dev build cleanup. Will retry on the next claim or list."
+        busy_slots=(${(f)busy})
+    fi
 }
 
 claim_slot() {
-    mkdir -p "$claims_dir"
     prune_stale_claims
 
     local slot owner claim_dir owned_slot
@@ -94,6 +101,10 @@ claim_slot() {
 
     if [[ -n "${SNIP_SNAP_DEV_SLOT:-}" ]]; then
         slot="$SNIP_SNAP_DEV_SLOT"
+        if (( ${busy_slots[(Ie)$slot]} )); then
+            print -u2 "Snip Snap Dev $slot is still in use."
+            return 1
+        fi
         owner="$(owner_for_slot "$slot" || true)"
         if [[ -n "$owner" ]]; then
             print -u2 "Snip Snap Dev $slot belongs to $owner."
@@ -111,6 +122,7 @@ claim_slot() {
     fi
 
     for (( slot = 1; slot <= max_slot; slot++ )); do
+        (( ${busy_slots[(Ie)$slot]} )) && continue
         claim_dir="$claims_dir/slot-$slot"
         if mkdir "$claim_dir" 2>/dev/null; then
             print -r -- "$worktree_dir" > "$claim_dir/owner"
@@ -125,12 +137,11 @@ claim_slot() {
 }
 
 list_slots() {
-    mkdir -p "$claims_dir"
     prune_stale_claims
 
     integer last=$preferred_slot_count
     local slot owner claim_dir
-    for slot in ${(f)"$(each_slot_number)"}; do
+    for slot in ${(f)"$(each_slot_number)"} "${busy_slots[@]}"; do
         is_slot_number "$slot" || continue
         (( slot > last )) && last=$slot
     done
@@ -140,6 +151,8 @@ list_slots() {
         owner="$(owner_for_slot "$slot" || true)"
         if [[ -n "$owner" ]]; then
             print "Snip Snap Dev $slot: $owner"
+        elif (( ${busy_slots[(Ie)$slot]} )); then
+            print "Snip Snap Dev $slot: still in use"
         elif [[ -d "$claim_dir" ]]; then
             print "Snip Snap Dev $slot: claim in progress"
         else
@@ -149,8 +162,6 @@ list_slots() {
 }
 
 release_slot() {
-    mkdir -p "$claims_dir"
-
     local slot owner claim_dir released=false
     for slot in ${(f)"$(each_slot_number)"}; do
         is_slot_number "$slot" || continue
@@ -169,6 +180,12 @@ release_slot() {
         return 1
     fi
 }
+
+# Keep slot reuse and cleanup mutually exclusive. Builds run after this script exits.
+mkdir -p "$claims_dir"
+zmodload zsh/system
+: >> "$state_dir/.dev-slot.lock"
+zsystem flock -f slot_lock_fd "$state_dir/.dev-slot.lock"
 
 case "${1:-claim}" in
     claim)
