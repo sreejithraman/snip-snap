@@ -19,6 +19,7 @@ struct SnipListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     let displayedListID: UUID
+    let commandNumberScope: CommandNumberScope
     let isInteractive: Bool
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
@@ -208,18 +209,12 @@ struct SnipListView: View {
         .onAppear {
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: isInteractive) { _, isInteractive in
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
             Task { @MainActor in
                 await Task.yield()
                 if !model.isShowingClipboard,
@@ -233,17 +228,11 @@ struct SnipListView: View {
         }
         .onChange(of: snapshot.orderedVisibleIDs) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: clipboardEntries.map(\.id)) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onDisappear {
             commandNumberPicker.releaseOwner(commandNumberOwner)
@@ -508,12 +497,13 @@ struct SnipListView: View {
         }
     }
 
-    private func commandNumberTargets(snapshot: SnipListSnapshot) -> [CommandNumberTarget] {
+    private func updateCommandNumbers(_ snapshot: SnipListSnapshot) {
         let snipIDs = snapshot.groups.count > 1
             ? snapshot.orderedVisibleIDs
             : displayedSnips(in: snapshot).map(\.id)
-        return snipIDs.map(CommandNumberTarget.snip)
+        let targets = snipIDs.map(CommandNumberTarget.snip)
             + clipboardEntries.map { .clipboardEntry($0.id) }
+        commandNumberPicker.setOrderedTargets(targets, owner: commandNumberOwner, scope: commandNumberScope)
     }
 
     private func displayedSnips(in snapshot: SnipListSnapshot) -> [Snip] {

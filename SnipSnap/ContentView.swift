@@ -190,6 +190,9 @@ struct ContentView: View {
             coordinator.openSettingsAction = nil
             commandNumberPicker.stopMonitoring()
         }
+        .onChange(of: commandNumberScope, initial: true) { _, scope in
+            commandNumberPicker.setScope(scope)
+        }
         .onChange(of: hasCommandNumberFocus, initial: true) { _, isEnabled in
             commandNumberPicker.setEnabled(isEnabled)
         }
@@ -220,7 +223,7 @@ struct ContentView: View {
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
-        .onChange(of: model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty) { _, hasNoMatches in
+        .onChange(of: hasNoSearchMatches) { _, hasNoMatches in
             if hasNoMatches,
                model.isSearchExpanded,
                model.editingID == nil,
@@ -481,6 +484,15 @@ struct ContentView: View {
             && (model.editingID != nil || (!model.isSearchExpanded && !model.isShowingClipboard))
     }
 
+    private var hasNoSearchMatches: Bool {
+        model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty
+    }
+
+    private var commandNumberScope: CommandNumberScope? {
+        guard model.isSearchExpanded else { return .page }
+        return model.hasActiveQuery && !hasNoSearchMatches ? .search : nil
+    }
+
     private var hasCommandNumberFocus: Bool {
         !panelDialogs.isPresented && sendDestination?.sourceID == nil
             && controlActiveState == .key && model.editingID == nil
@@ -610,7 +622,7 @@ struct ContentView: View {
         for page: PanelTabPage,
         isInteractive: Bool
     ) -> some View {
-        if model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty {
+        if hasNoSearchMatches {
             emptyState
         } else {
             switch page {
@@ -629,6 +641,7 @@ struct ContentView: View {
         SnipListView(
             model: model,
             displayedListID: listID,
+            commandNumberScope: model.isSearchExpanded ? .search : .page,
             isInteractive: isInteractive,
             dragSessionController: dragSessionController,
             commandNumberPicker: commandNumberPicker,
