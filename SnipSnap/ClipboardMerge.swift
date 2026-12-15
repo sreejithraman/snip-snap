@@ -87,10 +87,12 @@ struct ClipboardMergeDialog: View {
             Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
             if unchanged, let merged {
                 if let pasteTitle {
-                    Button(pasteTitle) { finish(merged, action: .paste) }
-                        .lineLimit(1)
-                        .layoutPriority(-1)
-                        .help(pasteTitle)
+                    Button { finish(merged, action: .paste) } label: {
+                        ClipboardPasteLabel(title: pasteTitle)
+                    }
+                    .accessibilityLabel(pasteTitle)
+                    .help(pasteTitle)
+                    .layoutPriority(-1)
                 }
                 AppPrimaryActionButton(action: { finish(merged, action: .copy) }) {
                     Text("Copy Merged Text")

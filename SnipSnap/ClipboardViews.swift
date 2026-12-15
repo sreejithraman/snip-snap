@@ -5,11 +5,14 @@ import SwiftUI
 /// Match the composer controls, including when the floating Next panel can't become key.
 struct ClipboardControlStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlActiveState) private var controlActiveState
     var primary = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let label = primary ? AnyShapeStyle(SnipSnapTheme.actionLabel) : SnipSnapColors.textPrimary
-        let tint = primary ? SnipSnapTheme.actionAccent : SnipSnapColors.nestedGlassTint
+        // AppKit mutes tinted glass in inactive windows, including the nonactivating Next panel.
+        let prominent = primary && controlActiveState == .key
+        let label = prominent ? AnyShapeStyle(SnipSnapTheme.actionLabel) : SnipSnapColors.textPrimary
+        let tint = prominent ? SnipSnapTheme.actionAccent : SnipSnapColors.nestedGlassTint
         configuration.label
             .appFont(.body, weight: primary ? .semibold : .medium)
             .foregroundStyle(isEnabled ? label : AnyShapeStyle(SnipSnapTheme.disabledActionGlassLabel))
@@ -20,6 +23,17 @@ struct ClipboardControlStyle: ButtonStyle {
                 tint: isEnabled ? tint : SnipSnapColors.idleActionGlassTint
             )
             .contentShape(Capsule())
+    }
+}
+
+struct ClipboardPasteLabel: View {
+    let title: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: title).fixedSize()
+            Text("Paste")
+        }
     }
 }
 
@@ -267,7 +281,7 @@ struct ClipboardListView: View {
             .accessibilityLabel("Done Selecting")
             .help("Stop selecting (Esc)")
             Text("\(selection.choices.count) selected")
-                .appFont(.caption)
+                .appFont(.subheadline, weight: .medium)
                 .lineLimit(1)
                 .help("Click entries in order, or use Shift and the arrow keys.")
             Spacer(minLength: 0)
@@ -349,10 +363,8 @@ struct ClipboardListView: View {
                 perform(primary, entry.id, app)
             } label: {
                 HStack(spacing: SnipSnapSpacing.relatedContent) {
-                    ViewThatFits(in: .horizontal) {
-                        Text(title).fixedSize()
-                        Text(primary == .paste ? paste : copy)
-                    }
+                    if primary == .paste { ClipboardPasteLabel(title: pasteTitle) }
+                    else { Text(copy) }
                     Image(systemName: "return").accessibilityHidden(true)
                 }
             }

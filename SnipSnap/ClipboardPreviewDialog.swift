@@ -7,8 +7,12 @@ struct ClipboardPreviewDialog: View {
     let close: () -> Void
 
     var body: some View {
+        let entry = history.entry(id: entryID)
+        let fitsInline = entry.map {
+            $0.plainText.utf8.count <= ClipboardPreviewText.inlineLimit && $0.supportsPlainText
+        } ?? false
         PanelActionDialog(title: Text("Clipboard Preview"), systemImage: "eye") {
-            if let entry = history.entry(id: entryID) {
+            if let entry {
                 ClipboardPreviewContent(
                     entry: entry, fileStore: history.ownedFileStore, fileRevision: history.filePreviewRevision,
                     recognizedText: history.imageText(for: entry)
@@ -22,6 +26,6 @@ struct ClipboardPreviewDialog: View {
             AppPrimaryActionButton(action: close) { Text("Done") }
                 .keyboardShortcut(.cancelAction)
         }
-        .frame(height: 440)
+        .frame(minHeight: fitsInline ? nil : 440, maxHeight: 440)
     }
 }

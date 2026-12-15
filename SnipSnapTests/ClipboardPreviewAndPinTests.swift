@@ -7,6 +7,29 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
+    func testPreviewFitsShortTextAndBoundsLongDocuments() async throws {
+        let short = clipboardEntry("Mint basil")
+        let paragraph = clipboardEntry(String(repeating: "A line of text\n", count: 6))
+        let document = clipboardEntry(String(repeating: "A line of text\n", count: 3_000))
+        let context = try makeContext(persistedEntries: [short, paragraph, document])
+        await context.history.waitForInitialLoad()
+
+        func height(_ entry: ClipboardEntry) -> CGFloat {
+            let view = ClipboardPreviewDialog(history: context.history, entryID: entry.id, close: {})
+                .frame(width: PanelDialogMetrics.clipboardContentWidth)
+                .appFont(.body)
+            let host = NSHostingController(rootView: view)
+            host.view.layoutSubtreeIfNeeded()
+            return host.view.fittingSize.height
+        }
+
+        let paragraphHeight = height(paragraph)
+        let documentHeight = height(document)
+        XCTAssertLessThan(height(short), paragraphHeight)
+        XCTAssertLessThan(paragraphHeight, documentHeight)
+        XCTAssertEqual(documentHeight, 440, accuracy: 1)
+    }
+
     func testPreviewBoundsLongParagraphsWithoutSplittingCharactersOrOrdinaryLogs() {
         let log = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 6_000)
         XCTAssertEqual(ClipboardPreviewText.sections(in: log), [log[...]])
