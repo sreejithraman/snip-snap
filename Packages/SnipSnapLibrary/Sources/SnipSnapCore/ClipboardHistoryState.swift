@@ -36,7 +36,9 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
     private static func legacyWithdrawals(in entries: [ClipboardEntry]) -> [UUID: Date] {
         var withdrawals: [UUID: Date] = [:]
         for entry in entries where !entry.isPinned && entry.textEditedAt == nil && entry.modifiedAt > entry.capturedAt {
-            withdrawals[entry.id] = max(withdrawals[entry.id] ?? .distantPast, entry.modifiedAt)
+            for id in [entry.id] + entry.duplicateIDs {
+                withdrawals[id] = max(withdrawals[id] ?? .distantPast, entry.modifiedAt)
+            }
         }
         return withdrawals
     }
@@ -184,7 +186,7 @@ public struct ClipboardHistoryState: Codable, Equatable, Sendable {
                 guard let owner = owners[original.id], let winner = groups[owner],
                       let copy = original.recapture(after: winner),
                       owners[copy.id] == nil, isLive(copy) else { continue }
-                groups[copy.id] = copy
+                groups[copy.id] = groups[copy.id].map { Self.combined($0, copy) } ?? copy
             }
         }
         return Array(groups.values)

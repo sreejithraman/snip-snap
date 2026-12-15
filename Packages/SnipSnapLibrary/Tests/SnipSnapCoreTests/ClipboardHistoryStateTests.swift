@@ -158,8 +158,33 @@ final class ClipboardHistoryStateTests: XCTestCase {
         XCTAssertEqual(first, second)
     }
 
+    func testSimultaneousCopiesOfTheOriginalKeepTheSameSourceInEitherOrder() throws {
+        let left = entry("old", time: 1)
+        let right = entry("old", time: 2)
+        var state = ClipboardHistoryState(entries: [left, right])
+        let pin = try XCTUnwrap(state.entries.first)
+        try state.editText(of: pin, to: "new", at: Date(timeIntervalSince1970: 3))
+        let edited = try XCTUnwrap(state.entries.first)
+        var first = entry("old", id: left.id, time: 4)
+        first.sourceApplication = "Notes"
+        var second = entry("old", id: right.id, time: 4)
+        second.sourceApplication = "Messages"
+
+        let forward = ClipboardHistoryState(entries: [edited, first, second])
+        let reverse = ClipboardHistoryState(entries: [edited, second, first])
+        XCTAssertEqual(Set(forward.entries.map(\.text)), ["old", "new"])
+        XCTAssertEqual(forward, reverse)
+    }
+
     func testLegacyUnpinBeatsTheObservedPinButNotARecaptureOrANewPin() throws {
-        let pin = entry("old", time: 1)
+        // The newer pin is inherited from the noncanonical copy.
+        let ids = [UUID(), UUID()].sorted { $0.uuidString < $1.uuidString }
+        let original = ClipboardHistoryState(entries: [
+            entry("old", id: ids[0], time: 1), entry("old", id: ids[1], time: 2)
+        ])
+        let pin = try XCTUnwrap(original.entries.first)
+        XCTAssertEqual(pin.id, ids[0])
+        XCTAssertEqual(pin.pinnedAt, Date(timeIntervalSince1970: 2))
         var oldClient = pin
         oldClient.pinnedAt = nil
         oldClient.modifiedAt = Date(timeIntervalSince1970: 3)
@@ -167,7 +192,6 @@ final class ClipboardHistoryStateTests: XCTestCase {
         struct LegacyHistory: Encodable { let entries: [ClipboardEntry] }
         let data = try JSONEncoder().encode(LegacyHistory(entries: [oldClient]))
         let legacy = try JSONDecoder().decode(ClipboardHistoryState.self, from: data)
-        let original = ClipboardHistoryState(entries: [pin])
         var a = original
         var b = legacy
         a.merge(legacy)
