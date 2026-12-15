@@ -313,18 +313,25 @@ extension PanelTests {
         _ = try await clipboardEditor(in: fixture)
 
         fixture.coordinator.focusPanelSearch()
-        let field = try XCTUnwrap(waitForTextField(in: fixture.hostingView, placeholder: "Search"))
         let deadline = Date().addingTimeInterval(2)
-        while field.currentEditor() == nil, Date() < deadline {
+        var field = findTextField(in: fixture.hostingView, placeholder: "Search")
+        while field?.currentEditor() == nil, Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
+            field = findTextField(in: fixture.hostingView, placeholder: "Search")
         }
-        let search = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let search = try XCTUnwrap(field?.currentEditor() as? NSTextView)
         replaceText(in: search, with: "m")
         try await Task.sleep(for: .milliseconds(70))
         XCTAssertEqual(fixture.model.query, "m")
+        let results = try XCTUnwrap(fixture.panel.listKeyTarget)
+        XCTAssertTrue(results.window === fixture.panel)
         fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
-        // Let the departing results detach. A stale target can still handle Return during the animation.
-        try await Task.sleep(for: .milliseconds(400))
+        // Keep the departing view alive so this checks actual detachment.
+        let detachDeadline = Date().addingTimeInterval(2)
+        while results.window != nil, Date() < detachDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(results.window)
         XCTAssertFalse(fixture.model.isSearchExpanded)
         _ = try await clipboardEditor(in: fixture)
         let before = fixture.pasteboard.changeCount
