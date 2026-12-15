@@ -68,6 +68,8 @@ extension AppModelTests {
         work.addDraftAttachments([attachment], to: SnipList.inboxID)
         let created = await work.createList(name: "Research", systemImage: "folder")
         XCTAssertTrue(created)
+        work.showClipboard()
+        work.clipboardFilter = "Work only"
         work.query = "Work"
         work.setAppearance(.dark)
         accounts.select(nil)
@@ -97,6 +99,7 @@ extension AppModelTests {
         XCTAssertTrue(libraries.model === work)
         XCTAssertEqual(work.activeList.name, "Research")
         XCTAssertFalse(work.isSearchExpanded)
+        XCTAssertTrue(work.clipboardFilter.isEmpty)
         XCTAssertEqual(work.composerDraft(for: SnipList.inboxID).text, "Work draft")
         XCTAssertEqual(work.composerDraft(for: SnipList.inboxID).attachments, [attachment])
         work.clearDraft(for: SnipList.inboxID)

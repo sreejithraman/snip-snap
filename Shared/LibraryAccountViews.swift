@@ -43,7 +43,7 @@ struct LibraryAccountMenu: View {
                 }
 #if os(macOS)
                 .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, minHeight: PanelControlMetrics.floatingRowHeight)
+                .frame(minHeight: PanelControlMetrics.floatingRowHeight)
                 .contentShape(Capsule())
 #else
                 .frame(maxWidth: 144)
