@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
+    @State private var clipboardSelection = ClipboardSelection()
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -96,7 +97,7 @@ struct ContentView: View {
             close: model.closeSnackbar,
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
-                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.floatingRowHeight : 0)
+                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.inlineEntryBaseHeight : 0)
                 + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
@@ -144,6 +145,18 @@ struct ContentView: View {
                     showingNewList = true
                 },
                 selectAllVisible: selectAllVisible,
+                clipboardActions: ClipboardHistoryActions(
+                    history: clipboardHistory, selection: $clipboardSelection, focusedTarget: $focusedTarget,
+                    clear: { showingClearClipboard = true },
+                    copyInOrder: {
+                        let query = model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rows = clipboardHistory.search(query, options: model.clipboardViewOptions).entries
+                        let chosen = clipboardSelection.selectedEntries(in: rows)
+                        if coordinator.startClipboardSequence(chosen, destination: nil) {
+                            clipboardSelection.endSelecting()
+                        }
+                    }
+                ),
                 syncedContentSettings: target.settings,
                 syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
             )
@@ -605,7 +618,7 @@ struct ContentView: View {
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
                 isInteractive: isInteractive,
-                showingClearConfirmation: $showingClearClipboard,
+                selection: $clipboardSelection,
                 onPreviewAttachments: openAttachmentPreview
             )
         } else if case .list(let listID) = page {

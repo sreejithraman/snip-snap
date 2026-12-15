@@ -13,10 +13,16 @@ extension ClipboardHistoryTests {
         let results = ClipboardSearchResults([broad, close, literal, wrong], query: "mtb")
         XCTAssertEqual(results.entries.map(\.id), [literal.id, close.id, broad.id])
         XCTAssertNil(results.matches[literal.id]?.excerpt)
-        let marked = try XCTUnwrap(results.matches[close.id]?.excerpt)
+        let match = try XCTUnwrap(results.matches[close.id])
+        XCTAssertNil(match.excerpt)
+        XCTAssertEqual(match.content.accessibilityText, close.text)
+        let marked = match.content.fullText
         XCTAssertEqual(String(marked.characters), "Mínt basil")
         XCTAssertEqual(marked.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.count, 3)
         XCTAssertTrue(ClipboardSearchResults([close], query: "mb").entries.isEmpty)
+        let later = clipboardEntry(String(repeating: "line\n", count: 20) + close.text)
+        let context = try XCTUnwrap(ClipboardSearchResults([later], query: "mtb").matches[later.id]?.excerpt)
+        XCTAssertTrue(String(context.characters).hasSuffix(close.text))
         let repeated = clipboardEntry("m....m.t..b")
         XCTAssertEqual(ClipboardSearchResults([repeated], query: "mtb").entries, [repeated])
         let boundary = clipboardEntry(String(repeating: "a", count: 2_039) + ".....yxz")
@@ -25,6 +31,18 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(ClipboardSearchResults([tooFar], query: "ayz").entries.isEmpty)
         let late = clipboardEntry(String(repeating: "a", count: 5000) + "needle")
         XCTAssertEqual(ClipboardSearchResults([late], query: "needle").entries, [late])
+    }
+
+    func testPlainTextButtonOnlyAppearsWhenItChangesTheCopy() {
+        let plain = clipboardEntry("mint")
+        XCTAssertTrue(plain.supportsPlainText)
+        XCTAssertFalse(plain.showsPlainTextAction)
+        var rich = plain
+        rich.items[0].representations.append(.init(type: "public.html", data: Data("<b>mint</b>".utf8)))
+        XCTAssertTrue(rich.showsPlainTextAction)
+        let combined = ClipboardEntry(items: [ClipboardEntry.textPayload("mint"), ClipboardEntry.textPayload("basil")])
+        XCTAssertTrue(combined.showsPlainTextAction)
+        XCTAssertFalse(clipboardEntry("mixed", byteCount: 120).showsPlainTextAction)
     }
 
     func testSearchAndRowTitlesUseTheOriginalFilenameAfterPinning() {

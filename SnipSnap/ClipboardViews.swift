@@ -2,6 +2,27 @@ import AppKit
 import SnipSnapCore
 import SwiftUI
 
+/// Match the composer controls, including when the floating Next panel can't become key.
+struct ClipboardControlStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    var primary = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let label = primary ? AnyShapeStyle(SnipSnapTheme.actionLabel) : SnipSnapColors.textPrimary
+        let tint = primary ? SnipSnapTheme.actionAccent : SnipSnapColors.nestedGlassTint
+        configuration.label
+            .appFont(.body, weight: primary ? .semibold : .medium)
+            .foregroundStyle(isEnabled ? label : AnyShapeStyle(SnipSnapTheme.disabledActionGlassLabel))
+            .padding(.horizontal, SnipSnapSpacing.controlContentInset)
+            .frame(minWidth: PanelControlMetrics.compactControlLength, minHeight: PanelControlMetrics.compactControlLength)
+            .panelGlassSurface(
+                in: Capsule(), interactive: isEnabled,
+                tint: isEnabled ? tint : SnipSnapColors.idleActionGlassTint
+            )
+            .contentShape(Capsule())
+    }
+}
+
 struct ClipboardListView: View {
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
@@ -9,13 +30,12 @@ struct ClipboardListView: View {
     @ObservedObject var commandNumberPicker: CommandNumberPicker
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     let isInteractive: Bool
-    @Binding var showingClearConfirmation: Bool
+    @Binding var selection: ClipboardSelection
     let onPreviewAttachments: ([URL], URL) -> Void
     @ObservedObject private var history: ClipboardHistory
     @ObservedObject private var destination: ClipboardDestination
     @ObservedObject private var permissions: AccessibilityPermissionController
     private var query: String { model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines) }
-    @State private var selection = ClipboardSelection()
     @State private var commandNumberOwner = CommandNumberOwner()
     @State private var hasScrolledFromTop = false
 
@@ -26,7 +46,7 @@ struct ClipboardListView: View {
         commandNumberPicker: CommandNumberPicker,
         focusedTarget: FocusState<PanelFocusTarget?>.Binding,
         isInteractive: Bool,
-        showingClearConfirmation: Binding<Bool>,
+        selection: Binding<ClipboardSelection>,
         onPreviewAttachments: @escaping ([URL], URL) -> Void
     ) {
         self.model = model
@@ -35,7 +55,7 @@ struct ClipboardListView: View {
         self.commandNumberPicker = commandNumberPicker
         _focusedTarget = focusedTarget
         self.isInteractive = isInteractive
-        _showingClearConfirmation = showingClearConfirmation
+        _selection = selection
         self.onPreviewAttachments = onPreviewAttachments
         history = model.clipboardHistory
         destination = coordinator.clipboardDestination
@@ -83,11 +103,16 @@ struct ClipboardListView: View {
                         scrollToSelection(proxy)
                     }
             }
-            if selection.isSelecting {
-                multipleActions(entries, app: app)
-            } else if let entry = entries.first(where: { $0.id == selection.id }) {
-                actionBar(entry, app: app)
+            Group {
+                if selection.isSelecting {
+                    multipleActions(entries, app: app)
+                } else if let entry = entries.first(where: { $0.id == selection.id }) {
+                    actionBar(entry, app: app)
+                }
             }
+            .lineLimit(1)
+            .padding(PanelControlMetrics.inlineEntryInset)
+            .background { PanelDragBlockingRegion(controller: dragSessionController) }
         }
         .background {
             if isInteractive {
@@ -132,42 +157,9 @@ struct ClipboardListView: View {
                         if history.skipsNextCopy {
                             Button("Cancel Skip") { history.setSkipsNextCopy(false) }
                                 .help("The next copy will be skipped. Click to cancel.")
-                        } else {
-                            Button(history.isPaused ? "Resume" : "Pause") {
-                                history.setPaused(!history.isPaused)
-                            }
+                        } else if history.isPaused {
+                            Button("Resume", systemImage: "play.fill") { history.setPaused(false) }
                         }
-                        Menu("History actions", systemImage: "ellipsis.circle") {
-                            Button(selection.isSelecting ? "Done Selecting" : "Select Multiple", systemImage: "checklist") {
-                                if selection.isSelecting { selection.endSelecting() }
-                                else { selection.beginSelecting() }
-                                focusedTarget = .clipboard
-                            }
-                            .disabled(!selection.isSelecting && entries.isEmpty)
-                            if selection.isSelecting, app != nil {
-                                let chosen = selection.selectedEntries(in: entries)
-                                Button("Copy in Order", systemImage: "doc.on.doc") {
-                                    startSequence(chosen, app: nil)
-                                }
-                                .disabled(chosen.count < 2)
-                            }
-                            Divider()
-                            if !history.skipsNextCopy {
-                                Button("Skip Next Copy", systemImage: "forward.end") {
-                                    history.setSkipsNextCopy(true)
-                                }
-                                .disabled(history.isPaused)
-                                Divider()
-                            }
-                            Button("Clear unpinned history", systemImage: "trash", role: .destructive) {
-                                showingClearConfirmation = true
-                            }
-                            .disabled(!history.entries.contains { !$0.isPinned })
-                        }
-                        .labelStyle(.iconOnly)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("History actions")
                     }
                     .background { PanelDragBlockingRegion(controller: dragSessionController) }
                 }
@@ -268,28 +260,30 @@ struct ClipboardListView: View {
         let chosen = selection.selectedEntries(in: entries)
         let textOnly = chosen.allSatisfy(\.containsOnlyText)
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button("Done") { selection.endSelecting() }.help("Stop selecting (Esc)")
+            Button { selection.endSelecting() } label: {
+                Image(systemName: "xmark").panelStandaloneActionControl()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done Selecting")
+            .help("Stop selecting (Esc)")
             Text("\(selection.choices.count) selected")
                 .appFont(.caption)
                 .lineLimit(1)
                 .help("Click entries in order, or use Shift and the arrow keys.")
             Spacer(minLength: 0)
             Button("Merge…") { merge(chosen, app: app) }
+                .buttonStyle(ClipboardControlStyle())
                 .help(textOnly ? "Merge text (⇧⌘M)" : "Choose text without files, images or embedded attachments.")
                 .disabled(!textOnly || chosen.count < 2)
-            AppPrimaryActionButton {
+            Button {
                 startSequence(chosen, app: app)
             } label: {
                 Text(app == nil ? "Copy in Order" : "Paste in Order")
             }
+            .buttonStyle(ClipboardControlStyle(primary: true))
             .help("Use the selected order, one entry at a time (⇧⌘↩).")
             .disabled(chosen.count < 2)
         }
-        .lineLimit(1)
-        .controlSize(.small)
-        .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-        .padding(.vertical, SnipSnapSpacing.relatedContent)
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
     }
 
     private func startSequence(_ entries: [ClipboardEntry], app: NSRunningApplication?) {
@@ -321,41 +315,52 @@ struct ClipboardListView: View {
 
     private func actionBar(_ entry: ClipboardEntry, app: NSRunningApplication?) -> some View {
         let primary = ClipboardAction.primary(pasteOnReturn: history.pasteOnReturn, canPaste: app != nil)
-        let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? String(localized: "Paste")
+        let paste = String(localized: "Paste")
+        let copy = String(localized: "Copy")
+        let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? paste
+        let title = primary == .paste ? pasteTitle : copy
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button("Preview", systemImage: "eye") { preview(entry) }
-                .labelStyle(.iconOnly)
-                .help("Preview (⌘Y)")
-                .accessibilityIdentifier("clipboard-preview")
-            if entry.supportsPlainText {
+            Button { preview(entry) } label: {
+                Image(systemName: "eye").panelStandaloneActionControl()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview")
+            .help("Preview (⌘Y)")
+            .accessibilityIdentifier("clipboard-preview")
+            if entry.showsPlainTextAction {
                 Button("Plain text") {
                     perform(.plainText(canPaste: app != nil), entry.id, app)
                 }
+                .buttonStyle(ClipboardControlStyle())
                 .help(app == nil ? "Copy as Plain Text (⌥⇧↩)" : "Paste as Plain Text (⌥⇧↩)")
                 .accessibilityLabel(app == nil ? "Copy as Plain Text" : "Paste as Plain Text")
             }
             Spacer(minLength: 0)
             if app != nil {
-                Button(primary == .copy ? pasteTitle : String(localized: "Copy")) {
+                let alternate = primary == .copy ? pasteTitle : copy
+                Button(primary == .copy ? paste : copy) {
                     perform(primary == .copy ? .paste : .copy, entry.id, app)
                 }
-                .help("Option-Return")
+                .buttonStyle(ClipboardControlStyle())
+                .accessibilityLabel(alternate)
+                .help(Text(verbatim: "\(alternate) · \(String(localized: "Option-Return"))"))
             }
-            AppPrimaryActionButton {
+            Button {
                 perform(primary, entry.id, app)
             } label: {
-                HStack {
-                    Text(primary == .paste ? pasteTitle : String(localized: "Copy"))
+                HStack(spacing: SnipSnapSpacing.relatedContent) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(title).fixedSize()
+                        Text(primary == .paste ? paste : copy)
+                    }
                     Image(systemName: "return").accessibilityHidden(true)
                 }
             }
+            .buttonStyle(ClipboardControlStyle(primary: true))
+            .accessibilityLabel(title)
+            .help(title)
             .accessibilityIdentifier("clipboard-primary-action")
         }
-        .lineLimit(1)
-        .controlSize(.small)
-        .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-        .padding(.vertical, SnipSnapSpacing.relatedContent)
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
     }
 
     private func edit(_ entry: ClipboardEntry) {
@@ -662,7 +667,7 @@ struct ClipboardEntryRow: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if isFocusedRow {
+            if isSelecting && isFocusedRow {
                 Capsule()
                     .fill(SnipSnapTheme.controlTint)
                     .frame(width: 3, height: PanelCardLeadingMetrics.side)

@@ -46,12 +46,19 @@ struct ClipboardMergeDialog: View {
     var body: some View {
         let merged = separator.merge(entries)
         let unchanged = entries.allSatisfy(history.isCurrent)
-        VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
-            Text("Merge Text").appFont(.headline)
-            Picker("Separate with", selection: $separator) {
-                ForEach(ClipboardSeparator.allCases, id: \.self) { choice in
-                    Text(choice.title).tag(choice)
+        PanelActionDialog(
+            title: Text("Merge Text"), systemImage: "arrow.triangle.merge", detail: Text("\(entries.count) selected")
+        ) {
+            HStack {
+                Text("Separate with")
+                Spacer()
+                Picker("Separate with", selection: $separator) {
+                    ForEach(ClipboardSeparator.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
                 }
+                .labelsHidden()
+                .fixedSize()
             }
             if !unchanged {
                 Text("A selected entry changed. Select the entries again.")
@@ -62,34 +69,35 @@ struct ClipboardMergeDialog: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
-                .frame(height: 155)
+                .frame(minHeight: 70, maxHeight: 155)
+                .clipboardDocumentSurface()
                 if preview.endIndex != merged.endIndex {
-                    Text("Preview shortened. Copy and Paste include the full text.").appFont(.caption)
+                    Text("Preview shortened. Copy and Paste include the full text.").appFont(.subheadline)
                 }
                 Text(history.recordsMergedText
                      ? "This puts the combined plain text in history. Your history limit still applies."
                      : "This copy won’t be added to history.")
-                    .appFont(.caption)
+                    .appFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Select text entries totaling 16 MiB or less.")
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
-                if unchanged, let merged {
-                    if let pasteTitle {
-                        Button(pasteTitle) { finish(merged, action: .paste) }
-                            .lineLimit(1)
-                            .help(pasteTitle)
-                    }
-                    AppPrimaryActionButton(action: { finish(merged, action: .copy) }) {
-                        Text("Copy Merged Text")
-                    }
-                    .keyboardShortcut(.defaultAction)
+        } actions: {
+            Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
+            if unchanged, let merged {
+                if let pasteTitle {
+                    Button(pasteTitle) { finish(merged, action: .paste) }
+                        .lineLimit(1)
+                        .layoutPriority(-1)
+                        .help(pasteTitle)
                 }
+                AppPrimaryActionButton(action: { finish(merged, action: .copy) }) {
+                    Text("Copy Merged Text")
+                }
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(SnipSnapSpacing.paneContentInset)
     }
 
     private func finish(_ merged: String, action: ClipboardAction) {

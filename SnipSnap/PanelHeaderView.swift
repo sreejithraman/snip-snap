@@ -15,6 +15,7 @@ struct PanelHeaderView: View {
     let reviewRecovery: () -> Void
     let moveSelectionToNewList: () -> Void
     let selectAllVisible: () -> Void
+    let clipboardActions: ClipboardHistoryActions
     let syncedContentSettings: SyncedContentSettingsModel?
     let syncNow: (@MainActor () async -> Void)?
 
@@ -84,6 +85,7 @@ struct PanelHeaderView: View {
                     focusedTarget: $focusedTarget,
                     moveSelectionToNewList: moveSelectionToNewList,
                     selectAllVisible: selectAllVisible,
+                    clipboardActions: clipboardActions,
                     syncedContentSettings: syncedContentSettings,
                     syncNow: syncNow
                 )

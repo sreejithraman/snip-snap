@@ -51,7 +51,9 @@ pins and Command-1 through 9 copy visible rows.
 Long text is selectable in the preview. For very long lines, use the section
 menu or arrows to read the full entry. Copy on the row still copies all of it.
 
-Use History actions → Skip Next Copy for a one-time pause. In Settings →
+On the Clipboard tab, open More (…) to pause recording, skip the next copy
+or clear unpinned history. Resume and Cancel Skip appear above the entries
+while those controls are active. In Settings →
 Clipboard, exclude apps, choose a recent history limit of 10, 25, 50 or 100,
 or turn off image text recognition. Recognition runs locally on your Mac and
 keeps the extracted text in memory. App exclusions check the frontmost app
@@ -79,7 +81,7 @@ selection. Changing the content type keeps only visible selections.
   shortcut is shown. Switching apps, copying something else, reopening the panel,
   recording a shortcut or waiting two minutes stops automatic pasting.
 - **Copy in Order** lets you paste each item with Command-V, then choose Copy
-  Next. Find it in History actions while selecting. Without Accessibility access,
+  Next. Find it in More (…) while selecting. Without Accessibility access,
   it appears in place of Paste in Order.
 
 Switching libraries stops both Paste in Order and Copy in Order.

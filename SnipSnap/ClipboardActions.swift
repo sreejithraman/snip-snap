@@ -24,6 +24,10 @@ extension ClipboardEntry {
     var supportsPlainText: Bool {
         !plainText.isEmpty && fileURLs.isEmpty && standaloneImageRepresentations.isEmpty
     }
+
+    var showsPlainTextAction: Bool {
+        supportsPlainText && (items.count > 1 || !containsOnlyText || hasFormatting)
+    }
 }
 
 /// Only Clipboard's filter handles these keys. Normal editing, including marked text,

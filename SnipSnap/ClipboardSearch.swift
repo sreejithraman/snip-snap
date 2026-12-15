@@ -116,8 +116,14 @@ struct ClipboardMatch: Sendable {
     let found: Bool
 
     init(entry: ClipboardEntry, excerpt: AttributedString) {
-        content = .literal(entry.clipboardTitle)
-        self.excerpt = excerpt
+        let title = entry.clipboardTitle
+        if title.utf8.count <= SnipTextPreview.characterLimit, excerpt.characters.elementsEqual(title) {
+            content = .prepared(source: title, text: excerpt, accessibilityText: title)
+            self.excerpt = nil
+        } else {
+            content = .literal(title)
+            self.excerpt = excerpt
+        }
         found = true
     }
 

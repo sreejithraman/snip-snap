@@ -7,24 +7,20 @@ struct ClipboardPreviewDialog: View {
     let close: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Clipboard Preview").appFont(.headline)
-                Spacer()
-                Button("Done", action: close)
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding()
-            Divider()
+        PanelActionDialog(title: Text("Clipboard Preview"), systemImage: "eye") {
             if let entry = history.entry(id: entryID) {
                 ClipboardPreviewContent(
                     entry: entry, fileStore: history.ownedFileStore, fileRevision: history.filePreviewRevision,
                     recognizedText: history.imageText(for: entry)
                 )
-                    .id(entry.fingerprint)
+                .id(entry.fingerprint)
+                .clipboardDocumentSurface(inset: 0)
             } else {
                 ContentUnavailableView("Entry unavailable", systemImage: "clipboard")
             }
+        } actions: {
+            AppPrimaryActionButton(action: close) { Text("Done") }
+                .keyboardShortcut(.cancelAction)
         }
         .frame(height: 440)
     }

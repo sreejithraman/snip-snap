@@ -40,21 +40,24 @@ final class ClipboardSequencePanel: NSPanel {
         let paste = destination != nil
         let hasShortcut = shortcut != nil
         let detail = destination?.localizedName ?? (paste ? String(localized: "Previous app") : String(localized: "Use ⌘V to paste"))
-        let view = HStack(spacing: SnipSnapSpacing.paneContentInset) {
-            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
+        let view = HStack(spacing: SnipSnapSpacing.relatedContent) {
+            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent / 2) {
                 Text(paste ? "Next \(completed + 1) of \(total)" : "Copied \(completed) of \(total)")
                     .appFont(.headline)
-                Text(detail).appFont(.caption).lineLimit(1)
+                Text(detail).appFont(.subheadline).foregroundStyle(.secondary).lineLimit(1).help(detail)
             }
+            .layoutPriority(-1)
             Spacer(minLength: 0)
-            AppPrimaryActionButton(action: advance) {
+            Button("Cancel", action: cancel)
+                .buttonStyle(.borderless)
+            Button(action: advance) {
                 HStack {
                     Text(paste ? "Paste Next" : "Copy Next")
                     if hasShortcut { Text("⌃⌘↩").appFont(.caption) }
                 }
             }
+            .buttonStyle(ClipboardControlStyle(primary: true))
             .accessibilityIdentifier("clipboard-next")
-            Button("Cancel", action: cancel)
         }
         .padding(.horizontal, SnipSnapSpacing.paneContentInset)
         .frame(width: frame.width, height: frame.height)
