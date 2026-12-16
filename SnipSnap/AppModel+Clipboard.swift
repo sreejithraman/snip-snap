@@ -2,8 +2,31 @@ import AppKit
 import Foundation
 import SnipSnapCore
 
+extension AppToast {
+    static func merged(count: Int, entries: Bool) -> Self {
+        Self(
+            systemImage: "arrow.triangle.merge",
+            message: entries
+                ? String(localized: "Merged \(count) entries")
+                : String(localized: "Merged \(count) snips")
+        )
+    }
+}
+
 @MainActor
 extension AppModel {
+    /// Joins text entries by new lines into a new entry at the top. The originals stay.
+    func mergeClipboardEntries(_ entries: [ClipboardEntry]) -> ClipboardEntry? {
+        guard let text = ClipboardEntry.joinedText(entries),
+              let merged = clipboardHistory.addMergedText(text) else { return nil }
+        showSnackbarUnlessActionable(.merged(count: entries.count, entries: true))
+        return merged
+    }
+
+    func deleteClipboardEntries(_ ids: [UUID]) {
+        for id in ids { clipboardHistory.delete(id: id) }
+    }
+
     @discardableResult
     func copySelection() -> Bool {
         copySnipsAndMarkDone(selectedSnips)

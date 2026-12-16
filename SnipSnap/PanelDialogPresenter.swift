@@ -184,7 +184,7 @@ enum PanelDialogDismissalReason {
 private extension PanelDialogID {
     var showsClipboardContent: Bool {
         switch self {
-        case .clipboardPreview, .editClipboardEntry, .mergeClipboardText: true
+        case .clipboardPreview, .editClipboardEntry: true
         default: false
         }
     }

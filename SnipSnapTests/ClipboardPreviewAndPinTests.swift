@@ -92,21 +92,6 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(refreshed.map(\.url), [try store.url(for: files[0]), nil, try store.url(for: files[2])])
     }
 
-    func testPreviewAndPinKeysLeaveCommandNumbersAndTextEditingAlone() {
-        func key(_ code: Int, _ flags: NSEvent.ModifierFlags, _ text: String? = nil) -> ClipboardKey? {
-            ClipboardKey(code: UInt16(code), modifiers: flags, characters: text, pasteOnReturn: true, canPaste: true)
-        }
-        XCTAssertNil(key(kVK_ANSI_3, .command))
-        XCTAssertNil(key(kVK_ANSI_3, [.option, .command], "3"))
-        XCTAssertEqual(key(kVK_ANSI_Z, .command, "y"), .preview)
-        XCTAssertNil(key(kVK_ANSI_Y, .command, "z"))
-        XCTAssertEqual(key(kVK_ANSI_P, .command, "P"), .togglePin)
-        XCTAssertEqual(key(kVK_Delete, [.command, .option]), .delete)
-        XCTAssertNil(key(kVK_Delete, []))
-        XCTAssertNil(key(kVK_Delete, .option))
-        XCTAssertNil(key(kVK_Space, []))
-    }
-
     func testImageTextAppearsInBothSearchesAndClearsOnDisableOrDeletion() async throws {
         let context = try makeContext()
         let index = ClipboardImageIndex { data in

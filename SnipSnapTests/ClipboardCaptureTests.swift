@@ -257,7 +257,7 @@ extension ClipboardHistoryTests {
         let entry = try XCTUnwrap(context.history.entries.first)
         XCTAssertEqual(entry.plainText, "before\nafter")
         XCTAssertFalse(entry.canEditClipboardText)
-        XCTAssertNil(ClipboardSeparator.lines.merge([entry, clipboardEntry("other")]))
+        XCTAssertNil(ClipboardEntry.joinedText([entry, clipboardEntry("other")]))
     }
 
     func testCaptureSkipsUnsupportedAndOversizedRepresentations() throws {

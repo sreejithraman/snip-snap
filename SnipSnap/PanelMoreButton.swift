@@ -98,22 +98,13 @@ struct PanelMoreButton: View {
 
 struct ClipboardHistoryActions: View {
     @ObservedObject var history: ClipboardHistory
-    @Binding var selection: ClipboardSelection
-    @FocusState.Binding var focusedTarget: PanelFocusTarget?
+    let canSelectAll: Bool
+    let selectAll: () -> Void
     let clear: () -> Void
-    let copyInOrder: () -> Void
 
     var body: some View {
-        Button(selection.isSelecting ? "Done Selecting" : "Select Multiple", systemImage: "checklist") {
-            if selection.isSelecting { selection.endSelecting() }
-            else { selection.beginSelecting() }
-            focusedTarget = .clipboard
-        }
-        .disabled(!selection.isSelecting && selection.id == nil)
-        if selection.isSelecting {
-            Button("Copy in Order", systemImage: "doc.on.doc", action: copyInOrder)
-                .disabled(selection.choices.count < 2)
-        }
+        Button("Select All", systemImage: "checklist", action: selectAll)
+            .disabled(!canSelectAll)
         Divider()
         Button(history.isPaused ? "Resume" : "Pause", systemImage: history.isPaused ? "play" : "pause") {
             history.setPaused(!history.isPaused)

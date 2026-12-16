@@ -45,7 +45,7 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
-    @State private var clipboardSelection = ClipboardSelection()
+    @State private var clipboardSelection = SnipSelection.Update.empty
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -146,16 +146,15 @@ struct ContentView: View {
                 },
                 selectAllVisible: selectAllVisible,
                 clipboardActions: ClipboardHistoryActions(
-                    history: clipboardHistory, selection: $clipboardSelection, focusedTarget: $focusedTarget,
-                    clear: { showingClearClipboard = true },
-                    copyInOrder: {
+                    history: clipboardHistory,
+                    canSelectAll: !clipboardHistory.entries.isEmpty,
+                    selectAll: {
                         let query = model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines)
                         let rows = clipboardHistory.search(query, options: model.clipboardViewOptions).entries
-                        let chosen = clipboardSelection.selectedEntries(in: rows)
-                        if coordinator.startClipboardSequence(chosen, destination: nil) {
-                            clipboardSelection.endSelecting()
-                        }
-                    }
+                        clipboardSelection = SnipSelection.all(rows.map(\.id))
+                        focusedTarget = .clipboard
+                    },
+                    clear: { showingClearClipboard = true }
                 ),
                 syncedContentSettings: target.settings,
                 syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
@@ -515,13 +514,14 @@ struct ContentView: View {
 
     private func pickCommandNumber(_ target: CommandNumberTarget) {
         guard coordinator.libraries.model === model else { return }
+        // Command-number keys run the main action, as Return does.
+        let action = ClipboardAction.main(coordinator.panelUse.setting)
         switch target {
         case .snip(let id):
             guard let snip = model.snips.first(where: { $0.id == id }) else { return }
-            _ = model.copySnipsAndMarkDone([snip])
+            coordinator.deliver(action, snips: [snip], destination: coordinator.pasteDestination)
         case .clipboardEntry(let id):
-            guard let entry = model.clipboardHistory.entry(id: id) else { return }
-            _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .notify)
+            coordinator.deliver(action, entryID: id, destination: coordinator.pasteDestination)
         }
     }
 
@@ -677,14 +677,54 @@ struct ContentView: View {
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
             clipboardDestination: coordinator.clipboardDestination,
             canPasteClipboard: accessibilityPermissions.isGranted,
-            onClipboardAction: { action, id, app in
-                coordinator.performClipboardAction(action, entryID: id, destination: app)
+            panelUse: coordinator.panelUse,
+            chord: { coordinator.shortcutSettings.chord(for: $0) },
+            clipboardEntryMenu: { chosen, colorScheme in
+                ClipboardEntryMenu(
+                    chosen: chosen, lists: model.lists, coordinator: coordinator,
+                    showsShortcuts: false, colorScheme: colorScheme, canEdit: false
+                )
+            },
+            onClipboardCommand: performSearchClipboardCommand,
+            onClipboardUse: { action, entry in
+                ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+            },
+            onDeliverSnips: { action, snips in
+                coordinator.deliver(action, snips: snips, destination: coordinator.pasteDestination)
+            },
+            onDeliverInOrder: { snips in
+                _ = coordinator.startSnipSequence(snips, destination: coordinator.pasteDestination)
             },
             onPreviewClipboardEntry: openClipboardPreview,
             onPreviewAttachments: openAttachmentPreview,
             onRemovePreviewURL: removePreviewURL,
             onInlineEditEnd: restoreFocusAfterInlineEdit
         )
+    }
+
+    /// Clipboard rows in Search take the same commands as in Clipboard, on one row.
+    private func performSearchClipboardCommand(_ command: PanelRowCommand, _ entry: ClipboardEntry) {
+        let history = model.clipboardHistory
+        switch command {
+        case .copy, .paste, .plainText:
+            let action: ClipboardAction = switch command {
+            case .paste: .paste
+            case .plainText(let pastes): pastes ? .pastePlainText : .copyPlainText
+            default: .copy
+            }
+            ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+        case .preview:
+            guard model.isSearchExpanded else { return }
+            openClipboardPreview(entry.id)
+        case .togglePin:
+            Task { await history.togglePinned(id: entry.id) }
+        case .addTo(let listID, _):
+            Task { _ = await model.saveClipboardEntry(entry, to: listID) }
+        case .delete:
+            model.deleteClipboardEntries([entry.id])
+        case .edit, .merge, .inOrder, .setDone, .moveToList, .addToList:
+            break
+        }
     }
 
     private var emptyState: some View {

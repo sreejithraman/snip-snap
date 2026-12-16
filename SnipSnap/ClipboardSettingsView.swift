@@ -10,18 +10,6 @@ struct ClipboardSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Return in Clipboard", selection: $history.pasteOnReturn) {
-                    Text("Paste in previous app").tag(true)
-                    Text("Copy").tag(false)
-                }
-                .accessibilityIdentifier("clipboard-default-action")
-            } header: {
-                Text("Keyboard")
-            } footer: {
-                Text("Option-Return uses the other action. Option-Shift-Return uses plain text. Without Accessibility access or a destination app, Snip Snap copies instead.")
-            }
-
-            Section {
                 Toggle("Pause capture", isOn: Binding(get: { history.isPaused }, set: history.setPaused))
                 Picker("Keep recent entries", selection: Binding(
                     get: { history.historyLimit },

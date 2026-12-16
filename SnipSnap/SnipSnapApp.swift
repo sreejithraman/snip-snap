@@ -122,6 +122,7 @@ private struct AppSettingsContent: View {
                     }
                     .accessibilityIdentifier("settings-appearance")
                 }
+                PanelUseSettingSection(use: coordinator.panelUse)
             }
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
@@ -763,7 +764,7 @@ private struct SnipCommands: Commands {
                 .disabled(!isAvailable(.copy))
             Divider()
             Button(SnipCommand.edit.title) { perform(.edit) }
-                .keyboardShortcut(.return, modifiers: [])
+                .keyboardShortcut(model == nil ? nil : KeyboardShortcut("e", modifiers: .command))
                 .disabled(!isAvailable(.edit))
             Button(SnipCommand.merge.title) { perform(.merge) }
                 .appKeyboardShortcut(coordinator.shortcutSettings.chord(for: .merge))

@@ -173,7 +173,11 @@ private struct RefreshedEditorTestView: View {
                             },
                             onSelect: {},
                             onSelectForExpansion: { _ in false }, onOpen: {},
-                            onToggleDone: {}, onCopy: { false }, onChooseFiles: {},
+                            useSource: PanelUseSource(
+                                use: PanelUseState(defaults: UserDefaults(suiteName: "SnipSnapTests-editor-refresh")!),
+                                destination: ClipboardDestination(), canPaste: false
+                            ),
+                            onToggleDone: { _ in }, onCopy: { _ in false }, onChooseFiles: {},
                             onCaptureScreenArea: { _ in },
                             onCancelEdit: { model.cancelEditing() },
                             onSaveEdit: { text in

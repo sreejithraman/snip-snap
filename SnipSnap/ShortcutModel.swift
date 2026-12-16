@@ -129,14 +129,20 @@ struct ShortcutKeyChord: Codable, Hashable, Sendable {
         let command = UInt32(cmdKey)
         let commandShift = UInt32(cmdKey | shiftKey)
         if conflictsWithSystemCommand { return true }
+        let returnKeys = [kVK_Return, kVK_ANSI_KeypadEnter]
         if modifiers == command {
-            if [kVK_Return, kVK_ANSI_KeypadEnter].contains(key) { return true }
+            if returnKeys.contains(key) || key == kVK_Delete { return true }
+            // Copy, Edit, Pin and Preview act on panel rows.
             return [
-                kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_F, kVK_ANSI_S,
-                kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z, kVK_ANSI_Slash,
+                kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_P, kVK_ANSI_S,
+                kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z, kVK_ANSI_Slash,
             ].contains(key)
         }
-        if modifiers == commandShift && key == kVK_ANSI_Z { return true }
+        if modifiers == commandShift && (key == kVK_ANSI_Z || returnKeys.contains(key)) { return true }
+        // Option-Return runs the other action; Option-Shift-Return uses plain text.
+        if [UInt32(optionKey), UInt32(optionKey | shiftKey)].contains(modifiers), returnKeys.contains(key) {
+            return true
+        }
         if modifiers == UInt32(shiftKey)
             && [kVK_Tab, kVK_UpArrow, kVK_DownArrow].contains(key) {
             return true

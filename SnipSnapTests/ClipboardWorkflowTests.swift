@@ -56,121 +56,25 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(ClipboardSearchResults([entry], query: "prefix").entries.isEmpty)
     }
 
-    func testOrderedSelectionKeepsClickOrderAndShrinksTheActiveRange() {
-        let entries = ["one", "two", "three", "four"].map(clipboardEntry)
-        let ids = entries.map(\.id)
-        var selection = ClipboardSelection()
-        selection.reconcile(entries, searching: false)
-        selection.select(entries[3], toggle: true)
-        selection.select(entries[0])
-        selection.move(1, in: entries, extending: true)
-        selection.move(1, in: entries, extending: true)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[0], ids[1], ids[2]])
-        selection.move(-1, in: entries, extending: true)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[0], ids[1]])
-        selection.select(entries[0])
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
-        selection.reconcile([entries[1], entries[2], entries[3]], searching: false)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
-        selection.reconcile([entries[2]], searching: true, reset: true)
-        XCTAssertFalse(selection.isSelecting)
-        XCTAssertTrue(selection.choices.isEmpty)
-        selection.reconcile(entries, searching: false, reset: true)
-        selection.select(entries[3])
-        selection.extend(to: ids[1], in: entries)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[2], ids[1]])
-        selection.reconcile([entries[1], entries[3]], searching: false)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
-    }
-
-    func testSelectionWaitsForARefreshAndCannotSubstituteAnEditedEntry() {
-        let first = clipboardEntry("first")
-        let second = clipboardEntry("second")
-        var selection = ClipboardSelection()
-        selection.select(second, toggle: true)
-        selection.select(first)
-        selection.reconcile(nil, searching: true)
-        XCTAssertTrue(selection.isSelecting)
-        XCTAssertEqual(selection.id, first.id)
-        XCTAssertTrue(selection.selectedEntries(in: []).isEmpty)
-        selection.reconcile([first, second], searching: true)
-        XCTAssertEqual(selection.selectedEntries(in: [first, second]), [second, first])
-        var replacement = first
-        replacement.items = [ClipboardEntry.textPayload("new content")]
-        replacement.plainText = "new content"
-        XCTAssertTrue(selection.selectedEntries(in: [replacement, second]).isEmpty)
-        XCTAssertTrue(selection.containsEditedEntry(in: [replacement, second]))
-        XCTAssertFalse(selection.containsEditedEntry(in: [second]))
-        selection.reconcile([second], searching: true)
-        XCTAssertNil(selection.position(of: replacement))
-        XCTAssertEqual(selection.selectedEntries(in: [second]), [second])
-        XCTAssertTrue(selection.isSelecting)
-        selection.reconcile([], searching: true)
-        XCTAssertFalse(selection.isSelecting)
-        XCTAssertTrue(selection.choices.isEmpty)
-        XCTAssertNil(selection.id)
-    }
-
-    func testMergeReturnCopiesTheSeparatorChosenAfterOpening() async throws {
-        let entries = [clipboardEntry("Ginger syrup"), clipboardEntry("Mint basil")]
-        let context = try makeContext(persistedEntries: entries)
+    @MainActor
+    func testMergeAddsANewEntryAtTheTopAndKeepsTheOriginals() async throws {
+        let older = clipboardEntry("Ginger syrup")
+        var formatted = clipboardEntry("Mint basil")
+        let html = ClipboardRepresentation(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<i>m</i>".utf8))
+        formatted.items[0].representations.append(html)
+        let context = try makeContext(persistedEntries: [formatted, older])
         await context.history.waitForInitialLoad()
-        var copies: [String] = []
-        let dialog = ClipboardMergeDialog(history: context.history, entries: entries, pasteTitle: nil, close: {}) {
-            entry, action in
-            XCTAssertEqual(action, .copy)
-            copies.append(entry.plainText)
-        }
-
-        // A segmented picker drives the same selection without opening a menu.
-        let host = NSHostingView(rootView: dialog.pickerStyle(.segmented)
-            .frame(width: PanelDialogMetrics.clipboardContentWidth))
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
-                              backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderFront(nil)
-        defer { window.close() }
-        host.layoutSubtreeIfNeeded()
-
-        func picker(in view: NSView) -> NSSegmentedControl? {
-            if let control = view as? NSSegmentedControl { return control }
-            return view.subviews.lazy.compactMap { picker(in: $0) }.first
-        }
-        let control = try XCTUnwrap(picker(in: host))
-        let enter = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        ))
-
-        let labels = (0..<control.segmentCount).map { control.label(forSegment: $0) }
-        XCTAssertEqual(control.selectedSegment, labels.firstIndex(of: ClipboardSeparator.lines.title))
-        control.selectedSegment = try XCTUnwrap(labels.firstIndex(of: ClipboardSeparator.commas.title))
-        XCTAssertTrue(control.sendAction(control.action, to: control.target))
-        XCTAssertTrue(copies.isEmpty)
-
-        // Deliver Return immediately, before SwiftUI can replace the original shortcut.
-        guard host.performKeyEquivalent(with: enter) else { return XCTFail("Merge Text did not handle Return") }
-        try await waitUntil { !copies.isEmpty }
-        XCTAssertEqual(copies, ["Ginger syrup, Mint basil"])
-    }
-
-    func testMergeRejectsAttachmentsAndLeavesTheOriginalRepresentationsUntouched() {
-        var a = clipboardEntry("a")
-        let html = ClipboardRepresentation(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<i>a</i>".utf8))
-        a.items[0].representations.append(html)
-        let b = clipboardEntry("b")
-        XCTAssertEqual(ClipboardSeparator.paragraphs.merge([b, a]), "b\n\na")
-        XCTAssertEqual(ClipboardSeparator.lines.merge([a, b]), "a\nb")
-        XCTAssertEqual(ClipboardSeparator.spaces.merge([a, b]), "a b")
-        XCTAssertEqual(ClipboardSeparator.commas.merge([b, a]), "b, a")
-        XCTAssertEqual(ClipboardSeparator.none.merge([a, b]), "ab")
-        XCTAssertEqual(a.items[0].representations.last, html)
-        XCTAssertNil(ClipboardSeparator.none.merge([a]))
-        XCTAssertNil(ClipboardSeparator.lines.merge([a, clipboardEntry("mixed", byteCount: 120)]))
-        var huge = a
-        huge.plainText = String(repeating: "m", count: ClipboardHistoryState.representationByteLimit)
-        XCTAssertNil(ClipboardSeparator.none.merge([b, huge]))
+        writeText("Keep me", to: context.pasteboard)
+        let before = context.pasteboard.changeCount
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: context.history)
+        let merged = try XCTUnwrap(model.mergeClipboardEntries([older, formatted]))
+        XCTAssertEqual(merged.plainText, "Ginger syrup\nMint basil")
+        XCTAssertEqual(context.history.entries.map(\.id), [merged.id, formatted.id, older.id])
+        XCTAssertEqual(context.history.entry(id: formatted.id)?.items[0].representations.last, html)
+        XCTAssertEqual(context.pasteboard.changeCount, before, "Merging leaves the clipboard alone")
+        XCTAssertNil(model.mergeClipboardEntries([older]))
+        await context.history.flushPersistence()
     }
 
     func testLargeSearchClearsStaleActionsAndOnlyPublishesTheNewestResult() async throws {

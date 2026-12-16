@@ -291,7 +291,7 @@ extension PanelTests {
     }
 
     @MainActor
-    func testClipboardRowsUseTheFullHeightUntilTheSelectionBarFloatsOverThem() async throws {
+    func testClipboardRowsUseTheFullHeight() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
         for number in 1...12 {
@@ -307,16 +307,6 @@ extension PanelTests {
             "Without a bar, the final row must not leave room for one"
         )
         XCTAssertGreaterThanOrEqual(open.lastRow, open.paneBottom)
-
-        let select = try panelKeyEvent(.return, keyCode: 36, modifiers: .command, in: fixture)
-        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: select))
-        try await Task.sleep(for: .milliseconds(100))
-        let selecting = try await scrolledToFinalClipboardRow(in: fixture)
-        XCTAssertEqual(selecting.viewport, open.viewport, "The selection bar floats over the list")
-        XCTAssertGreaterThanOrEqual(
-            selecting.lastRow, selecting.paneBottom + PanelControlMetrics.inlineEntryBaseHeight,
-            "The last card must scroll completely above the selection bar"
-        )
         await fixture.model.clipboardHistory.flushPersistence()
     }
 
@@ -608,17 +598,18 @@ extension PanelTests {
         let restored = try await clipboardEditor(in: fixture)
         XCTAssertEqual(restored.selectedRange(), selection)
         XCTAssertEqual(restored.string, "mint")
-        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: [.command, .option], in: fixture)
+        // Command-Delete deletes the selected entry without asking, and leaves the filter text alone.
+        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
-        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
-        fixture.coordinator.dismissPanelDialog(id: .deleteClipboardEntry(recent.id))
-        _ = try await clipboardEditor(in: fixture)
-        XCTAssertNotNil(history.entry(id: recent.id))
+        XCTAssertFalse(fixture.coordinator.panelDialogs.isPresented)
+        XCTAssertNil(history.entry(id: recent.id))
+        let filterEditor = try await clipboardEditor(in: fixture)
+        XCTAssertEqual(filterEditor.string, "mint")
         await history.flushPersistence()
     }
 
     @MainActor
-    func testClipboardRangeOpensMergeWithoutPastingAndEscapeReturnsToTheFilter() async throws {
+    func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
         let history = fixture.model.clipboardHistory
@@ -649,15 +640,10 @@ extension PanelTests {
         XCTAssertNotEqual(before, afterRefresh)
         let merge = try panelKeyEvent("m", keyCode: 46, modifiers: [.command, .shift], in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: merge))
-        XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
-        fixture.coordinator.dismissPanelDialog(id: .mergeClipboardText)
+        XCTAssertFalse(fixture.coordinator.panelDialogs.isPresented, "Merge needs no dialog")
+        XCTAssertEqual(history.entries.first?.plainText, "mint basil\nmint tea")
         _ = try await clipboardEditor(in: fixture)
         let escape = try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture)
-        XCTAssertTrue(fixture.panel.makeFirstResponder(nil))
-        try await Task.sleep(for: .milliseconds(50))
-        fixture.panel.sendEvent(escape)
-        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
-        _ = try await clipboardEditor(in: fixture)
         fixture.panel.sendEvent(escape)
         XCTAssertTrue(fixture.model.clipboardFilter.isEmpty)
         XCTAssertEqual(fixture.pasteboard.changeCount, afterRefresh)

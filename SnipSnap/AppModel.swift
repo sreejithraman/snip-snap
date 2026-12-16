@@ -71,17 +71,23 @@ final class AppModel: ObservableObject {
             reconcileSelection()
         }
     }
-    @Published private(set) var selectionState = SnipSelection.Update(selection: [], anchor: nil, focus: nil)
+    @Published private(set) var selectionState = SnipSelection.Update.empty
     var selection: Set<UUID> {
         get { selectionState.selection }
         set {
             let orderedIDs = filteredSnips.map(\.id)
-            let ids = newValue.intersection(orderedIDs)
-            let anchor = selectionState.anchor.flatMap { ids.contains($0) ? $0 : nil }
-                ?? orderedIDs.first(where: ids.contains)
-            let focus = selectionState.focus.flatMap { ids.contains($0) ? $0 : nil } ?? anchor
-            selectionState = .init(selection: ids, anchor: anchor, focus: focus)
+            let kept = selectionState.order.filter(newValue.contains)
+            let added = orderedIDs.filter { newValue.contains($0) && !kept.contains($0) }
+            selectionState = SnipSelection.Update(
+                order: kept + added, anchor: selectionState.anchor, focus: selectionState.focus
+            ).keeping(orderedIDs)
         }
+    }
+
+    /// Selected snips in the order they were selected.
+    var orderedSelectedSnips: [Snip] {
+        let byID = Dictionary(uniqueKeysWithValues: snips.map { ($0.id, $0) })
+        return selectionState.order.compactMap { byID[$0] }
     }
 
     func applySelection(_ update: SnipSelection.Update) {
@@ -94,8 +100,7 @@ final class AppModel: ObservableObject {
 
     func selectSnip(_ id: UUID, modifiers: SnipSelection.Modifiers) {
         applySelection(SnipSelection.click(
-            id, orderedIDs: filteredSnips.map(\.id), selection: selection,
-            anchor: selectionState.anchor, focus: selectionState.focus, modifiers: modifiers
+            id, orderedIDs: filteredSnips.map(\.id), current: selectionState, modifiers: modifiers
         ))
     }
     private struct InlineEdit {
@@ -1242,8 +1247,7 @@ final class AppModel: ObservableObject {
 
     func selectAllVisible() {
         guard canSelectVisibleSnips else { return }
-        let ids = filteredSnips.map(\.id)
-        applySelection(.init(selection: Set(ids), anchor: ids.first, focus: ids.last))
+        applySelection(SnipSelection.all(filteredSnips.map(\.id)))
     }
 
     private var inlineEditOpeningView: (
@@ -1307,8 +1311,9 @@ final class AppModel: ObservableObject {
         )
         guard let result else { return }
         switch result {
-        case .success(.merged):
-            break
+        case .success(.merged(let merged)):
+            applySelection(SnipSelection.Update(only: merged.id))
+            showSnackbarUnlessActionable(.merged(count: snipsToMerge.count, entries: false))
         case .success:
             preconditionFailure("The library returned the wrong merge outcome.")
         case .failure(let error):

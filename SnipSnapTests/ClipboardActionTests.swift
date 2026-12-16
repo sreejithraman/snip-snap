@@ -6,69 +6,90 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
-    private func menuTitles(_ context: ClipboardEntryCommandContext, _ entry: ClipboardEntry) -> [[String]] {
-        context.menu(for: entry).map { section in
+    private func menuTitles(_ menu: PanelRowMenu) -> [[String]] {
+        menu.sections.map { section in
             section.map { command in
-                context.shortcut(for: command).map { "\(command.title) \($0.symbol)" } ?? command.title
+                menu.shortcut(for: command).map { "\(command.title) \($0.symbol)" } ?? command.title
             }
         }
     }
 
-    func testClipboardContextMenuListsEveryActionWithItsShortcut() {
-        var formatted = clipboardEntry("Mint")
-        formatted.items[0].representations.append(
-            .init(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<b>Mint</b>".utf8))
-        )
-        formatted.pinnedAt = .now
-        var context = ClipboardEntryCommandContext(
-            pasteTitle: "Paste in Notes", pasteOnReturn: true, handlesKeys: true,
-            presentsEditors: true, canSelect: true, lists: [.inbox]
-        )
-        XCTAssertEqual(menuTitles(context, formatted), [
-            ["Copy ⌥↩", "Paste in Notes ↩", "Paste as Plain Text ⌥⇧↩"],
-            ["Preview ⌘Y", "Edit Text…"],
-            ["Unpin ⌘P", "Add to List"],
-            ["Select ⌘↩"],
-            ["Delete ⌥⌘⌫"],
+    /// A list row and a Clipboard row in matched states get one menu, in one order.
+    func testListAndClipboardMenusShareOrderTitlesAndShortcuts() {
+        var list = PanelRowMenu(kind: .snips, pasteTitle: "Paste in Notes", use: .paste)
+        list.canEdit = true
+        list.canMarkDone = true
+        list.moveTitle = "Move to List"
+        var clipboard = PanelRowMenu(kind: .clipboard, pasteTitle: "Paste in Notes", use: .paste)
+        clipboard.canEdit = true
+        clipboard.canPreview = true
+        clipboard.lists = [.inbox, SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)]
+        XCTAssertEqual(menuTitles(list), [
+            ["Copy ⌘C", "Paste in Notes ↩"],
+            ["Pin ⌘P", "Edit ⌘E"],
+            ["Mark Done Space"],
+            ["Move to List"],
+            ["Delete ⌘⌫"],
+        ])
+        XCTAssertEqual(menuTitles(clipboard), [
+            ["Copy ⌘C", "Paste in Notes ↩"],
+            ["Pin ⌘P", "Edit ⌘E"],
+            ["Preview ⌘Y"],
+            ["Add to List"],
+            ["Delete ⌘⌫"],
         ])
 
-        context.isSelecting = true
-        context.isChosen = true
-        context.chosenCount = 2
-        context.chosenAreText = true
-        XCTAssertEqual(menuTitles(context, formatted)[3], ["Deselect ⌘↩", "Merge… ⇧⌘M", "Paste in Order ⇧⌘↩"])
-        context.chosenAreText = false
-        XCTAssertEqual(menuTitles(context, formatted)[3], ["Deselect ⌘↩", "Paste in Order ⇧⌘↩"])
+        // Several rows: merge and in-order delivery, with no single-row Edit or Preview.
+        for menu in [list, clipboard] {
+            var several = menu
+            several.count = 3
+            several.canMerge = true
+            several.canDeliverInOrder = true
+            several.allPinned = true
+            let titles = menuTitles(several)
+            XCTAssertEqual(titles[1], ["Unpin ⌘P", "Merge ⇧⌘M"])
+            XCTAssertTrue(titles.contains { $0.last == "Paste in Order ⇧⌘↩" })
+            XCTAssertFalse(titles.joined().contains("Edit ⌘E"))
+            XCTAssertFalse(titles.joined().contains("Preview ⌘Y"))
+        }
 
-        // Without a destination, Return copies and nothing offers to paste.
-        let plain = clipboardEntry("Cedar")
-        context = ClipboardEntryCommandContext(
-            pasteOnReturn: true, handlesKeys: true, presentsEditors: true, canSelect: true, lists: [.inbox]
-        )
-        XCTAssertEqual(menuTitles(context, plain), [
-            ["Copy ↩"], ["Preview ⌘Y", "Edit Text…"], ["Pin ⌘P", "Add to List"], ["Select ⌘↩"], ["Delete ⌥⌘⌫"],
-        ])
-        XCTAssertEqual(context.rowActions(for: plain), [.preview, .togglePin(isPinned: false)])
-        XCTAssertEqual(context.help(for: .preview), "Preview (⌘Y)")
+        // Copy as the main action: Paste moves to Option-Return; plain text follows the main action.
+        clipboard.use = .copy
+        clipboard.offersPlainText = true
+        XCTAssertEqual(menuTitles(clipboard)[0], ["Copy ⌘C", "Paste in Notes ⌥↩", "Copy as Plain Text ⌥⇧↩"])
+        clipboard.use = .paste
+        XCTAssertEqual(menuTitles(clipboard)[0].last, "Paste as Plain Text ⌥⇧↩")
+
+        // One list: a single Add item. No destination: no Paste item.
+        clipboard.lists = [.inbox]
+        clipboard.pasteTitle = nil
+        XCTAssertEqual(menuTitles(clipboard)[0], ["Copy ⌘C", "Copy as Plain Text ⌥⇧↩"])
+        XCTAssertEqual(menuTitles(clipboard)[3], ["Add to Inbox"])
+
+        // Search rows have no keyboard selection, so they show no keys.
+        clipboard.showsShortcuts = false
+        XCTAssertEqual(menuTitles(clipboard).last, ["Delete"])
+        XCTAssertEqual(clipboard.help(for: .delete), "Delete")
     }
 
-    func testClipboardRowActionsNamePasteWithTheKeyReturnRuns() {
-        let entry = clipboardEntry("Cedar")
-        var context = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes", pasteOnReturn: true, handlesKeys: true)
-        XCTAssertEqual(context.rowActions(for: entry), [
-            .paste(title: "Paste in Notes"), .preview, .togglePin(isPinned: false),
-        ])
-        XCTAssertEqual(context.help(for: .paste(title: "Paste in Notes")), "Paste in Notes (↩)")
-        context.pasteOnReturn = false
-        XCTAssertEqual(context.help(for: .paste(title: "Paste in Notes")), "Paste in Notes (⌥↩)")
-        XCTAssertEqual(context.help(for: .copy), "Copy (↩)")
-
-        // Search rows have no keyboard selection, editors or multi-select.
-        let search = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes", lists: [.inbox])
-        XCTAssertEqual(menuTitles(search, entry), [
-            ["Copy", "Paste in Notes"], ["Preview"], ["Pin", "Add to List"], ["Delete"],
-        ])
-        XCTAssertEqual(search.help(for: .paste(title: "Paste in Notes")), "Paste in Notes")
+    @MainActor
+    func testRowMenuRendersDeleteInRedWithItsKey() throws {
+        var menu = PanelRowMenu(kind: .clipboard, pasteTitle: nil, use: .copy)
+        menu.lists = [.inbox, SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)]
+        var ran: [PanelRowCommand] = []
+        let built = menu.makeMenu(perform: { ran.append($0) }) { command, submenu in
+            XCTAssertEqual(command, .addToList)
+            submenu.addPanelAction("Work") {}
+        }
+        let titles = built.items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(titles, ["Copy", "Pin", "Add to List", "Delete"])
+        let delete = try XCTUnwrap(built.items.last)
+        XCTAssertEqual(delete.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(delete.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertEqual(built.items.first { $0.title == "Add to List" }?.submenu?.items.map(\.title), ["Work"])
+        let copy = try XCTUnwrap(built.items.first as? PanelContextMenuActionItem)
+        _ = copy.target?.perform(copy.action)
+        XCTAssertEqual(ran, [.copy])
     }
 
     func testClipboardFilterUsesSourceAndFilenameWithoutChangingTheHistory() {
@@ -104,47 +125,83 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(lateMatch.content.accessibilityText, long.text)
     }
 
-    func testClipboardSelectionPrefersRecentCopyAndPreservesIdentityUntilNewSearch() {
-        var pin = clipboardEntry("pinned")
-        pin.pinnedAt = Date()
-        let new = clipboardEntry("new")
-        let old = clipboardEntry("old")
-        var selection = ClipboardSelection()
-        selection.reconcile([pin, new, old], searching: false)
-        XCTAssertEqual(selection.id, new.id)
-        selection.move(1, in: [pin, new, old])
-        selection.move(1, in: [pin, new, old])
-        XCTAssertEqual(selection.id, old.id)
-        selection.reconcile([pin, clipboardEntry("newer"), new, old], searching: false)
-        XCTAssertEqual(selection.id, old.id)
-        selection.reconcile([pin, old], searching: true, reset: true)
-        XCTAssertEqual(selection.id, pin.id)
-        selection.reconcile([], searching: true)
-        XCTAssertNil(selection.id)
-        selection.move(-1, in: [])
-        XCTAssertNil(selection.id)
+    /// Lists and Clipboard read the same keys.
+    func testRowKeysFollowTheMainActionAndOptionRunsTheOther() {
+        func key(_ code: Int, _ modifiers: NSEvent.ModifierFlags = [], _ text: String? = nil,
+                 use: PanelUseAction = .paste) -> PanelRowKey? {
+            PanelRowKey(code: UInt16(code), modifiers: modifiers, characters: text, use: use)
+        }
+        XCTAssertEqual(key(kVK_Return), .use(.paste))
+        XCTAssertEqual(key(kVK_Return, .option), .use(.copy))
+        XCTAssertEqual(key(kVK_Return, use: .copy), .use(.copy))
+        XCTAssertEqual(key(kVK_Return, .option, use: .copy), .use(.paste))
+        XCTAssertEqual(key(kVK_Return, [.option, .shift]), .use(.pastePlainText))
+        XCTAssertEqual(key(kVK_Return, [.option, .shift], use: .copy), .use(.copyPlainText))
+        XCTAssertEqual(key(kVK_ANSI_KeypadEnter, .numericPad), .use(.paste))
+        XCTAssertEqual(key(kVK_ANSI_KeypadEnter, [.numericPad, .shift, .command]), .inOrder)
+        XCTAssertNil(key(kVK_Return, .command), "Command-Return no longer selects")
+        XCTAssertNil(key(kVK_Return, .shift))
+        XCTAssertEqual(key(kVK_ANSI_C, .command, "c"), .copy)
+        XCTAssertEqual(key(kVK_ANSI_E, .command, "e"), .edit)
+        XCTAssertEqual(key(kVK_ANSI_P, .command, "p"), .togglePin)
+        XCTAssertEqual(key(kVK_ANSI_Y, .command, "y"), .preview)
+        XCTAssertEqual(key(kVK_ANSI_A, .command, "a"), .selectAll)
+        XCTAssertEqual(key(kVK_ANSI_M, [.command, .shift], "m"), .merge)
+        XCTAssertEqual(key(kVK_Delete, .command), .delete)
+        XCTAssertNil(key(kVK_Delete), "Delete in lists stays with the Snips menu")
+        XCTAssertNil(key(kVK_Delete, [.command, .option]))
+        XCTAssertNil(key(kVK_Space), "Space is text in Clipboard's filter and Done in lists")
+        XCTAssertEqual(key(kVK_DownArrow, [.shift, .function, .numericPad]), .extend(1))
+        XCTAssertEqual(key(kVK_UpArrow, [.function, .numericPad]), .move(-1))
+        XCTAssertEqual(key(kVK_Escape), .cancel)
+        let chord = ShortcutKeyChord(keyCode: kVK_ANSI_J, modifiers: cmdKey, keyLabel: "J")
+        XCTAssertEqual(PanelRowKey(code: UInt16(kVK_ANSI_J), modifiers: .command, characters: "j",
+                                   use: .copy, mergeChord: chord), .merge)
     }
 
-    func testClipboardKeysFollowDefaultActionAndNeverStealEditingCommands() {
-        func key(_ modifiers: NSEvent.ModifierFlags = [], paste: Bool = true, trusted: Bool = true) -> ClipboardKey? {
-            ClipboardKey(code: UInt16(kVK_Return), modifiers: modifiers, pasteOnReturn: paste, canPaste: trusted)
+    func testMainActionSettingStartsFromClipboardsReturnChoice() throws {
+        func defaults() -> UserDefaults {
+            let name = "SnipSnapTests-use-\(UUID())"
+            let defaults = try! XCTUnwrap(UserDefaults(suiteName: name))
+            defaults.removePersistentDomain(forName: name)
+            return defaults
         }
-        XCTAssertEqual(key(), .perform(.paste))
-        XCTAssertEqual(key(.option), .perform(.copy))
-        XCTAssertEqual(key([], paste: false), .perform(.copy))
-        XCTAssertEqual(key(.option, paste: false), .perform(.paste))
-        XCTAssertEqual(key([], trusted: false), .perform(.copy))
-        XCTAssertEqual(key([.option, .shift]), .perform(.pastePlainText))
-        XCTAssertEqual(key([.option, .shift], trusted: false), .perform(.copyPlainText))
-        XCTAssertEqual(key(.command), .toggleSelection)
-        XCTAssertNil(key(.control))
-        XCTAssertNil(key(.shift))
-        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: .numericPad,
-                                    pasteOnReturn: true, canPaste: true), .perform(.paste))
-        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: [.numericPad, .command],
-                                    pasteOnReturn: true, canPaste: true), .toggleSelection)
-        XCTAssertEqual(ClipboardKey(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: [.numericPad, .shift, .command],
-                                    pasteOnReturn: true, canPaste: true), .pasteInOrder)
+        let fresh = defaults()
+        XCTAssertEqual(PanelUseState(defaults: fresh).setting, .paste)
+        let copied = defaults()
+        copied.set(false, forKey: PanelUseState.legacyClipboardKey)
+        let state = PanelUseState(defaults: copied)
+        XCTAssertEqual(state.setting, .copy)
+        XCTAssertEqual(copied.object(forKey: PanelUseState.legacyClipboardKey) as? Bool, false, "The old value stays")
+        state.setting = .paste
+        copied.set(false, forKey: PanelUseState.legacyClipboardKey)
+        XCTAssertEqual(PanelUseState(defaults: copied).setting, .paste, "The new setting wins once saved")
+        XCTAssertEqual(ClipboardAction.main(.paste), .paste)
+        XCTAssertEqual(ClipboardAction.main(.paste, alternate: true), .copy)
+        state.update(modifiers: .option)
+        XCTAssertTrue(state.isOptionHeld)
+        XCTAssertEqual(state.current, .copy)
+        state.update(modifiers: [.option, .command])
+        XCTAssertFalse(state.isOptionHeld)
+    }
+
+    func testLeadingControlSaysWhatAClickDoes() {
+        let paste = PanelUseLabel(action: .paste, pasteTitle: "Paste in Notes")
+        XCTAssertEqual(paste.systemImage, "doc.on.clipboard")
+        XCTAssertEqual(paste.help, "Paste in Notes (↩)")
+        let flipped = PanelUseLabel(action: .copy, pasteTitle: "Paste in Notes", isAlternate: true)
+        XCTAssertEqual(flipped.systemImage, "doc.on.doc")
+        XCTAssertEqual(flipped.help, "Copy (⌥↩)")
+        // Without a destination, Paste copies instead, so the control says Copy.
+        XCTAssertEqual(PanelUseLabel(action: .paste, pasteTitle: nil).title, "Copy")
+    }
+
+    func testJoinedTextUsesNewLinesAndOnlyText() {
+        let a = clipboardEntry("a")
+        let b = clipboardEntry("b")
+        XCTAssertEqual(ClipboardEntry.joinedText([b, a]), "b\na")
+        XCTAssertNil(ClipboardEntry.joinedText([a]))
+        XCTAssertNil(ClipboardEntry.joinedText([a, clipboardEntry("mixed", byteCount: 12)]))
     }
 
     func testPasteKeyFollowsTheCommandLayoutWithoutChangingInputSources() throws {
@@ -243,14 +300,6 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(outcome, .clipboardChanged)
     }
 
-    func testClipboardReturnSettingIsLocalAndPersists() throws {
-        let context = try makeContext()
-        XCTAssertTrue(context.history.pasteOnReturn)
-        context.history.pasteOnReturn = false
-        let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
-        XCTAssertFalse(reloaded.pasteOnReturn)
-    }
-
     func testWriteReturnsItsOwnChangeCountAndPendingPasteDoesNotSuppressANewerCopy() async throws {
         let context = try makeContext()
         await context.history.waitForInitialLoad()
@@ -332,7 +381,7 @@ extension ClipboardHistoryTests {
         defer { coordinator.hidePanel() }
         writeText("Untouched", to: context.pasteboard)
         let before = context.pasteboard.changeCount
-        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
+        coordinator.deliver(.paste, entryID: entry.id, destination: previous)
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(context.pasteboard.changeCount, before)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "Untouched")
@@ -350,7 +399,7 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(context.history.restore(entry))
         model.clipboardFilter = "mint"
         allowed = false
-        coordinator.performClipboardAction(.pastePlainText, entryID: entry.id, destination: previous)
+        coordinator.deliver(.pastePlainText, entryID: entry.id, destination: previous)
         XCTAssertFalse(panel.isVisible)
         XCTAssertFalse(coordinator.accessibilityPermissions.isGranted)
         XCTAssertTrue(model.clipboardFilter.isEmpty)
@@ -369,7 +418,7 @@ extension ClipboardHistoryTests {
         )
         XCTAssertTrue(context.history.restore(entry))
         XCTAssertTrue(context.history.restore(clipboardEntry("cedar pine")))
-        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
+        coordinator.deliver(.paste, entryID: entry.id, destination: previous)
         await fulfillment(of: [posted], timeout: 2)
         XCTAssertEqual(recorder.requests, [.snipSnap, .application(previous.processIdentifier)])
         XCTAssertFalse(panel.isVisible)
@@ -386,7 +435,7 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(context.history.restore(entry))
         writeText("cedar pine", to: context.pasteboard)
         coordinator.clipboardDestination.application = .current
-        coordinator.performClipboardAction(.paste, entryID: entry.id, destination: previous)
+        coordinator.deliver(.paste, entryID: entry.id, destination: previous)
         XCTAssertEqual(recorder.requests, [.snipSnap])
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "mint basil")
@@ -417,7 +466,7 @@ extension ClipboardHistoryTests {
         history.setExcludedApplication(ownID, name: nil)
         history.setSkipsNextCopy(true)
         XCTAssertFalse(history.recordsMergedText)
-        XCTAssertTrue(coordinator.performClipboardAction(.paste, entry: clipboardEntry("skipped"),
+        XCTAssertTrue(coordinator.deliver(.paste, entry: clipboardEntry("skipped"),
                                                          destination: nil, origin: .merge))
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(context.pasteboard.string(forType: .string), "skipped")

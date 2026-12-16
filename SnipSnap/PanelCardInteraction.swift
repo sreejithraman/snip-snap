@@ -357,6 +357,7 @@ extension NSMenu {
         systemImage: String? = nil,
         image: NSImage? = nil,
         isDestructive: Bool = false,
+        shortcut: PanelRowShortcut? = nil,
         handler: @escaping () -> Void
     ) {
         autoenablesItems = false
@@ -365,6 +366,10 @@ extension NSMenu {
             isEnabled: isEnabled,
             handler: handler
         )
+        if let shortcut {
+            item.keyEquivalent = shortcut.keyEquivalent
+            item.keyEquivalentModifierMask = shortcut.modifiers
+        }
         if let image {
             item.image = image
         } else if let systemImage {

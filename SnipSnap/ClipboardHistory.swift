@@ -342,10 +342,6 @@ final class ClipboardHistory: ObservableObject {
     nonisolated static let backgroundProcessingThreshold = 256 * 1_024
 
     @Published private(set) var entries: [ClipboardEntry] = []
-    private static let pasteOnReturnKey = "clipboardPasteOnReturn"
-    @Published var pasteOnReturn: Bool {
-        didSet { defaults.set(pasteOnReturn, forKey: Self.pasteOnReturnKey) }
-    }
     var isPaused: Bool { capture.isPaused }
     static let historyLimits = [10, 25, 50, ClipboardHistoryState.limit]
     private static let historyLimitKey = "clipboardHistoryLimit"
@@ -385,7 +381,8 @@ final class ClipboardHistory: ObservableObject {
         if case .scheduled = syncRequest { true } else { false }
     }
 
-    private let pasteboard: NSPasteboard
+    /// Where Clipboard entries and pasted snips are written.
+    let pasteboard: NSPasteboard
     private let generalPasteboardName: NSPasteboard.Name
     private let convertEntry: ClipboardEntryConversion
     let sharedStore: ClipboardHistoryStore
@@ -438,7 +435,6 @@ final class ClipboardHistory: ObservableObject {
         historyLimit = Self.historyLimits.contains(limit) ? limit : ClipboardHistoryState.limit
         excludedApplications = defaults.dictionary(forKey: Self.exclusionsKey) as? [String: String] ?? [:]
         self.defaults = defaults
-        pasteOnReturn = defaults.object(forKey: Self.pasteOnReturnKey) as? Bool ?? true
         self.diagnostics = diagnostics
         pendingUploadIDs = Set((defaults.stringArray(forKey: "clipboardPendingUploadIDs") ?? []).compactMap(UUID.init(uuidString:)))
         sharedStore = ClipboardHistoryStore(url: storeURL)
@@ -909,6 +905,14 @@ final class ClipboardHistory: ObservableObject {
     }
 
     var pasteboardChangeCount: Int { pasteboard.changeCount }
+
+    /// Adds merged text at the top of the history without touching the clipboard.
+    func addMergedText(_ text: String) -> ClipboardEntry? {
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload(text)])
+        guard addToMemory(entry) else { return nil }
+        persist()
+        return entries.first { $0.hasSamePayload(as: entry) }
+    }
 
     func restore(_ entry: ClipboardEntry) -> Bool {
         restoreWithChangeCount(entry, asPlainText: false) != nil

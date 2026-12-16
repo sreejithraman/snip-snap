@@ -41,7 +41,14 @@ struct PanelCopyButton: View {
     let isCopied: Bool
     var isPinned = false
     var appearance: SnipListAppearance? = nil
+    var label: PanelUseLabel? = nil
     let action: () -> Void
+
+    private var title: String {
+        if isCopied { return String(localized: "Copied") }
+        if let label { return label.help }
+        return isPinned ? String(localized: "Copy Pinned Snip") : String(localized: "Copy")
+    }
 
     var body: some View {
         Button(action: action) {
@@ -54,7 +61,7 @@ struct PanelCopyButton: View {
                     .contentShape(Circle())
             } else {
                 PanelLeadingChip(appearance: appearance) {
-                    Image(systemName: isCopied ? "checkmark" : (isPinned ? "pin.fill" : "doc.on.doc"))
+                    Image(systemName: isCopied ? "checkmark" : (isPinned ? "pin.fill" : label?.systemImage ?? "doc.on.doc"))
                         .font(.system(size: 10, weight: .medium))
                         .symbolRenderingMode(.monochrome)
                 }
@@ -62,8 +69,8 @@ struct PanelCopyButton: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .help(isCopied ? "Copied" : (isPinned ? "Copy Pinned Snip" : "Copy"))
-        .accessibilityLabel(isCopied ? "Copied" : (isPinned ? "Copy Pinned Snip" : "Copy"))
+        .help(title)
+        .accessibilityLabel(isCopied ? String(localized: "Copied") : label?.title ?? title)
     }
 }
 
@@ -101,6 +108,7 @@ struct PanelCopySlot: View {
     let isCopied: Bool
     var isPinned = false
     var appearance: SnipListAppearance? = nil
+    var label: PanelUseLabel? = nil
     let commandNumber: Int?
     let copy: () -> Void
     let onPickCommandNumber: () -> Void
@@ -114,7 +122,7 @@ struct PanelCopySlot: View {
                 action: onPickCommandNumber
             )
         } else {
-            PanelCopyButton(isCopied: isCopied, isPinned: isPinned, appearance: appearance, action: copy)
+            PanelCopyButton(isCopied: isCopied, isPinned: isPinned, appearance: appearance, label: label, action: copy)
         }
     }
 }

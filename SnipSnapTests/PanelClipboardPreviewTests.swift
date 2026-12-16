@@ -160,12 +160,18 @@ extension PanelTests {
 private struct ClipboardPreviewRefreshTestView: View {
     @ObservedObject var probe: ClipboardPreviewRefreshProbe
     private let controller = PanelDragSessionController()
+    private let interaction = PanelCardInteractionController()
+    private let useSource = PanelUseSource(
+        use: PanelUseState(defaults: UserDefaults(suiteName: "SnipSnapTests-preview-\(UUID())")!),
+        destination: ClipboardDestination(), canPaste: false
+    )
     var body: some View {
         ClipboardEntryRow(
             entry: probe.entry, dragSessionController: controller,
             commandNumber: nil, onPickCommandNumber: {}, copiedPulse: nil,
             onPreviewAttachments: { _, _ in }, filePreviewRevision: probe.revision,
-            place: { _ in true }, perform: { _ in }
+            useSource: useSource, interaction: interaction, contextMenu: nil,
+            onSelect: { true }, onOpen: {}, onUse: { _ in }, onDraggedOut: {}, perform: { _ in }
         )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe.rowFrame = $0 }
         .padding(20)
