@@ -283,14 +283,15 @@ struct ClipboardListView: View {
 
     // MARK: Selection
 
+    /// Like a list, clicking another row while editing selects it and leaves the edit open.
     private func select(_ id: UUID, in entries: [ClipboardEntry]) -> Bool {
         if model.editingClipboardEntryID == id { return false }
-        model.editingClipboardEntryID = nil
         let flags = cardInteractionController.clickModifiers(for: id)
         if flags.contains(.command) { commandNumberPicker.noteNonDigitCommandKey() }
         let modifiers = SnipSelection.Modifiers(flags)
         selection = SnipSelection.click(id, orderedIDs: entries.map(\.id), current: selection, modifiers: modifiers)
-        focusedTarget = .clipboard
+        // The filter is disabled during an edit, so the keyboard stays with the editor.
+        if model.editingClipboardEntryID == nil { focusedTarget = .clipboard }
         return modifiers.isEmpty
     }
 
