@@ -40,7 +40,9 @@ extension AppModel {
     }
 
     /// Deletes without asking and offers Undo for a few seconds, as deleting snips does.
+    /// As in a list, the entry being edited stays.
     func deleteClipboardEntries(_ ids: [UUID]) {
+        let ids = ids.filter { $0 != editingClipboardEntryID }
         guard let deletion = clipboardHistory.deleteForUndo(ids: ids) else { return }
         let toast = AppToast.deletedClipboardEntries(count: deletion.entries.count)
         // Only the latest deletion can be undone; a new one replaces it.

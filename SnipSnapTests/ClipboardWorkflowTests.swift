@@ -108,6 +108,25 @@ extension ClipboardHistoryTests {
         await history.flushPersistence()
     }
 
+    /// As in a list, deleting several entries leaves out the one being edited.
+    func testDeletingSeveralEntriesLeavesTheEntryBeingEdited() async throws {
+        let edited = clipboardEntry("being edited")
+        let other = clipboardEntry("other note")
+        let context = try makeContext(persistedEntries: [edited, other])
+        let history = context.history
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.editingClipboardEntryID = edited.id
+        model.deleteClipboardEntries([edited.id, other.id])
+        XCTAssertEqual(history.entries.map(\.id), [edited.id])
+        XCTAssertEqual(model.toast?.message, "Clipboard entry deleted")
+        model.deleteClipboardEntries([edited.id])
+        XCTAssertEqual(history.entries.map(\.id), [edited.id], "The edited entry alone isn't deleted")
+        await history.flushPersistence()
+    }
+
     /// The deleted entries and their file bytes go once the Undo toast does.
     func testClipboardUndoReleasesTheDeletionWhenItsToastGoes() async throws {
         let first = clipboardEntry("first note")

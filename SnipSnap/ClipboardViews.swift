@@ -396,6 +396,9 @@ struct ClipboardListView: View {
     }
 
     private func togglePins(_ chosen: [ClipboardEntry]) {
+        // As in a list, the entry being edited keeps its pin.
+        let chosen = chosen.filter { $0.id != model.editingClipboardEntryID }
+        guard !chosen.isEmpty else { return }
         let pinning = !chosen.allSatisfy(\.isPinned)
         let changing = chosen.filter { $0.isPinned != pinning }
         guard !pinning, changing.contains(where: { history.wouldRemoveOnUnpin($0.id) }) else {
