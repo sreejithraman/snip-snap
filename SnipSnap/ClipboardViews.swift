@@ -403,11 +403,10 @@ struct ClipboardListView: View {
     }
 
     private func togglePins(_ chosen: [ClipboardEntry]) {
-        // As in a list, the entry being edited keeps its pin.
-        let chosen = chosen.filter { $0.id != model.editingClipboardEntryID }
-        guard !chosen.isEmpty else { return }
+        // The menu's Pin or Unpin title covers every chosen entry; as in a list, the entry being edited keeps its pin.
         let pinning = !chosen.allSatisfy(\.isPinned)
-        let changing = chosen.filter { $0.isPinned != pinning }
+        let changing = chosen.filter { $0.isPinned != pinning && $0.id != model.editingClipboardEntryID }
+        guard !changing.isEmpty else { return }
         guard !pinning, changing.contains(where: { history.wouldRemoveOnUnpin($0.id) }) else {
             Task { for entry in changing { await history.togglePinned(id: entry.id) } }
             return
