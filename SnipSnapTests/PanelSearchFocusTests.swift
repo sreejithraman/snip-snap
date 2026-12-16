@@ -1050,9 +1050,8 @@ extension PanelTests {
             model: model,
             shortcutSettings: settings,
             isAccessibilityTrusted: { true },
-            accessibilitySetupDefaults: isolatedDefaults(),
-            applicationFocus: applicationFocus,
-            useDefaults: defaults
+            accessibilitySetupDefaults: defaults,
+            applicationFocus: applicationFocus
         )
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()
