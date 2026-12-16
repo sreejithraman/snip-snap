@@ -65,6 +65,8 @@ struct ClipboardListView: View {
     @State private var hasScrolledFromTop = false
     @State private var contextMenuSelection: Set<UUID>?
     @State private var keyboardMoves = 0
+    /// A new filter or opening Clipboard started a search that is still pending.
+    @State private var selectsWhenSearchFinishes = false
     /// Puts back the filter's caret or selection when an edit ends.
     @State private var restoreFilterSelection: (() -> Bool)?
     @StateObject private var cardInteractionController = PanelCardInteractionController()
@@ -106,13 +108,15 @@ struct ClipboardListView: View {
         let entries = results.entries
         ScrollViewReader { proxy in
             entryList(results)
-                .onChange(of: results.isPending ? nil : entries.map(\.id)) { previous, rows in
+                .onChange(of: results.isPending ? nil : entries.map(\.id)) { _, rows in
                     guard isInteractive, let rows else { return }
                     updateNumberedRows(rows)
                     // Sync, trimming or Clear can remove the entry being edited.
                     if let editing = model.editingClipboardEntryID, !rows.contains(editing) { endEdit() }
                     // A pending search clears the selection; select from its results when they arrive.
-                    if previous == nil, selection.isEmpty {
+                    // Other history changes only drop rows, as in a list.
+                    if selectsWhenSearchFinishes {
+                        selectsWhenSearchFinishes = false
                         selectNewest(in: entries, searching: !query.isEmpty)
                         scrollToSelection(proxy)
                     } else {
@@ -120,6 +124,7 @@ struct ClipboardListView: View {
                     }
                 }
                 .onChange(of: query) { _, _ in
+                    selectsWhenSearchFinishes = results.isPending
                     selectNewest(in: entries, searching: !query.isEmpty)
                     scrollToSelection(proxy)
                 }
@@ -128,10 +133,12 @@ struct ClipboardListView: View {
                 .onChange(of: isInteractive, initial: true) { _, active in
                     guard active else { return }
                     updateNumberedRows(entries.map(\.id))
+                    selectsWhenSearchFinishes = results.isPending
                     selectNewest(in: entries, searching: !query.isEmpty)
                 }
                 .onReceive(coordinator.panelFocusRequests) { request in
                     guard case .clipboard = request, isInteractive else { return }
+                    selectsWhenSearchFinishes = results.isPending
                     selectNewest(in: entries, searching: false)
                     scrollToSelection(proxy)
                 }

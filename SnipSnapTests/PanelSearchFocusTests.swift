@@ -832,6 +832,37 @@ extension PanelTests {
         await history.flushPersistence()
     }
 
+    /// A pending search selects its results only when a new filter or opening Clipboard
+    /// started it. A history change doesn't select again after the selection was cleared.
+    @MainActor
+    func testLargeHistoryChangeDoesNotSelectAgainAfterADelete() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let large = ClipboardEntry(items: [ClipboardEntry.textPayload(String(repeating: "line\n", count: 130_000))])
+        let older = ClipboardEntry(items: [ClipboardEntry.textPayload("mint basil")])
+        let newer = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        for entry in [large, older, newer] { XCTAssertTrue(history.restore(entry)) }
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        replaceText(in: editor, with: "mint")
+        func searchFinished() -> Bool { !history.search("mint", options: fixture.model.clipboardViewOptions).isPending }
+        try await settle("the large search to finish", searchFinished)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
+        XCTAssertNil(history.entry(id: newer.id))
+        try await settle("the search after the delete to finish", searchFinished)
+        try await Task.sleep(for: .milliseconds(100))
+        let before = fixture.pasteboard.changeCount
+        let copy = try panelKeyEvent("c", keyCode: 8, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.pasteboard.changeCount, before, "Nothing is selected after the delete, as in a list")
+        await history.flushPersistence()
+    }
+
     /// A row's context menu, as right-clicking it would build it.
     @MainActor
     private func rowContextMenu(for id: UUID, in fixture: HostedPanelFixture) -> NSMenu? {
