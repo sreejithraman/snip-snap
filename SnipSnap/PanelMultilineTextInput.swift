@@ -189,6 +189,7 @@ struct PanelMultilineTextInput: View {
     private let lineSpacing: CGFloat
     private let isFocused: Bool
     private let isAcceptingKeyboardInput: Bool
+    private let startsWithCaretAtEnd: Bool
     private let onFocusChange: (Bool) -> Void
     private let readPastedImages: () -> [PanelPastedImage]
     private let readPastedText: () -> String?
@@ -200,6 +201,7 @@ struct PanelMultilineTextInput: View {
 
     @FocusState private var editorFocused: Bool
     @State private var restoresFocusAfterMenu = false
+    @State private var placedStartingCaret = false
     @State private var keyEventMonitor: Any?
     @State private var windowReference = PanelTextInputWindowReference()
 
@@ -210,6 +212,7 @@ struct PanelMultilineTextInput: View {
         lineSpacing: CGFloat = 0,
         isFocused: Bool,
         isAcceptingKeyboardInput: Bool = true,
+        startsWithCaretAtEnd: Bool = false,
         onFocusChange: @escaping (Bool) -> Void,
         readPastedImages: @escaping () -> [PanelPastedImage] = {
             PanelImagePasteboard.images()
@@ -231,6 +234,7 @@ struct PanelMultilineTextInput: View {
         self.lineSpacing = lineSpacing
         self.isFocused = isFocused
         self.isAcceptingKeyboardInput = isAcceptingKeyboardInput
+        self.startsWithCaretAtEnd = startsWithCaretAtEnd
         self.onFocusChange = onFocusChange
         self.readPastedImages = readPastedImages
         self.readPastedText = readPastedText
@@ -301,11 +305,24 @@ struct PanelMultilineTextInput: View {
         }
         .onChange(of: editorFocused) { _, focused in
             updateKeyEventMonitor(isEnabled: focused && isAcceptingKeyboardInput)
+            if focused, startsWithCaretAtEnd, !placedStartingCaret {
+                placedStartingCaret = true
+                // AppKit selects a field's text as it takes focus; move the caret after that.
+                DispatchQueue.main.async { placeCaretAtEnd() }
+            }
             onFocusChange(focused)
         }
         .onDisappear {
             updateKeyEventMonitor(isEnabled: false)
         }
+    }
+
+    private func placeCaretAtEnd() {
+        guard let editor = windowReference.window?.firstResponder as? NSTextView, editor.isFieldEditor,
+              !editor.hasMarkedText(), editor.string == text else { return }
+        let end = NSRange(location: (editor.string as NSString).length, length: 0)
+        editor.setSelectedRange(end)
+        editor.scrollRangeToVisible(end)
     }
 
     private func updateKeyEventMonitor(isEnabled: Bool) {

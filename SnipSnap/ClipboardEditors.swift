@@ -38,6 +38,7 @@ struct ClipboardInlineTextEditor: View {
                 lineSpacing: 2,
                 isFocused: focused,
                 isAcceptingKeyboardInput: !saving,
+                startsWithCaretAtEnd: true,
                 onFocusChange: { focused = $0 },
                 // Pasting into a Clipboard entry keeps it text: no images or attachments.
                 readPastedImages: { [] },

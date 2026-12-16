@@ -219,6 +219,7 @@ struct SnipCardRow: View {
                 lineRange: PanelInlineEditMetrics.textLineRange,
                 lineSpacing: 2,
                 isFocused: editorFocused,
+                startsWithCaretAtEnd: true,
                 onFocusChange: { editorFocused = $0 },
                 onPasteImages: pasteImagesIntoEdit,
                 onPasteLargeText: pasteLargeTextIntoEdit,
