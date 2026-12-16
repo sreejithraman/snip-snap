@@ -64,6 +64,7 @@ struct ClipboardListView: View {
     @State private var commandNumberOwner = CommandNumberOwner()
     @State private var hasScrolledFromTop = false
     @State private var contextMenuSelection: Set<UUID>?
+    @State private var keyboardMoves = 0
     @StateObject private var cardInteractionController = PanelCardInteractionController()
 
     init(
@@ -112,7 +113,8 @@ struct ClipboardListView: View {
                     selectNewest(in: entries, searching: !query.isEmpty)
                     scrollToSelection(proxy)
                 }
-                .onChange(of: selection.focus) { _, _ in scrollToSelection(proxy) }
+                // Like lists, only keyboard moves scroll; a click leaves the list where it is.
+                .onChange(of: keyboardMoves) { _, _ in scrollToSelection(proxy) }
                 .onChange(of: isInteractive, initial: true) { _, active in
                     guard active else { return }
                     updateNumberedRows(entries.map(\.id))
@@ -443,7 +445,10 @@ struct ClipboardListView: View {
             selection = SnipSelection.move(
                 by: delta, orderedIDs: entries.map(\.id), current: selection, extending: key == .extend(delta)
             )
-            if selection != previous { announceSelection(in: entries) }
+            if selection != previous {
+                keyboardMoves += 1
+                announceSelection(in: entries)
+            }
             return true
         case .selectAll:
             selection = SnipSelection.all(entries.map(\.id))
