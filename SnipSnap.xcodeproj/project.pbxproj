@@ -121,6 +121,7 @@
 		BD4993E943482F25AB3E61B7 /* ClipboardPinSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */; };
 		42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 937099250966EA9273CF516C /* ClipboardSettingsView.swift */; };
 		3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */; };
+		1506C091A6DFB335AB39C2C0 /* ClipboardEntryCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */; };
 		CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000001 /* CommandNumberPicker.swift */; };
 		CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000002 /* ClipboardPlacement.swift */; };
 		CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000003 /* CommandNumberPickerTests.swift */; };
@@ -473,6 +474,7 @@
 		1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPinSettings.swift; sourceTree = "<group>"; };
 		937099250966EA9273CF516C /* ClipboardSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSettingsView.swift; sourceTree = "<group>"; };
 		727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardActions.swift; sourceTree = "<group>"; };
+		9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardEntryCommands.swift; sourceTree = "<group>"; };
 		CA2000000000000000000001 /* CommandNumberPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPicker.swift; sourceTree = "<group>"; };
 		CA2000000000000000000002 /* ClipboardPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPlacement.swift; sourceTree = "<group>"; };
 		CA2000000000000000000003 /* CommandNumberPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPickerTests.swift; sourceTree = "<group>"; };
@@ -785,6 +787,7 @@
 				1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */,
 				937099250966EA9273CF516C /* ClipboardSettingsView.swift */,
 				727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */,
+				9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */,
 				CA2000000000000000000001 /* CommandNumberPicker.swift */,
 				CA2000000000000000000002 /* ClipboardPlacement.swift */,
 				200000000000000000000036 /* PreviewImageCache.swift */,
@@ -1376,6 +1379,7 @@
 				BD4993E943482F25AB3E61B7 /* ClipboardPinSettings.swift in Sources */,
 				42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */,
 				3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */,
+				1506C091A6DFB335AB39C2C0 /* ClipboardEntryCommands.swift in Sources */,
 				CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */,
 				CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */,
 				10000000000000000000002D /* PreviewImageCache.swift in Sources */,

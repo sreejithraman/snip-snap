@@ -6,6 +6,69 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension ClipboardHistoryTests {
+    private func menuTitles(_ context: ClipboardEntryCommandContext, _ entry: ClipboardEntry) -> [[String]] {
+        context.menu(for: entry).map { section in
+            section.map { command in
+                context.shortcut(for: command).map { "\(command.title) \($0.symbol)" } ?? command.title
+            }
+        }
+    }
+
+    func testClipboardContextMenuListsEveryActionWithItsShortcut() {
+        var formatted = clipboardEntry("Mint")
+        formatted.items[0].representations.append(
+            .init(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<b>Mint</b>".utf8))
+        )
+        formatted.pinnedAt = .now
+        var context = ClipboardEntryCommandContext(
+            pasteTitle: "Paste in Notes", pasteOnReturn: true, handlesKeys: true,
+            presentsEditors: true, canSelect: true
+        )
+        XCTAssertEqual(menuTitles(context, formatted), [
+            ["Copy ⌥↩", "Paste in Notes ↩", "Paste as Plain Text ⌥⇧↩"],
+            ["Preview ⌘Y", "Edit Text…"],
+            ["Name Pin…", "Copy Pin Shortcut", "Unpin ⌘P", "Add to Active List"],
+            ["Select ⌘↩"],
+            ["Delete ⌥⌘⌫"],
+        ])
+
+        context.isSelecting = true
+        context.isChosen = true
+        context.chosenCount = 2
+        context.chosenAreText = true
+        XCTAssertEqual(menuTitles(context, formatted)[3], ["Deselect ⌘↩", "Merge… ⇧⌘M", "Paste in Order ⇧⌘↩"])
+        context.chosenAreText = false
+        XCTAssertEqual(menuTitles(context, formatted)[3], ["Deselect ⌘↩", "Paste in Order ⇧⌘↩"])
+
+        // Without a destination, Return copies and nothing offers to paste.
+        let plain = clipboardEntry("Cedar")
+        context = ClipboardEntryCommandContext(pasteOnReturn: true, handlesKeys: true, presentsEditors: true, canSelect: true)
+        XCTAssertEqual(menuTitles(context, plain), [
+            ["Copy ↩"], ["Preview ⌘Y", "Edit Text…"], ["Pin ⌘P", "Add to Active List"], ["Select ⌘↩"], ["Delete ⌥⌘⌫"],
+        ])
+        XCTAssertEqual(context.rowActions(for: plain), [.preview, .togglePin(isPinned: false)])
+        XCTAssertEqual(context.help(for: .preview), "Preview (⌘Y)")
+    }
+
+    func testClipboardRowActionsNamePasteWithTheKeyReturnRuns() {
+        let entry = clipboardEntry("Cedar")
+        var context = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes", pasteOnReturn: true, handlesKeys: true)
+        XCTAssertEqual(context.rowActions(for: entry), [
+            .paste(title: "Paste in Notes"), .preview, .togglePin(isPinned: false),
+        ])
+        XCTAssertEqual(context.help(for: .paste(title: "Paste in Notes")), "Paste in Notes (↩)")
+        context.pasteOnReturn = false
+        XCTAssertEqual(context.help(for: .paste(title: "Paste in Notes")), "Paste in Notes (⌥↩)")
+        XCTAssertEqual(context.help(for: .copy), "Copy (↩)")
+
+        // Search rows have no keyboard selection, editors or multi-select.
+        let search = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes")
+        XCTAssertEqual(menuTitles(search, entry), [
+            ["Copy", "Paste in Notes"], ["Preview"], ["Pin", "Add to Active List"], ["Delete"],
+        ])
+        XCTAssertEqual(search.help(for: .paste(title: "Paste in Notes")), "Paste in Notes")
+    }
+
     func testClipboardFilterUsesSourceAndFilenameWithoutChangingTheHistory() {
         let text = clipboardEntry("Mint basil")
         var file = ClipboardEntry(
