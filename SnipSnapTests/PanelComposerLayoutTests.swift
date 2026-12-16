@@ -32,7 +32,8 @@ extension PanelTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: settings,
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()

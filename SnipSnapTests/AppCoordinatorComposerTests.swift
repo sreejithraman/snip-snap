@@ -49,7 +49,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: AppModel(library: repository, defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = SnipSnapPanel.make(
             contentViewController: NSViewController(),
@@ -80,7 +81,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: AppModel(library: repository, defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = ReentrantLayoutWindow(
             contentRect: NSRect(origin: .zero, size: AppWindowDefaults.defaultSize),

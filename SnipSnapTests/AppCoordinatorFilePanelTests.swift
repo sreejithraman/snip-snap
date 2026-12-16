@@ -30,6 +30,7 @@ extension AppCoordinatorTests {
             ),
             shortcutSettings: ShortcutSettings(defaults: defaults),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { _, _, completion in panelCompletion = completion }
         )
         let parent = NSWindow()
@@ -92,6 +93,7 @@ extension AppCoordinatorTests {
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { panel, sheetParent, completion in
                 XCTAssertTrue(panel === importer)
                 XCTAssertTrue(sheetParent === parent)
@@ -168,6 +170,7 @@ extension AppCoordinatorTests {
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { panel, sheetParent, completion in
                 XCTAssertTrue(panel === exporter)
                 XCTAssertTrue(sheetParent === parent)
@@ -201,6 +204,7 @@ extension AppCoordinatorTests {
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { _, _, completion in completions.append(completion) }
         )
         coordinator.attachPanelWindow(parent)
@@ -245,6 +249,7 @@ extension AppCoordinatorTests {
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { _, _, completion in nativeCompletion = completion },
             cancelFilePanel: { _ in
                 XCTAssertEqual(parent.alphaValue, 0.8, accuracy: 0.001)
@@ -302,6 +307,7 @@ extension AppCoordinatorTests {
             ),
             shortcutSettings: ShortcutSettings(defaults: defaults),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { _, _, _ in },
             cancelFilePanel: { panel in
                 XCTAssertTrue(panel === importer)

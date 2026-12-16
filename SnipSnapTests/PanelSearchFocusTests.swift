@@ -53,7 +53,9 @@ extension PanelTests {
         XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [clipboardEntry.id])
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
-            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            coordinator: AppCoordinator(
+                model: model, shortcutSettings: settings, accessibilitySetupDefaults: isolatedDefaults()
+            ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()
         )
@@ -95,7 +97,9 @@ extension PanelTests {
         model.query = "live clipboard match"
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
-            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            coordinator: AppCoordinator(
+                model: model, shortcutSettings: settings, accessibilitySetupDefaults: isolatedDefaults()
+            ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()
         )
@@ -853,14 +857,35 @@ extension PanelTests {
         let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
         XCTAssertNil(history.entry(id: newer.id))
+        // The delete's save publishes the history again, before or after its search finishes.
+        await history.flushPersistence()
         try await settle("the search after the delete to finish", searchFinished)
         try await Task.sleep(for: .milliseconds(100))
+        try await assertCopiesNothing(in: fixture, "Nothing is selected after the delete, as in a list")
+
+        // A history change while nothing is selected starts a pending search of its own.
+        XCTAssertTrue(history.restore(ClipboardEntry(items: [ClipboardEntry.textPayload("mint leaf")])))
+        XCTAssertTrue(history.search("mint", options: fixture.model.clipboardViewOptions).isPending)
+        // Let the list see the pending search before its results can arrive.
+        fixture.hostingView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(searchFinished())
+        await history.flushPersistence()
+        try await settle("the search after the history change to finish", searchFinished)
+        try await Task.sleep(for: .milliseconds(100))
+        try await assertCopiesNothing(in: fixture, "A history change doesn't select again")
+        await history.flushPersistence()
+    }
+
+    @MainActor
+    private func assertCopiesNothing(
+        in fixture: HostedPanelFixture, _ message: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         let before = fixture.pasteboard.changeCount
         let copy = try panelKeyEvent("c", keyCode: 8, modifiers: .command, in: fixture)
-        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy))
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy), file: file, line: line)
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(fixture.pasteboard.changeCount, before, "Nothing is selected after the delete, as in a list")
-        await history.flushPersistence()
+        XCTAssertEqual(fixture.pasteboard.changeCount, before, message, file: file, line: line)
     }
 
     /// A row's context menu, as right-clicking it would build it.
@@ -1025,8 +1050,8 @@ extension PanelTests {
             model: model,
             shortcutSettings: settings,
             isAccessibilityTrusted: { true },
-            applicationFocus: applicationFocus,
-            useDefaults: defaults
+            accessibilitySetupDefaults: defaults,
+            applicationFocus: applicationFocus
         )
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()

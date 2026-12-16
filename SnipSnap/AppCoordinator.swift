@@ -171,11 +171,10 @@ final class AppCoordinator {
         cancelFilePanel: @escaping (NSSavePanel) -> Void = { panel in
             panel.cancel(nil)
         },
-        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus,
-        useDefaults: UserDefaults? = nil
+        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus
     ) {
         libraries = MacLibrarySelection(device: model)
-        panelUse = PanelUseState(defaults: useDefaults ?? accessibilitySetupDefaults)
+        panelUse = PanelUseState(defaults: accessibilitySetupDefaults)
         self.shortcutSettings = shortcutSettings
         self.makeHotKeyManager = makeHotKeyManager
         self.beginFilePanel = beginFilePanel

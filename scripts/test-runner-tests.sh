@@ -3,7 +3,10 @@ set -euo pipefail
 
 script_dir="${0:A:h}"
 test_root="$(/usr/bin/mktemp -d)"
-trap '/bin/rm -rf "$test_root"' EXIT
+# A stub Mac test host's preferences, which test.sh must remove.
+test_host_identifier="org.example.snipsnap-runner-$$.testhost"
+trap '/bin/rm -rf "$test_root"; /usr/bin/defaults delete "$test_host_identifier" >/dev/null 2>&1 || true
+/bin/rm -f "$HOME/Library/Preferences/$test_host_identifier.plist"' EXIT
 # A space in the checkout path catches unquoted paths, such as in printed commands.
 fixture="$test_root/Snip Snap/repo"
 /bin/mkdir -p "$fixture/scripts" "$test_root/bin"
@@ -117,6 +120,13 @@ while (( $# )); do
         *) shift ;;
     esac
 done
+if [[ "$scheme" == SnipSnap && -n "${SNIP_SNAP_TEST_HOST_IDENTIFIER:-}" ]]; then
+    host="$derived_data/Build/Products/Debug/Stub Host.app/Contents"
+    /bin/mkdir -p "$host"
+    print -r -- "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>$SNIP_SNAP_TEST_HOST_IDENTIFIER</string></dict></plist>" \
+        > "$host/Info.plist"
+    /usr/bin/defaults write "$SNIP_SNAP_TEST_HOST_IDENTIFIER" written-by-the-test-host -bool YES
+fi
 # SCHEME fails its test run; SCHEME:build fails building for testing instead.
 failure_phase=test
 [[ "$action" == build-for-testing ]] && failure_phase=build
@@ -504,6 +514,31 @@ done
 for failure in cloudkit-schema package SnipSnap SnipSnapiOS; do
     if SNIP_SNAP_TEST_FAILURE="$failure" run_tests; then
         print -u2 "Test runner hid a failure in $failure."
+        exit 1
+    fi
+done
+
+# The Mac test host runs under a bundle ID of its own, and test.sh removes its preferences after
+# a passing or failing run. A global PRODUCT_BUNDLE_IDENTIFIER would give the test bundle that ID too.
+for failure in '' SnipSnap; do
+    if SNIP_SNAP_TEST_HOST_IDENTIFIER="$test_host_identifier" SNIP_SNAP_TEST_FAILURE="$failure" \
+        run_tests --mac-only; then
+        [[ -z "$failure" ]]
+    else
+        [[ -n "$failure" ]]
+    fi
+    /usr/bin/grep -F -- '-scheme SnipSnap ' "$SNIP_SNAP_TEST_CALLS" |
+        /usr/bin/grep -F -- ' SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$(inherited).testhost ' >/dev/null || {
+        print -u2 "The Mac test host shares the app's bundle ID."
+        exit 1
+    }
+    if /usr/bin/grep -E -- '^xcodebuild:.* PRODUCT_BUNDLE_IDENTIFIER=' "$SNIP_SNAP_TEST_CALLS" >/dev/null; then
+        print -u2 "test.sh overrode PRODUCT_BUNDLE_IDENTIFIER for every target."
+        exit 1
+    fi
+    if /usr/bin/defaults read "$test_host_identifier" >/dev/null 2>&1 ||
+        [[ -e "$HOME/Library/Preferences/$test_host_identifier.plist" ]]; then
+        print -u2 "test.sh left the Mac test host's preferences behind${failure:+ after a failure}."
         exit 1
     fi
 done
