@@ -989,7 +989,8 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    func saveClipboardEntry(_ entry: ClipboardEntry) async -> Bool {
+    /// Saves to the active list unless another list is named.
+    func saveClipboardEntry(_ entry: ClipboardEntry, to listID: UUID? = nil) async -> Bool {
         pendingLibraryWork += 1
         defer { pendingLibraryWork -= 1 }
         let entry = clipboardHistory.resolvedEntry(entry)
@@ -1011,7 +1012,7 @@ final class AppModel: ObservableObject {
             origin: .clipboard,
             source: materialization.source,
             attachmentURLs: materialization.fileURLs,
-            listID: activeListID
+            listID: listID ?? activeListID
         )
         switch result {
         case .success(.added):

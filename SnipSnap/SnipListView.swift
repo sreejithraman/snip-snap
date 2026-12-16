@@ -356,7 +356,9 @@ struct SnipListView: View {
                 onPreviewAttachments: onPreviewAttachments,
                 pinName: history.pinSettings.names[entry.id],
                 history: history,
-                commands: ClipboardEntryCommandContext(pasteTitle: ClipboardEntryCommandContext.pasteTitle(for: app)),
+                commands: ClipboardEntryCommandContext(
+                    pasteTitle: ClipboardEntryCommandContext.pasteTitle(for: app), lists: model.lists
+                ),
                 filePreviewRevision: clipboardFilePreviewRevision,
                 syncStatus: history.status(for: entry),
                 retrySync: { Task { await history.syncNow() } }
@@ -370,9 +372,9 @@ struct SnipListView: View {
                     guard isInteractive, model.isSearchExpanded else { return }
                     onPreviewClipboardEntry(entry.id)
                 case .togglePin: Task { await history.togglePinned(id: entry.id) }
-                case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
+                case .addTo(let listID): Task { _ = await model.saveClipboardEntry(entry, to: listID) }
                 case .delete: history.delete(id: entry.id)
-                case .copy, .editText, .namePin, .pinShortcut, .select, .merge, .inOrder: break
+                case .copy, .editText, .namePin, .pinShortcut, .addToList, .select, .merge, .inOrder: break
                 }
             }
         }

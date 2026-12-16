@@ -22,12 +22,12 @@ extension ClipboardHistoryTests {
         formatted.pinnedAt = .now
         var context = ClipboardEntryCommandContext(
             pasteTitle: "Paste in Notes", pasteOnReturn: true, handlesKeys: true,
-            presentsEditors: true, canSelect: true
+            presentsEditors: true, canSelect: true, lists: [.inbox]
         )
         XCTAssertEqual(menuTitles(context, formatted), [
             ["Copy ⌥↩", "Paste in Notes ↩", "Paste as Plain Text ⌥⇧↩"],
             ["Preview ⌘Y", "Edit Text…"],
-            ["Name Pin…", "Copy Pin Shortcut", "Unpin ⌘P", "Add to Active List"],
+            ["Name Pin…", "Copy Pin Shortcut", "Unpin ⌘P", "Add to List"],
             ["Select ⌘↩"],
             ["Delete ⌥⌘⌫"],
         ])
@@ -42,9 +42,11 @@ extension ClipboardHistoryTests {
 
         // Without a destination, Return copies and nothing offers to paste.
         let plain = clipboardEntry("Cedar")
-        context = ClipboardEntryCommandContext(pasteOnReturn: true, handlesKeys: true, presentsEditors: true, canSelect: true)
+        context = ClipboardEntryCommandContext(
+            pasteOnReturn: true, handlesKeys: true, presentsEditors: true, canSelect: true, lists: [.inbox]
+        )
         XCTAssertEqual(menuTitles(context, plain), [
-            ["Copy ↩"], ["Preview ⌘Y", "Edit Text…"], ["Pin ⌘P", "Add to Active List"], ["Select ⌘↩"], ["Delete ⌥⌘⌫"],
+            ["Copy ↩"], ["Preview ⌘Y", "Edit Text…"], ["Pin ⌘P", "Add to List"], ["Select ⌘↩"], ["Delete ⌥⌘⌫"],
         ])
         XCTAssertEqual(context.rowActions(for: plain), [.preview, .togglePin(isPinned: false)])
         XCTAssertEqual(context.help(for: .preview), "Preview (⌘Y)")
@@ -62,9 +64,9 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(context.help(for: .copy), "Copy (↩)")
 
         // Search rows have no keyboard selection, editors or multi-select.
-        let search = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes")
+        let search = ClipboardEntryCommandContext(pasteTitle: "Paste in Notes", lists: [.inbox])
         XCTAssertEqual(menuTitles(search, entry), [
-            ["Copy", "Paste in Notes"], ["Preview"], ["Pin", "Add to Active List"], ["Delete"],
+            ["Copy", "Paste in Notes"], ["Preview"], ["Pin", "Add to List"], ["Delete"],
         ])
         XCTAssertEqual(search.help(for: .paste(title: "Paste in Notes")), "Paste in Notes")
     }

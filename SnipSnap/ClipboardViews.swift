@@ -262,7 +262,8 @@ struct ClipboardListView: View {
                 isSelecting: selection.isSelecting,
                 isChosen: position != nil,
                 chosenCount: chosen.count,
-                chosenAreText: chosen.allSatisfy(\.containsOnlyText)
+                chosenAreText: chosen.allSatisfy(\.containsOnlyText),
+                lists: model.lists
             ),
             isSelected: selection.isSelecting ? position != nil : selection.id == entry.id,
             isFocusedRow: selection.id == entry.id,
@@ -305,7 +306,8 @@ struct ClipboardListView: View {
         case .namePin: namePin(entry)
         case .pinShortcut: break
         case .togglePin: togglePin(entry)
-        case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
+        case .addTo(let listID): Task { _ = await model.saveClipboardEntry(entry, to: listID) }
+        case .addToList: break
         case .select:
             selection.select(entry, toggle: true)
             focusedTarget = .clipboard
@@ -753,6 +755,16 @@ struct ClipboardEntryRow: View {
     private func menuItem(_ command: ClipboardEntryCommand) -> some View {
         if command == .pinShortcut {
             if let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
+        } else if command == .addToList {
+            Menu {
+                ForEach(commands.lists) { list in
+                    Button { perform(.addTo(listID: list.id)) } label: {
+                        ListDestinationLabel(list: list, isSystemMenuItem: true)
+                    }
+                }
+            } label: {
+                Label(command.title, systemImage: command.systemImage)
+            }
         } else {
             let button = Button(
                 command.title, systemImage: command.systemImage,

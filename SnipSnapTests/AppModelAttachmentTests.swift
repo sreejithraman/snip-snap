@@ -89,6 +89,22 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testSavingAClipboardEntryToAChosenListLeavesTheActiveListAlone() async throws {
+        let model = AppModel(library: try JSONSnipLibrary(fileURL: try storeURL()), defaults: defaults())
+        await model.reload()
+        let created = await model.createList(name: "Errands", systemImage: "cart")
+        XCTAssertTrue(created)
+        let errands = try XCTUnwrap(model.lists.first { $0.name == "Errands" })
+        XCTAssertEqual(model.activeListID, errands.id)
+
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("Mint basil")])
+        let saved = await model.saveClipboardEntry(entry, to: SnipList.inboxID)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.snips.first { $0.content == "Mint basil" }?.listID, SnipList.inboxID)
+        XCTAssertEqual(model.activeListID, errands.id)
+    }
+
+    @MainActor
     func testAttachmentFilesSurviveToastUndoAndAreRemovedAfterTheNextAction() async throws {
         let url = try storeURL()
         let source = url.deletingLastPathComponent().appendingPathComponent("context.md")

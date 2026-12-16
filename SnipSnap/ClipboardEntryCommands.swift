@@ -13,7 +13,9 @@ enum ClipboardEntryCommand: Hashable {
     case namePin
     case pinShortcut
     case togglePin(isPinned: Bool)
-    case addToActiveList
+    /// The submenu of lists; choosing one runs `addTo`.
+    case addToList
+    case addTo(listID: UUID)
     case select(isChosen: Bool)
     case merge
     case inOrder(pastes: Bool)
@@ -29,7 +31,7 @@ enum ClipboardEntryCommand: Hashable {
         case .namePin: String(localized: "Name Pin…")
         case .pinShortcut: String(localized: "Copy Pin Shortcut")
         case .togglePin(let isPinned): isPinned ? String(localized: "Unpin") : String(localized: "Pin")
-        case .addToActiveList: String(localized: "Add to Active List")
+        case .addToList, .addTo: String(localized: "Add to List")
         case .select(let isChosen): isChosen ? String(localized: "Deselect") : String(localized: "Select")
         case .merge: String(localized: "Merge…")
         case .inOrder(let pastes): pastes ? String(localized: "Paste in Order") : String(localized: "Copy in Order")
@@ -47,7 +49,7 @@ enum ClipboardEntryCommand: Hashable {
         case .namePin: "tag"
         case .pinShortcut: "command"
         case .togglePin(let isPinned): isPinned ? "pin.slash" : "pin"
-        case .addToActiveList: "plus"
+        case .addToList, .addTo: "plus"
         case .select: "checkmark.circle"
         case .merge: "arrow.triangle.merge"
         case .inOrder: "list.number"
@@ -90,6 +92,8 @@ struct ClipboardEntryCommandContext {
     var isChosen = false
     var chosenCount = 0
     var chosenAreText = false
+    /// Lists an entry can be added to, in the panel's order.
+    var lists: [SnipList] = []
 
     static func pasteTitle(for app: NSRunningApplication?) -> String? {
         guard let app else { return nil }
@@ -117,7 +121,8 @@ struct ClipboardEntryCommandContext {
             if presentsEditors { pinning.append(.namePin) }
             pinning.append(.pinShortcut)
         }
-        pinning += [.togglePin(isPinned: entry.isPinned), .addToActiveList]
+        pinning.append(.togglePin(isPinned: entry.isPinned))
+        if !lists.isEmpty { pinning.append(.addToList) }
         var selecting: [ClipboardEntryCommand] = []
         if canSelect {
             selecting.append(.select(isChosen: isSelecting && isChosen))
@@ -141,7 +146,7 @@ struct ClipboardEntryCommandContext {
         case .merge: return .merge
         case .inOrder: return .shiftCommandReturn
         case .delete: return .delete
-        case .editText, .namePin, .pinShortcut, .addToActiveList: return nil
+        case .editText, .namePin, .pinShortcut, .addToList, .addTo: return nil
         }
     }
 
