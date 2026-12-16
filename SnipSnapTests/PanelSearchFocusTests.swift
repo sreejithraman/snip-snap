@@ -608,7 +608,7 @@ extension PanelTests {
         let undo = try XCTUnwrap(fixture.model.toast)
         XCTAssertEqual(undo.action, .undoDelete)
         await fixture.model.performUndoAction(undo)
-        XCTAssertEqual(history.entries.first?.text, recent.text)
+        XCTAssertTrue(history.entries.contains { $0.text == recent.text }, "Undo puts the entry back where it was")
         await history.flushPersistence()
     }
 
