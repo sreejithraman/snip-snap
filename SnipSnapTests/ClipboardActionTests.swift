@@ -27,7 +27,7 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(menuTitles(context, formatted), [
             ["Copy ⌥↩", "Paste in Notes ↩", "Paste as Plain Text ⌥⇧↩"],
             ["Preview ⌘Y", "Edit Text…"],
-            ["Name Pin…", "Copy Pin Shortcut", "Unpin ⌘P", "Add to List"],
+            ["Unpin ⌘P", "Add to List"],
             ["Select ⌘↩"],
             ["Delete ⌥⌘⌫"],
         ])

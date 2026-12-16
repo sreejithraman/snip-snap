@@ -118,7 +118,6 @@
 		3BBA0B40261F9BD0C987ED80 /* ClipboardEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C6F50FD3CA3013FF551CB4 /* ClipboardEditors.swift */; };
 		0ECA3FB2914273CFFBD7AB63 /* ClipboardPreviewDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF30A19516AA9297750A6EA0 /* ClipboardPreviewDialog.swift */; };
 		4D7D4E600CCFB86377D87BCD /* ClipboardImageIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = D080249DAF5BDCFAC32668DC /* ClipboardImageIndex.swift */; };
-		BD4993E943482F25AB3E61B7 /* ClipboardPinSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */; };
 		42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 937099250966EA9273CF516C /* ClipboardSettingsView.swift */; };
 		3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */; };
 		1506C091A6DFB335AB39C2C0 /* ClipboardEntryCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */; };
@@ -471,7 +470,6 @@
 		19C6F50FD3CA3013FF551CB4 /* ClipboardEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardEditors.swift; sourceTree = "<group>"; };
 		EF30A19516AA9297750A6EA0 /* ClipboardPreviewDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPreviewDialog.swift; sourceTree = "<group>"; };
 		D080249DAF5BDCFAC32668DC /* ClipboardImageIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardImageIndex.swift; sourceTree = "<group>"; };
-		1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPinSettings.swift; sourceTree = "<group>"; };
 		937099250966EA9273CF516C /* ClipboardSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSettingsView.swift; sourceTree = "<group>"; };
 		727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardActions.swift; sourceTree = "<group>"; };
 		9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardEntryCommands.swift; sourceTree = "<group>"; };
@@ -784,7 +782,6 @@
 				19C6F50FD3CA3013FF551CB4 /* ClipboardEditors.swift */,
 				EF30A19516AA9297750A6EA0 /* ClipboardPreviewDialog.swift */,
 				D080249DAF5BDCFAC32668DC /* ClipboardImageIndex.swift */,
-				1D31ADDB4EAA5ACD1B7FB203 /* ClipboardPinSettings.swift */,
 				937099250966EA9273CF516C /* ClipboardSettingsView.swift */,
 				727F5E168FB59BD2BD8A4AD2 /* ClipboardActions.swift */,
 				9EA2EF2E9439FAE2728554DD /* ClipboardEntryCommands.swift */,
@@ -1376,7 +1373,6 @@
 				3BBA0B40261F9BD0C987ED80 /* ClipboardEditors.swift in Sources */,
 				0ECA3FB2914273CFFBD7AB63 /* ClipboardPreviewDialog.swift in Sources */,
 				4D7D4E600CCFB86377D87BCD /* ClipboardImageIndex.swift in Sources */,
-				BD4993E943482F25AB3E61B7 /* ClipboardPinSettings.swift in Sources */,
 				42F84193A4C695B549B9FFE5 /* ClipboardSettingsView.swift in Sources */,
 				3EF18C701B276300EC53746F /* ClipboardActions.swift in Sources */,
 				1506C091A6DFB335AB39C2C0 /* ClipboardEntryCommands.swift in Sources */,

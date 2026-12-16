@@ -250,7 +250,6 @@ struct ClipboardListView: View {
             onPickCommandNumber: { commandNumberPicker.pick(key) },
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
-            pinName: history.pinSettings.names[entry.id],
             match: results.matches[entry.id],
             history: history,
             commands: ClipboardEntryCommandContext(
@@ -303,8 +302,6 @@ struct ClipboardListView: View {
         case .plainText: perform(.plainText(canPaste: app != nil), entry.id, app)
         case .preview: preview(entry)
         case .editText: edit(entry)
-        case .namePin: namePin(entry)
-        case .pinShortcut: break
         case .togglePin: togglePin(entry)
         case .addTo(let listID): Task { _ = await model.saveClipboardEntry(entry, to: listID) }
         case .addToList: break
@@ -373,17 +370,6 @@ struct ClipboardListView: View {
             id: dialog, title: String(localized: "Edit Clipboard Text"), onDismiss: {}
         ) {
             ClipboardTextEditor(history: history, entry: entry) {
-                coordinator.dismissPanelDialog(id: dialog)
-            }
-        }
-    }
-
-    private func namePin(_ entry: ClipboardEntry) {
-        let dialog = PanelDialogID.nameClipboardPin(entry.id)
-        coordinator.presentPanelDialog(
-            id: dialog, title: String(localized: "Name Pin"), onDismiss: {}
-        ) {
-            ClipboardPinEditor(history: history, entryID: entry.id) {
                 coordinator.dismissPanelDialog(id: dialog)
             }
         }
@@ -461,7 +447,7 @@ struct ClipboardListView: View {
         let entries = results.entries
         if results.isPending {
             switch command {
-            case .cancel, .copyPin: break
+            case .cancel: break
             default: return true
             }
         }
@@ -481,12 +467,6 @@ struct ClipboardListView: View {
                 let chosen = selection.selectedEntries(in: entries)
                 if command == .merge { merge(chosen, app: app) }
                 else { startSequence(chosen, app: app) }
-            }
-        case .copyPin(let number):
-            guard let id = history.pinSettings.assignments[number],
-                  let entry = history.entry(id: id), entry.isPinned else { return false }
-            if !event.isARepeat, model.placeClipboardEntry(entry) {
-                model.showSnackbarUnlessActionable(.copied(count: 1))
             }
         case .preview, .togglePin, .delete:
             guard !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) else { return true }
@@ -524,7 +504,7 @@ struct ClipboardListView: View {
         guard NSWorkspace.shared.isVoiceOverEnabled,
               let index = entries.firstIndex(where: { $0.id == selection.id }) else { return }
         let entry = entries[index]
-        let title = history.pinSettings.names[entry.id] ?? String(entry.clipboardTitle.prefix(80))
+        let title = String(entry.clipboardTitle.prefix(80))
         var message = String(localized: "\(index + 1) of \(entries.count), \(title)")
         if selection.isSelecting {
             let state = selection.position(of: entry).map {
@@ -551,7 +531,6 @@ struct ClipboardEntryRow: View {
     let onPickCommandNumber: () -> Void
     let copiedPulse: ClipboardCopyPulse?
     let onPreviewAttachments: ([URL], URL) -> Void
-    var pinName: String?
     var match: ClipboardMatch?
     var history: ClipboardHistory?
     var commands = ClipboardEntryCommandContext()
@@ -618,15 +597,11 @@ struct ClipboardEntryRow: View {
             }
         } main: {
             ItemRowContent {
-                let markedName = match?.excerpt.flatMap { String($0.characters) == pinName ? $0 : nil }
-                if let pinName {
-                    Text(markedName ?? AttributedString(pinName)).appFont(.headline).lineLimit(1)
-                }
                 ItemRowText(
                     content: match?.content ?? .literal(entry.clipboardTitle),
                     accessibilityIdentifier: "clipboard-text-\(entry.id)"
                 )
-                if let excerpt = match?.excerpt, markedName == nil {
+                if let excerpt = match?.excerpt {
                     Text(excerpt)
                         .appFont(.caption)
                         .lineLimit(2)
@@ -648,10 +623,6 @@ struct ClipboardEntryRow: View {
             } metadata: {
                 Group {
                     ClipboardEntryMetadata(entry: entry)
-                    if let number = history?.pinSettings.number(for: entry.id) {
-                        Text("⌥⌘\(number)").appFont(.caption).foregroundStyle(.secondary)
-                            .accessibilityLabel("Copy pin with Option-Command-\(number)")
-                    }
                     if let syncStatus, entry.isSyncEligible {
                         Text(syncStatus).appFont(.caption).foregroundStyle(.secondary)
                         if syncStatus == String(localized: "Upload failed"), let retrySync {
@@ -715,9 +686,7 @@ struct ClipboardEntryRow: View {
 
     @ViewBuilder
     private func menuItem(_ command: ClipboardEntryCommand) -> some View {
-        if command == .pinShortcut {
-            if let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
-        } else if command == .addToList {
+        if command == .addToList {
             Menu {
                 ForEach(commands.lists) { list in
                     Button { perform(.addTo(listID: list.id)) } label: {

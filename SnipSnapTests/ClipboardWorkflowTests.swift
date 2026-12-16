@@ -194,23 +194,21 @@ extension ClipboardHistoryTests {
         await history.flushPersistence()
     }
 
-    func testPinNamesAndTextEditsSurviveRelaunchWithoutChangingTheCurrentClipboard() async throws {
+    func testTextEditsSurviveRelaunchWithoutChangingTheCurrentClipboardOrOldPinData() async throws {
         var pin = clipboardEntry("mint")
         pin.pinnedAt = .now
         pin.items[0].representations.append(.init(type: "public.html", data: Data("<b>mint</b>".utf8)))
         let context = try makeContext(persistedEntries: [pin])
         let history = context.history
+        // Pin names and shortcuts are no longer read, but stay where earlier versions saved them.
+        let names = [pin.id.uuidString: "Recipes"]
+        let shortcuts = ["2": pin.id.uuidString]
+        context.defaults.set(names, forKey: "clipboardPinNames")
+        context.defaults.set(shortcuts, forKey: "clipboardPinShortcuts")
         await history.waitForInitialLoad()
         writeText("Keep me", to: context.pasteboard)
         let before = context.pasteboard.changeCount
         XCTAssertTrue(history.search("recipes", options: .init()).entries.isEmpty)
-        XCTAssertTrue(history.namePin("  Recipes  ", id: pin.id))
-        XCTAssertEqual(history.search("recipes", options: .init()).entries.map(\.id), [pin.id])
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults, clipboardHistory: history)
-        model.enterSearch()
-        model.query = "recipes"
-        XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [pin.id])
-        history.assignShortcut(2, to: pin.id)
         try await history.editText(of: pin, to: "basil")
         await history.flushPersistence()
         XCTAssertEqual(context.pasteboard.changeCount, before)
@@ -223,12 +221,10 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(edited.pinnedAt, pin.pinnedAt)
         XCTAssertFalse(edited.hasFormatting)
         XCTAssertNotEqual(edited.fingerprint, pin.fingerprint)
-        XCTAssertEqual(reloaded.pinSettings.names[pin.id], "Recipes")
-        XCTAssertEqual(reloaded.pinSettings.number(for: pin.id), 2)
-        XCTAssertEqual(reloaded.search("recipes", options: .init()).entries.map(\.id), [pin.id])
         await reloaded.togglePinned(id: pin.id)
-        XCTAssertNil(reloaded.pinSettings.names[pin.id])
         XCTAssertTrue(reloaded.search("recipes", options: .init()).entries.isEmpty)
+        XCTAssertEqual(context.defaults.dictionary(forKey: "clipboardPinNames") as? [String: String], names)
+        XCTAssertEqual(context.defaults.dictionary(forKey: "clipboardPinShortcuts") as? [String: String], shortcuts)
     }
 
     func testEditingRejectsAConflictingEntryAndNeverSilentlyMergesAnExistingPayload() async throws {

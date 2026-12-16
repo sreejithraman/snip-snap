@@ -13,54 +13,6 @@ extension View {
     }
 }
 
-struct ClipboardPinEditor: View {
-    @ObservedObject var history: ClipboardHistory
-    let entryID: UUID
-    let close: () -> Void
-    @State private var name = ""
-    @FocusState private var focused: Bool
-
-    private var nameIsTooLong: Bool {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).count > ClipboardPinSettings.nameLimit
-    }
-
-    var body: some View {
-        PanelActionDialog(title: Text("Name Pin"), systemImage: "pin") {
-            VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
-                TextField("Pin name", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
-                    .focused($focused)
-                    .onSubmit(save)
-                if history.entry(id: entryID)?.isPinned != true {
-                    Text("This pin is no longer available.")
-                } else if nameIsTooLong {
-                    Label("Use 80 characters or fewer.", systemImage: "exclamationmark.triangle")
-                } else {
-                    Text("Names are searchable on this Mac. Leave blank to remove the name.")
-                        .appFont(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } actions: {
-            Button("Cancel", role: .cancel, action: close).keyboardShortcut(.cancelAction)
-            AppPrimaryActionButton(action: save) { Text("Save") }
-                .keyboardShortcut(.defaultAction)
-                .disabled(nameIsTooLong || history.entry(id: entryID)?.isPinned != true)
-        }
-        .onAppear {
-            name = history.pinSettings.names[entryID] ?? ""
-            focused = true
-        }
-    }
-
-    private func save() {
-        guard !nameIsTooLong, history.namePin(name, id: entryID) else { return }
-        close()
-    }
-}
-
 struct ClipboardTextEditor: View {
     @ObservedObject var history: ClipboardHistory
     let entry: ClipboardEntry

@@ -92,94 +92,12 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(refreshed.map(\.url), [try store.url(for: files[0]), nil, try store.url(for: files[2])])
     }
 
-    func testPinShortcutsSurviveRelaunchRejectCollisionsAndFollowMergedPins() async throws {
-        var first = clipboardEntry("pinned first")
-        var second = clipboardEntry("pinned second")
-        first.pinnedAt = .now
-        second.pinnedAt = .now.addingTimeInterval(1)
-        let ordinary = clipboardEntry("recent")
-        let context = try makeContext(persistedEntries: [first, ordinary, second])
-        await context.history.waitForInitialLoad()
-        context.history.assignShortcut(3, to: first.id)
-        context.history.assignShortcut(3, to: second.id)
-        context.history.assignShortcut(4, to: ordinary.id)
-        context.history.assignShortcut(10, to: second.id)
-        XCTAssertEqual(context.history.pinSettings.assignments, [3: first.id])
-        context.history.assignShortcut(5, to: first.id)
-        let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
-        await reloaded.waitForInitialLoad()
-        XCTAssertEqual(reloaded.pinSettings.assignments, [5: first.id])
-        reloaded.clear()
-        await reloaded.flushPersistence()
-        XCTAssertEqual(reloaded.pinSettings.number(for: first.id), 5)
-        var merged = reloaded.pinSettings
-        second.duplicateIDs = [first.id]
-        merged.reconcile([second])
-        XCTAssertEqual(merged.assignments, [5: second.id])
-        await reloaded.togglePinned(id: first.id)
-        XCTAssertTrue(reloaded.pinSettings.assignments.isEmpty)
-        XCTAssertTrue(ClipboardPinSettings(defaults: context.defaults).assignments.isEmpty)
-        reloaded.assignShortcut(1, to: second.id)
-        reloaded.delete(id: second.id)
-        await reloaded.flushPersistence()
-        XCTAssertTrue(reloaded.pinSettings.assignments.isEmpty)
-    }
-
-    func testShortcutSurvivesReloadAfterMergingAnIndependentlyUnpinnedDuplicate() async throws {
-        var pin = clipboardEntry("same")
-        pin.pinnedAt = Date(timeIntervalSince1970: 1)
-        let context = try makeContext(persistedEntries: [pin])
-        await context.history.waitForInitialLoad()
-        context.history.assignShortcut(6, to: pin.id)
-
-        var duplicate = clipboardEntry("same")
-        duplicate.pinnedAt = Date(timeIntervalSince1970: 2)
-        var remote = ClipboardHistoryState(entries: [duplicate])
-        remote.setPinned(false, id: duplicate.id)
-        let store = ClipboardHistoryStore(url: context.storeURL)
-        let merged = try await store.merge(remote)
-        let id = try XCTUnwrap(merged.entries.first?.id)
-        let reloaded = ClipboardHistory(pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL)
-        await reloaded.waitForInitialLoad()
-        XCTAssertEqual(reloaded.entry(id: id)?.pinnedAt, pin.pinnedAt)
-        XCTAssertEqual(ClipboardPinSettings(defaults: context.defaults).assignments, [6: id])
-    }
-
-    func testShortcutCleanupWaitsForACommittedDeleteAndRecoversAfterALoadFailure() async throws {
-        var pin = clipboardEntry("persisted pin")
-        pin.pinnedAt = Date()
-        let context = try makeContext(persistedEntries: [pin])
-        await context.history.waitForInitialLoad()
-        context.history.assignShortcut(6, to: pin.id)
-        let original = try Data(contentsOf: context.storeURL)
-        try Data("unreadable".utf8).write(to: context.storeURL)
-        context.history.delete(id: pin.id)
-        await context.history.flushPersistence()
-        XCTAssertNotNil(context.history.persistenceError)
-        XCTAssertEqual(ClipboardPinSettings(defaults: context.defaults).number(for: pin.id), 6)
-
-        let reloaded = ClipboardHistory(
-            pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL
-        )
-        await reloaded.waitForInitialLoad()
-        try original.write(to: context.storeURL)
-        _ = try await reloaded.checkedCLISnapshot()
-        XCTAssertTrue(reloaded.entry(id: pin.id)?.isPinned == true)
-        XCTAssertEqual(reloaded.pinSettings.number(for: pin.id), 6)
-        reloaded.delete(id: pin.id)
-        await reloaded.flushPersistence()
-        XCTAssertNil(ClipboardPinSettings(defaults: context.defaults).number(for: pin.id))
-    }
-
-    func testPinShortcutsAndPreviewLeaveCommandNumbersAndTextEditingAlone() {
+    func testPreviewAndPinKeysLeaveCommandNumbersAndTextEditingAlone() {
         func key(_ code: Int, _ flags: NSEvent.ModifierFlags, _ text: String? = nil) -> ClipboardKey? {
             ClipboardKey(code: UInt16(code), modifiers: flags, characters: text, pasteOnReturn: true, canPaste: true)
         }
-        XCTAssertEqual(key(kVK_ANSI_3, [.option, .command]), .copyPin(3))
-        XCTAssertEqual(key(kVK_ANSI_Keypad9, [.option, .command, .numericPad]), .copyPin(9))
         XCTAssertNil(key(kVK_ANSI_3, .command))
-        XCTAssertNil(key(kVK_ANSI_0, [.option, .command]))
-        XCTAssertEqual(key(kVK_ANSI_3, [.option, .command], "7"), .copyPin(7))
+        XCTAssertNil(key(kVK_ANSI_3, [.option, .command], "3"))
         XCTAssertEqual(key(kVK_ANSI_Z, .command, "y"), .preview)
         XCTAssertNil(key(kVK_ANSI_Y, .command, "z"))
         XCTAssertEqual(key(kVK_ANSI_P, .command, "P"), .togglePin)

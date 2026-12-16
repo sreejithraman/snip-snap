@@ -350,7 +350,6 @@ final class ClipboardHistory: ObservableObject {
     static let historyLimits = [10, 25, 50, ClipboardHistoryState.limit]
     private static let historyLimitKey = "clipboardHistoryLimit"
     @Published private(set) var historyLimit: Int
-    @Published private(set) var pinSettings: ClipboardPinSettings
     private static let imageSearchKey = "clipboardImageSearch"
     @Published private(set) var imageSearchEnabled: Bool
     private let imageIndex: ClipboardImageIndex
@@ -435,7 +434,6 @@ final class ClipboardHistory: ObservableObject {
         self.frontmostApplication = frontmostApplication
         imageSearchEnabled = defaults.object(forKey: Self.imageSearchKey) as? Bool ?? true
         self.imageIndex = imageIndex
-        pinSettings = ClipboardPinSettings(defaults: defaults)
         let limit = defaults.integer(forKey: Self.historyLimitKey)
         historyLimit = Self.historyLimits.contains(limit) ? limit : ClipboardHistoryState.limit
         excludedApplications = defaults.dictionary(forKey: Self.exclusionsKey) as? [String: String] ?? [:]
@@ -828,18 +826,7 @@ final class ClipboardHistory: ObservableObject {
     }
 
     func extraSearchText(for entry: ClipboardEntry) -> String {
-        let recognized = imageText(for: entry)
-        guard let name = pinSettings.names[entry.id] else { return recognized }
-        return recognized.isEmpty ? name : name + "\n" + recognized
-    }
-
-    @discardableResult
-    func namePin(_ name: String, id: UUID) -> Bool {
-        guard let entry = entry(id: id), entry.isPinned, !isHistoryRetired else { return false }
-        invalidateSearch()
-        pinSettings.name(entry, name)
-        pinSettings.save(to: defaults)
-        return true
+        imageText(for: entry)
     }
 
     func editText(of original: ClipboardEntry, to text: String) async throws {
@@ -864,22 +851,9 @@ final class ClipboardHistory: ObservableObject {
         if publishHistory() { persist() }
     }
 
-    func assignShortcut(_ number: Int?, to id: UUID) {
-        guard let entry = entry(id: id) else { return }
-        pinSettings.assign(number, to: entry)
-        pinSettings.save(to: defaults)
-    }
-
     private func mergeCommittedHistory(_ committed: ClipboardHistoryState) {
         state.merge(committed)
         if publishHistory() { persist() }
-        // A failed delete or an account handoff can temporarily hide a pin.
-        var updated = pinSettings
-        updated.reconcile(committed.entries)
-        if updated != pinSettings {
-            pinSettings = updated
-            updated.save(to: defaults)
-        }
     }
 
     @discardableResult

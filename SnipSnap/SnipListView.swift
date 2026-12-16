@@ -354,7 +354,6 @@ struct SnipListView: View {
                 },
                 copiedPulse: model.clipboardCopyPulse,
                 onPreviewAttachments: onPreviewAttachments,
-                pinName: history.pinSettings.names[entry.id],
                 history: history,
                 commands: ClipboardEntryCommandContext(
                     pasteTitle: ClipboardEntryCommandContext.pasteTitle(for: app), lists: model.lists
@@ -374,7 +373,7 @@ struct SnipListView: View {
                 case .togglePin: Task { await history.togglePinned(id: entry.id) }
                 case .addTo(let listID): Task { _ = await model.saveClipboardEntry(entry, to: listID) }
                 case .delete: history.delete(id: entry.id)
-                case .copy, .editText, .namePin, .pinShortcut, .addToList, .select, .merge, .inOrder: break
+                case .copy, .editText, .addToList, .select, .merge, .inOrder: break
                 }
             }
         }

@@ -20,7 +20,6 @@ enum PanelDialogID: Equatable {
     case clearClipboardHistory
     case clipboardPreview
     case editClipboardEntry(UUID)
-    case nameClipboardPin(UUID)
     case mergeClipboardText
     case deleteClipboardEntry(UUID)
     case deleteList(UUID)

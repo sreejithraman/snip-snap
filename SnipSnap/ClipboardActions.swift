@@ -42,17 +42,11 @@ enum ClipboardKey: Equatable {
     case cancel
     case preview
     case togglePin
-    case copyPin(Int)
     case delete
 
     init?(code: UInt16, modifiers: NSEvent.ModifierFlags, characters: String? = nil,
           pasteOnReturn: Bool, canPaste: Bool) {
         let flags = modifiers.intersection([.command, .control, .option, .shift])
-        if flags == [.command, .option],
-           let number = CommandNumberLayout.number(fromCharacters: characters) ?? CommandNumberLayout.number(fromKeyCode: code) {
-            self = .copyPin(number)
-            return
-        }
         switch (Int(code), flags) {
         case (kVK_UpArrow, []): self = .move(-1)
         case (kVK_DownArrow, []): self = .move(1)

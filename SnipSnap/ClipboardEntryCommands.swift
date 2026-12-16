@@ -10,8 +10,6 @@ enum ClipboardEntryCommand: Hashable {
     case plainText(pastes: Bool)
     case preview
     case editText
-    case namePin
-    case pinShortcut
     case togglePin(isPinned: Bool)
     /// The submenu of lists; choosing one runs `addTo`.
     case addToList
@@ -28,8 +26,6 @@ enum ClipboardEntryCommand: Hashable {
         case .plainText(let pastes): pastes ? String(localized: "Paste as Plain Text") : String(localized: "Copy as Plain Text")
         case .preview: String(localized: "Preview")
         case .editText: String(localized: "Edit Text…")
-        case .namePin: String(localized: "Name Pin…")
-        case .pinShortcut: String(localized: "Copy Pin Shortcut")
         case .togglePin(let isPinned): isPinned ? String(localized: "Unpin") : String(localized: "Pin")
         case .addToList, .addTo: String(localized: "Add to List")
         case .select(let isChosen): isChosen ? String(localized: "Deselect") : String(localized: "Select")
@@ -46,8 +42,6 @@ enum ClipboardEntryCommand: Hashable {
         case .plainText: "textformat"
         case .preview: "eye"
         case .editText: "pencil"
-        case .namePin: "tag"
-        case .pinShortcut: "command"
         case .togglePin(let isPinned): isPinned ? "pin.slash" : "pin"
         case .addToList, .addTo: "plus"
         case .select: "checkmark.circle"
@@ -116,12 +110,7 @@ struct ClipboardEntryCommandContext {
         if entry.showsPlainTextAction { delivery.append(.plainText(pastes: pastes)) }
         var content: [ClipboardEntryCommand] = [.preview]
         if presentsEditors, entry.canEditClipboardText { content.append(.editText) }
-        var pinning: [ClipboardEntryCommand] = []
-        if entry.isPinned {
-            if presentsEditors { pinning.append(.namePin) }
-            pinning.append(.pinShortcut)
-        }
-        pinning.append(.togglePin(isPinned: entry.isPinned))
+        var pinning: [ClipboardEntryCommand] = [.togglePin(isPinned: entry.isPinned)]
         if !lists.isEmpty { pinning.append(.addToList) }
         var selecting: [ClipboardEntryCommand] = []
         if canSelect {
@@ -146,7 +135,7 @@ struct ClipboardEntryCommandContext {
         case .merge: return .merge
         case .inOrder: return .shiftCommandReturn
         case .delete: return .delete
-        case .editText, .namePin, .pinShortcut, .addToList, .addTo: return nil
+        case .editText, .addToList, .addTo: return nil
         }
     }
 

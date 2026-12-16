@@ -581,7 +581,7 @@ extension PanelTests {
     }
 
     @MainActor
-    func testClipboardFilterPreviewsWithoutCopyingAndPinShortcutsIgnoreTheFilter() async throws {
+    func testClipboardFilterPreviewsWithoutCopying() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
         let history = fixture.model.clipboardHistory
@@ -589,7 +589,6 @@ extension PanelTests {
             .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("cedar pine".utf8))
         ])], pinnedAt: .now)
         XCTAssertTrue(history.restore(pin))
-        history.assignShortcut(3, to: pin.id)
         let recent = ClipboardEntry(items: [.init(representations: [
             .init(type: NSPasteboard.PasteboardType.string.rawValue, data: Data("mint basil".utf8))
         ])])
@@ -615,11 +614,6 @@ extension PanelTests {
         fixture.coordinator.dismissPanelDialog(id: .deleteClipboardEntry(recent.id))
         _ = try await clipboardEditor(in: fixture)
         XCTAssertNotNil(history.entry(id: recent.id))
-        let shortcut = try panelKeyEvent("3", keyCode: 20, modifiers: [.command, .option], in: fixture)
-        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: shortcut))
-        XCTAssertTrue(fixture.panel.isVisible)
-        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "cedar pine")
-        XCTAssertEqual(fixture.model.clipboardFilter, "mint")
         await history.flushPersistence()
     }
 
