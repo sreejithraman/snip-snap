@@ -263,6 +263,39 @@ extension PanelTests {
     }
 
     @MainActor
+    func testClipboardScrollsBehindTheActionsAndRevealsTheFinalRow() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        for number in 1...12 {
+            let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("Entry \(number)")])
+            XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        }
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        let host = fixture.hostingView
+        let scroll = try XCTUnwrap(scrollViews(in: host).max { $0.bounds.height < $1.bounds.height })
+        let viewport = scroll.convert(scroll.bounds, to: nil)
+        let paneBottom = AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent
+        XCTAssertEqual(viewport.minY, paneBottom, accuracy: 1, "History must continue beneath the glass actions")
+
+        // Row frames are reported in bottom-up window coordinates for Command-number shortcuts.
+        func rowFrames(in view: NSView) -> [CGRect] {
+            if view is SnipListWindowFrameReaderView { return [view.convert(view.bounds, to: nil)] }
+            return view.subviews.flatMap(rowFrames)
+        }
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(document.bounds.height, viewport.height)
+        let end = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : 0
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let cleared = await layOut(host) {
+            guard let last = rowFrames(in: document).map(\.minY).min() else { return false }
+            return last >= paneBottom + PanelControlMetrics.inlineEntryBaseHeight && last < viewport.midY
+        }
+        XCTAssertTrue(cleared, "The last card must scroll completely above the controls")
+    }
+
+    @MainActor
     func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }

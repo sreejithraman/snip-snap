@@ -98,7 +98,7 @@ struct ClipboardListView: View {
         let results = history.search(filter, options: model.clipboardViewOptions)
         let entries = results.entries
         let app = target
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             ScrollViewReader { proxy in
                 entryList(results, app: app)
                     .onChange(of: results.isPending ? nil : entries.map(ClipboardEntryReference.init)) { _, rows in
@@ -138,7 +138,13 @@ struct ClipboardListView: View {
             }
             .lineLimit(1)
             .padding(PanelControlMetrics.inlineEntryInset)
-            .background { PanelDragBlockingRegion(controller: dragSessionController) }
+            .background {
+                ZStack {
+                    PanelDragRegion()
+                    PanelDragBlockingRegion(controller: dragSessionController)
+                }
+            }
+            .zIndex(1)
         }
         .background {
             if isInteractive {
@@ -167,7 +173,10 @@ struct ClipboardListView: View {
                         }
                     }
                     .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-                    .padding(.vertical, PanelListMetrics.verticalContentInset)
+                    .padding(.top, PanelListMetrics.verticalContentInset)
+                    .padding(.bottom, PanelOverlayLayout.listBottomPadding(
+                        composerHeight: PanelControlMetrics.inlineEntryBaseHeight
+                    ))
                 } header: {
                     PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
                         if model.clipboardViewOptions.contentType != .all {
@@ -192,6 +201,7 @@ struct ClipboardListView: View {
             }
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y > PanelGeometryChange.minimumMeaningfulChange
         } action: { _, hasScrolled in
@@ -203,6 +213,8 @@ struct ClipboardListView: View {
             SnipListWindowFrameReader { frame, _ in
                 commandNumberPicker.setViewport(frame, owner: commandNumberOwner)
             }
+            // Rows can scroll beneath the glass, but covered entries aren't numbered.
+            .padding(.bottom, PanelControlMetrics.inlineEntryBaseHeight)
         }
         .overlay {
             if results.isPending { ProgressView() }
@@ -287,16 +299,13 @@ struct ClipboardListView: View {
         let textOnly = chosen.allSatisfy(\.containsOnlyText)
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button { selection.endSelecting() } label: {
-                Image(systemName: "xmark").panelStandaloneActionControl()
-                    .background(ClipboardControlBacking(), in: Circle())
+                Label("\(selection.choices.count) selected", systemImage: "xmark")
+                    .labelStyle(.titleAndIcon)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ClipboardControlStyle())
             .accessibilityLabel("Done Selecting")
+            .accessibilityValue(Text("\(selection.choices.count) selected"))
             .help("Stop selecting (Esc)")
-            Text("\(selection.choices.count) selected")
-                .appFont(.subheadline, weight: .medium)
-                .lineLimit(1)
-                .help("Click entries in order, or use Shift and the arrow keys.")
             Spacer(minLength: 0)
             Button("Merge…") { merge(chosen, app: app) }
                 .buttonStyle(ClipboardControlStyle())
