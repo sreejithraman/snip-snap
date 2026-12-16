@@ -307,6 +307,10 @@ start_app() {
     if [[ "${SNIP_SNAP_UI_TEST_SYNC_SETTINGS:-}" == 1 ]]; then
         launch_arguments+=(--env "SNIP_SNAP_UI_TEST_SYNC_SETTINGS=1")
     fi
+    if [[ -n "${SNIP_SNAP_PASTEBOARD_NAME:-}" ]]; then
+        # Debug builds read and write this private pasteboard instead of the clipboard.
+        launch_arguments+=(--env "SNIP_SNAP_PASTEBOARD_NAME=$SNIP_SNAP_PASTEBOARD_NAME")
+    fi
     if [[ "${SNIP_SNAP_UI_TEST_REMOVAL_PENDING:-}" == 1 ]]; then
         launch_arguments+=(--env "SNIP_SNAP_UI_TEST_REMOVAL_PENDING=1")
     fi

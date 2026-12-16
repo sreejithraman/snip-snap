@@ -415,11 +415,11 @@ final class ClipboardHistory: ObservableObject {
     private static let pausedDefaultsKey = "clipboardHistoryPaused"
 
     init(
-        pasteboard: NSPasteboard = .general,
+        pasteboard: NSPasteboard = .app,
         defaults: UserDefaults = .standard,
         storeURL: URL = ClipboardHistory.defaultStoreURL(),
         diagnostics: AppDiagnosticRecorder = AppDiagnosticRecorder.live,
-        generalPasteboardName: NSPasteboard.Name = .general,
+        generalPasteboardName: NSPasteboard.Name = NSPasteboard.app.name,
         imageIndex: ClipboardImageIndex = ClipboardImageIndex(),
         frontmostApplication: @escaping () -> (id: String?, name: String?) = {
             let app = NSWorkspace.shared.frontmostApplication
@@ -472,7 +472,7 @@ final class ClipboardHistory: ObservableObject {
                 )
             }
         }
-        if pasteboard.name == .general {
+        if pasteboard.name == generalPasteboardName {
             deactivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
             ) { [weak self] notification in

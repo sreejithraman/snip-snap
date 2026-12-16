@@ -67,6 +67,7 @@ enum ApplicationCommandKey {
     /// active in the destination, including its Command-specific mappings.
     @MainActor
     static func postPaste(to processID: pid_t) -> Bool {
+        guard NSPasteboard.appReachesOtherApplications else { return false }
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let key = pasteKey(in: source) else { return false }
         return post(key, to: processID)

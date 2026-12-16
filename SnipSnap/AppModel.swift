@@ -1093,7 +1093,7 @@ final class AppModel: ObservableObject {
 
     func toggleDoneNow(
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let shouldMarkDone = snips.contains {
@@ -1110,7 +1110,7 @@ final class AppModel: ObservableObject {
     func setDoneNow(
         _ done: Bool,
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let snipsToCheck = done ? snips.filter {
@@ -1151,7 +1151,7 @@ final class AppModel: ObservableObject {
 
     func toggleDoneNow(
         id: UUID,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         await toggleDoneNow(ids: [id], to: pasteboard)
     }

@@ -19,7 +19,7 @@ extension AppModel {
     @discardableResult
     func copySnipsAndMarkDoneNow(
         _ snips: [Snip],
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async -> Bool {
         let current = currentSnips(for: snips)
         let versions = copiedSnipVersions(current)
@@ -79,7 +79,7 @@ extension AppModel {
     func placeOnClipboard(
         _ placement: ClipboardPlacement,
         feedback: ClipboardPlacementFeedback = .notify,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) -> Bool {
         switch placement {
         case .snips(let snips):
@@ -99,7 +99,7 @@ extension AppModel {
     func placeOnClipboardNow(
         _ placement: ClipboardPlacement,
         feedback: ClipboardPlacementFeedback = .notify,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async -> Bool {
         switch placement {
         case .snips(let snips):
