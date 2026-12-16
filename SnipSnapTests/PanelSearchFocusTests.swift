@@ -763,6 +763,34 @@ extension PanelTests {
         await history.flushPersistence()
     }
 
+    /// Ending an edit gives the filter back its caret instead of selecting its text.
+    @MainActor
+    func testEndingAClipboardEditRestoresTheFilterSelection() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(entry))
+        fixture.model.showClipboard()
+        let filter = try await clipboardEditor(in: fixture)
+        replaceText(in: filter, with: "mint")
+        let caret = NSRange(location: 4, length: 0)
+        filter.setSelectedRange(caret)
+        try await Task.sleep(for: .milliseconds(100))
+        let edit = try panelKeyEvent("e", keyCode: 14, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: edit))
+        _ = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        try await settle("the edit to end") { fixture.model.editingClipboardEntryID == nil }
+
+        _ = try await clipboardEditor(in: fixture)
+        try await settle("the filter's caret to come back") {
+            (fixture.panel.firstResponder as? NSTextView)?.selectedRange() == caret
+        }
+        XCTAssertEqual((fixture.panel.firstResponder as? NSTextView)?.string, "mint")
+        await history.flushPersistence()
+    }
+
     @MainActor
     func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)

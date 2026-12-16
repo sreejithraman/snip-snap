@@ -65,6 +65,8 @@ struct ClipboardListView: View {
     @State private var hasScrolledFromTop = false
     @State private var contextMenuSelection: Set<UUID>?
     @State private var keyboardMoves = 0
+    /// Puts back the filter's caret or selection when an edit ends.
+    @State private var restoreFilterSelection: (() -> Bool)?
     @StateObject private var cardInteractionController = PanelCardInteractionController()
 
     init(
@@ -368,16 +370,22 @@ struct ClipboardListView: View {
     private func edit(_ entry: ClipboardEntry) {
         guard isInteractive, entry.canEditClipboardText else { return }
         selection = SnipSelection.Update(only: entry.id)
+        restoreFilterSelection = coordinator.captureFilterSelection()
         model.editingClipboardEntryID = entry.id
     }
 
-    /// Ending an edit puts the caret back in the filter, as at the start.
+    /// Ending an edit puts the caret back in the filter where it was. Focusing
+    /// the field alone would select its text, and Command-C would copy that.
     private func endEdit() {
+        let restore = restoreFilterSelection
+        restoreFilterSelection = nil
         model.editingClipboardEntryID = nil
         focusedTarget = nil
         Task { @MainActor in
+            // Wait for SwiftUI to enable the filter again.
             await Task.yield()
-            if coordinator.acceptsClipboardActions { focusedTarget = .clipboard }
+            guard coordinator.acceptsClipboardActions, restore?() != true else { return }
+            focusedTarget = .clipboard
         }
     }
 
