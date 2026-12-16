@@ -651,6 +651,34 @@ extension PanelTests {
         XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint tea")
     }
 
+    /// Without Accessibility there is no paste destination, but the previous app
+    /// still comes back so Command-V works there.
+    @MainActor
+    func testPasteThatCopiesInsteadReturnsToThePreviousApp() async throws {
+        let previous = try XCTUnwrap(
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        )
+        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
+        let snip = Snip(content: "Call the venue", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil, applicationFocus: recorder.focus)
+        defer { fixture.close() }
+
+        fixture.coordinator.clipboardDestination.application = previous
+        fixture.coordinator.deliver(.paste, snips: [snip], destination: nil)
+        try await settle("the snip's paste to close the panel") { !fixture.panel.isVisible }
+        XCTAssertEqual(recorder.requests, [.application(previous.processIdentifier)], "Snip")
+
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.panel.makeKeyAndOrderFront(nil)
+        try await settle("the panel to return") { fixture.panel.isVisible }
+        fixture.coordinator.clipboardDestination.application = previous
+        fixture.coordinator.deliver(.paste, entryID: entry.id, destination: nil)
+        try await settle("the entry's paste to close the panel") { !fixture.panel.isVisible }
+        XCTAssertEqual(recorder.requests.last, .application(previous.processIdentifier), "Clipboard entry")
+        XCTAssertEqual(recorder.requests.count, 2)
+    }
+
     @MainActor
     func testClipboardEditsTextInItsRowLikeAList() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)

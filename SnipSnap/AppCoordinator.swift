@@ -596,7 +596,8 @@ final class AppCoordinator {
         let targetMatches = destination == clipboardDestination.application
         let canPaste = targetMatches && destination?.isTerminated == false && accessibilityPermissions.refresh()
         let deadline = ContinuousClock.now + .milliseconds(600)
-        hidePanel(restoringPreviousApplication: targetMatches)
+        // Copying instead still returns to the previous app, so Command-V works there.
+        hidePanel(restoringPreviousApplication: targetMatches || destination == nil)
         guard canPaste, let destination else {
             hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
             return
