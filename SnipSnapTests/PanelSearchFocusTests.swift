@@ -739,6 +739,30 @@ extension PanelTests {
         await history.flushPersistence()
     }
 
+    /// An entry that goes while it's edited, by sync, trimming or Clear, ends the edit.
+    @MainActor
+    func testClipboardEditEndsWhenItsEntryGoes() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let other = ClipboardEntry(items: [ClipboardEntry.textPayload("cedar pine")])
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(other))
+        XCTAssertTrue(history.restore(entry))
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        let edit = try panelKeyEvent("e", keyCode: 14, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: edit))
+        XCTAssertEqual(fixture.model.editingClipboardEntryID, entry.id)
+        _ = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
+
+        fixture.model.deleteClipboardEntries([entry.id])
+        try await settle("the edit to end") { fixture.model.editingClipboardEntryID == nil }
+        _ = try await clipboardEditor(in: fixture)
+        XCTAssertTrue(fixture.coordinator.acceptsDeliveryActions, "Row keys work again")
+        await history.flushPersistence()
+    }
+
     @MainActor
     func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)

@@ -107,6 +107,8 @@ struct ClipboardListView: View {
                 .onChange(of: results.isPending ? nil : entries.map(\.id)) { previous, rows in
                     guard isInteractive, let rows else { return }
                     updateNumberedRows(rows)
+                    // Sync, trimming or Clear can remove the entry being edited.
+                    if let editing = model.editingClipboardEntryID, !rows.contains(editing) { endEdit() }
                     // A pending search clears the selection; select from its results when they arrive.
                     if previous == nil, selection.isEmpty {
                         selectNewest(in: entries, searching: !query.isEmpty)

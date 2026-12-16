@@ -38,6 +38,7 @@ struct PanelMoreButton: View {
     private var actions: some View {
         if model.isShowingClipboard && !model.isSearchExpanded {
             clipboardActions
+                .disabled(model.editingClipboardEntryID != nil)
             Divider()
         } else {
             Button("Select All") {
@@ -138,7 +139,7 @@ struct PanelViewOptionsButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(model.editingID != nil)
+        .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
         .help("View options")
         .accessibilityLabel("View options")
         .accessibilityIdentifier("workflow-options")
@@ -148,6 +149,9 @@ struct PanelViewOptionsButton: View {
         }
         .onDisappear { isPresented = false }
         .onChange(of: model.editingID) { _, editingID in
+            if editingID != nil { isPresented = false }
+        }
+        .onChange(of: model.editingClipboardEntryID) { _, editingID in
             if editingID != nil { isPresented = false }
         }
         .onChange(of: model.isShowingClipboard) { _, _ in
