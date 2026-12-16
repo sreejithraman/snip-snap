@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
+    @State private var clipboardSelection = SnipSelection.Update.empty
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -96,7 +97,7 @@ struct ContentView: View {
             close: model.closeSnackbar,
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
-                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.floatingRowHeight : 0)
+                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.inlineEntryBaseHeight : 0)
                 + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
@@ -144,6 +145,17 @@ struct ContentView: View {
                     showingNewList = true
                 },
                 selectAllVisible: selectAllVisible,
+                clipboardActions: ClipboardHistoryActions(
+                    history: clipboardHistory,
+                    canSelectAll: !clipboardHistory.entries.isEmpty,
+                    selectAll: {
+                        let query = model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rows = clipboardHistory.search(query, options: model.clipboardViewOptions).entries
+                        clipboardSelection = SnipSelection.all(rows.map(\.id))
+                        focusedTarget = .clipboard
+                    },
+                    clear: { showingClearClipboard = true }
+                ),
                 syncedContentSettings: target.settings,
                 syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
             )
@@ -209,12 +221,11 @@ struct ContentView: View {
             sendDestination = nil
         }
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
-            if isPresented {
-                sendDestination = nil
-            } else if coordinator.acceptsClipboardActions {
-                // Wait for the parent controls to be enabled again. Hiding the panel also dismisses dialogs.
-                handlePanelFocusRequest(.clipboard)
-            }
+            if isPresented { sendDestination = nil }
+        }
+        .onChange(of: panelDialogs.isPresented && !panelDialogs.isClipboardPreview) { _, presented in
+            // Preview restores the original field and its selection itself.
+            if !presented && coordinator.acceptsClipboardActions { handlePanelFocusRequest(.clipboard) }
         }
         .onChange(of: model.isShowingClipboard) { _, showing in
             if showing {
@@ -503,13 +514,14 @@ struct ContentView: View {
 
     private func pickCommandNumber(_ target: CommandNumberTarget) {
         guard coordinator.libraries.model === model else { return }
+        // Command-number keys run the main action, as Return does.
+        let action = ClipboardAction.main(coordinator.panelUse.setting)
         switch target {
         case .snip(let id):
             guard let snip = model.snips.first(where: { $0.id == id }) else { return }
-            _ = model.copySnipsAndMarkDone([snip])
+            coordinator.deliver(action, snips: [snip], destination: coordinator.pasteDestination)
         case .clipboardEntry(let id):
-            guard let entry = model.clipboardHistory.entry(id: id) else { return }
-            _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .notify)
+            coordinator.deliver(action, entryID: id, destination: coordinator.pasteDestination)
         }
     }
 
@@ -605,7 +617,8 @@ struct ContentView: View {
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
                 isInteractive: isInteractive,
-                showingClearConfirmation: $showingClearClipboard,
+                selection: $clipboardSelection,
+                onPreviewClipboardEntry: openClipboardPreview,
                 onPreviewAttachments: openAttachmentPreview
             )
         } else if case .list(let listID) = page {
@@ -662,10 +675,56 @@ struct ContentView: View {
             bottomContentInset: model.isSearchExpanded ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
+            clipboardDestination: coordinator.clipboardDestination,
+            canPasteClipboard: accessibilityPermissions.isGranted,
+            panelUse: coordinator.panelUse,
+            chord: { coordinator.shortcutSettings.chord(for: $0) },
+            clipboardEntryMenu: { chosen, colorScheme in
+                ClipboardEntryMenu(
+                    chosen: chosen, lists: model.lists, coordinator: coordinator,
+                    showsShortcuts: false, colorScheme: colorScheme, canEdit: false
+                )
+            },
+            onClipboardCommand: performSearchClipboardCommand,
+            onClipboardUse: { action, entry in
+                ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+            },
+            onDeliverSnips: { action, snips in
+                coordinator.deliver(action, snips: snips, destination: coordinator.pasteDestination)
+            },
+            onDeliverInOrder: { snips in
+                _ = coordinator.startSnipSequence(snips, destination: coordinator.pasteDestination)
+            },
+            onPreviewClipboardEntry: openClipboardPreview,
             onPreviewAttachments: openAttachmentPreview,
             onRemovePreviewURL: removePreviewURL,
             onInlineEditEnd: restoreFocusAfterInlineEdit
         )
+    }
+
+    /// Clipboard rows in Search take the same commands as in Clipboard, on one row.
+    private func performSearchClipboardCommand(_ command: PanelRowCommand, _ entry: ClipboardEntry) {
+        let history = model.clipboardHistory
+        switch command {
+        case .copy, .paste, .plainText:
+            let action: ClipboardAction = switch command {
+            case .paste: .paste
+            case .plainText(let pastes): pastes ? .pastePlainText : .copyPlainText
+            default: .copy
+            }
+            ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+        case .preview:
+            guard model.isSearchExpanded else { return }
+            openClipboardPreview(entry.id)
+        case .togglePin:
+            Task { await history.togglePinned(id: entry.id) }
+        case .addTo(let listID, _):
+            Task { _ = await model.saveClipboardEntry(entry, to: listID) }
+        case .delete:
+            model.deleteClipboardEntries([entry.id])
+        case .edit, .merge, .inOrder, .setDone, .moveToList, .addToList:
+            break
+        }
     }
 
     private var emptyState: some View {
@@ -891,6 +950,29 @@ struct ContentView: View {
         entryDrafts[listID] = model.composerDraft(for: listID)
         if !model.lists.contains(where: { $0.id == listID }) {
             entryDrafts[SnipList.inboxID] = model.composerDraft(for: SnipList.inboxID)
+        }
+    }
+
+    private func openClipboardPreview(_ entryID: UUID) {
+        guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+              clipboardHistory.entry(id: entryID) != nil else { return }
+        let restoreSelection = coordinator.captureFilterSelection()
+        coordinator.presentPanelDialog(id: .clipboardPreview, title: String(localized: "Clipboard Preview")) {
+            // Parent hiding also dismisses the preview, with dialog admission still blocked.
+            guard !panelDialogs.isPresented else { return }
+            focusedTarget = nil
+            Task { @MainActor in
+                // Wait for SwiftUI to re-enable the parent field.
+                await Task.yield()
+                guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+                      model.editingID == nil, model.isSearchExpanded || coordinator.acceptsClipboardActions,
+                      restoreSelection?() != true else { return }
+                focusedTarget = model.isSearchExpanded ? .search : .clipboard
+            }
+        } content: {
+            ClipboardPreviewDialog(history: clipboardHistory, entryID: entryID) {
+                coordinator.dismissPanelDialog(id: .clipboardPreview)
+            }
         }
     }
 

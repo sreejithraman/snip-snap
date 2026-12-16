@@ -97,6 +97,39 @@ struct PanelInlineFailureView: View {
     }
 }
 
+struct PanelActionDialog<Content: View, Actions: View>: View {
+    let title: Text
+    let systemImage: String
+    var detail: Text?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
+            HStack {
+                Label { title } icon: { Image(systemName: systemImage) }
+                    .appFont(.title3, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let detail {
+                    detail
+                        .appFont(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+            Divider()
+            HStack(spacing: SnipSnapSpacing.relatedContent) {
+                Spacer(minLength: 0)
+                actions()
+            }
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+        }
+        .padding(SnipSnapSpacing.paneContentInset)
+    }
+}
+
 struct PanelConfirmationDialog: View {
     let title: String
     let message: String
@@ -106,28 +139,23 @@ struct PanelConfirmationDialog: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
-            Text(title)
-                .appFont(.headline)
+        PanelActionDialog(title: Text(title), systemImage: isDestructive ? "trash" : "square.and.arrow.down") {
             Text(message)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                if isDestructive {
-                    Button(confirmTitle, role: .destructive, action: onConfirm)
-                        .buttonStyle(.bordered)
-                } else {
-                    AppPrimaryActionButton(action: onConfirm) {
-                        Text(confirmTitle)
-                    }
-                    .keyboardShortcut(.defaultAction)
+        } actions: {
+            Button("Cancel", role: .cancel, action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            if isDestructive {
+                Button(confirmTitle, role: .destructive, action: onConfirm)
+                    .buttonStyle(.bordered)
+            } else {
+                AppPrimaryActionButton(action: onConfirm) {
+                    Text(confirmTitle)
                 }
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(SnipSnapSpacing.paneContentInset)
     }
 }
 
@@ -156,7 +184,7 @@ enum PanelDialogDismissalReason {
 private extension PanelDialogID {
     var showsClipboardContent: Bool {
         switch self {
-        case .clipboardPreview, .editClipboardEntry, .mergeClipboardText: true
+        case .clipboardPreview: true
         default: false
         }
     }

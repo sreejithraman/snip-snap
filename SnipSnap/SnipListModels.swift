@@ -6,6 +6,17 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let snipSnapSnipDrag = UTType(exportedAs: "world.sree.snipsnap.snip-drag", conformingTo: .json)
+    static let snipSnapClipboardDrag = UTType(exportedAs: "world.sree.snipsnap.clipboard-drag", conformingTo: .json)
+}
+
+/// Clipboard entries dragged within Snip Snap, such as onto a list tab.
+struct ClipboardDragPayload: Codable, Equatable, Sendable, Transferable {
+    let ids: [UUID]
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .snipSnapClipboardDrag)
+            .visibility(.ownProcess)
+    }
 }
 
 struct SnipDragPayload: Codable, Equatable, Sendable, Transferable {
@@ -398,97 +409,129 @@ struct SnipListSnapshot {
     }
 }
 
+/// Selection for list rows and Clipboard rows. It keeps the order rows were
+/// selected in, so Paste in Order follows click order, or list order for a range.
 enum SnipSelection {
     struct Modifiers: OptionSet {
         let rawValue: Int
 
         static let command = Modifiers(rawValue: 1 << 0)
         static let shift = Modifiers(rawValue: 1 << 1)
+
+        init(rawValue: Int) { self.rawValue = rawValue }
+
+        init(_ flags: NSEvent.ModifierFlags) {
+            var modifiers: Modifiers = []
+            if flags.contains(.command) { modifiers.insert(.command) }
+            if flags.contains(.shift) { modifiers.insert(.shift) }
+            self = modifiers
+        }
     }
 
     struct Update: Equatable {
-        let selection: Set<UUID>
+        /// Selected IDs in the order they were selected.
+        let order: [UUID]
         let anchor: UUID?
         let focus: UUID?
+
+        static let empty = Update(order: [], anchor: nil, focus: nil)
+
+        init(order: [UUID], anchor: UUID?, focus: UUID?) {
+            var seen = Set<UUID>()
+            self.order = order.filter { seen.insert($0).inserted }
+            self.anchor = anchor
+            self.focus = focus
+        }
+
+        /// Selects one row.
+        init(only id: UUID) {
+            self.init(order: [id], anchor: id, focus: id)
+        }
+
+        var selection: Set<UUID> { Set(order) }
+        var isEmpty: Bool { order.isEmpty }
+
+        /// Drops rows that are no longer shown, keeping the order of the rest.
+        func keeping(_ orderedIDs: [UUID]) -> Update {
+            let visible = Set(orderedIDs)
+            let order = order.filter(visible.contains)
+            let kept = Set(order)
+            let anchor = anchor.flatMap { kept.contains($0) ? $0 : nil } ?? orderedIDs.first(where: kept.contains)
+            let focus = focus.flatMap { kept.contains($0) ? $0 : nil } ?? anchor
+            return Update(order: order, anchor: anchor, focus: focus)
+        }
     }
 
     static func click(
         _ id: UUID,
         orderedIDs: [UUID],
-        selection: Set<UUID>,
-        anchor: UUID?,
-        focus: UUID?,
+        current: Update,
         modifiers: Modifiers
     ) -> Update {
-        guard orderedIDs.contains(id) else {
-            return Update(selection: selection, anchor: anchor, focus: focus)
-        }
+        guard orderedIDs.contains(id) else { return current }
 
         if modifiers.contains(.shift) {
-            guard !selection.isEmpty,
-                  let rangeAnchor = anchor,
-                  selection.contains(rangeAnchor),
-                  orderedIDs.contains(rangeAnchor) else {
-                return Update(selection: selection, anchor: anchor, focus: focus)
+            guard let rangeAnchor = validAnchor(current.anchor, selection: current.selection, in: orderedIDs) else {
+                return Update(only: id)
             }
             let range = ids(from: rangeAnchor, through: id, in: orderedIDs)
             return Update(
-                selection: modifiers.contains(.command) ? selection.union(range) : range,
+                order: modifiers.contains(.command) ? current.order + range : range,
                 anchor: rangeAnchor,
                 focus: id
             )
         }
 
         if modifiers.contains(.command) {
-            var updated = selection
-            if !updated.insert(id).inserted {
-                updated.remove(id)
+            var order = current.order
+            if let index = order.firstIndex(of: id) {
+                order.remove(at: index)
+            } else {
+                order.append(id)
             }
+            let selected = Set(order)
+            let fallback = validAnchor(nil, selection: selected, in: orderedIDs)
             return Update(
-                selection: updated,
-                anchor: updated.contains(id) ? id : validAnchor(nil, selection: updated, in: orderedIDs),
-                focus: updated.contains(id) ? id : validAnchor(nil, selection: updated, in: orderedIDs)
+                order: order,
+                anchor: selected.contains(id) ? id : fallback,
+                focus: selected.contains(id) ? id : fallback
             )
         }
 
-        return Update(selection: [], anchor: nil, focus: nil)
+        return Update(only: id)
     }
 
     static func move(
         by offset: Int,
         orderedIDs: [UUID],
-        selection: Set<UUID>,
-        anchor: UUID?,
-        focus: UUID?,
+        current: Update,
         extending: Bool
     ) -> Update {
-        guard !orderedIDs.isEmpty, offset != 0 else {
-            return Update(selection: selection, anchor: anchor, focus: focus)
-        }
-
-        let current = focus.flatMap {
+        guard !orderedIDs.isEmpty, offset != 0 else { return current }
+        let selection = current.selection
+        let focused = current.focus.flatMap {
             selection.contains($0) && orderedIDs.contains($0) ? $0 : nil
-        }
-            ?? orderedIDs.first(where: selection.contains)
-        let currentIndex = current.flatMap(orderedIDs.firstIndex)
+        } ?? orderedIDs.first(where: selection.contains)
         let destinationIndex: Int
-        if let currentIndex {
-            destinationIndex = min(max(currentIndex + offset, 0), orderedIDs.count - 1)
+        if let index = focused.flatMap(orderedIDs.firstIndex) {
+            destinationIndex = min(max(index + offset, 0), orderedIDs.count - 1)
         } else {
             destinationIndex = offset > 0 ? 0 : orderedIDs.count - 1
         }
         let destination = orderedIDs[destinationIndex]
 
-        guard extending else {
-            return Update(selection: [destination], anchor: destination, focus: destination)
-        }
+        guard extending else { return Update(only: destination) }
 
-        let rangeAnchor = validAnchor(anchor, selection: selection, in: orderedIDs) ?? destination
+        let rangeAnchor = validAnchor(current.anchor, selection: selection, in: orderedIDs) ?? destination
         return Update(
-            selection: ids(from: rangeAnchor, through: destination, in: orderedIDs),
+            order: ids(from: rangeAnchor, through: destination, in: orderedIDs),
             anchor: rangeAnchor,
             focus: destination
         )
+    }
+
+    static func all(_ orderedIDs: [UUID]) -> Update {
+        Update(order: orderedIDs, anchor: orderedIDs.first, focus: orderedIDs.last)
     }
 
     private static func validAnchor(
@@ -502,13 +545,14 @@ enum SnipSelection {
         return orderedIDs.first(where: selection.contains)
     }
 
+    /// A range in list order, whichever way it was made.
     private static func ids(
         from anchor: UUID,
         through focus: UUID,
         in orderedIDs: [UUID]
-    ) -> Set<UUID> {
+    ) -> [UUID] {
         guard let anchorIndex = orderedIDs.firstIndex(of: anchor),
               let focusIndex = orderedIDs.firstIndex(of: focus) else { return [] }
-        return Set(orderedIDs[min(anchorIndex, focusIndex)...max(anchorIndex, focusIndex)])
+        return Array(orderedIDs[min(anchorIndex, focusIndex)...max(anchorIndex, focusIndex)])
     }
 }

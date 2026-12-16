@@ -2,8 +2,63 @@ import AppKit
 import Foundation
 import SnipSnapCore
 
+extension AppToast {
+    static func deletedClipboardEntries(count: Int) -> Self {
+        Self(
+            systemImage: "trash",
+            message: count == 1
+                ? String(localized: "Clipboard entry deleted")
+                : String(localized: "\(count) clipboard entries deleted"),
+            action: .undoDelete,
+            duration: .seconds(6)
+        )
+    }
+
+    static func merged(count: Int, entries: Bool) -> Self {
+        Self(
+            systemImage: "arrow.triangle.merge",
+            message: entries
+                ? String(localized: "Merged \(count) entries")
+                : String(localized: "Merged \(count) snips")
+        )
+    }
+}
+
 @MainActor
 extension AppModel {
+    /// Joins text entries by new lines into a new entry at the top. The originals stay.
+    func mergeClipboardEntries(_ entries: [ClipboardEntry]) -> ClipboardEntry? {
+        guard let text = ClipboardEntry.joinedText(entries),
+              let merged = clipboardHistory.addMergedText(text) else { return nil }
+        showSnackbarUnlessActionable(.merged(count: entries.count, entries: true))
+        return merged
+    }
+
+    /// Adds entries to a list as snips, in the order given: from Add to List or a drop on its tab.
+    func saveClipboardEntries(_ entries: [ClipboardEntry], to listID: UUID) async {
+        for entry in entries { _ = await saveClipboardEntry(entry, to: listID) }
+    }
+
+    /// Deletes without asking and offers Undo for a few seconds, as deleting snips does.
+    /// As in a list, the entry being edited stays.
+    func deleteClipboardEntries(_ ids: [UUID]) {
+        let ids = ids.filter { $0 != editingClipboardEntryID }
+        guard let deletion = clipboardHistory.deleteForUndo(ids: ids) else { return }
+        let toast = AppToast.deletedClipboardEntries(count: deletion.entries.count)
+        // Only the latest deletion can be undone; a new one replaces it.
+        clipboardUndo = (toast.id, deletion)
+        showSnackbar(toast)
+    }
+
+    /// Restores the deleted entries if the toast is this deletion's.
+    func undoClipboardDeletion(_ toast: AppToast) async -> Bool {
+        guard let pending = clipboardUndo, pending.toastID == toast.id else { return false }
+        clipboardUndo = nil
+        closeSnackbar(toast)
+        await clipboardHistory.restore(pending.deletion)
+        return true
+    }
+
     @discardableResult
     func copySelection() -> Bool {
         copySnipsAndMarkDone(selectedSnips)
@@ -19,7 +74,7 @@ extension AppModel {
     @discardableResult
     func copySnipsAndMarkDoneNow(
         _ snips: [Snip],
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async -> Bool {
         let current = currentSnips(for: snips)
         let versions = copiedSnipVersions(current)
@@ -79,7 +134,7 @@ extension AppModel {
     func placeOnClipboard(
         _ placement: ClipboardPlacement,
         feedback: ClipboardPlacementFeedback = .notify,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) -> Bool {
         switch placement {
         case .snips(let snips):
@@ -99,7 +154,7 @@ extension AppModel {
     func placeOnClipboardNow(
         _ placement: ClipboardPlacement,
         feedback: ClipboardPlacementFeedback = .notify,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async -> Bool {
         switch placement {
         case .snips(let snips):

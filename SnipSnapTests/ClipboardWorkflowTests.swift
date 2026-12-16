@@ -1,6 +1,7 @@
 import AppKit
 import SnipSnapCore
 import SnipSnapPersistence
+import SwiftUI
 import XCTest
 @testable import SnipSnap
 
@@ -13,10 +14,16 @@ extension ClipboardHistoryTests {
         let results = ClipboardSearchResults([broad, close, literal, wrong], query: "mtb")
         XCTAssertEqual(results.entries.map(\.id), [literal.id, close.id, broad.id])
         XCTAssertNil(results.matches[literal.id]?.excerpt)
-        let marked = try XCTUnwrap(results.matches[close.id]?.excerpt)
+        let match = try XCTUnwrap(results.matches[close.id])
+        XCTAssertNil(match.excerpt)
+        XCTAssertEqual(match.content.accessibilityText, close.text)
+        let marked = match.content.fullText
         XCTAssertEqual(String(marked.characters), "Mínt basil")
         XCTAssertEqual(marked.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.count, 3)
         XCTAssertTrue(ClipboardSearchResults([close], query: "mb").entries.isEmpty)
+        let later = clipboardEntry(String(repeating: "line\n", count: 20) + close.text)
+        let context = try XCTUnwrap(ClipboardSearchResults([later], query: "mtb").matches[later.id]?.excerpt)
+        XCTAssertTrue(String(context.characters).hasSuffix(close.text))
         let repeated = clipboardEntry("m....m.t..b")
         XCTAssertEqual(ClipboardSearchResults([repeated], query: "mtb").entries, [repeated])
         let boundary = clipboardEntry(String(repeating: "a", count: 2_039) + ".....yxz")
@@ -25,6 +32,18 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(ClipboardSearchResults([tooFar], query: "ayz").entries.isEmpty)
         let late = clipboardEntry(String(repeating: "a", count: 5000) + "needle")
         XCTAssertEqual(ClipboardSearchResults([late], query: "needle").entries, [late])
+    }
+
+    func testPlainTextButtonOnlyAppearsWhenItChangesTheCopy() {
+        let plain = clipboardEntry("mint")
+        XCTAssertTrue(plain.supportsPlainText)
+        XCTAssertFalse(plain.showsPlainTextAction)
+        var rich = plain
+        rich.items[0].representations.append(.init(type: "public.html", data: Data("<b>mint</b>".utf8)))
+        XCTAssertTrue(rich.showsPlainTextAction)
+        let combined = ClipboardEntry(items: [ClipboardEntry.textPayload("mint"), ClipboardEntry.textPayload("basil")])
+        XCTAssertTrue(combined.showsPlainTextAction)
+        XCTAssertFalse(clipboardEntry("mixed", byteCount: 120).showsPlainTextAction)
     }
 
     func testSearchAndRowTitlesUseTheOriginalFilenameAfterPinning() {
@@ -37,77 +56,98 @@ extension ClipboardHistoryTests {
         XCTAssertTrue(ClipboardSearchResults([entry], query: "prefix").entries.isEmpty)
     }
 
-    func testOrderedSelectionKeepsClickOrderAndShrinksTheActiveRange() {
-        let entries = ["one", "two", "three", "four"].map(clipboardEntry)
-        let ids = entries.map(\.id)
-        var selection = ClipboardSelection()
-        selection.reconcile(entries, searching: false)
-        selection.select(entries[3], toggle: true)
-        selection.select(entries[0])
-        selection.move(1, in: entries, extending: true)
-        selection.move(1, in: entries, extending: true)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[0], ids[1], ids[2]])
-        selection.move(-1, in: entries, extending: true)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[0], ids[1]])
-        selection.select(entries[0])
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
-        selection.reconcile([entries[1], entries[2], entries[3]], searching: false)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
-        selection.reconcile([entries[2]], searching: true, reset: true)
-        XCTAssertFalse(selection.isSelecting)
-        XCTAssertTrue(selection.choices.isEmpty)
-        selection.reconcile(entries, searching: false, reset: true)
-        selection.select(entries[3])
-        selection.extend(to: ids[1], in: entries)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[2], ids[1]])
-        selection.reconcile([entries[1], entries[3]], searching: false)
-        XCTAssertEqual(selection.choices.map(\.id), [ids[3], ids[1]])
+    @MainActor
+    func testMergeAddsANewEntryAtTheTopAndKeepsTheOriginals() async throws {
+        let older = clipboardEntry("Ginger syrup")
+        var formatted = clipboardEntry("Mint basil")
+        let html = ClipboardRepresentation(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<i>m</i>".utf8))
+        formatted.items[0].representations.append(html)
+        let context = try makeContext(persistedEntries: [formatted, older])
+        await context.history.waitForInitialLoad()
+        writeText("Keep me", to: context.pasteboard)
+        let before = context.pasteboard.changeCount
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: context.history)
+        let merged = try XCTUnwrap(model.mergeClipboardEntries([older, formatted]))
+        XCTAssertEqual(merged.plainText, "Ginger syrup\nMint basil")
+        XCTAssertEqual(context.history.entries.map(\.id), [merged.id, formatted.id, older.id])
+        XCTAssertEqual(context.history.entry(id: formatted.id)?.items[0].representations.last, html)
+        XCTAssertEqual(context.pasteboard.changeCount, before, "Merging leaves the clipboard alone")
+        XCTAssertNil(model.mergeClipboardEntries([older]))
+        await context.history.flushPersistence()
     }
 
-    func testSelectionWaitsForARefreshAndCannotSubstituteAnEditedEntry() {
-        let first = clipboardEntry("first")
-        let second = clipboardEntry("second")
-        var selection = ClipboardSelection()
-        selection.select(second, toggle: true)
-        selection.select(first)
-        selection.reconcile(nil, searching: true)
-        XCTAssertTrue(selection.isSelecting)
-        XCTAssertEqual(selection.id, first.id)
-        XCTAssertTrue(selection.selectedEntries(in: []).isEmpty)
-        selection.reconcile([first, second], searching: true)
-        XCTAssertEqual(selection.selectedEntries(in: [first, second]), [second, first])
-        var replacement = first
-        replacement.items = [ClipboardEntry.textPayload("new content")]
-        replacement.plainText = "new content"
-        XCTAssertTrue(selection.selectedEntries(in: [replacement, second]).isEmpty)
-        XCTAssertTrue(selection.containsEditedEntry(in: [replacement, second]))
-        XCTAssertFalse(selection.containsEditedEntry(in: [second]))
-        selection.reconcile([second], searching: true)
-        XCTAssertNil(selection.position(of: replacement))
-        XCTAssertEqual(selection.selectedEntries(in: [second]), [second])
-        XCTAssertTrue(selection.isSelecting)
-        selection.reconcile([], searching: true)
-        XCTAssertFalse(selection.isSelecting)
-        XCTAssertTrue(selection.choices.isEmpty)
-        XCTAssertNil(selection.id)
+    func testDeleteOffersUndoThatBringsBackPinsAndFiles() async throws {
+        let file = ClipboardOwnedFile(name: "Menu.pdf", relativePath: "undo/menu.pdf")
+        var pinned = clipboardEntry("pinned menu")
+        pinned.pinnedAt = Date(timeIntervalSince1970: 1_000)
+        pinned.ownedFiles = [file]
+        let plain = clipboardEntry("plain note")
+        let context = try makeContext(persistedEntries: [pinned, plain])
+        let history = context.history
+        await history.waitForInitialLoad()
+        try history.ownedFileStore.importOwnedFile(file, data: Data([7, 8, 9]))
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.deleteClipboardEntries([pinned.id, plain.id])
+        XCTAssertTrue(history.entries.isEmpty, "Deleting asks nothing")
+        let toast = try XCTUnwrap(model.toast)
+        XCTAssertEqual(toast.message, "2 clipboard entries deleted")
+        XCTAssertEqual(toast.action, .undoDelete)
+        try? FileManager.default.removeItem(at: try history.ownedFileStore.url(for: file))
+
+        await model.performUndoAction(toast)
+        XCTAssertNil(model.toast)
+        XCTAssertEqual(history.entries.map(\.text), ["pinned menu", "plain note"])
+        let restored = try XCTUnwrap(history.entries.first)
+        XCTAssertEqual(restored.pinnedAt, pinned.pinnedAt)
+        XCTAssertEqual(try Data(contentsOf: history.ownedFileStore.url(for: file)), Data([7, 8, 9]))
+        await model.performUndoAction(toast)
+        XCTAssertEqual(history.entries.count, 2, "Undo runs once")
+        await history.flushPersistence()
     }
 
-    func testMergeRejectsAttachmentsAndLeavesTheOriginalRepresentationsUntouched() {
-        var a = clipboardEntry("a")
-        let html = ClipboardRepresentation(type: NSPasteboard.PasteboardType.html.rawValue, data: Data("<i>a</i>".utf8))
-        a.items[0].representations.append(html)
-        let b = clipboardEntry("b")
-        XCTAssertEqual(ClipboardSeparator.paragraphs.merge([b, a]), "b\n\na")
-        XCTAssertEqual(ClipboardSeparator.lines.merge([a, b]), "a\nb")
-        XCTAssertEqual(ClipboardSeparator.spaces.merge([a, b]), "a b")
-        XCTAssertEqual(ClipboardSeparator.commas.merge([b, a]), "b, a")
-        XCTAssertEqual(ClipboardSeparator.none.merge([a, b]), "ab")
-        XCTAssertEqual(a.items[0].representations.last, html)
-        XCTAssertNil(ClipboardSeparator.none.merge([a]))
-        XCTAssertNil(ClipboardSeparator.lines.merge([a, clipboardEntry("mixed", byteCount: 120)]))
-        var huge = a
-        huge.plainText = String(repeating: "m", count: ClipboardHistoryState.representationByteLimit)
-        XCTAssertNil(ClipboardSeparator.none.merge([b, huge]))
+    /// As in a list, deleting several entries leaves out the one being edited.
+    func testDeletingSeveralEntriesLeavesTheEntryBeingEdited() async throws {
+        let edited = clipboardEntry("being edited")
+        let other = clipboardEntry("other note")
+        let context = try makeContext(persistedEntries: [edited, other])
+        let history = context.history
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.editingClipboardEntryID = edited.id
+        model.deleteClipboardEntries([edited.id, other.id])
+        XCTAssertEqual(history.entries.map(\.id), [edited.id])
+        XCTAssertEqual(model.toast?.message, "Clipboard entry deleted")
+        model.deleteClipboardEntries([edited.id])
+        XCTAssertEqual(history.entries.map(\.id), [edited.id], "The edited entry alone isn't deleted")
+        await history.flushPersistence()
+    }
+
+    /// The deleted entries and their file bytes go once the Undo toast does.
+    func testClipboardUndoReleasesTheDeletionWhenItsToastGoes() async throws {
+        let first = clipboardEntry("first note")
+        let second = clipboardEntry("second note")
+        let context = try makeContext(persistedEntries: [first, second])
+        let history = context.history
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.deleteClipboardEntries([first.id])
+        let closed = try XCTUnwrap(model.toast)
+        XCTAssertNotNil(model.clipboardUndo)
+        model.closeSnackbar(closed)
+        XCTAssertNil(model.clipboardUndo, "Closing or expiring the toast releases the deletion")
+
+        model.deleteClipboardEntries([second.id])
+        XCTAssertNotNil(model.clipboardUndo)
+        model.showSnackbar(.merged(count: 2, entries: true))
+        XCTAssertNil(model.clipboardUndo, "A toast that replaces Undo releases the deletion")
+        await history.flushPersistence()
     }
 
     func testLargeSearchClearsStaleActionsAndOnlyPublishesTheNewestResult() async throws {
@@ -131,23 +171,21 @@ extension ClipboardHistoryTests {
         await history.flushPersistence()
     }
 
-    func testPinNamesAndTextEditsSurviveRelaunchWithoutChangingTheCurrentClipboard() async throws {
+    func testTextEditsSurviveRelaunchWithoutChangingTheCurrentClipboardOrOldPinData() async throws {
         var pin = clipboardEntry("mint")
         pin.pinnedAt = .now
         pin.items[0].representations.append(.init(type: "public.html", data: Data("<b>mint</b>".utf8)))
         let context = try makeContext(persistedEntries: [pin])
         let history = context.history
+        // Pin names and shortcuts are no longer read, but stay where earlier versions saved them.
+        let names = [pin.id.uuidString: "Recipes"]
+        let shortcuts = ["2": pin.id.uuidString]
+        context.defaults.set(names, forKey: "clipboardPinNames")
+        context.defaults.set(shortcuts, forKey: "clipboardPinShortcuts")
         await history.waitForInitialLoad()
         writeText("Keep me", to: context.pasteboard)
         let before = context.pasteboard.changeCount
         XCTAssertTrue(history.search("recipes", options: .init()).entries.isEmpty)
-        XCTAssertTrue(history.namePin("  Recipes  ", id: pin.id))
-        XCTAssertEqual(history.search("recipes", options: .init()).entries.map(\.id), [pin.id])
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults, clipboardHistory: history)
-        model.enterSearch()
-        model.query = "recipes"
-        XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [pin.id])
-        history.assignShortcut(2, to: pin.id)
         try await history.editText(of: pin, to: "basil")
         await history.flushPersistence()
         XCTAssertEqual(context.pasteboard.changeCount, before)
@@ -160,12 +198,10 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(edited.pinnedAt, pin.pinnedAt)
         XCTAssertFalse(edited.hasFormatting)
         XCTAssertNotEqual(edited.fingerprint, pin.fingerprint)
-        XCTAssertEqual(reloaded.pinSettings.names[pin.id], "Recipes")
-        XCTAssertEqual(reloaded.pinSettings.number(for: pin.id), 2)
-        XCTAssertEqual(reloaded.search("recipes", options: .init()).entries.map(\.id), [pin.id])
         await reloaded.togglePinned(id: pin.id)
-        XCTAssertNil(reloaded.pinSettings.names[pin.id])
         XCTAssertTrue(reloaded.search("recipes", options: .init()).entries.isEmpty)
+        XCTAssertEqual(context.defaults.dictionary(forKey: "clipboardPinNames") as? [String: String], names)
+        XCTAssertEqual(context.defaults.dictionary(forKey: "clipboardPinShortcuts") as? [String: String], shortcuts)
     }
 
     func testEditingRejectsAConflictingEntryAndNeverSilentlyMergesAnExistingPayload() async throws {

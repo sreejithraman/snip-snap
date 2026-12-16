@@ -245,12 +245,11 @@ extension ClipboardHistoryTests {
         XCTAssertNil(history.syncError)
     }
 
-    func testFailedArchiveKeepsTheShortcutUntilTheResetCommits() async throws {
+    func testFailedArchiveKeepsThePinUntilTheResetCommits() async throws {
         var pin = clipboardEntry("pinned")
         pin.pinnedAt = .now
         let fixture = try await makeHistoryAdoptingANewSyncGeneration(syncing: [pin])
         let history = fixture.history
-        history.assignShortcut(4, to: pin.id)
         let directory = fixture.historyDirectory.path
         let files = FileManager.default
         // The existing store stays readable, but the reset cannot create its archive beside it.
@@ -261,13 +260,11 @@ extension ClipboardHistoryTests {
             await history.resetCloudAccount()
             XCTAssertNotNil(history.syncError)
             XCTAssertTrue(history.entry(id: pin.id)?.isPinned == true)
-            XCTAssertEqual(history.pinSettings.assignments, [4: pin.id])
         }
 
         await history.resetCloudAccount()
         XCTAssertNil(history.syncError)
         XCTAssertTrue(history.entries.isEmpty)
-        XCTAssertTrue(history.pinSettings.assignments.isEmpty)
     }
 
     func testAccountResetWhileSavesStillFailKeepsTheHistoryAndTheBinding() async throws {

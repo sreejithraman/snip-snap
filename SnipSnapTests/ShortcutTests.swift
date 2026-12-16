@@ -597,6 +597,42 @@ final class ShortcutTests: StoreBackedTestCase {
         XCTAssertEqual(ShortcutSettings(defaults: defaults).configuration, settings.configuration)
     }
 
+    /// A saved shortcut that a newer version reserves resets alone; the other custom ones stay.
+    @MainActor
+    func testSavedShortcutsThatAreNowReservedResetAlone() throws {
+        let suiteName = "Snip SnapReservedShortcutRepairTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let safeCapture = ShortcutTrigger.keyChord(
+            keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(controlKey | optionKey), keyLabel: "K"
+        )
+        let safeClipboard = ShortcutTrigger.keyChord(
+            keyCode: UInt32(kVK_ANSI_L), modifiers: UInt32(controlKey | optionKey), keyLabel: "L"
+        )
+        let global = GlobalShortcutConfiguration(
+            captureSelection: safeCapture,
+            togglePanel: .keyChord(.init(keyCode: kVK_ANSI_P, modifiers: cmdKey, keyLabel: "P")),
+            toggleClipboard: safeClipboard
+        )
+        let customMerge = ShortcutKeyChord(keyCode: kVK_ANSI_K, modifiers: cmdKey | shiftKey, keyLabel: "K")
+        let app = AppShortcutConfiguration(bindings: [
+            .merge: customMerge,
+            .toggleDone: .init(keyCode: kVK_ANSI_E, modifiers: cmdKey, keyLabel: "E"),
+        ])
+        defaults.set(try JSONEncoder().encode(global), forKey: "globalShortcutConfiguration")
+        defaults.set(try JSONEncoder().encode(app), forKey: "appShortcutConfiguration")
+
+        let settings = ShortcutSettings(defaults: defaults)
+        XCTAssertEqual(settings.configuration.captureSelection, safeCapture)
+        XCTAssertEqual(settings.configuration.togglePanel, GlobalHotKeyAction.togglePanel.defaultTrigger)
+        XCTAssertEqual(settings.configuration.toggleClipboard, safeClipboard)
+        XCTAssertEqual(settings.chord(for: .merge), customMerge)
+        XCTAssertEqual(settings.chord(for: .toggleDone), AppShortcutAction.toggleDone.defaultChord)
+        let reloaded = ShortcutSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.configuration, settings.configuration)
+        XCTAssertEqual(reloaded.appConfiguration, settings.appConfiguration)
+    }
+
     @MainActor
     func testShortcutSettingsPersistAndRejectDuplicates() throws {
         let suiteName = "Snip SnapShortcutTests-\(UUID().uuidString)"

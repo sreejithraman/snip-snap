@@ -71,17 +71,23 @@ final class AppModel: ObservableObject {
             reconcileSelection()
         }
     }
-    @Published private(set) var selectionState = SnipSelection.Update(selection: [], anchor: nil, focus: nil)
+    @Published private(set) var selectionState = SnipSelection.Update.empty
     var selection: Set<UUID> {
         get { selectionState.selection }
         set {
             let orderedIDs = filteredSnips.map(\.id)
-            let ids = newValue.intersection(orderedIDs)
-            let anchor = selectionState.anchor.flatMap { ids.contains($0) ? $0 : nil }
-                ?? orderedIDs.first(where: ids.contains)
-            let focus = selectionState.focus.flatMap { ids.contains($0) ? $0 : nil } ?? anchor
-            selectionState = .init(selection: ids, anchor: anchor, focus: focus)
+            let kept = selectionState.order.filter(newValue.contains)
+            let added = orderedIDs.filter { newValue.contains($0) && !kept.contains($0) }
+            selectionState = SnipSelection.Update(
+                order: kept + added, anchor: selectionState.anchor, focus: selectionState.focus
+            ).keeping(orderedIDs)
         }
+    }
+
+    /// Selected snips in the order they were selected.
+    var orderedSelectedSnips: [Snip] {
+        let byID = Dictionary(uniqueKeysWithValues: snips.map { ($0.id, $0) })
+        return selectionState.order.compactMap { byID[$0] }
     }
 
     func applySelection(_ update: SnipSelection.Update) {
@@ -94,8 +100,7 @@ final class AppModel: ObservableObject {
 
     func selectSnip(_ id: UUID, modifiers: SnipSelection.Modifiers) {
         applySelection(SnipSelection.click(
-            id, orderedIDs: filteredSnips.map(\.id), selection: selection,
-            anchor: selectionState.anchor, focus: selectionState.focus, modifiers: modifiers
+            id, orderedIDs: filteredSnips.map(\.id), current: selectionState, modifiers: modifiers
         ))
     }
     private struct InlineEdit {
@@ -134,6 +139,8 @@ final class AppModel: ObservableObject {
     @Published private var inlineEditor = InlineEditor.closed
     private var pendingEditOpening: (snipID: UUID, request: UUID)?
     var editingID: UUID? { inlineEditor.edit?.snipID }
+    /// The Clipboard entry being edited in its row. Keys go to its editor meanwhile.
+    @Published var editingClipboardEntryID: UUID?
     var inlineEditSessionID: UUID? { inlineEditor.edit?.sessionID }
     var inlineEditAttachments: [URL] { inlineEditor.edit?.attachments ?? [] }
     var isSavingInlineEdit: Bool {
@@ -214,7 +221,12 @@ final class AppModel: ObservableObject {
         reconcileSelection()
     }
 
-    @Published var snackbarAndErrors = SnackbarAndErrorPresentation()
+    @Published var snackbarAndErrors = SnackbarAndErrorPresentation() {
+        didSet {
+            // Deleted Clipboard entries and their file bytes go once their Undo toast does.
+            if let undo = clipboardUndo, snackbarAndErrors.snackbar?.id != undo.toastID { clipboardUndo = nil }
+        }
+    }
     var toast: AppToast? { snackbarAndErrors.snackbar }
     var presentedError: String? { snackbarAndErrors.presentedFailure?.message }
     var presentedErrorTitle: String? { snackbarAndErrors.presentedTitle }
@@ -250,6 +262,8 @@ final class AppModel: ObservableObject {
     @Published var backupImport = BackupImportPresentation()
     var pendingImportPreview: SavedSnipsImportPreview? { backupImport.preview }
     @Published var clipboardCopyPulse: ClipboardCopyPulse?
+    /// The latest Clipboard deletion, while its toast can undo it.
+    var clipboardUndo: (toastID: UUID, deletion: ClipboardDeletion)?
     @Published private(set) var cliScopeChangeInProgress = false
     private(set) var cliMutationInProgress = false
     var cliDialogIsPresented: @MainActor () -> Bool = { false }
@@ -989,7 +1003,8 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    func saveClipboardEntry(_ entry: ClipboardEntry) async -> Bool {
+    /// Saves to the active list unless another list is named.
+    func saveClipboardEntry(_ entry: ClipboardEntry, to listID: UUID? = nil) async -> Bool {
         pendingLibraryWork += 1
         defer { pendingLibraryWork -= 1 }
         let entry = clipboardHistory.resolvedEntry(entry)
@@ -1011,7 +1026,7 @@ final class AppModel: ObservableObject {
             origin: .clipboard,
             source: materialization.source,
             attachmentURLs: materialization.fileURLs,
-            listID: activeListID
+            listID: listID ?? activeListID
         )
         switch result {
         case .success(.added):
@@ -1034,6 +1049,7 @@ final class AppModel: ObservableObject {
     }
 
     func performUndoAction(_ toast: AppToast) async {
+        if await undoClipboardDeletion(toast) { return }
         await withCommandLock { await restoreUndo(toast) }
     }
 
@@ -1092,7 +1108,7 @@ final class AppModel: ObservableObject {
 
     func toggleDoneNow(
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let shouldMarkDone = snips.contains {
@@ -1109,7 +1125,7 @@ final class AppModel: ObservableObject {
     func setDoneNow(
         _ done: Bool,
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let snipsToCheck = done ? snips.filter {
@@ -1150,7 +1166,7 @@ final class AppModel: ObservableObject {
 
     func toggleDoneNow(
         id: UUID,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         await toggleDoneNow(ids: [id], to: pasteboard)
     }
@@ -1241,8 +1257,7 @@ final class AppModel: ObservableObject {
 
     func selectAllVisible() {
         guard canSelectVisibleSnips else { return }
-        let ids = filteredSnips.map(\.id)
-        applySelection(.init(selection: Set(ids), anchor: ids.first, focus: ids.last))
+        applySelection(SnipSelection.all(filteredSnips.map(\.id)))
     }
 
     private var inlineEditOpeningView: (
@@ -1306,8 +1321,9 @@ final class AppModel: ObservableObject {
         )
         guard let result else { return }
         switch result {
-        case .success(.merged):
-            break
+        case .success(.merged(let merged)):
+            applySelection(SnipSelection.Update(only: merged.id))
+            showSnackbarUnlessActionable(.merged(count: snipsToMerge.count, entries: false))
         case .success:
             preconditionFailure("The library returned the wrong merge outcome.")
         case .failure(let error):

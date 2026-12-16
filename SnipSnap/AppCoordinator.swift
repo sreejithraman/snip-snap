@@ -19,9 +19,6 @@ enum PanelDialogID: Equatable {
     case backupImport
     case clearClipboardHistory
     case clipboardPreview
-    case editClipboardEntry(UUID)
-    case nameClipboardPin(UUID)
-    case mergeClipboardText
     case deleteClipboardEntry(UUID)
     case deleteList(UUID)
     case error
@@ -65,6 +62,11 @@ final class PanelDialogPresentationState: ObservableObject {
     var isPresented: Bool {
         if case .idle = active { return false }
         return true
+    }
+
+    var isClipboardPreview: Bool {
+        if case .dialog(let session) = active { return session.request.id == .clipboardPreview }
+        return false
     }
 }
 
@@ -126,6 +128,7 @@ final class AppCoordinator {
     private var requestedPanelComposerExpansion: CGFloat = 0
     private var appliedPanelComposerExpansion: CGFloat = 0
     let clipboardDestination = ClipboardDestination()
+    let panelUse: PanelUseState
     private(set) var clipboardSequence: ClipboardSequence?
     private var panelFocusRequestGeneration = 0
     private var applicationActivationObserver: NSObjectProtocol?
@@ -168,9 +171,11 @@ final class AppCoordinator {
         cancelFilePanel: @escaping (NSSavePanel) -> Void = { panel in
             panel.cancel(nil)
         },
-        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus
+        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus,
+        useDefaults: UserDefaults? = nil
     ) {
         libraries = MacLibrarySelection(device: model)
+        panelUse = PanelUseState(defaults: useDefaults ?? accessibilitySetupDefaults)
         self.shortcutSettings = shortcutSettings
         self.makeHotKeyManager = makeHotKeyManager
         self.beginFilePanel = beginFilePanel
@@ -235,6 +240,7 @@ final class AppCoordinator {
         hasStarted = true
         observeExternalApplicationActivations()
         accessibilityPermissions.start()
+        panelUse.startMonitoringModifiers()
         guard hotKeys == nil, !ShortcutRecordingState.isActive else { return }
         refreshAppShortcutMenu()
         let manager = newHotKeyManager()
@@ -380,6 +386,25 @@ final class AppCoordinator {
         isVisible && !isMiniaturized && isOnActiveSpace
     }
 
+    /// AppKit selects the entire field when it regains focus after a dialog.
+    func captureFilterSelection() -> (() -> Bool)? {
+        let query = model.isSearchExpanded ? model.query : model.clipboardFilter
+        let prompt = model.isSearchExpanded ? PanelHeaderView.searchPrompt : PanelHeaderView.clipboardFilterPrompt
+        guard let editor = panelWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
+              field.placeholderString == prompt, !editor.hasMarkedText(),
+              editor.string == query else { return nil }
+        let selection = editor.selectedRange()
+        return { [weak self, weak field] in
+            guard let panel = self?.panelWindow, let field, field.window === panel,
+                  panel.isVisible, field.isEnabled, field.stringValue == query,
+                  panel.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText(), editor.string.utf16.elementsEqual(query.utf16) else { return false }
+            editor.setSelectedRange(selection)
+            return true
+        }
+    }
+
     func focusPanelSearch() {
         guard !panelDialogs.isPresented,
               model.editingID == nil,
@@ -448,13 +473,26 @@ final class AppCoordinator {
         panelDialogs.active = .idle
     }
 
-    var acceptsClipboardActions: Bool {
+    /// The panel is up and ready for a row's Copy or Paste, in a list, Clipboard or Search.
+    var acceptsDeliveryActions: Bool {
         panelWindow?.isVisible == true && !panelDialogs.isPresented && model.editingID == nil
-            && model.isShowingClipboard && !model.isSearchExpanded
+            && model.editingClipboardEntryID == nil
+    }
+
+    var acceptsClipboardActions: Bool {
+        acceptsDeliveryActions && model.isShowingClipboard && !model.isSearchExpanded
+    }
+
+    /// The previous app, while Snip Snap may paste into it.
+    var pasteDestination: NSRunningApplication? {
+        guard accessibilityPermissions.isGranted, let app = clipboardDestination.application, !app.isTerminated else {
+            return nil
+        }
+        return app
     }
 
     func startClipboardSequence(_ entries: [ClipboardEntry], destination: NSRunningApplication?) -> Bool {
-        guard acceptsClipboardActions, !ShortcutRecordingState.isActive, entries.count > 1, let first = entries.first,
+        guard acceptsDeliveryActions, !ShortcutRecordingState.isActive, entries.count > 1, let first = entries.first,
               entries.allSatisfy(clipboardHistory.isCurrent) else {
             return false
         }
@@ -487,6 +525,15 @@ final class AppCoordinator {
         return true
     }
 
+    /// Paste or Copy in Order for snips: each goes through Clipboard history, as copying a snip does.
+    func startSnipSequence(_ snips: [Snip], destination: NSRunningApplication?) -> Bool {
+        guard acceptsDeliveryActions, snips.count > 1 else { return false }
+        let entries = snips.compactMap { clipboardHistory.addMergedText(SnipFormatter.formatForClipboard(snips: [$0])) }
+        guard entries.count == snips.count, startClipboardSequence(entries, destination: destination) else { return false }
+        model.setDone(true, ids: Set(snips.map(\.id)))
+        return true
+    }
+
     private func showSequenceResult(_ reason: ClipboardSequence.Stop, pasted: Bool) {
         switch reason {
         case .cancelled: return
@@ -501,41 +548,59 @@ final class AppCoordinator {
         }
     }
 
-    func performClipboardAction(
-        _ action: ClipboardAction,
-        entryID: UUID,
-        destination: NSRunningApplication?
-    ) {
+    func deliver(_ action: ClipboardAction, entryID: UUID, destination: NSRunningApplication?) {
         guard let entry = clipboardHistory.entry(id: entryID) else { return }
-        _ = performClipboardAction(action, entry: entry, destination: destination, origin: .history)
+        deliver(action, entry: entry, destination: destination)
     }
 
-    func performClipboardAction(
+    /// Copy keeps the panel open and shows the Snapped toast, as copying a snip does.
+    /// Paste hides the panel and pastes into the previous app, or copies instead.
+    @discardableResult
+    func deliver(
         _ action: ClipboardAction,
         entry: ClipboardEntry,
         destination: NSRunningApplication?,
-        origin: ClipboardWriteOrigin
+        origin: ClipboardWriteOrigin = .history
     ) -> Bool {
-        guard acceptsClipboardActions, !action.usesPlainText || entry.supportsPlainText else { return false }
-        let targetMatches = destination == clipboardDestination.application
-        let canPaste = action.pastes && targetMatches && destination?.isTerminated == false
-            && accessibilityPermissions.refresh()
+        guard acceptsDeliveryActions, !action.usesPlainText || entry.supportsPlainText else { return false }
+        guard action.pastes else {
+            guard model.writeClipboardEntry(
+                entry, feedback: .notify, asPlainText: action.usesPlainText, origin: origin
+            ) != nil else { return false }
+            model.showSnackbarUnlessActionable(.copied(count: 1))
+            return true
+        }
         guard let changeCount = model.writeClipboardEntry(
             entry, feedback: .silent, asPlainText: action.usesPlainText, origin: origin
-        ) else {
-            if origin == .merge, acceptsClipboardActions { panelWindow?.makeKeyAndOrderFront(nil) }
-            return false
+        ) else { return false }
+        paste(changeCount: changeCount, into: destination)
+        return true
+    }
+
+    /// Delivers snips the same way. Copying or pasting a snip marks it Done.
+    func deliver(_ action: ClipboardAction, snips: [Snip], destination: NSRunningApplication?) {
+        guard acceptsDeliveryActions, !snips.isEmpty else { return }
+        guard action.pastes else {
+            model.copySnipsAndMarkDone(snips)
+            return
         }
+        let generation = panelFocusRequestGeneration
+        model.runLibraryTask { [self] in
+            guard await model.copySnipsAndMarkDoneNow(snips, to: clipboardHistory.pasteboard),
+                  panelFocusRequestGeneration == generation, acceptsDeliveryActions else { return }
+            paste(changeCount: clipboardHistory.pasteboardChangeCount, into: destination)
+        }
+    }
+
+    private func paste(changeCount: Int, into destination: NSRunningApplication?) {
+        let targetMatches = destination == clipboardDestination.application
+        let canPaste = targetMatches && destination?.isTerminated == false && accessibilityPermissions.refresh()
         let deadline = ContinuousClock.now + .milliseconds(600)
-        hidePanel(restoringPreviousApplication: !action.pastes || targetMatches)
+        // Copying instead still returns to the previous app, so Command-V works there.
+        hidePanel(restoringPreviousApplication: targetMatches || destination == nil)
         guard canPaste, let destination else {
-            if action.pastes {
-                hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
-            } else {
-                hud.show(message: String(localized: "Snapped"), symbol: "doc.on.doc",
-                         detail: String(localized: "Copied clipboard entry"))
-            }
-            return true
+            hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
+            return
         }
         let generation = panelFocusRequestGeneration
         Task { @MainActor [self] in
@@ -552,7 +617,6 @@ final class AppCoordinator {
                 hud.show(message: String(localized: "Copied instead. Use ⌘V to paste."), symbol: "doc.on.doc")
             }
         }
-        return true
     }
 
     /// CLI completion follows the saved snip, so retries never start a second capture.

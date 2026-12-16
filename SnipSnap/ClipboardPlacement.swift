@@ -88,3 +88,31 @@ struct SnipClipboardWrite {
         pasteboard.changeCount == expectedChangeCount
     }
 }
+
+
+extension NSPasteboard {
+    /// The clipboard Snip Snap reads and writes. Debug builds can name a private
+    /// pasteboard in `SNIP_SNAP_PASTEBOARD_NAME`, so Dev checks never touch the user's clipboard.
+    static var app: NSPasteboard {
+#if DEBUG
+        if let name = usesPrivatePasteboardName { return NSPasteboard(name: name) }
+#endif
+        return .general
+    }
+
+    /// A private pasteboard can't reach other apps, so Paste must not post ⌘V to them.
+    static var appReachesOtherApplications: Bool {
+#if DEBUG
+        return usesPrivatePasteboardName == nil
+#else
+        return true
+#endif
+    }
+
+#if DEBUG
+    private static var usesPrivatePasteboardName: NSPasteboard.Name? {
+        guard let name = ProcessInfo.processInfo.environment["SNIP_SNAP_PASTEBOARD_NAME"], !name.isEmpty else { return nil }
+        return NSPasteboard.Name(name)
+    }
+#endif
+}

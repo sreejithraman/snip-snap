@@ -3,6 +3,7 @@ import SnipSnapCore
 import SwiftUI
 
 struct PanelHeaderView: View {
+    static let searchPrompt = String(localized: "Search")
     static let clipboardFilterPrompt = String(localized: "Filter Clipboard")
     @Environment(\.libraryAccounts) private var accounts
     @ObservedObject var model: AppModel
@@ -15,6 +16,7 @@ struct PanelHeaderView: View {
     let reviewRecovery: () -> Void
     let moveSelectionToNewList: () -> Void
     let selectAllVisible: () -> Void
+    let clipboardActions: ClipboardHistoryActions
     let syncedContentSettings: SyncedContentSettingsModel?
     let syncNow: (@MainActor () async -> Void)?
 
@@ -84,6 +86,7 @@ struct PanelHeaderView: View {
                     focusedTarget: $focusedTarget,
                     moveSelectionToNewList: moveSelectionToNewList,
                     selectAllVisible: selectAllVisible,
+                    clipboardActions: clipboardActions,
                     syncedContentSettings: syncedContentSettings,
                     syncNow: syncNow
                 )
@@ -120,13 +123,13 @@ struct PanelHeaderView: View {
                 .accessibilityLabel(filteringClipboard ? "Search all lists and Clipboard" : "Focus search")
                 .accessibilityIdentifier("global-search-expand")
 
-                TextField(filteringClipboard ? Self.clipboardFilterPrompt : String(localized: "Search"),
+                TextField(filteringClipboard ? Self.clipboardFilterPrompt : Self.searchPrompt,
                           text: filteringClipboard ? $model.clipboardFilter : $model.query)
                     .textFieldStyle(.plain)
                     .appFont(.body)
                     .foregroundStyle(SnipSnapColors.textPrimary)
                     .focused($focusedTarget, equals: filteringClipboard ? .clipboard : .search)
-                    .disabled(model.editingID != nil)
+                    .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
                     .accessibilityLabel(filteringClipboard ? "Filter Clipboard" : "Search all lists and Clipboard")
                     .accessibilityIdentifier(filteringClipboard ? "clipboard-filter" : "global-search-field")
                     .id(filteringClipboard)
@@ -150,7 +153,7 @@ struct PanelHeaderView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.editingID != nil)
+                    .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
                     .padding(.trailing, searchControlInset)
                     .accessibilityLabel(filteringClipboard ? "Clear Clipboard filter" : "Close search")
                     .accessibilityIdentifier(filteringClipboard ? "clipboard-filter-clear" : "global-search-close")

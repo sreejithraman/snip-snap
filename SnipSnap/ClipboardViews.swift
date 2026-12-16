@@ -2,22 +2,74 @@ import AppKit
 import SnipSnapCore
 import SwiftUI
 
+/// Inactive glass can otherwise wash out light labels over a bright window.
+private struct ClipboardControlBacking: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard environment.isEnabled, environment.controlActiveState == .inactive else { return .clear }
+        return SnipSnapColors.clipboardGlassBacking
+    }
+}
+
+/// Match the composer controls, including when the floating Next panel can't become key.
+struct ClipboardControlStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlActiveState) private var controlActiveState
+    var primary = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        // AppKit mutes tinted glass in inactive windows, including the nonactivating Next panel.
+        let prominent = primary && controlActiveState == .key
+        let label = prominent ? AnyShapeStyle(SnipSnapTheme.actionLabel) : SnipSnapColors.textPrimary
+        let tint = prominent ? SnipSnapTheme.actionAccent : SnipSnapColors.nestedGlassTint
+        configuration.label
+            .appFont(.body, weight: primary ? .semibold : .medium)
+            .foregroundStyle(isEnabled ? label : AnyShapeStyle(SnipSnapTheme.disabledActionGlassLabel))
+            .padding(.horizontal, SnipSnapSpacing.controlContentInset)
+            .frame(minWidth: PanelControlMetrics.compactControlLength, minHeight: PanelControlMetrics.compactControlLength)
+            .panelGlassSurface(
+                in: Capsule(), interactive: isEnabled,
+                tint: isEnabled ? tint : SnipSnapColors.idleActionGlassTint
+            )
+            .background(ClipboardControlBacking(), in: Capsule())
+            .contentShape(Capsule())
+    }
+}
+
+struct ClipboardPasteLabel: View {
+    let title: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: title).fixedSize()
+            Text("Paste")
+        }
+    }
+}
+
+/// Clipboard as a list you can't type into or check off: rows select, open, copy,
+/// paste and take a context menu exactly as list rows do.
 struct ClipboardListView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     let isInteractive: Bool
-    @Binding var showingClearConfirmation: Bool
+    @Binding var selection: SnipSelection.Update
+    let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     @ObservedObject private var history: ClipboardHistory
-    @ObservedObject private var destination: ClipboardDestination
-    @ObservedObject private var permissions: AccessibilityPermissionController
     private var query: String { model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines) }
-    @State private var selection = ClipboardSelection()
     @State private var commandNumberOwner = CommandNumberOwner()
     @State private var hasScrolledFromTop = false
+    @State private var contextMenuSelection: Set<UUID>?
+    @State private var keyboardMoves = 0
+    /// A new filter or opening Clipboard started a search that is still pending.
+    @State private var selectsWhenSearchFinishes = false
+    /// Puts back the filter's caret or selection when an edit ends.
+    @State private var restoreFilterSelection: (() -> Bool)?
+    @StateObject private var cardInteractionController = PanelCardInteractionController()
 
     init(
         model: AppModel,
@@ -26,7 +78,8 @@ struct ClipboardListView: View {
         commandNumberPicker: CommandNumberPicker,
         focusedTarget: FocusState<PanelFocusTarget?>.Binding,
         isInteractive: Bool,
-        showingClearConfirmation: Binding<Bool>,
+        selection: Binding<SnipSelection.Update>,
+        onPreviewClipboardEntry: @escaping (UUID) -> Void,
         onPreviewAttachments: @escaping ([URL], URL) -> Void
     ) {
         self.model = model
@@ -35,88 +88,104 @@ struct ClipboardListView: View {
         self.commandNumberPicker = commandNumberPicker
         _focusedTarget = focusedTarget
         self.isInteractive = isInteractive
-        _showingClearConfirmation = showingClearConfirmation
+        _selection = selection
+        self.onPreviewClipboardEntry = onPreviewClipboardEntry
         self.onPreviewAttachments = onPreviewAttachments
         history = model.clipboardHistory
-        destination = coordinator.clipboardDestination
-        permissions = coordinator.accessibilityPermissions
     }
 
-    private var target: NSRunningApplication? {
-        guard permissions.isGranted, let app = destination.application, !app.isTerminated else { return nil }
-        return app
+    private var useSource: PanelUseSource {
+        PanelUseSource(
+            use: coordinator.panelUse,
+            destination: coordinator.clipboardDestination,
+            canPaste: coordinator.accessibilityPermissions.isGranted
+        )
     }
 
     var body: some View {
         let filter = query
         let results = history.search(filter, options: model.clipboardViewOptions)
         let entries = results.entries
-        let app = target
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                entryList(results, app: app)
-                    .onChange(of: results.isPending ? nil : entries.map(ClipboardEntryReference.init)) { _, rows in
-                        guard isInteractive else { return }
-                        updateNumberedRows(rows?.map(\.id) ?? [])
-                        if !entries.isEmpty, selection.containsEditedEntry(in: history.entries) {
-                            selection.beginSelecting()
-                            model.showSnackbarUnlessActionable(AppToast(
-                                systemImage: "exclamationmark.triangle",
-                                message: String(localized: "A selected entry changed. Select the entries again.")
-                            ))
-                        }
-                        selection.reconcile(results.isPending ? nil : entries, searching: !query.isEmpty)
-                    }
-                    .onChange(of: query) { _, _ in
-                        selection.reconcile(entries, searching: !query.isEmpty, reset: true)
+        ScrollViewReader { proxy in
+            entryList(results)
+                .onChange(of: results.isPending ? nil : entries.map(\.id)) { _, rows in
+                    guard isInteractive, let rows else { return }
+                    updateNumberedRows(rows)
+                    // Sync, trimming or Clear can remove the entry being edited.
+                    if let editing = model.editingClipboardEntryID, !rows.contains(editing) { endEdit() }
+                    // A pending search clears the selection; select from its results when they arrive.
+                    // Other history changes only drop rows, as in a list.
+                    if selectsWhenSearchFinishes {
+                        selectsWhenSearchFinishes = false
+                        selectNewest(in: entries, searching: !query.isEmpty)
                         scrollToSelection(proxy)
+                    } else {
+                        selection = selection.keeping(rows)
                     }
-                    .onChange(of: selection.id) { _, _ in scrollToSelection(proxy) }
-                    .onChange(of: isInteractive, initial: true) { _, active in
-                        guard active else { return }
-                        updateNumberedRows(entries.map(\.id))
-                        selection.reconcile(entries, searching: !query.isEmpty, reset: true)
-                    }
-                    .onReceive(coordinator.panelFocusRequests) { request in
-                        guard case .clipboard = request, isInteractive else { return }
-                        selection.reconcile(entries, searching: false, reset: true)
-                        scrollToSelection(proxy)
-                    }
-            }
-            if selection.isSelecting {
-                multipleActions(entries, app: app)
-            } else if let entry = entries.first(where: { $0.id == selection.id }) {
-                actionBar(entry, app: app)
-            }
+                }
+                .onChange(of: query) { _, _ in
+                    selectsWhenSearchFinishes = results.isPending
+                    selectNewest(in: entries, searching: !query.isEmpty)
+                    scrollToSelection(proxy)
+                }
+                // Like lists, only keyboard moves scroll; a click leaves the list where it is.
+                .onChange(of: keyboardMoves) { _, _ in scrollToSelection(proxy) }
+                .onChange(of: isInteractive, initial: true) { _, active in
+                    guard active else { return }
+                    updateNumberedRows(entries.map(\.id))
+                    selectsWhenSearchFinishes = results.isPending
+                    selectNewest(in: entries, searching: !query.isEmpty)
+                }
+                .onReceive(coordinator.panelFocusRequests) { request in
+                    guard case .clipboard = request, isInteractive else { return }
+                    selectsWhenSearchFinishes = results.isPending
+                    selectNewest(in: entries, searching: false)
+                    scrollToSelection(proxy)
+                }
         }
         .background {
             if isInteractive {
                 PanelListKeyTarget(slot: \.clipboardKeyTarget) { event in
                     // The field editor can change before the next SwiftUI update.
                     guard filter == query else { return false }
-                    return handleKey(event, results: results, app: app)
+                    return handleKey(event, results: results)
                 }
             }
         }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
-            if destination.application?.isTerminated == true { destination.application = nil }
+        .background {
+            PanelCardInteractionHost(controller: cardInteractionController) {
+                guard isInteractive else { return }
+                selection = .empty
+            }
         }
-        .onDisappear { commandNumberPicker.releaseOwner(commandNumberOwner) }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            if coordinator.clipboardDestination.application?.isTerminated == true {
+                coordinator.clipboardDestination.application = nil
+            }
+        }
+        .onChange(of: isInteractive) { _, active in
+            if !active { model.editingClipboardEntryID = nil }
+        }
+        .onDisappear {
+            commandNumberPicker.releaseOwner(commandNumberOwner)
+            model.editingClipboardEntryID = nil
+        }
     }
 
-    private func entryList(_ results: ClipboardSearchResults, app: NSRunningApplication?) -> some View {
+    private func entryList(_ results: ClipboardSearchResults) -> some View {
         let entries = results.entries
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     LazyVStack(alignment: .leading, spacing: PanelListMetrics.rowSpacing) {
                         ForEach(entries) { entry in
-                            entryRow(entry, app: app, results: results)
+                            entryRow(entry, results: results)
                                 .id(entry.id)
                         }
                     }
                     .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-                    .padding(.vertical, PanelListMetrics.verticalContentInset)
+                    .padding(.top, PanelListMetrics.verticalContentInset)
+                    .padding(.bottom, PanelOverlayLayout.listBottomPadding(composerHeight: 0))
                 } header: {
                     PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
                         if model.clipboardViewOptions.contentType != .all {
@@ -132,48 +201,16 @@ struct ClipboardListView: View {
                         if history.skipsNextCopy {
                             Button("Cancel Skip") { history.setSkipsNextCopy(false) }
                                 .help("The next copy will be skipped. Click to cancel.")
-                        } else {
-                            Button(history.isPaused ? "Resume" : "Pause") {
-                                history.setPaused(!history.isPaused)
-                            }
+                        } else if history.isPaused {
+                            Button("Resume", systemImage: "play.fill") { history.setPaused(false) }
                         }
-                        Menu("History actions", systemImage: "ellipsis.circle") {
-                            Button(selection.isSelecting ? "Done Selecting" : "Select Multiple", systemImage: "checklist") {
-                                if selection.isSelecting { selection.endSelecting() }
-                                else { selection.beginSelecting() }
-                                focusedTarget = .clipboard
-                            }
-                            .disabled(!selection.isSelecting && entries.isEmpty)
-                            if selection.isSelecting, app != nil {
-                                let chosen = selection.selectedEntries(in: entries)
-                                Button("Copy in Order", systemImage: "doc.on.doc") {
-                                    startSequence(chosen, app: nil)
-                                }
-                                .disabled(chosen.count < 2)
-                            }
-                            Divider()
-                            if !history.skipsNextCopy {
-                                Button("Skip Next Copy", systemImage: "forward.end") {
-                                    history.setSkipsNextCopy(true)
-                                }
-                                .disabled(history.isPaused)
-                                Divider()
-                            }
-                            Button("Clear unpinned history", systemImage: "trash", role: .destructive) {
-                                showingClearConfirmation = true
-                            }
-                            .disabled(!history.entries.contains { !$0.isPinned })
-                        }
-                        .labelStyle(.iconOnly)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("History actions")
                     }
                     .background { PanelDragBlockingRegion(controller: dragSessionController) }
                 }
             }
         }
         .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y > PanelGeometryChange.minimumMeaningfulChange
         } action: { _, hasScrolled in
@@ -211,9 +248,10 @@ struct ClipboardListView: View {
         }
     }
 
-    private func entryRow(_ entry: ClipboardEntry, app: NSRunningApplication?, results: ClipboardSearchResults) -> some View {
+    private func entryRow(_ entry: ClipboardEntry, results: ClipboardSearchResults) -> some View {
         let key = CommandNumberTarget.clipboardEntry(entry.id)
-        let position = selection.position(of: entry)
+        let entries = results.entries
+        let isEditing = model.editingClipboardEntryID == entry.id
         return ClipboardEntryRow(
             entry: history.resolvedEntry(entry),
             dragSessionController: dragSessionController,
@@ -221,41 +259,29 @@ struct ClipboardListView: View {
             onPickCommandNumber: { commandNumberPicker.pick(key) },
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
-            pinName: history.pinSettings.names[entry.id],
             match: results.matches[entry.id],
-            edit: entry.canEditClipboardText ? { edit(entry) } : nil,
-            namePin: entry.isPinned ? { namePin(entry) } : nil,
-            history: history,
-            preview: { preview(entry) },
-            isSelected: selection.isSelecting ? position != nil : selection.id == entry.id,
-            isFocusedRow: selection.id == entry.id,
-            isSelecting: selection.isSelecting,
-            selectionNumber: position,
-            onSelect: { flags in
-                if flags.contains(.command) { commandNumberPicker.noteNonDigitCommandKey() }
-                if flags.contains(.shift) {
-                    selection.extend(to: entry.id, in: results.entries)
-                } else {
-                    selection.select(entry, toggle: flags.contains(.command))
-                }
-                focusedTarget = .clipboard
-            },
-            paste: app == nil ? nil : { perform(.paste, entry.id, app) },
-            plainTextAction: entry.supportsPlainText ? {
-                perform(.plainText(canPaste: app != nil), entry.id, app)
-            } : nil,
+            isSelected: (contextMenuSelection ?? selection.selection).contains(entry.id),
             filePreviewRevision: history.filePreviewRevision,
             syncStatus: history.status(for: entry),
-            retrySync: { Task { await history.syncNow() } }
-        ) {
-            model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
-        } save: {
-            Task { _ = await model.saveClipboardEntry(entry) }
-        } pin: {
-            togglePin(entry)
-        } delete: {
-            confirmRemoval(of: entry)
-        }
+            retrySync: { Task { await history.syncNow() } },
+            useSource: useSource,
+            interaction: cardInteractionController,
+            contextMenu: isEditing ? nil : PanelCardContextMenu(
+                makeMenu: { makeMenu(for: contextSelection(for: entry.id, in: entries)) },
+                onOpen: { contextMenuSelection = Set(contextSelection(for: entry.id, in: entries).map(\.id)) },
+                onClose: { contextMenuSelection = nil }
+            ),
+            onSelect: { select(entry.id, in: entries) },
+            onOpen: { open(entry) },
+            onUse: { action in
+                selection = SnipSelection.Update(only: entry.id)
+                deliver(action, [entry])
+            },
+            dragEntries: { selection.selection.contains(entry.id) ? selectedEntries(in: entries) : [entry] },
+            onDraggedOut: { _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .silent) },
+            perform: { command in perform(command, on: [entry]) },
+            editor: isEditing ? ClipboardInlineTextEditor(history: history, entry: entry, close: endEdit) : nil
+        )
         .background {
             SnipListWindowFrameReader { frame, _ in
                 commandNumberPicker.setRowFrame(key, frame: frame, owner: commandNumberOwner)
@@ -264,165 +290,148 @@ struct ClipboardListView: View {
         .onDisappear { commandNumberPicker.setRowFrame(key, frame: nil, owner: commandNumberOwner) }
     }
 
-    private func multipleActions(_ entries: [ClipboardEntry], app: NSRunningApplication?) -> some View {
-        let chosen = selection.selectedEntries(in: entries)
-        let textOnly = chosen.allSatisfy(\.containsOnlyText)
-        return HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button("Done") { selection.endSelecting() }.help("Stop selecting (Esc)")
-            Text("\(selection.choices.count) selected")
-                .appFont(.caption)
-                .lineLimit(1)
-                .help("Click entries in order, or use Shift and the arrow keys.")
-            Spacer(minLength: 0)
-            Button("Merge…") { merge(chosen, app: app) }
-                .help(textOnly ? "Merge text (⇧⌘M)" : "Choose text without files, images or embedded attachments.")
-                .disabled(!textOnly || chosen.count < 2)
-            AppPrimaryActionButton {
-                startSequence(chosen, app: app)
-            } label: {
-                Text(app == nil ? "Copy in Order" : "Paste in Order")
-            }
-            .help("Use the selected order, one entry at a time (⇧⌘↩).")
-            .disabled(chosen.count < 2)
+    // MARK: Selection
+
+    /// Like a list, clicking another row while editing selects it and leaves the edit open.
+    private func select(_ id: UUID, in entries: [ClipboardEntry]) -> Bool {
+        if model.editingClipboardEntryID == id { return false }
+        let flags = cardInteractionController.clickModifiers(for: id)
+        if flags.contains(.command) { commandNumberPicker.noteNonDigitCommandKey() }
+        let modifiers = SnipSelection.Modifiers(flags)
+        selection = SnipSelection.click(id, orderedIDs: entries.map(\.id), current: selection, modifiers: modifiers)
+        // The filter is disabled during an edit, so the keyboard stays with the editor.
+        if model.editingClipboardEntryID == nil { focusedTarget = .clipboard }
+        return modifiers.isEmpty
+    }
+
+    /// Opening Clipboard focuses the newest entry that isn't pinned.
+    private func selectNewest(in entries: [ClipboardEntry], searching: Bool) {
+        let recent = searching ? nil : entries.first { !$0.isPinned }
+        selection = (recent ?? entries.first).map { SnipSelection.Update(only: $0.id) } ?? .empty
+    }
+
+    /// Selected entries in click order, or list order for a range.
+    private func selectedEntries(in entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        return selection.order.compactMap { byID[$0] }
+    }
+
+    private func contextSelection(for id: UUID, in entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        if selection.selection.contains(id) { return selectedEntries(in: entries) }
+        return entries.filter { $0.id == id }
+    }
+
+    // MARK: Commands
+
+    private func makeMenu(for chosen: [ClipboardEntry]) -> NSMenu {
+        ClipboardEntryMenu(
+            chosen: chosen, lists: model.lists, coordinator: coordinator, showsShortcuts: true, colorScheme: colorScheme
+        )
+            .makeMenu { command in perform(command, on: chosen) }
+    }
+
+    private func perform(_ command: PanelRowCommand, on chosen: [ClipboardEntry]) {
+        guard isInteractive, !chosen.isEmpty, !coordinator.panelDialogs.isPresented else { return }
+        switch command {
+        case .copy: deliver(.copy, chosen)
+        case .paste: deliver(.paste, chosen)
+        case .plainText(let pastes): deliver(pastes ? .pastePlainText : .copyPlainText, chosen)
+        case .togglePin: togglePins(chosen)
+        case .edit: if let entry = chosen.first { edit(entry) }
+        case .merge: merge(chosen)
+        case .preview: if let entry = chosen.first { preview(entry) }
+        case .inOrder: startSequence(chosen)
+        case .addTo(let listID, _): addToList(chosen, listID: listID)
+        case .delete: model.deleteClipboardEntries(chosen.map(\.id))
+        case .setDone, .moveToList, .addToList: break
         }
-        .lineLimit(1)
-        .controlSize(.small)
-        .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-        .padding(.vertical, SnipSnapSpacing.relatedContent)
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
     }
 
-    private func startSequence(_ entries: [ClipboardEntry], app: NSRunningApplication?) {
-        if coordinator.startClipboardSequence(entries, destination: app) { selection.endSelecting() }
+    private func deliver(_ action: ClipboardAction, _ chosen: [ClipboardEntry]) {
+        guard isInteractive, !coordinator.panelDialogs.isPresented else { return }
+        ClipboardEntryMenu.deliver(action, chosen, coordinator: coordinator)
+        if !action.pastes { focusedTarget = .clipboard }
     }
 
-    private func merge(_ entries: [ClipboardEntry], app: NSRunningApplication?) {
-        guard entries.count > 1, entries.allSatisfy(\.containsOnlyText) else { return }
-        coordinator.presentPanelDialog(
-            id: .mergeClipboardText, title: String(localized: "Merge Text"), onDismiss: {}
-        ) {
-            ClipboardMergeDialog(
-                history: history, entries: entries,
-                pasteTitle: app?.localizedName.map { String(localized: "Paste in \($0)") },
-                close: { coordinator.dismissPanelDialog(id: .mergeClipboardText) }
-            ) { entry, action in
-                coordinator.dismissPanelDialog(id: .mergeClipboardText, restoringParent: !action.pastes)
-                if action.pastes {
-                    if coordinator.performClipboardAction(action, entry: entry, destination: app, origin: .merge) {
-                        selection.endSelecting()
-                    }
-                } else if model.writeClipboardEntry(entry, feedback: .silent, asPlainText: false, origin: .merge) != nil {
-                    selection.endSelecting()
-                    model.showSnackbarUnlessActionable(.copiedText())
-                }
-            }
+    private func addToList(_ chosen: [ClipboardEntry], listID: UUID) {
+        Task { await model.saveClipboardEntries(chosen, to: listID) }
+    }
+
+    private func startSequence(_ chosen: [ClipboardEntry]) {
+        if coordinator.startClipboardSequence(chosen, destination: coordinator.pasteDestination) {
+            selection = .empty
         }
     }
 
-    private func actionBar(_ entry: ClipboardEntry, app: NSRunningApplication?) -> some View {
-        let primary = ClipboardAction.primary(pasteOnReturn: history.pasteOnReturn, canPaste: app != nil)
-        let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? String(localized: "Paste")
-        return HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button("Preview", systemImage: "eye") { preview(entry) }
-                .labelStyle(.iconOnly)
-                .help("Preview (⌘Y)")
-                .accessibilityIdentifier("clipboard-preview")
-            if entry.supportsPlainText {
-                Button("Plain text") {
-                    perform(.plainText(canPaste: app != nil), entry.id, app)
-                }
-                .help(app == nil ? "Copy as Plain Text (⌥⇧↩)" : "Paste as Plain Text (⌥⇧↩)")
-                .accessibilityLabel(app == nil ? "Copy as Plain Text" : "Paste as Plain Text")
-            }
-            Spacer(minLength: 0)
-            if app != nil {
-                Button(primary == .copy ? pasteTitle : String(localized: "Copy")) {
-                    perform(primary == .copy ? .paste : .copy, entry.id, app)
-                }
-                .help("Option-Return")
-            }
-            AppPrimaryActionButton {
-                perform(primary, entry.id, app)
-            } label: {
-                HStack {
-                    Text(primary == .paste ? pasteTitle : String(localized: "Copy"))
-                    Image(systemName: "return").accessibilityHidden(true)
-                }
-            }
-            .accessibilityIdentifier("clipboard-primary-action")
-        }
-        .lineLimit(1)
-        .controlSize(.small)
-        .padding(.horizontal, PanelListMetrics.horizontalContentInset)
-        .padding(.vertical, SnipSnapSpacing.relatedContent)
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
+    private func merge(_ chosen: [ClipboardEntry]) {
+        guard let merged = model.mergeClipboardEntries(chosen) else { return }
+        selection = SnipSelection.Update(only: merged.id)
+        focusedTarget = .clipboard
     }
 
+    /// Double-click edits text and previews images and files.
+    private func open(_ entry: ClipboardEntry) {
+        if entry.canEditClipboardText { edit(entry) } else { preview(entry) }
+    }
+
+    /// Like a list, an open edit isn't replaced by editing another row.
     private func edit(_ entry: ClipboardEntry) {
-        let dialog = PanelDialogID.editClipboardEntry(entry.id)
-        coordinator.presentPanelDialog(
-            id: dialog, title: String(localized: "Edit Clipboard Text"), onDismiss: {}
-        ) {
-            ClipboardTextEditor(history: history, entry: entry) {
-                coordinator.dismissPanelDialog(id: dialog)
-            }
-        }
+        guard isInteractive, entry.canEditClipboardText, model.editingClipboardEntryID == nil else { return }
+        selection = SnipSelection.Update(only: entry.id)
+        restoreFilterSelection = coordinator.captureFilterSelection()
+        model.editingClipboardEntryID = entry.id
     }
 
-    private func namePin(_ entry: ClipboardEntry) {
-        let dialog = PanelDialogID.nameClipboardPin(entry.id)
-        coordinator.presentPanelDialog(
-            id: dialog, title: String(localized: "Name Pin"), onDismiss: {}
-        ) {
-            ClipboardPinEditor(history: history, entryID: entry.id) {
-                coordinator.dismissPanelDialog(id: dialog)
-            }
+    /// Ending an edit puts the caret back in the filter where it was. Focusing
+    /// the field alone would select its text, and Command-C would copy that.
+    private func endEdit() {
+        let restore = restoreFilterSelection
+        restoreFilterSelection = nil
+        model.editingClipboardEntryID = nil
+        focusedTarget = nil
+        Task { @MainActor in
+            // Wait for SwiftUI to enable the filter again.
+            await Task.yield()
+            guard coordinator.acceptsClipboardActions, restore?() != true else { return }
+            focusedTarget = .clipboard
         }
     }
 
     private func preview(_ entry: ClipboardEntry) {
         guard isInteractive else { return }
-        coordinator.presentPanelDialog(
-            id: .clipboardPreview, title: String(localized: "Clipboard Preview"), onDismiss: {}
-        ) {
-            ClipboardPreviewDialog(history: history, entryID: entry.id) {
-                coordinator.dismissPanelDialog(id: .clipboardPreview)
-            }
-        }
+        onPreviewClipboardEntry(entry.id)
     }
 
-    private func togglePin(_ entry: ClipboardEntry) {
-        if history.wouldRemoveOnUnpin(entry.id) {
-            confirmRemoval(of: entry, unpinning: true)
-        } else {
-            Task { await history.togglePinned(id: entry.id) }
+    private func togglePins(_ chosen: [ClipboardEntry]) {
+        // The menu's Pin or Unpin title covers every chosen entry; as in a list, the entry being edited keeps its pin.
+        let pinning = !chosen.allSatisfy(\.isPinned)
+        let changing = chosen.filter { $0.isPinned != pinning && $0.id != model.editingClipboardEntryID }
+        guard !changing.isEmpty else { return }
+        guard !pinning, changing.contains(where: { history.wouldRemoveOnUnpin($0.id) }) else {
+            Task { for entry in changing { await history.togglePinned(id: entry.id) } }
+            return
         }
+        confirmUnpin(changing)
     }
 
-    private func confirmRemoval(of entry: ClipboardEntry, unpinning: Bool = false) {
-        let dialog = PanelDialogID.deleteClipboardEntry(entry.id)
-        let title = unpinning
-            ? String(localized: "Unpin and remove this entry?")
-            : (entry.isPinned ? String(localized: "Delete pinned entry?") : String(localized: "Delete clipboard entry?"))
-        let scope = history.syncIsActive && entry.isSyncEligible
+    /// Unpinning an entry past the history limit removes it, so that still asks first.
+    private func confirmUnpin(_ entries: [ClipboardEntry]) {
+        guard let first = entries.first else { return }
+        let dialog = PanelDialogID.deleteClipboardEntry(first.id)
+        let scope = history.syncIsActive && entries.contains(where: \.isSyncEligible)
             ? String(localized: "This removes the entry from all synced devices.")
             : String(localized: "This removes the entry from this Mac.")
         coordinator.presentPanelDialog(
-            id: dialog, title: title, onDismiss: {}
+            id: dialog, title: String(localized: "Unpin and remove this entry?"), onDismiss: {}
         ) {
             PanelConfirmationDialog(
-                title: title,
-                message: unpinning ? String(localized: "The entry falls outside your history limit. \(scope)") : scope,
-                confirmTitle: unpinning ? String(localized: "Unpin") : String(localized: "Delete"),
+                title: String(localized: "Unpin and remove this entry?"),
+                message: String(localized: "The entry falls outside your history limit. \(scope)"),
+                confirmTitle: String(localized: "Unpin"),
                 isDestructive: true,
                 onConfirm: {
-                    if unpinning {
-                        if history.entry(id: entry.id)?.pinnedAt == entry.pinnedAt {
-                            Task { await history.togglePinned(id: entry.id) }
-                        }
-                    } else {
-                        history.delete(id: entry.id)
-                    }
+                    let current = entries.filter { history.entry(id: $0.id)?.pinnedAt == $0.pinnedAt }
+                    Task { for entry in current { await history.togglePinned(id: entry.id) } }
                     coordinator.dismissPanelDialog(id: dialog)
                 },
                 onCancel: { coordinator.dismissPanelDialog(id: dialog) }
@@ -430,104 +439,84 @@ struct ClipboardListView: View {
         }
     }
 
-    private func perform(_ action: ClipboardAction, _ id: UUID, _ app: NSRunningApplication?) {
-        guard isInteractive, !coordinator.panelDialogs.isPresented else { return }
-        if action.pastes {
-            coordinator.performClipboardAction(action, entryID: id, destination: app)
-        } else if let entry = history.entry(id: id) {
-            _ = model.writeClipboardEntry(entry, feedback: .notify, asPlainText: action.usesPlainText)
-            focusedTarget = .clipboard
-        }
-    }
+    // MARK: Keys
 
-    private func handleKey(_ event: NSEvent, results: ClipboardSearchResults, app: NSRunningApplication?) -> Bool {
+    private func handleKey(_ event: NSEvent, results: ClipboardSearchResults) -> Bool {
         guard isInteractive, coordinator.libraries.model === model, model.isShowingClipboard,
-              !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
-              let command = ClipboardKey(
+              !model.isSearchExpanded, !coordinator.panelDialogs.isPresented, model.editingClipboardEntryID == nil,
+              let key = PanelRowKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
-                characters: event.modifierFlags.contains(.option) ? event.charactersIgnoringModifiers : event.characters,
-                pasteOnReturn: history.pasteOnReturn, canPaste: app != nil
+                characters: event.charactersIgnoringModifiers,
+                use: coordinator.panelUse.setting,
+                mergeChord: coordinator.shortcutSettings.chord(for: .merge)
               ) else { return false }
-        if focusedTarget != .clipboard {
-            // AppKit may restore the filter editor before SwiftUI updates FocusState.
-            let editor = event.window?.firstResponder as? NSTextView
-            let field = editor?.delegate as? NSTextField
-            let editingFilter = editor?.isFieldEditor == true && field?.placeholderString == PanelHeaderView.clipboardFilterPrompt
-            guard editingFilter || (command == .cancel && selection.isSelecting) else { return false }
-        }
-        let entries = results.entries
-        if results.isPending {
-            switch command {
-            case .cancel, .copyPin: break
-            default: return true
-            }
-        }
-        switch command {
-        case .move(let delta), .extend(let delta):
-            let previous = selection.id
-            selection.move(delta, in: entries, extending: command == .extend(delta))
-            if selection.id != previous { announceSelection(in: entries) }
-        case .toggleSelection:
-            if !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) {
-                selection.select(entry, toggle: true)
-                announceSelection(in: entries)
-            }
-        case .merge, .pasteInOrder:
-            guard selection.isSelecting else { return false }
-            if !event.isARepeat {
-                let chosen = selection.selectedEntries(in: entries)
-                if command == .merge { merge(chosen, app: app) }
-                else { startSequence(chosen, app: app) }
-            }
-        case .copyPin(let number):
-            guard let id = history.pinSettings.assignments[number],
-                  let entry = history.entry(id: id), entry.isPinned else { return false }
-            if !event.isARepeat, model.placeClipboardEntry(entry) {
-                model.showSnackbarUnlessActionable(.copied(count: 1))
-            }
-        case .preview, .togglePin, .delete:
-            guard !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) else { return true }
-            switch command {
-            case .preview: preview(entry)
-            case .togglePin: togglePin(entry)
-            case .delete: confirmRemoval(of: entry)
+        // AppKit may restore the filter editor before SwiftUI updates FocusState.
+        let editor = event.window?.firstResponder as? NSTextView
+        let field = editor?.delegate as? NSTextField
+        let editingFilter = editor?.isFieldEditor == true && field?.placeholderString == PanelHeaderView.clipboardFilterPrompt
+        guard focusedTarget == .clipboard || editingFilter else { return false }
+        if editingFilter {
+            switch key {
+            // The filter keeps Copy for its own selected text and Select All while it has text.
+            case .copy where (editor?.selectedRange().length ?? 0) > 0: return false
+            case .selectAll where !model.clipboardFilter.isEmpty: return false
             default: break
             }
-        case .perform(let action):
-            if selection.isSelecting {
-                if !event.isARepeat, let entry = entries.first(where: { $0.id == selection.id }) {
-                    selection.select(entry)
-                    announceSelection(in: entries)
-                }
-                return true
+        }
+        let entries = results.entries
+        if results.isPending { return key == .cancel ? handleCancel(event) : true }
+        let chosen = selectedEntries(in: entries)
+        switch key {
+        case .move(let delta), .extend(let delta):
+            let previous = selection
+            selection = SnipSelection.move(
+                by: delta, orderedIDs: entries.map(\.id), current: selection, extending: key == .extend(delta)
+            )
+            if selection != previous {
+                keyboardMoves += 1
+                announceSelection(in: entries)
             }
-            guard !event.isARepeat, let id = selection.id, entries.contains(where: { $0.id == id }) else { return true }
-            coordinator.performClipboardAction(action, entryID: id, destination: app)
+            return true
+        case .selectAll:
+            selection = SnipSelection.all(entries.map(\.id))
+            return true
         case .cancel:
-            guard !event.isARepeat else { return true }
-            if selection.isSelecting {
-                selection.endSelecting()
-                focusedTarget = .clipboard
-            } else if model.clipboardFilter.isEmpty {
-                coordinator.hidePanel()
-            } else {
-                model.clipboardFilter = ""
-            }
+            return handleCancel(event)
+        default:
+            break
+        }
+        guard !event.isARepeat, !chosen.isEmpty else { return true }
+        switch key {
+        case .use(let action): deliver(action, chosen)
+        case .copy: deliver(.copy, chosen)
+        case .inOrder: if chosen.count > 1 { startSequence(chosen) }
+        case .togglePin: togglePins(chosen)
+        case .edit: if chosen.count == 1, let entry = chosen.first, entry.canEditClipboardText { edit(entry) }
+        case .preview: if let entry = chosen.last { preview(entry) }
+        case .delete: model.deleteClipboardEntries(chosen.map(\.id))
+        case .merge: if chosen.count > 1 { merge(chosen) }
+        case .move, .extend, .selectAll, .cancel: break
+        }
+        return true
+    }
+
+    private func handleCancel(_ event: NSEvent) -> Bool {
+        guard !event.isARepeat else { return true }
+        if model.clipboardFilter.isEmpty {
+            coordinator.hidePanel()
+        } else {
+            model.clipboardFilter = ""
         }
         return true
     }
 
     private func announceSelection(in entries: [ClipboardEntry]) {
         guard NSWorkspace.shared.isVoiceOverEnabled,
-              let index = entries.firstIndex(where: { $0.id == selection.id }) else { return }
-        let entry = entries[index]
-        let title = history.pinSettings.names[entry.id] ?? String(entry.clipboardTitle.prefix(80))
+              let index = entries.firstIndex(where: { $0.id == selection.focus }) else { return }
+        let title = String(entries[index].clipboardTitle.prefix(80))
         var message = String(localized: "\(index + 1) of \(entries.count), \(title)")
-        if selection.isSelecting {
-            let state = selection.position(of: entry).map {
-                String(localized: "Selected, position \($0)")
-            } ?? String(localized: "Not selected")
-            message += ". " + state
+        if selection.order.count > 1 {
+            message += ". " + String(localized: "\(selection.order.count) selected")
         }
         AccessibilityNotification.Announcement(message).post()
     }
@@ -537,7 +526,62 @@ struct ClipboardListView: View {
     }
 
     private func scrollToSelection(_ proxy: ScrollViewProxy) {
-        if isInteractive, let id = selection.id { proxy.scrollTo(id, anchor: .center) }
+        if isInteractive, let id = selection.focus { proxy.scrollTo(id, anchor: .center) }
+    }
+}
+
+/// The context menu and delivery for Clipboard rows, in Clipboard and in Search.
+@MainActor
+struct ClipboardEntryMenu {
+    let chosen: [ClipboardEntry]
+    let lists: [SnipList]
+    let coordinator: AppCoordinator
+    let showsShortcuts: Bool
+    let colorScheme: ColorScheme
+    var canEdit = true
+
+    var model: PanelRowMenu {
+        let allText = chosen.allSatisfy(\.containsOnlyText)
+        var menu = PanelRowMenu(
+            kind: .clipboard,
+            count: chosen.count,
+            pasteTitle: ClipboardPasteTargetReader<EmptyView>.pasteTitle(for: coordinator.pasteDestination),
+            use: coordinator.panelUse.setting,
+            showsShortcuts: showsShortcuts
+        )
+        menu.canDeliver = chosen.count == 1 || allText
+        menu.offersPlainText = chosen.count == 1 && chosen[0].showsPlainTextAction
+        menu.allPinned = chosen.allSatisfy(\.isPinned)
+        menu.canEdit = canEdit && chosen.first?.canEditClipboardText == true
+        menu.canMerge = allText
+        menu.canPreview = true
+        menu.canDeliverInOrder = true
+        menu.lists = lists
+        menu.mergeChord = coordinator.shortcutSettings.chord(for: .merge)
+        return menu
+    }
+
+    func makeMenu(perform: @escaping (PanelRowCommand) -> Void) -> NSMenu {
+        model.makeMenu(perform: perform) { command, submenu in
+            guard command == .addToList else { return }
+            for list in lists {
+                submenu.addPanelAction(list.displayName, image: list.menuMarkImage(colorScheme: colorScheme)) {
+                    perform(.addTo(listID: list.id, name: list.displayName))
+                }
+            }
+        }
+    }
+
+    /// One entry goes as it is. Several text entries go as one, joined by new lines.
+    static func deliver(_ action: ClipboardAction, _ chosen: [ClipboardEntry], coordinator: AppCoordinator) {
+        let destination = coordinator.pasteDestination
+        if chosen.count == 1, let entry = chosen.first {
+            coordinator.deliver(action, entry: entry, destination: destination)
+        } else if let text = ClipboardEntry.joinedText(chosen) {
+            let joined = ClipboardEntry(items: [ClipboardEntry.textPayload(text)])
+            let plain = action.usesPlainText ? (action.pastes ? ClipboardAction.paste : .copy) : action
+            coordinator.deliver(plain, entry: joined, destination: destination, origin: .merge)
+        }
     }
 }
 
@@ -548,26 +592,26 @@ struct ClipboardEntryRow: View {
     let onPickCommandNumber: () -> Void
     let copiedPulse: ClipboardCopyPulse?
     let onPreviewAttachments: ([URL], URL) -> Void
-    var pinName: String?
     var match: ClipboardMatch?
-    var edit: (() -> Void)?
-    var namePin: (() -> Void)?
-    var history: ClipboardHistory?
-    var preview: (() -> Void)?
     var isSelected = false
-    var isFocusedRow = false
-    var isSelecting = false
-    var selectionNumber: Int?
-    var onSelect: ((NSEvent.ModifierFlags) -> Void)?
-    var paste: (() -> Void)?
-    var plainTextAction: (() -> Void)?
     var filePreviewRevision = 0
     var syncStatus: String? = nil
     var retrySync: (() -> Void)? = nil
-    let place: (ClipboardPlacementFeedback) -> Bool
-    let save: () -> Void
-    var pin: (() -> Void)? = nil
-    var delete: (() -> Void)? = nil
+    let useSource: PanelUseSource
+    let interaction: PanelCardInteractionController
+    let contextMenu: PanelCardContextMenu?
+    /// Selects the row and returns whether the click was a plain one, which may expand text.
+    let onSelect: () -> Bool
+    let onOpen: () -> Void
+    /// The leading control's Copy or Paste.
+    let onUse: (ClipboardAction) -> Void
+    /// The entries a drag from this row carries: the selection when the row is in it.
+    var dragEntries: (() -> [ClipboardEntry])? = nil
+    /// Another app took a copy of this entry alone.
+    let onDraggedOut: () -> Void
+    let perform: (PanelRowCommand) -> Void
+    /// The row's inline editor, while the entry's text is being edited.
+    var editor: ClipboardInlineTextEditor? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var previewImages: [NSImage] = []
     @State private var isShowingCopyConfirmation = false
@@ -576,7 +620,7 @@ struct ClipboardEntryRow: View {
     private var dragAdapter: PanelDragSessionAdapter {
         .exporting(
             makeExport: {
-                ClipboardEntryDragExportPackage(entry: entry)
+                ClipboardEntryDragExportPackage(entries: dragEntries?() ?? [entry])
             },
             previewImage: { _, context in
                 renderDragPreview(
@@ -589,9 +633,7 @@ struct ClipboardEntryRow: View {
                 onBegan: { _ in },
                 onMoved: { _, _ in },
                 onEnded: { _, outcome, _ in
-                    if outcome == .copy {
-                        _ = place(.silent)
-                    }
+                    if outcome == .copy, (dragEntries?() ?? [entry]).count == 1 { onDraggedOut() }
                 }
             )
         )
@@ -599,78 +641,28 @@ struct ClipboardEntryRow: View {
 
     var body: some View {
         PanelContentCard(state: .init(isSelected: isSelected), alignment: .top) {
-            if isSelecting, commandNumber == nil {
-                PanelLeadingChip {
-                    if let selectionNumber {
-                        Text(selectionNumber, format: .number)
-                            .appFont(.caption, weight: .semibold)
-                            .minimumScaleFactor(0.65)
-                            .accessibilityLabel("Selected, position \(selectionNumber)")
-                    } else {
-                        Image(systemName: "circle").accessibilityLabel("Not selected")
-                    }
-                }
-            } else {
+            PanelUseReader(useSource) { label in
                 PanelCopySlot(
                     isCopied: isShowingCopyConfirmation,
+                    label: label,
                     commandNumber: commandNumber,
-                    copy: performCopy,
+                    copy: { onUse(label.action) },
                     onPickCommandNumber: onPickCommandNumber
                 )
             }
+            .disabled(editor != nil)
         } main: {
-            ItemRowContent {
-                let markedName = match?.excerpt.flatMap { String($0.characters) == pinName ? $0 : nil }
-                if let pinName {
-                    Text(markedName ?? AttributedString(pinName)).appFont(.headline).lineLimit(1)
-                }
-                ItemRowText(
-                    content: match?.content ?? .literal(entry.clipboardTitle),
-                    accessibilityIdentifier: "clipboard-text-\(entry.id)"
-                )
-                if let excerpt = match?.excerpt, markedName == nil {
-                    Text(excerpt)
-                        .appFont(.caption)
-                        .lineLimit(2)
-                        .foregroundStyle(.secondary)
-                }
-            } previews: {
-                if !liveAttachmentPreviewItems.isEmpty {
-                    AttachmentPreviewStrip(
-                        items: liveAttachmentPreviewItems,
-                        onPreviewImage: preview,
-                        onPreview: { item in
-                            guard let url = item.url else { return }
-                            onPreviewAttachments(entry.fileURLs, url)
-                        }
-                    )
-                    // Keep the row and its expanded text alive while retrying previews.
-                    .id(filePreviewRevision)
-                }
-            } metadata: {
-                ClipboardEntryMetadata(entry: entry)
-                if let number = history?.pinSettings.number(for: entry.id) {
-                    Text("⌥⌘\(number)").appFont(.caption2).foregroundStyle(.secondary)
-                        .accessibilityLabel("Copy pin with Option-Command-\(number)")
-                }
-                if let syncStatus, entry.isSyncEligible {
-                    Text(syncStatus).appFont(.caption2).foregroundStyle(.secondary)
-                    if syncStatus == String(localized: "Upload failed"), let retrySync {
-                        Button("Retry", action: retrySync).appFont(.caption2)
-                    }
-                }
+            if let editor {
+                editor
+            } else {
+                rowContent
             }
         }
-        .overlay(alignment: .topLeading) {
-            if isFocusedRow {
-                Capsule()
-                    .fill(SnipSnapTheme.controlTint)
-                    .frame(width: 3, height: PanelCardLeadingMetrics.side)
-                    .padding(.leading, SnipSnapSpacing.relatedContent / 2)
-                    .padding(.top, SnipSnapSpacing.cardContentInset)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        .onTapGesture(count: 2) { if editor == nil { onOpen() } }
+        .onTapGesture(count: 1) { if editor == nil { _ = onSelect() } }
+        .overlay {
+            PanelCardInteractionRegion(controller: interaction, id: entry.id, contextMenu: contextMenu)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background {
             PanelDragSourceRegion(
@@ -679,31 +671,15 @@ struct ClipboardEntryRow: View {
                 adapter: dragAdapter
             )
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            onSelect?(NSApp.currentEvent?.modifierFlags ?? [])
-        }, isEnabled: onSelect != nil)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityAction(named: "Select") { _ = onSelect() }
         .accessibilityActions {
-            if isSelecting, let onSelect {
-                Button(isSelected ? "Deselect" : "Select") { onSelect([]) }
+            Button(PanelRowCommand.copy.title) { onUse(.copy) }
+            Button(PanelRowCommand.preview.title) { perform(.preview) }
+            Button(PanelRowCommand.togglePin(isPinned: entry.isPinned).title) {
+                perform(.togglePin(isPinned: entry.isPinned))
             }
-        }
-        .contextMenu {
-            if onSelect != nil {
-                Button("Copy", action: performCopy)
-                if let paste { Button("Paste", action: paste) }
-                if let plainTextAction {
-                    Button(paste == nil ? "Copy as Plain Text" : "Paste as Plain Text", action: plainTextAction)
-                }
-                Divider()
-            }
-            if let preview { Button("Preview", systemImage: "eye", action: preview) }
-            if let edit { Button("Edit Text…", systemImage: "pencil", action: edit) }
-            if let namePin { Button("Name Pin…", systemImage: "tag", action: namePin) }
-            Button("Add to Active List", systemImage: "plus", action: save)
-            if entry.isPinned, let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
-            if let pin { Button(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin", action: pin) }
-            if let delete { Button("Delete", role: .destructive, action: delete) }
+            Button(PanelRowCommand.delete.title) { perform(.delete) }
         }
         .task(id: entry.id) {
             previewImages = await loadPreviewImages()
@@ -718,8 +694,44 @@ struct ClipboardEntryRow: View {
         }
     }
 
-    private func performCopy() {
-        _ = place(.notify)
+    private var rowContent: some View {
+        ItemRowContent {
+            ItemRowText(
+                content: match?.content ?? .literal(entry.clipboardTitle),
+                accessibilityIdentifier: "clipboard-text-\(entry.id)",
+                onActivate: { _ in onSelect() },
+                onDoubleClick: onOpen
+            )
+            if let excerpt = match?.excerpt {
+                Text(excerpt)
+                    .appFont(.caption)
+                    .lineLimit(2)
+                    .foregroundStyle(.secondary)
+            }
+        } previews: {
+            if !liveAttachmentPreviewItems.isEmpty {
+                AttachmentPreviewStrip(
+                    items: liveAttachmentPreviewItems,
+                    onPreviewImage: { perform(.preview) },
+                    onPreview: { item in
+                        guard let url = item.url else { return }
+                        onPreviewAttachments(entry.fileURLs, url)
+                    }
+                )
+                // Keep the row and its expanded text alive while retrying previews.
+                .id(filePreviewRevision)
+            }
+        } metadata: {
+            Group {
+                ClipboardEntryMetadata(entry: entry)
+                if let syncStatus, entry.isSyncEligible {
+                    Text(syncStatus).appFont(.caption).foregroundStyle(.secondary)
+                    if syncStatus == String(localized: "Upload failed"), let retrySync {
+                        Button("Retry", action: retrySync).appFont(.caption)
+                    }
+                }
+            }
+        }
     }
 
     private func showCopyConfirmation() {
@@ -831,7 +843,7 @@ private struct ClipboardEntryMetadata: View {
             sourceApplication: entry.sourceApplication
         )
         if !entry.fileURLs.isEmpty && !entry.isSyncEligible {
-            Text("Only on this Mac").appFont(.caption2).foregroundStyle(.secondary)
+            Text("Only on this Mac").appFont(.caption).foregroundStyle(.secondary)
                 .help("Pin to sync this file when clipboard sync is enabled.")
         }
     }

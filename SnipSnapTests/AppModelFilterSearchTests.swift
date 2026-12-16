@@ -177,7 +177,7 @@ extension AppModelTests {
         XCTAssertEqual(model.editingID, edited.id)
         XCTAssertEqual(model.inlineEditSessionID, sessionID)
         XCTAssertTrue(model.filteredSnips.contains { $0.id == edited.id })
-        XCTAssertEqual(model.selectionState, .init(selection: [edited.id], anchor: edited.id, focus: edited.id))
+        XCTAssertEqual(model.selectionState, .init(only: edited.id))
 
         if save {
             let saved = await model.saveInlineEdit(content: "Saved draft", in: sessionID)
@@ -189,7 +189,7 @@ extension AppModelTests {
         XCTAssertNil(model.editingID)
         XCTAssertFalse(model.filteredSnips.contains { $0.id == edited.id })
         XCTAssertEqual(model.filteredSnips.count, 10)
-        XCTAssertEqual(model.selectionState, .init(selection: [], anchor: nil, focus: nil))
+        XCTAssertEqual(model.selectionState, .empty)
         XCTAssertTrue(model.selectedSnips.isEmpty)
         XCTAssertEqual(model.snips.count, 13)
         XCTAssertEqual(model.snips.first { $0.id == edited.id }?.content, save ? "Saved draft" : edited.content)
@@ -319,9 +319,10 @@ extension AppModelTests {
         XCTAssertEqual(model.selection, [ids[1], ids[2]])
         model.selectSnip(ids[0], modifiers: .command)
         XCTAssertEqual(model.selection, [ids[0], ids[1], ids[2]])
+        XCTAssertEqual(model.orderedSelectedSnips.map(\.id), [ids[1], ids[2], ids[0]])
         model.selectSnip(ids[1], modifiers: [])
-        XCTAssertTrue(model.selection.isEmpty)
-        XCTAssertNil(model.selectionState.anchor)
+        XCTAssertEqual(model.selection, [ids[1]], "A plain click selects one snip")
+        XCTAssertEqual(model.selectionState.anchor, ids[1])
     }
 
     @MainActor
@@ -399,17 +400,11 @@ extension AppModelTests {
         model.selectSnip(inboxOld.id, modifiers: .shift)
         XCTAssertEqual(model.selection, [inboxNew.id, inboxOld.id])
 
-        model.applySelection(.init(
-            selection: [inboxNew.id],
-            anchor: inboxNew.id,
-            focus: inboxNew.id
-        ))
+        model.applySelection(.init(only: inboxNew.id))
         let moved = SnipSelection.move(
             by: 1,
             orderedIDs: visibleIDs,
-            selection: model.selection,
-            anchor: model.selectionState.anchor,
-            focus: model.selectionState.focus,
+            current: model.selectionState,
             extending: false
         )
         XCTAssertEqual(moved.focus, inboxOld.id)
