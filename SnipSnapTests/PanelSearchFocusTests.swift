@@ -791,6 +791,56 @@ extension PanelTests {
         await history.flushPersistence()
     }
 
+    /// Like a list, Edit on another row leaves the open edit, its text and the filter's caret alone.
+    @MainActor
+    func testEditingAnotherClipboardRowKeepsTheOpenEdit() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let other = ClipboardEntry(items: [ClipboardEntry.textPayload("cedar pine")])
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(other))
+        XCTAssertTrue(history.restore(entry))
+        fixture.model.showClipboard()
+        let filter = try await clipboardEditor(in: fixture)
+        replaceText(in: filter, with: "e")
+        let caret = NSRange(location: 1, length: 0)
+        filter.setSelectedRange(caret)
+        try await Task.sleep(for: .milliseconds(100))
+        let edit = try panelKeyEvent("e", keyCode: 14, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: edit))
+        XCTAssertEqual(fixture.model.editingClipboardEntryID, entry.id)
+        let editor = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
+        replaceText(in: editor, with: "mint basil")
+        try await Task.sleep(for: .milliseconds(100))
+
+        let menu = try XCTUnwrap(rowContextMenu(for: other.id, in: fixture))
+        let editItem = try XCTUnwrap(menu.items.firstIndex { $0.title == "Edit" })
+        menu.performActionForItem(at: editItem)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.editingClipboardEntryID, entry.id, "The open edit stays")
+        let field = try XCTUnwrap(findTextField(in: fixture.hostingView, placeholder: "Clipboard text"))
+        XCTAssertEqual(field.stringValue, "mint basil", "The typed text stays")
+
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        try await settle("the edit to end") { fixture.model.editingClipboardEntryID == nil }
+        try await settle("the filter's caret to come back") {
+            (fixture.panel.firstResponder as? NSTextView)?.selectedRange() == caret
+        }
+        XCTAssertEqual(history.entry(id: entry.id)?.text, "mint tea")
+        await history.flushPersistence()
+    }
+
+    /// A row's context menu, as right-clicking it would build it.
+    @MainActor
+    private func rowContextMenu(for id: UUID, in fixture: HostedPanelFixture) -> NSMenu? {
+        func region(in view: NSView) -> PanelCardInteractionRegionView? {
+            if let region = view as? PanelCardInteractionRegionView, region.id == id { return region }
+            return view.subviews.lazy.compactMap(region).first
+        }
+        return region(in: fixture.hostingView)?.contextMenu?.makeMenu()
+    }
+
     @MainActor
     func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)

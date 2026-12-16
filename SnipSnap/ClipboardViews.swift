@@ -367,8 +367,9 @@ struct ClipboardListView: View {
         if entry.canEditClipboardText { edit(entry) } else { preview(entry) }
     }
 
+    /// Like a list, an open edit isn't replaced by editing another row.
     private func edit(_ entry: ClipboardEntry) {
-        guard isInteractive, entry.canEditClipboardText else { return }
+        guard isInteractive, entry.canEditClipboardText, model.editingClipboardEntryID == nil else { return }
         selection = SnipSelection.Update(only: entry.id)
         restoreFilterSelection = coordinator.captureFilterSelection()
         model.editingClipboardEntryID = entry.id

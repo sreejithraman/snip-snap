@@ -243,8 +243,8 @@ struct PanelCardInteractionRegion: NSViewRepresentable {
 @MainActor
 final class PanelCardInteractionRegionView: NSView {
     private let controller: PanelCardInteractionController
-    private let id: UUID
-    private var contextMenu: PanelCardContextMenu?
+    let id: UUID
+    private(set) var contextMenu: PanelCardContextMenu?
 
     init(
         controller: PanelCardInteractionController,
