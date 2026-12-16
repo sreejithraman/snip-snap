@@ -475,8 +475,10 @@ final class ShortcutSettings: ObservableObject {
             .flatMap { try? JSONDecoder().decode(AppShortcutConfiguration.self, from: $0) }
         let repairedGlobal = decodedGlobal.map { configuration in
             var repaired = configuration
+            // Typing shortcuts, and chords a later version reserves, reset alone.
             let unsafeActions = GlobalHotKeyAction.allCases.filter {
-                configuration.trigger(for: $0).chord?.isShiftOnlyLetter == true
+                let chord = configuration.trigger(for: $0).chord
+                return chord?.isShiftOnlyLetter == true || chord?.conflictsWithFixedCommand == true
             }
             var usedTriggers = Set(GlobalHotKeyAction.allCases
                 .filter { !unsafeActions.contains($0) }
@@ -495,6 +497,10 @@ final class ShortcutSettings: ObservableObject {
         let validDecodedGlobal = repairedGlobal.flatMap { $0.isValid ? $0 : nil }
         var resolvedGlobal = validDecodedGlobal ?? .snipSnapDefaults
         var resolvedApp = (decodedApp ?? .snipSnapDefaults).fillingMissingDefaults
+        // A saved chord that a later version reserves resets alone, keeping the other custom shortcuts.
+        for action in AppShortcutAction.allCases where resolvedApp.chord(for: action).conflictsWithFixedCommand {
+            resolvedApp.set(action.defaultChord, for: action)
+        }
         if !resolvedApp.isValid {
             resolvedApp = .snipSnapDefaults
         }
