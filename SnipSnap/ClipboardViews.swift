@@ -2,6 +2,14 @@ import AppKit
 import SnipSnapCore
 import SwiftUI
 
+/// Inactive glass can otherwise wash out light labels over a bright window.
+private struct ClipboardControlBacking: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard environment.isEnabled, environment.controlActiveState == .inactive else { return .clear }
+        return SnipSnapColors.clipboardGlassBacking
+    }
+}
+
 /// Match the composer controls, including when the floating Next panel can't become key.
 struct ClipboardControlStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
@@ -22,6 +30,7 @@ struct ClipboardControlStyle: ButtonStyle {
                 in: Capsule(), interactive: isEnabled,
                 tint: isEnabled ? tint : SnipSnapColors.idleActionGlassTint
             )
+            .background(ClipboardControlBacking(), in: Capsule())
             .contentShape(Capsule())
     }
 }
@@ -276,6 +285,7 @@ struct ClipboardListView: View {
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button { selection.endSelecting() } label: {
                 Image(systemName: "xmark").panelStandaloneActionControl()
+                    .background(ClipboardControlBacking(), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Done Selecting")
@@ -336,6 +346,7 @@ struct ClipboardListView: View {
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button { preview(entry) } label: {
                 Image(systemName: "eye").panelStandaloneActionControl()
+                    .background(ClipboardControlBacking(), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Preview")
