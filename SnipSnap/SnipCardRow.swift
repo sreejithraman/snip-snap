@@ -343,24 +343,14 @@ struct SnipCardRow: View {
 
             Spacer(minLength: SnipSnapSpacing.relatedContent)
 
-            Button(action: cancelEdit) {
-                editActionIcon("xmark")
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .help("Cancel Editing")
-            .accessibilityLabel("Cancel Editing")
-
-            PanelGlassActionButton(
-                systemImage: "checkmark",
-                isEnabled: canSaveEdit,
+            PanelInlineEditCommitButtons(
+                saveTitle: String(localized: "Save Snip"),
+                canSave: canSaveEdit,
                 tint: appearance.controlTint,
                 labelColor: appearance.filledControlLabel(in: environment),
-                action: saveEdit
+                cancel: cancelEdit,
+                save: saveEdit
             )
-            .keyboardShortcut("s", modifiers: .command)
-            .help("Save Snip")
-            .accessibilityLabel("Save Snip")
         }
     }
 

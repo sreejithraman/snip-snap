@@ -19,7 +19,6 @@ enum PanelDialogID: Equatable {
     case backupImport
     case clearClipboardHistory
     case clipboardPreview
-    case editClipboardEntry(UUID)
     case deleteClipboardEntry(UUID)
     case deleteList(UUID)
     case error
@@ -477,6 +476,7 @@ final class AppCoordinator {
     /// The panel is up and ready for a row's Copy or Paste, in a list, Clipboard or Search.
     var acceptsDeliveryActions: Bool {
         panelWindow?.isVisible == true && !panelDialogs.isPresented && model.editingID == nil
+            && model.editingClipboardEntryID == nil
     }
 
     var acceptsClipboardActions: Bool {

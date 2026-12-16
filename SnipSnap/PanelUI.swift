@@ -374,6 +374,36 @@ struct PanelBlankDragRegion: View {
     }
 }
 
+/// Cancel and Save for an inline edit, the same for snips and Clipboard entries.
+struct PanelInlineEditCommitButtons: View {
+    let saveTitle: String
+    let canSave: Bool
+    let tint: Color
+    let labelColor: Color
+    let cancel: () -> Void
+    let save: () -> Void
+
+    var body: some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark")
+                .font(.system(size: PanelControlMetrics.actionIconLength, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .panelStandaloneActionControl(length: PanelControlMetrics.actionHeight)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .help("Cancel Editing")
+        .accessibilityLabel("Cancel Editing")
+
+        PanelGlassActionButton(
+            systemImage: "checkmark", isEnabled: canSave, tint: tint, labelColor: labelColor, action: save
+        )
+        .keyboardShortcut("s", modifiers: .command)
+        .help(saveTitle)
+        .accessibilityLabel(saveTitle)
+    }
+}
+
 struct PanelGlassActionButton: View {
     let systemImage: String
     let isEnabled: Bool

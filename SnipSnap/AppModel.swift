@@ -139,6 +139,8 @@ final class AppModel: ObservableObject {
     @Published private var inlineEditor = InlineEditor.closed
     private var pendingEditOpening: (snipID: UUID, request: UUID)?
     var editingID: UUID? { inlineEditor.edit?.snipID }
+    /// The Clipboard entry being edited in its row. Keys go to its editor meanwhile.
+    @Published var editingClipboardEntryID: UUID?
     var inlineEditSessionID: UUID? { inlineEditor.edit?.sessionID }
     var inlineEditAttachments: [URL] { inlineEditor.edit?.attachments ?? [] }
     var isSavingInlineEdit: Bool {

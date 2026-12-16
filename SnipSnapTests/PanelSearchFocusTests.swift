@@ -613,6 +613,61 @@ extension PanelTests {
     }
 
     @MainActor
+    private func settle(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(2)
+        while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), "Expected \(what)")
+    }
+
+    @MainActor
+    private func inlineEditor(placeholder: String, in fixture: HostedPanelFixture) async throws -> NSTextView {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if let editor = fixture.panel.firstResponder as? NSTextView,
+               (editor.delegate as? NSTextField)?.placeholderString == placeholder {
+                return editor
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try XCTUnwrap(nil, "The inline editor should take focus.")
+    }
+
+    @MainActor
+    func testClipboardEditsTextInItsRowLikeAList() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(entry), "restore")
+        fixture.model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        let before = fixture.pasteboard.changeCount
+        let edit = try panelKeyEvent("e", keyCode: 14, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: edit), "Command-E edits")
+        XCTAssertEqual(fixture.model.editingClipboardEntryID, entry.id)
+        XCTAssertFalse(fixture.coordinator.panelDialogs.isPresented, "Editing happens in the row, not a dialog")
+        let editor = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
+        XCTAssertEqual(editor.string, "mint tea")
+        XCTAssertFalse(fixture.coordinator.acceptsDeliveryActions, "Row keys wait while the entry is edited")
+        replaceText(in: editor, with: "mint basil")
+        try await Task.sleep(for: .milliseconds(50))
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        try await settle("the edit saves") { history.entry(id: entry.id)?.text == "mint basil" }
+        try await settle("the edit ends") { fixture.model.editingClipboardEntryID == nil }
+        XCTAssertEqual(fixture.pasteboard.changeCount, before, "Saving an edit doesn't copy it")
+        _ = try await clipboardEditor(in: fixture)
+
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: edit), "Command-E edits again from the filter")
+        let again = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
+        replaceText(in: again, with: "discard me")
+        fixture.panel.sendEvent(try panelKeyEvent(.escape, keyCode: 53, modifiers: [], in: fixture))
+        try await settle("the edit ends") { fixture.model.editingClipboardEntryID == nil }
+        XCTAssertEqual(history.entry(id: entry.id)?.text, "mint basil")
+        XCTAssertTrue(fixture.panel.isVisible, "Escape ends the edit before it hides the panel")
+        await history.flushPersistence()
+    }
+
+    @MainActor
     func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }

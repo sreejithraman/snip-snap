@@ -144,7 +144,13 @@ struct ClipboardListView: View {
                 coordinator.clipboardDestination.application = nil
             }
         }
-        .onDisappear { commandNumberPicker.releaseOwner(commandNumberOwner) }
+        .onChange(of: isInteractive) { _, active in
+            if !active { model.editingClipboardEntryID = nil }
+        }
+        .onDisappear {
+            commandNumberPicker.releaseOwner(commandNumberOwner)
+            model.editingClipboardEntryID = nil
+        }
     }
 
     private func entryList(_ results: ClipboardSearchResults) -> some View {
@@ -226,6 +232,7 @@ struct ClipboardListView: View {
     private func entryRow(_ entry: ClipboardEntry, results: ClipboardSearchResults) -> some View {
         let key = CommandNumberTarget.clipboardEntry(entry.id)
         let entries = results.entries
+        let isEditing = model.editingClipboardEntryID == entry.id
         return ClipboardEntryRow(
             entry: history.resolvedEntry(entry),
             dragSessionController: dragSessionController,
@@ -240,7 +247,7 @@ struct ClipboardListView: View {
             retrySync: { Task { await history.syncNow() } },
             useSource: useSource,
             interaction: cardInteractionController,
-            contextMenu: PanelCardContextMenu(
+            contextMenu: isEditing ? nil : PanelCardContextMenu(
                 makeMenu: { makeMenu(for: contextSelection(for: entry.id, in: entries)) },
                 onOpen: { contextMenuSelection = Set(contextSelection(for: entry.id, in: entries).map(\.id)) },
                 onClose: { contextMenuSelection = nil }
@@ -252,7 +259,8 @@ struct ClipboardListView: View {
                 deliver(action, [entry])
             },
             onDraggedOut: { _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .silent) },
-            perform: { command in perform(command, on: [entry]) }
+            perform: { command in perform(command, on: [entry]) },
+            editor: isEditing ? ClipboardInlineTextEditor(history: history, entry: entry, close: endEdit) : nil
         )
         .background {
             SnipListWindowFrameReader { frame, _ in
@@ -265,6 +273,8 @@ struct ClipboardListView: View {
     // MARK: Selection
 
     private func select(_ id: UUID, in entries: [ClipboardEntry]) -> Bool {
+        if model.editingClipboardEntryID == id { return false }
+        model.editingClipboardEntryID = nil
         let flags = cardInteractionController.clickModifiers(for: id)
         if flags.contains(.command) { commandNumberPicker.noteNonDigitCommandKey() }
         let modifiers = SnipSelection.Modifiers(flags)
@@ -346,13 +356,18 @@ struct ClipboardListView: View {
     }
 
     private func edit(_ entry: ClipboardEntry) {
-        let dialog = PanelDialogID.editClipboardEntry(entry.id)
-        coordinator.presentPanelDialog(
-            id: dialog, title: String(localized: "Edit Clipboard Text"), onDismiss: {}
-        ) {
-            ClipboardTextEditor(history: history, entry: entry) {
-                coordinator.dismissPanelDialog(id: dialog)
-            }
+        guard isInteractive, entry.canEditClipboardText else { return }
+        selection = SnipSelection.Update(only: entry.id)
+        model.editingClipboardEntryID = entry.id
+    }
+
+    /// Ending an edit puts the caret back in the filter, as at the start.
+    private func endEdit() {
+        model.editingClipboardEntryID = nil
+        focusedTarget = nil
+        Task { @MainActor in
+            await Task.yield()
+            if coordinator.acceptsClipboardActions { focusedTarget = .clipboard }
         }
     }
 
@@ -400,7 +415,7 @@ struct ClipboardListView: View {
 
     private func handleKey(_ event: NSEvent, results: ClipboardSearchResults) -> Bool {
         guard isInteractive, coordinator.libraries.model === model, model.isShowingClipboard,
-              !model.isSearchExpanded, !coordinator.panelDialogs.isPresented,
+              !model.isSearchExpanded, !coordinator.panelDialogs.isPresented, model.editingClipboardEntryID == nil,
               let key = PanelRowKey(
                 code: event.keyCode, modifiers: event.modifierFlags,
                 characters: event.charactersIgnoringModifiers,
@@ -562,6 +577,8 @@ struct ClipboardEntryRow: View {
     /// A drop elsewhere copied the entry.
     let onDraggedOut: () -> Void
     let perform: (PanelRowCommand) -> Void
+    /// The row's inline editor, while the entry's text is being edited.
+    var editor: ClipboardInlineTextEditor? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var previewImages: [NSImage] = []
     @State private var isShowingCopyConfirmation = false
@@ -600,47 +617,16 @@ struct ClipboardEntryRow: View {
                     onPickCommandNumber: onPickCommandNumber
                 )
             }
+            .disabled(editor != nil)
         } main: {
-            ItemRowContent {
-                ItemRowText(
-                    content: match?.content ?? .literal(entry.clipboardTitle),
-                    accessibilityIdentifier: "clipboard-text-\(entry.id)",
-                    onActivate: { _ in onSelect() },
-                    onDoubleClick: onOpen
-                )
-                if let excerpt = match?.excerpt {
-                    Text(excerpt)
-                        .appFont(.caption)
-                        .lineLimit(2)
-                        .foregroundStyle(.secondary)
-                }
-            } previews: {
-                if !liveAttachmentPreviewItems.isEmpty {
-                    AttachmentPreviewStrip(
-                        items: liveAttachmentPreviewItems,
-                        onPreviewImage: { perform(.preview) },
-                        onPreview: { item in
-                            guard let url = item.url else { return }
-                            onPreviewAttachments(entry.fileURLs, url)
-                        }
-                    )
-                    // Keep the row and its expanded text alive while retrying previews.
-                    .id(filePreviewRevision)
-                }
-            } metadata: {
-                Group {
-                    ClipboardEntryMetadata(entry: entry)
-                    if let syncStatus, entry.isSyncEligible {
-                        Text(syncStatus).appFont(.caption).foregroundStyle(.secondary)
-                        if syncStatus == String(localized: "Upload failed"), let retrySync {
-                            Button("Retry", action: retrySync).appFont(.caption)
-                        }
-                    }
-                }
+            if let editor {
+                editor
+            } else {
+                rowContent
             }
         }
-        .onTapGesture(count: 2, perform: onOpen)
-        .onTapGesture(count: 1) { _ = onSelect() }
+        .onTapGesture(count: 2) { if editor == nil { onOpen() } }
+        .onTapGesture(count: 1) { if editor == nil { _ = onSelect() } }
         .overlay {
             PanelCardInteractionRegion(controller: interaction, id: entry.id, contextMenu: contextMenu)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -672,6 +658,46 @@ struct ClipboardEntryRow: View {
         .onDisappear {
             copyConfirmationTask?.cancel()
             copyConfirmationTask = nil
+        }
+    }
+
+    private var rowContent: some View {
+        ItemRowContent {
+            ItemRowText(
+                content: match?.content ?? .literal(entry.clipboardTitle),
+                accessibilityIdentifier: "clipboard-text-\(entry.id)",
+                onActivate: { _ in onSelect() },
+                onDoubleClick: onOpen
+            )
+            if let excerpt = match?.excerpt {
+                Text(excerpt)
+                    .appFont(.caption)
+                    .lineLimit(2)
+                    .foregroundStyle(.secondary)
+            }
+        } previews: {
+            if !liveAttachmentPreviewItems.isEmpty {
+                AttachmentPreviewStrip(
+                    items: liveAttachmentPreviewItems,
+                    onPreviewImage: { perform(.preview) },
+                    onPreview: { item in
+                        guard let url = item.url else { return }
+                        onPreviewAttachments(entry.fileURLs, url)
+                    }
+                )
+                // Keep the row and its expanded text alive while retrying previews.
+                .id(filePreviewRevision)
+            }
+        } metadata: {
+            Group {
+                ClipboardEntryMetadata(entry: entry)
+                if let syncStatus, entry.isSyncEligible {
+                    Text(syncStatus).appFont(.caption).foregroundStyle(.secondary)
+                    if syncStatus == String(localized: "Upload failed"), let retrySync {
+                        Button("Retry", action: retrySync).appFont(.caption)
+                    }
+                }
+            }
         }
     }
 
