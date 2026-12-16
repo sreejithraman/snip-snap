@@ -255,6 +255,8 @@ final class AppModel: ObservableObject {
     @Published var backupImport = BackupImportPresentation()
     var pendingImportPreview: SavedSnipsImportPreview? { backupImport.preview }
     @Published var clipboardCopyPulse: ClipboardCopyPulse?
+    /// The latest Clipboard deletion, while its toast can undo it.
+    var clipboardUndo: (toastID: UUID, deletion: ClipboardDeletion)?
     @Published private(set) var cliScopeChangeInProgress = false
     private(set) var cliMutationInProgress = false
     var cliDialogIsPresented: @MainActor () -> Bool = { false }
@@ -1040,6 +1042,7 @@ final class AppModel: ObservableObject {
     }
 
     func performUndoAction(_ toast: AppToast) async {
+        if await undoClipboardDeletion(toast) { return }
         await withCommandLock { await restoreUndo(toast) }
     }
 

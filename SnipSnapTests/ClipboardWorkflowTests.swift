@@ -77,6 +77,37 @@ extension ClipboardHistoryTests {
         await context.history.flushPersistence()
     }
 
+    func testDeleteOffersUndoThatBringsBackPinsAndFiles() async throws {
+        let file = ClipboardOwnedFile(name: "Menu.pdf", relativePath: "undo/menu.pdf")
+        var pinned = clipboardEntry("pinned menu")
+        pinned.pinnedAt = Date(timeIntervalSince1970: 1_000)
+        pinned.ownedFiles = [file]
+        let plain = clipboardEntry("plain note")
+        let context = try makeContext(persistedEntries: [pinned, plain])
+        let history = context.history
+        await history.waitForInitialLoad()
+        try history.ownedFileStore.importOwnedFile(file, data: Data([7, 8, 9]))
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.deleteClipboardEntries([pinned.id, plain.id])
+        XCTAssertTrue(history.entries.isEmpty, "Deleting asks nothing")
+        let toast = try XCTUnwrap(model.toast)
+        XCTAssertEqual(toast.message, "2 clipboard entries deleted")
+        XCTAssertEqual(toast.action, .undoDelete)
+        try? FileManager.default.removeItem(at: try history.ownedFileStore.url(for: file))
+
+        await model.performUndoAction(toast)
+        XCTAssertNil(model.toast)
+        XCTAssertEqual(history.entries.map(\.text), ["pinned menu", "plain note"])
+        let restored = try XCTUnwrap(history.entries.first)
+        XCTAssertEqual(restored.pinnedAt, pinned.pinnedAt)
+        XCTAssertEqual(try Data(contentsOf: history.ownedFileStore.url(for: file)), Data([7, 8, 9]))
+        await model.performUndoAction(toast)
+        XCTAssertEqual(history.entries.count, 2, "Undo runs once")
+        await history.flushPersistence()
+    }
+
     func testLargeSearchClearsStaleActionsAndOnlyPublishesTheNewestResult() async throws {
         let large = clipboardEntry(String(repeating: "line\n", count: 130_000) + "mint basil")
         let small = clipboardEntry("lemon balm")

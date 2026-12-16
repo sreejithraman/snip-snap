@@ -605,6 +605,10 @@ extension PanelTests {
         XCTAssertNil(history.entry(id: recent.id))
         let filterEditor = try await clipboardEditor(in: fixture)
         XCTAssertEqual(filterEditor.string, "mint")
+        let undo = try XCTUnwrap(fixture.model.toast)
+        XCTAssertEqual(undo.action, .undoDelete)
+        await fixture.model.performUndoAction(undo)
+        XCTAssertEqual(history.entries.first?.text, recent.text)
         await history.flushPersistence()
     }
 

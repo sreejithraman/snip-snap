@@ -3,6 +3,17 @@ import Foundation
 import SnipSnapCore
 
 extension AppToast {
+    static func deletedClipboardEntries(count: Int) -> Self {
+        Self(
+            systemImage: "trash",
+            message: count == 1
+                ? String(localized: "Clipboard entry deleted")
+                : String(localized: "\(count) clipboard entries deleted"),
+            action: .undoDelete,
+            duration: .seconds(6)
+        )
+    }
+
     static func merged(count: Int, entries: Bool) -> Self {
         Self(
             systemImage: "arrow.triangle.merge",
@@ -23,8 +34,22 @@ extension AppModel {
         return merged
     }
 
+    /// Deletes without asking and offers Undo for a few seconds, as deleting snips does.
     func deleteClipboardEntries(_ ids: [UUID]) {
-        for id in ids { clipboardHistory.delete(id: id) }
+        guard let deletion = clipboardHistory.deleteForUndo(ids: ids) else { return }
+        let toast = AppToast.deletedClipboardEntries(count: deletion.entries.count)
+        // Only the latest deletion can be undone; a new one replaces it.
+        clipboardUndo = (toast.id, deletion)
+        showSnackbar(toast)
+    }
+
+    /// Restores the deleted entries if the toast is this deletion's.
+    func undoClipboardDeletion(_ toast: AppToast) async -> Bool {
+        guard let pending = clipboardUndo, pending.toastID == toast.id else { return false }
+        clipboardUndo = nil
+        closeSnackbar(toast)
+        await clipboardHistory.restore(pending.deletion)
+        return true
     }
 
     @discardableResult

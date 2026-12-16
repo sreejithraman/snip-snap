@@ -337,6 +337,12 @@ enum ClipboardWriteOrigin {
     case history, merge
 }
 
+/// What Undo needs to bring deleted Clipboard entries back.
+struct ClipboardDeletion {
+    let entries: [ClipboardEntry]
+    let files: [(ClipboardOwnedFile, Data)]
+}
+
 @MainActor
 final class ClipboardHistory: ObservableObject {
     nonisolated static let backgroundProcessingThreshold = 256 * 1_024
@@ -1149,6 +1155,53 @@ final class ClipboardHistory: ObservableObject {
     }
 
 
+
+    /// Deletes entries and keeps what Undo needs to bring them back: the entries,
+    /// with their pins, and the bytes of the files Snip Snap owns for them.
+    func deleteForUndo(ids: [UUID]) -> ClipboardDeletion? {
+        guard !isHistoryRetired else { return nil }
+        let deleted = ids.compactMap(entry(id:))
+        guard !deleted.isEmpty else { return nil }
+        var files: [(ClipboardOwnedFile, Data)] = []
+        for file in deleted.flatMap(\.ownedFiles) {
+            if let url = try? ownedFileStore.url(for: file), let data = try? Data(contentsOf: url) {
+                files.append((file, data))
+            }
+        }
+        for entry in deleted { state.delete(id: entry.id) }
+        publishHistory()
+        persist(
+            errorMessage: String(localized: "Couldn’t delete this clipboard entry. Try again."),
+            operation: "clipboard.delete"
+        )
+        return ClipboardDeletion(entries: deleted, files: files)
+    }
+
+    /// Undo: deleted IDs stay deleted on every device, so entries come back under new IDs
+    /// with their content, capture date, pin and files.
+    @discardableResult
+    func restore(_ deletion: ClipboardDeletion) async -> [ClipboardEntry] {
+        (try? await queueHistoryWrite { [self] in
+            guard !isHistoryRetired else { return [ClipboardEntry]() }
+            for (file, data) in deletion.files { try? ownedFileStore.importOwnedFile(file, data: data) }
+            let now = Date()
+            let restored = deletion.entries.map { entry in
+                ClipboardEntry(
+                    capturedAt: entry.capturedAt, sourceApplication: entry.sourceApplication, items: entry.items,
+                    plainText: entry.plainText, pinnedAt: entry.pinnedAt, modifiedAt: now,
+                    sourceDeviceName: entry.sourceDeviceName, ownedFiles: entry.ownedFiles,
+                    hasBeenShared: entry.hasBeenShared, payloadFingerprint: entry.payloadFingerprint
+                )
+            }
+            for entry in restored { state.insert(entry) }
+            publishHistory()
+            let ids = Set(restored.map(\.id))
+            pendingUploadIDs.formUnion(entries.filter { ids.contains($0.id) && $0.isSyncEligible }.map(\.id))
+            persist()
+            onChange?()
+            return entries.filter { ids.contains($0.id) }
+        }.value) ?? []
+    }
 
     func delete(id: UUID) {
         guard !isHistoryRetired else { return }
