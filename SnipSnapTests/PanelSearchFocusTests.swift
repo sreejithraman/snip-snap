@@ -1019,11 +1019,14 @@ extension PanelTests {
             model.query = searchQuery
         }
         let settings = ShortcutSettings(defaults: defaults)
+        // These tests see a delivery by the panel closing, which Paste without a destination does.
+        defaults.set(PanelUseAction.paste.rawValue, forKey: PanelUseState.defaultsKey)
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: settings,
             isAccessibilityTrusted: { true },
-            applicationFocus: applicationFocus
+            applicationFocus: applicationFocus,
+            useDefaults: defaults
         )
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()
