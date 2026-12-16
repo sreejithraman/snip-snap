@@ -33,7 +33,6 @@ struct ContentView: View {
     let coordinator: AppCoordinator
     @ObservedObject private var accessibilityPermissions: AccessibilityPermissionController
     @ObservedObject private var clipboardHistory: ClipboardHistory
-    @ObservedObject private var clipboardDestination: ClipboardDestination
     @ObservedObject private var panelDialogs: PanelDialogPresentationState
     @ObservedObject private var fileDropController: PanelFileDropController
     private let syncedContentSettings: SyncedContentSettingsModel?
@@ -72,7 +71,6 @@ struct ContentView: View {
             wrappedValue: coordinator.accessibilityPermissions
         )
         _clipboardHistory = ObservedObject(wrappedValue: coordinator.clipboardHistory)
-        _clipboardDestination = ObservedObject(wrappedValue: coordinator.clipboardDestination)
         _panelDialogs = ObservedObject(wrappedValue: coordinator.panelDialogs)
         self.dragSessionController = dragSessionController
         _fileDropController = ObservedObject(wrappedValue: fileDropController)
@@ -677,9 +675,10 @@ struct ContentView: View {
             bottomContentInset: model.isSearchExpanded ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
-            clipboardPasteTitle: ClipboardEntryCommandContext.pasteTitle(for: clipboardPasteTarget),
-            onClipboardAction: { action, id in
-                coordinator.performClipboardAction(action, entryID: id, destination: clipboardPasteTarget)
+            clipboardDestination: coordinator.clipboardDestination,
+            canPasteClipboard: accessibilityPermissions.isGranted,
+            onClipboardAction: { action, id, app in
+                coordinator.performClipboardAction(action, entryID: id, destination: app)
             },
             onPreviewClipboardEntry: openClipboardPreview,
             onPreviewAttachments: openAttachmentPreview,
@@ -912,13 +911,6 @@ struct ContentView: View {
         if !model.lists.contains(where: { $0.id == listID }) {
             entryDrafts[SnipList.inboxID] = model.composerDraft(for: SnipList.inboxID)
         }
-    }
-
-    /// Search's Clipboard rows paste where the Clipboard tab would.
-    private var clipboardPasteTarget: NSRunningApplication? {
-        guard accessibilityPermissions.isGranted, let app = clipboardDestination.application, !app.isTerminated
-        else { return nil }
-        return app
     }
 
     private func openClipboardPreview(_ entryID: UUID) {

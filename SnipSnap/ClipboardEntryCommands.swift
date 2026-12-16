@@ -149,3 +149,16 @@ struct ClipboardEntryCommandContext {
         shortcut(for: command).map { "\(command.title) (\($0.symbol))" } ?? command.title
     }
 }
+
+/// Reads the paste destination for the rows inside it, so an app switch elsewhere
+/// re-renders only those rows, not the panel and its focused fields.
+struct ClipboardPasteTargetReader<Content: View>: View {
+    @ObservedObject var destination: ClipboardDestination
+    let canPaste: Bool
+    @ViewBuilder let content: (NSRunningApplication?) -> Content
+
+    var body: some View {
+        let app = destination.application
+        content(canPaste && app?.isTerminated == false ? app : nil)
+    }
+}

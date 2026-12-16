@@ -30,9 +30,9 @@ struct SnipListView: View {
     let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
-    /// Nil when there's no app to paste into.
-    let clipboardPasteTitle: String?
-    let onClipboardAction: (ClipboardAction, UUID) -> Void
+    let clipboardDestination: ClipboardDestination
+    let canPasteClipboard: Bool
+    let onClipboardAction: (ClipboardAction, UUID, NSRunningApplication?) -> Void
     let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     let onRemovePreviewURL: (URL) -> Void
@@ -344,34 +344,36 @@ struct SnipListView: View {
 
     private func clipboardEntryRow(_ entry: ClipboardEntry) -> some View {
         let history = model.clipboardHistory
-        return ClipboardEntryRow(
-            entry: history.resolvedEntry(entry),
-            dragSessionController: dragSessionController,
-            commandNumber: commandNumberPicker.displayedNumber(for: .clipboardEntry(entry.id)),
-            onPickCommandNumber: {
-                commandNumberPicker.pick(.clipboardEntry(entry.id))
-            },
-            copiedPulse: model.clipboardCopyPulse,
-            onPreviewAttachments: onPreviewAttachments,
-            pinName: history.pinSettings.names[entry.id],
-            history: history,
-            commands: ClipboardEntryCommandContext(pasteTitle: clipboardPasteTitle),
-            filePreviewRevision: clipboardFilePreviewRevision,
-            syncStatus: history.status(for: entry),
-            retrySync: { Task { await history.syncNow() } }
-        ) {
-            model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
-        } perform: { command in
-            switch command {
-            case .paste: onClipboardAction(.paste, entry.id)
-            case .plainText: onClipboardAction(.plainText(canPaste: clipboardPasteTitle != nil), entry.id)
-            case .preview:
-                guard isInteractive, model.isSearchExpanded else { return }
-                onPreviewClipboardEntry(entry.id)
-            case .togglePin: Task { await history.togglePinned(id: entry.id) }
-            case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
-            case .delete: history.delete(id: entry.id)
-            case .copy, .editText, .namePin, .pinShortcut, .select, .merge, .inOrder: break
+        return ClipboardPasteTargetReader(destination: clipboardDestination, canPaste: canPasteClipboard) { app in
+            ClipboardEntryRow(
+                entry: history.resolvedEntry(entry),
+                dragSessionController: dragSessionController,
+                commandNumber: commandNumberPicker.displayedNumber(for: .clipboardEntry(entry.id)),
+                onPickCommandNumber: {
+                    commandNumberPicker.pick(.clipboardEntry(entry.id))
+                },
+                copiedPulse: model.clipboardCopyPulse,
+                onPreviewAttachments: onPreviewAttachments,
+                pinName: history.pinSettings.names[entry.id],
+                history: history,
+                commands: ClipboardEntryCommandContext(pasteTitle: ClipboardEntryCommandContext.pasteTitle(for: app)),
+                filePreviewRevision: clipboardFilePreviewRevision,
+                syncStatus: history.status(for: entry),
+                retrySync: { Task { await history.syncNow() } }
+            ) {
+                model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
+            } perform: { command in
+                switch command {
+                case .paste: onClipboardAction(.paste, entry.id, app)
+                case .plainText: onClipboardAction(.plainText(canPaste: app != nil), entry.id, app)
+                case .preview:
+                    guard isInteractive, model.isSearchExpanded else { return }
+                    onPreviewClipboardEntry(entry.id)
+                case .togglePin: Task { await history.togglePinned(id: entry.id) }
+                case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
+                case .delete: history.delete(id: entry.id)
+                case .copy, .editText, .namePin, .pinShortcut, .select, .merge, .inOrder: break
+                }
             }
         }
         .background {
