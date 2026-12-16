@@ -104,10 +104,16 @@ struct ClipboardListView: View {
         let entries = results.entries
         ScrollViewReader { proxy in
             entryList(results)
-                .onChange(of: results.isPending ? nil : entries.map(\.id)) { _, rows in
+                .onChange(of: results.isPending ? nil : entries.map(\.id)) { previous, rows in
                     guard isInteractive, let rows else { return }
                     updateNumberedRows(rows)
-                    selection = selection.keeping(rows)
+                    // A pending search clears the selection; select from its results when they arrive.
+                    if previous == nil, selection.isEmpty {
+                        selectNewest(in: entries, searching: !query.isEmpty)
+                        scrollToSelection(proxy)
+                    } else {
+                        selection = selection.keeping(rows)
+                    }
                 }
                 .onChange(of: query) { _, _ in
                     selectNewest(in: entries, searching: !query.isEmpty)

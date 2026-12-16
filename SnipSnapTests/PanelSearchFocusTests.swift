@@ -714,6 +714,31 @@ extension PanelTests {
         await history.flushPersistence()
     }
 
+    /// A filter over a large history waits for its results, then selects the newest match.
+    @MainActor
+    func testClipboardSelectsTheNewestMatchOnceALargeSearchFinishes() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let history = fixture.model.clipboardHistory
+        let large = ClipboardEntry(items: [ClipboardEntry.textPayload(String(repeating: "line\n", count: 130_000))])
+        let mint = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(large))
+        XCTAssertTrue(history.restore(mint))
+        fixture.model.showClipboard()
+        let editor = try await clipboardEditor(in: fixture)
+        replaceText(in: editor, with: "mint")
+        try await settle("the large search to finish") {
+            !history.search("mint", options: fixture.model.clipboardViewOptions).isPending
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let before = fixture.pasteboard.changeCount
+        let copy = try panelKeyEvent("c", keyCode: 8, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy))
+        try await settle("Command-C to copy the match") { fixture.pasteboard.changeCount != before }
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint tea")
+        await history.flushPersistence()
+    }
+
     @MainActor
     func testClipboardRangeMergesWithoutPastingAndEscapeReturnsToTheFilter() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
