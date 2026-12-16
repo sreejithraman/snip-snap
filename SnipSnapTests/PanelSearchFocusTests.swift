@@ -756,7 +756,8 @@ extension PanelTests {
         XCTAssertEqual(fixture.model.editingClipboardEntryID, entry.id)
         _ = try await inlineEditor(placeholder: "Clipboard text", in: fixture)
 
-        fixture.model.deleteClipboardEntries([entry.id])
+        // Sync or trimming removes it from the history directly.
+        XCTAssertNotNil(history.deleteForUndo(ids: [entry.id]))
         try await settle("the edit to end") { fixture.model.editingClipboardEntryID == nil }
         _ = try await clipboardEditor(in: fixture)
         XCTAssertTrue(fixture.coordinator.acceptsDeliveryActions, "Row keys work again")
