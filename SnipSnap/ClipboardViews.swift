@@ -129,22 +129,18 @@ struct ClipboardListView: View {
                         scrollToSelection(proxy)
                     }
             }
-            Group {
-                if selection.isSelecting {
-                    multipleActions(entries, app: app)
-                } else if let entry = entries.first(where: { $0.id == selection.id }) {
-                    actionBar(entry, app: app)
-                }
+            if selection.isSelecting {
+                multipleActions(entries, app: app)
+                    .lineLimit(1)
+                    .padding(PanelControlMetrics.inlineEntryInset)
+                    .background {
+                        ZStack {
+                            PanelDragRegion()
+                            PanelDragBlockingRegion(controller: dragSessionController)
+                        }
+                    }
+                    .zIndex(1)
             }
-            .lineLimit(1)
-            .padding(PanelControlMetrics.inlineEntryInset)
-            .background {
-                ZStack {
-                    PanelDragRegion()
-                    PanelDragBlockingRegion(controller: dragSessionController)
-                }
-            }
-            .zIndex(1)
         }
         .background {
             if isInteractive {
@@ -163,20 +159,21 @@ struct ClipboardListView: View {
 
     private func entryList(_ results: ClipboardSearchResults, app: NSRunningApplication?) -> some View {
         let entries = results.entries
+        let chosen = selection.isSelecting ? selection.selectedEntries(in: entries) : []
+        // Only the multi-select bar floats over the list; otherwise rows use the full height.
+        let barHeight = selection.isSelecting ? PanelControlMetrics.inlineEntryBaseHeight : 0
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
                     LazyVStack(alignment: .leading, spacing: PanelListMetrics.rowSpacing) {
                         ForEach(entries) { entry in
-                            entryRow(entry, app: app, results: results)
+                            entryRow(entry, app: app, results: results, chosen: chosen)
                                 .id(entry.id)
                         }
                     }
                     .padding(.horizontal, PanelListMetrics.horizontalContentInset)
                     .padding(.top, PanelListMetrics.verticalContentInset)
-                    .padding(.bottom, PanelOverlayLayout.listBottomPadding(
-                        composerHeight: PanelControlMetrics.inlineEntryBaseHeight
-                    ))
+                    .padding(.bottom, PanelOverlayLayout.listBottomPadding(composerHeight: barHeight))
                 } header: {
                     PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
                         if model.clipboardViewOptions.contentType != .all {
@@ -213,8 +210,8 @@ struct ClipboardListView: View {
             SnipListWindowFrameReader { frame, _ in
                 commandNumberPicker.setViewport(frame, owner: commandNumberOwner)
             }
-            // Rows can scroll beneath the glass, but covered entries aren't numbered.
-            .padding(.bottom, PanelControlMetrics.inlineEntryBaseHeight)
+            // Rows can scroll beneath the selection bar, but covered entries aren't numbered.
+            .padding(.bottom, barHeight)
         }
         .overlay {
             if results.isPending { ProgressView() }
@@ -241,7 +238,9 @@ struct ClipboardListView: View {
         }
     }
 
-    private func entryRow(_ entry: ClipboardEntry, app: NSRunningApplication?, results: ClipboardSearchResults) -> some View {
+    private func entryRow(
+        _ entry: ClipboardEntry, app: NSRunningApplication?, results: ClipboardSearchResults, chosen: [ClipboardEntry]
+    ) -> some View {
         let key = CommandNumberTarget.clipboardEntry(entry.id)
         let position = selection.position(of: entry)
         return ClipboardEntryRow(
@@ -253,10 +252,18 @@ struct ClipboardListView: View {
             onPreviewAttachments: onPreviewAttachments,
             pinName: history.pinSettings.names[entry.id],
             match: results.matches[entry.id],
-            edit: entry.canEditClipboardText ? { edit(entry) } : nil,
-            namePin: entry.isPinned ? { namePin(entry) } : nil,
             history: history,
-            preview: { preview(entry) },
+            commands: ClipboardEntryCommandContext(
+                pasteTitle: ClipboardEntryCommandContext.pasteTitle(for: app),
+                pasteOnReturn: history.pasteOnReturn,
+                handlesKeys: true,
+                presentsEditors: true,
+                canSelect: true,
+                isSelecting: selection.isSelecting,
+                isChosen: position != nil,
+                chosenCount: chosen.count,
+                chosenAreText: chosen.allSatisfy(\.containsOnlyText)
+            ),
             isSelected: selection.isSelecting ? position != nil : selection.id == entry.id,
             isFocusedRow: selection.id == entry.id,
             isSelecting: selection.isSelecting,
@@ -270,21 +277,13 @@ struct ClipboardListView: View {
                 }
                 focusedTarget = .clipboard
             },
-            paste: app == nil ? nil : { perform(.paste, entry.id, app) },
-            plainTextAction: entry.supportsPlainText ? {
-                perform(.plainText(canPaste: app != nil), entry.id, app)
-            } : nil,
             filePreviewRevision: history.filePreviewRevision,
             syncStatus: history.status(for: entry),
             retrySync: { Task { await history.syncNow() } }
         ) {
             model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
-        } save: {
-            Task { _ = await model.saveClipboardEntry(entry) }
-        } pin: {
-            togglePin(entry)
-        } delete: {
-            confirmRemoval(of: entry)
+        } perform: { command in
+            run(command, on: entry, app: app, chosen: chosen)
         }
         .background {
             SnipListWindowFrameReader { frame, _ in
@@ -294,9 +293,30 @@ struct ClipboardListView: View {
         .onDisappear { commandNumberPicker.setRowFrame(key, frame: nil, owner: commandNumberOwner) }
     }
 
+    private func run(
+        _ command: ClipboardEntryCommand, on entry: ClipboardEntry, app: NSRunningApplication?, chosen: [ClipboardEntry]
+    ) {
+        switch command {
+        case .copy: perform(.copy, entry.id, app)
+        case .paste: perform(.paste, entry.id, app)
+        case .plainText: perform(.plainText(canPaste: app != nil), entry.id, app)
+        case .preview: preview(entry)
+        case .editText: edit(entry)
+        case .namePin: namePin(entry)
+        case .pinShortcut: break
+        case .togglePin: togglePin(entry)
+        case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
+        case .select:
+            selection.select(entry, toggle: true)
+            focusedTarget = .clipboard
+        case .merge: merge(chosen, app: app)
+        case .inOrder: startSequence(chosen, app: app)
+        case .delete: confirmRemoval(of: entry)
+        }
+    }
+
     private func multipleActions(_ entries: [ClipboardEntry], app: NSRunningApplication?) -> some View {
         let chosen = selection.selectedEntries(in: entries)
-        let textOnly = chosen.allSatisfy(\.containsOnlyText)
         return HStack(spacing: SnipSnapSpacing.relatedContent) {
             Button { selection.endSelecting() } label: {
                 Label("\(selection.choices.count) selected", systemImage: "xmark")
@@ -307,10 +327,6 @@ struct ClipboardListView: View {
             .accessibilityValue(Text("\(selection.choices.count) selected"))
             .help("Stop selecting (Esc)")
             Spacer(minLength: 0)
-            Button("Merge…") { merge(chosen, app: app) }
-                .buttonStyle(ClipboardControlStyle())
-                .help(textOnly ? "Merge text (⇧⌘M)" : "Choose text without files, images or embedded attachments.")
-                .disabled(!textOnly || chosen.count < 2)
             Button {
                 startSequence(chosen, app: app)
             } label: {
@@ -346,55 +362,6 @@ struct ClipboardListView: View {
                     model.showSnackbarUnlessActionable(.copiedText())
                 }
             }
-        }
-    }
-
-    private func actionBar(_ entry: ClipboardEntry, app: NSRunningApplication?) -> some View {
-        let primary = ClipboardAction.primary(pasteOnReturn: history.pasteOnReturn, canPaste: app != nil)
-        let paste = String(localized: "Paste")
-        let copy = String(localized: "Copy")
-        let pasteTitle = app?.localizedName.map { String(localized: "Paste in \($0)") } ?? paste
-        let title = primary == .paste ? pasteTitle : copy
-        return HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button { preview(entry) } label: {
-                Image(systemName: "eye").panelStandaloneActionControl()
-                    .background(ClipboardControlBacking(), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Preview")
-            .help("Preview (⌘Y)")
-            .accessibilityIdentifier("clipboard-preview")
-            if entry.showsPlainTextAction {
-                Button("Plain text") {
-                    perform(.plainText(canPaste: app != nil), entry.id, app)
-                }
-                .buttonStyle(ClipboardControlStyle())
-                .help(app == nil ? "Copy as Plain Text (⌥⇧↩)" : "Paste as Plain Text (⌥⇧↩)")
-                .accessibilityLabel(app == nil ? "Copy as Plain Text" : "Paste as Plain Text")
-            }
-            Spacer(minLength: 0)
-            if app != nil {
-                let alternate = primary == .copy ? pasteTitle : copy
-                Button(primary == .copy ? paste : copy) {
-                    perform(primary == .copy ? .paste : .copy, entry.id, app)
-                }
-                .buttonStyle(ClipboardControlStyle())
-                .accessibilityLabel(alternate)
-                .help(Text(verbatim: "\(alternate) · \(String(localized: "Option-Return"))"))
-            }
-            Button {
-                perform(primary, entry.id, app)
-            } label: {
-                HStack(spacing: SnipSnapSpacing.relatedContent) {
-                    if primary == .paste { ClipboardPasteLabel(title: pasteTitle) }
-                    else { Text(copy) }
-                    Image(systemName: "return").accessibilityHidden(true)
-                }
-            }
-            .buttonStyle(ClipboardControlStyle(primary: true))
-            .accessibilityLabel(title)
-            .help(title)
-            .accessibilityIdentifier("clipboard-primary-action")
         }
     }
 
@@ -584,28 +551,25 @@ struct ClipboardEntryRow: View {
     let onPreviewAttachments: ([URL], URL) -> Void
     var pinName: String?
     var match: ClipboardMatch?
-    var edit: (() -> Void)?
-    var namePin: (() -> Void)?
     var history: ClipboardHistory?
-    let preview: () -> Void
+    var commands = ClipboardEntryCommandContext()
     var isSelected = false
     var isFocusedRow = false
     var isSelecting = false
     var selectionNumber: Int?
     var onSelect: ((NSEvent.ModifierFlags) -> Void)?
-    var paste: (() -> Void)?
-    var plainTextAction: (() -> Void)?
     var filePreviewRevision = 0
     var syncStatus: String? = nil
     var retrySync: (() -> Void)? = nil
     let place: (ClipboardPlacementFeedback) -> Bool
-    let save: () -> Void
-    var pin: (() -> Void)? = nil
-    var delete: (() -> Void)? = nil
+    /// Runs every command except Copy, which the row places itself.
+    let perform: (ClipboardEntryCommand) -> Void
     @Environment(\.displayScale) private var displayScale
     @State private var previewImages: [NSImage] = []
     @State private var isShowingCopyConfirmation = false
     @State private var copyConfirmationTask: Task<Void, Never>?
+    @State private var isHovering = false
+    @State private var isDragging = false
 
     private var dragAdapter: PanelDragSessionAdapter {
         .exporting(
@@ -620,9 +584,10 @@ struct ClipboardEntryRow: View {
                 )
             },
             callbacks: PanelDragSessionCallbacks(
-                onBegan: { _ in },
+                onBegan: { _ in isDragging = true },
                 onMoved: { _, _ in },
                 onEnded: { _, outcome, _ in
+                    isDragging = false
                     if outcome == .copy {
                         _ = place(.silent)
                     }
@@ -672,7 +637,7 @@ struct ClipboardEntryRow: View {
                 if !liveAttachmentPreviewItems.isEmpty {
                     AttachmentPreviewStrip(
                         items: liveAttachmentPreviewItems,
-                        onPreviewImage: preview,
+                        onPreviewImage: { perform(.preview) },
                         onPreview: { item in
                             guard let url = item.url else { return }
                             onPreviewAttachments(entry.fileURLs, url)
@@ -682,17 +647,21 @@ struct ClipboardEntryRow: View {
                     .id(filePreviewRevision)
                 }
             } metadata: {
-                ClipboardEntryMetadata(entry: entry)
-                if let number = history?.pinSettings.number(for: entry.id) {
-                    Text("⌥⌘\(number)").appFont(.caption2).foregroundStyle(.secondary)
-                        .accessibilityLabel("Copy pin with Option-Command-\(number)")
-                }
-                if let syncStatus, entry.isSyncEligible {
-                    Text(syncStatus).appFont(.caption2).foregroundStyle(.secondary)
-                    if syncStatus == String(localized: "Upload failed"), let retrySync {
-                        Button("Retry", action: retrySync).appFont(.caption2)
+                // Reserve the row actions' width so hovering never reflows the row.
+                Group {
+                    ClipboardEntryMetadata(entry: entry)
+                    if let number = history?.pinSettings.number(for: entry.id) {
+                        Text("⌥⌘\(number)").appFont(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Copy pin with Option-Command-\(number)")
+                    }
+                    if let syncStatus, entry.isSyncEligible {
+                        Text(syncStatus).appFont(.caption).foregroundStyle(.secondary)
+                        if syncStatus == String(localized: "Upload failed"), let retrySync {
+                            Button("Retry", action: retrySync).appFont(.caption)
+                        }
                     }
                 }
+                .padding(.trailing, ClipboardRowActionMetrics.reservedWidth(count: rowActions.count))
             }
         }
         .overlay(alignment: .topLeading) {
@@ -716,28 +685,29 @@ struct ClipboardEntryRow: View {
         .simultaneousGesture(TapGesture().onEnded {
             onSelect?(NSApp.currentEvent?.modifierFlags ?? [])
         }, isEnabled: onSelect != nil)
+        // Added after the card's tap gesture, so a click here never also selects the row.
+        .overlay(alignment: .bottomTrailing) {
+            if showsRowActions { rowActionButtons }
+        }
+        .onHover { inside in
+            // A drag from another row shouldn't light up the rows it passes.
+            isHovering = inside && NSEvent.pressedMouseButtons == 0
+        }
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions {
             if isSelecting, let onSelect {
                 Button(isSelected ? "Deselect" : "Select") { onSelect([]) }
             }
+            ForEach(rowActions, id: \.self) { command in
+                Button(command.title) { perform(command) }
+            }
         }
         .contextMenu {
-            if onSelect != nil {
-                Button("Copy", action: performCopy)
-                if let paste { Button("Paste", action: paste) }
-                if let plainTextAction {
-                    Button(paste == nil ? "Copy as Plain Text" : "Paste as Plain Text", action: plainTextAction)
-                }
-                Divider()
+            let sections = commands.menu(for: entry)
+            ForEach(sections.indices, id: \.self) { index in
+                if index > 0 { Divider() }
+                ForEach(sections[index], id: \.self, content: menuItem)
             }
-            Button("Preview", systemImage: "eye", action: preview)
-            if let edit { Button("Edit Text…", systemImage: "pencil", action: edit) }
-            if let namePin { Button("Name Pin…", systemImage: "tag", action: namePin) }
-            Button("Add to Active List", systemImage: "plus", action: save)
-            if entry.isPinned, let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
-            if let pin { Button(entry.isPinned ? "Unpin" : "Pin", systemImage: entry.isPinned ? "pin.slash" : "pin", action: pin) }
-            if let delete { Button("Delete", role: .destructive, action: delete) }
         }
         .task(id: entry.id) {
             previewImages = await loadPreviewImages()
@@ -749,6 +719,52 @@ struct ClipboardEntryRow: View {
         .onDisappear {
             copyConfirmationTask?.cancel()
             copyConfirmationTask = nil
+        }
+    }
+
+    private var rowActions: [ClipboardEntryCommand] { commands.rowActions(for: entry) }
+
+    /// The keyboard-selected row shows them too, so Return's action is visible.
+    private var showsRowActions: Bool {
+        (isHovering || isFocusedRow) && !isSelecting && !isDragging
+    }
+
+    private var rowActionButtons: some View {
+        HStack(spacing: ClipboardRowActionMetrics.spacing) {
+            ForEach(rowActions, id: \.self) { command in
+                Button { perform(command) } label: {
+                    Image(systemName: command.systemImage)
+                        .font(.system(size: PanelControlMetrics.actionIconLength, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .panelStandaloneActionControl(length: ClipboardRowActionMetrics.side)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help(commands.help(for: command))
+                .accessibilityLabel(command.title)
+                .background { PanelDragBlockingRegion(controller: dragSessionController) }
+            }
+        }
+        .padding(.trailing, ClipboardRowActionMetrics.trailingInset)
+        .padding(.bottom, ClipboardRowActionMetrics.bottomInset)
+    }
+
+    @ViewBuilder
+    private func menuItem(_ command: ClipboardEntryCommand) -> some View {
+        if command == .pinShortcut {
+            if let history { ClipboardPinShortcutMenu(entry: entry, history: history) }
+        } else {
+            let button = Button(
+                command.title, systemImage: command.systemImage,
+                role: command == .delete ? .destructive : nil
+            ) {
+                if command == .copy { performCopy() } else { perform(command) }
+            }
+            if let shortcut = commands.shortcut(for: command) {
+                button.keyboardShortcut(shortcut.keyboardShortcut)
+            } else {
+                button
+            }
         }
     }
 
@@ -847,6 +863,23 @@ struct ClipboardEntryRow: View {
     }
 }
 
+enum ClipboardRowActionMetrics {
+    static let side = PanelControlMetrics.actionHeight
+    static let spacing: CGFloat = 4
+    static let trailingInset: CGFloat = 8
+    /// Centers the buttons on the metadata line without covering the text above it.
+    static let bottomInset: CGFloat = 7
+    private static let gap: CGFloat = 6
+
+    static func width(count: Int) -> CGFloat {
+        count == 0 ? 0 : CGFloat(count) * side + CGFloat(count - 1) * spacing
+    }
+
+    static func reservedWidth(count: Int) -> CGFloat {
+        count == 0 ? 0 : width(count: count) + trailingInset + gap - SnipSnapSpacing.cardContentInset
+    }
+}
+
 private enum ClipboardEntryCardMetrics {
     static let previewSize = CGSize(
         width: AttachmentPreviewMetrics.side,
@@ -865,7 +898,7 @@ private struct ClipboardEntryMetadata: View {
             sourceApplication: entry.sourceApplication
         )
         if !entry.fileURLs.isEmpty && !entry.isSyncEligible {
-            Text("Only on this Mac").appFont(.caption2).foregroundStyle(.secondary)
+            Text("Only on this Mac").appFont(.caption).foregroundStyle(.secondary)
                 .help("Pin to sync this file when clipboard sync is enabled.")
         }
     }

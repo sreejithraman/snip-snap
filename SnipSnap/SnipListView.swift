@@ -30,6 +30,9 @@ struct SnipListView: View {
     let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
+    /// Nil when there's no app to paste into.
+    let clipboardPasteTitle: String?
+    let onClipboardAction: (ClipboardAction, UUID) -> Void
     let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     let onRemovePreviewURL: (URL) -> Void
@@ -340,8 +343,9 @@ struct SnipListView: View {
     }
 
     private func clipboardEntryRow(_ entry: ClipboardEntry) -> some View {
-        ClipboardEntryRow(
-            entry: model.clipboardHistory.resolvedEntry(entry),
+        let history = model.clipboardHistory
+        return ClipboardEntryRow(
+            entry: history.resolvedEntry(entry),
             dragSessionController: dragSessionController,
             commandNumber: commandNumberPicker.displayedNumber(for: .clipboardEntry(entry.id)),
             onPickCommandNumber: {
@@ -349,22 +353,26 @@ struct SnipListView: View {
             },
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
-            pinName: model.clipboardHistory.pinSettings.names[entry.id],
-            preview: {
-                guard isInteractive, model.isSearchExpanded else { return }
-                onPreviewClipboardEntry(entry.id)
-            },
+            pinName: history.pinSettings.names[entry.id],
+            history: history,
+            commands: ClipboardEntryCommandContext(pasteTitle: clipboardPasteTitle),
             filePreviewRevision: clipboardFilePreviewRevision,
-            syncStatus: model.clipboardHistory.status(for: entry),
-            retrySync: { Task { await model.clipboardHistory.syncNow() } }
+            syncStatus: history.status(for: entry),
+            retrySync: { Task { await history.syncNow() } }
         ) {
             model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
-        } save: {
-            Task { _ = await model.saveClipboardEntry(entry) }
-        } pin: {
-            Task { await model.clipboardHistory.togglePinned(id: entry.id) }
-        } delete: {
-            model.clipboardHistory.delete(id: entry.id)
+        } perform: { command in
+            switch command {
+            case .paste: onClipboardAction(.paste, entry.id)
+            case .plainText: onClipboardAction(.plainText(canPaste: clipboardPasteTitle != nil), entry.id)
+            case .preview:
+                guard isInteractive, model.isSearchExpanded else { return }
+                onPreviewClipboardEntry(entry.id)
+            case .togglePin: Task { await history.togglePinned(id: entry.id) }
+            case .addToActiveList: Task { _ = await model.saveClipboardEntry(entry) }
+            case .delete: history.delete(id: entry.id)
+            case .copy, .editText, .namePin, .pinShortcut, .select, .merge, .inOrder: break
+            }
         }
         .background {
             SnipListWindowFrameReader { frame, _ in
