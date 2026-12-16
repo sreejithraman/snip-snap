@@ -20,8 +20,8 @@ final class AppCoordinatorTests: StoreBackedTestCase {
         return (model, coordinator)
     }
 
-    /// The test host's standard defaults are the installed app's own, so a coordinator that
-    /// falls back to them reads that Mac's main action and accessibility setup and writes them back.
+    /// A coordinator that falls back to the test host's standard defaults reads a stored main action
+    /// and accessibility setup and writes them back; in an Xcode run they are the installed app's own.
     func testEveryTestCoordinatorKeepsItsSettingsOutOfStandardDefaults() throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)

@@ -37,6 +37,20 @@ fi
 source "$script_dir/derived-data.sh"
 source "$script_dir/ios-bundle-check.sh"
 source "$script_dir/test-failure-evidence.sh"
+
+# Removes the Mac test host's preferences and Launch Services record, which outlive its DerivedData.
+snip_snap_forget_mac_test_host() {
+    local app identifier
+    for app in "$1"/Build/Products/Debug/*.app(N); do
+        identifier="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" ||
+            continue
+        [[ "$identifier" == *.testhost ]] || continue
+        /usr/bin/defaults delete "$identifier" >/dev/null 2>&1 || true
+        /bin/rm -f "$HOME/Library/Preferences/$identifier.plist"
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+            -u "$app" >/dev/null 2>&1 || true
+    done
+}
 snip_snap_claim_derived_data
 trap snip_snap_cleanup_derived_data EXIT
 
@@ -95,7 +109,10 @@ if [[ "$run_mac_app_tests" == YES ]]; then
     /bin/mkdir -p "$mac_test_root"
     mac_store_path="$(/usr/bin/mktemp -d "$mac_test_root/run.XXXXXX")/snips.json"
     # Tests that need a real key window take the keyboard, so they run only on CI.
-    if SNIP_SNAP_STORE_PATH="$mac_store_path" \
+    # The test host gets a bundle ID of its own: with the app's, it would read and write the
+    # installed app's preferences. The test bundle keeps its own ID.
+    test_status=0
+    SNIP_SNAP_STORE_PATH="$mac_store_path" \
         TEST_RUNNER_CI="${CI:-}" \
         TEST_RUNNER_SNIP_SNAP_DIAGNOSTICS_DIRECTORY="${mac_store_path:h}/SnipSnapDiagnostics" \
         TEST_RUNNER_SNIP_SNAP_STORE_PATH="$mac_store_path" xcodebuild \
@@ -106,10 +123,10 @@ if [[ "$run_mac_app_tests" == YES ]]; then
         -derivedDataPath "$mac_derived_data" \
         CODE_SIGNING_ALLOWED=NO \
         SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
-        test; then
-        :
-    else
-        test_status=$?
+        'SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$(inherited).testhost' \
+        test || test_status=$?
+    snip_snap_forget_mac_test_host "$mac_derived_data"
+    if (( test_status != 0 )); then
         snip_snap_preserve_test_failure "$mac_derived_data" mac || \
             print -u2 'Could not preserve Mac test failure evidence.'
         exit "$test_status"
