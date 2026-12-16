@@ -36,17 +36,19 @@ into your work.
 ## Reuse a clipboard entry
 
 Hold Command and press Left Shift twice to open Clipboard, or click its tab.
-Type to filter and use ↑ or ↓ to select an entry. Return pastes into the
-previous app, Option-Return copies, and Option-Shift-Return pastes plain text.
-The Copy button keeps the panel open. Choose the default
-Return action in Settings → Clipboard. Without Accessibility access or a
-destination app, Return copies so you can paste with Command-V.
+Type to filter and use ↑ or ↓ to select an entry. Return, the row's leading
+button and Command-1 through 9 run the main action: paste into the previous
+app, or copy. Snips in a list work the same way, and pasting a snip marks it
+Done. Choose the main action in Settings → General. Option-Return runs the
+other action, and Option-Shift-Return uses plain text; hold Option to see the
+button change. Without Accessibility access or a destination app, Paste copies
+instead so you can paste with Command-V. Command-C always copies the selection.
 
-Use View options to show text, links, images or files. Press Command-Y for
-a full preview or Command-P to pin or unpin the selection. Option-Command-Delete
-asks before deleting the selected entry. Right-click a pin to assign a shortcut
-under Copy Pin Shortcut. In Clipboard, Option-Command-1 through 9 copy assigned
-pins and Command-1 through 9 copy visible rows.
+Use View options to show text, links, images or files. Press Command-Y for a
+full preview, Command-P to pin or unpin, and Command-Delete to delete, with
+Undo in the toast. Double-click a text entry or press Command-E to edit it in
+place; double-click an image or file to preview it. Right-click a row for the
+same commands, with their shortcuts.
 
 In Clipboard or global Search, click an image thumbnail to preview it without
 copying. Press Escape or click Done to return to the results. Long text is
@@ -69,29 +71,29 @@ by type, and tap the eye to preview it.
 
 ### Work with several entries on Mac
 
-Use Command-click or Command-Return to pick individual entries, or hold Shift
-and click or press an arrow key to select a range. The numbers on the rows show
-the order. Return toggles a row while selecting. Escape or a new search ends
-selection. Changing the content type keeps only visible selections.
+Clipboard selects like a list: click an entry, Command-click to add or remove
+one, and hold Shift and click or press an arrow key to select a range. Click
+empty space to clear the selection. Right-clicking a selected entry acts on
+the whole selection, and dragging it takes them all; drop them on a list tab
+to add them to that list.
 
-- **Merge** previews plain text with your choice of separator. Copying or
-  pasting adds the result to history when capture is enabled. Pause and Skip
-  Next Copy also apply here. Files, images and text that can contain embedded
-  attachments stay separate.
-- **Paste in Order** pastes the first item into the previous app. Move to the
-  next field and choose Paste Next, or press Control-Command-Return while the
-  shortcut is shown. Switching apps, copying something else, reopening the panel,
-  recording a shortcut or waiting two minutes stops automatic pasting.
+- **Merge** joins the selected text entries with new lines into a new entry
+  at the top of Clipboard. The originals stay.
+- **Paste in Order** (Shift-Command-Return) pastes the first item into the
+  previous app, in the order you clicked them, or list order for a range. Move
+  to the next field and choose Paste Next, or press Control-Command-Return
+  while the shortcut is shown. Switching apps, copying something else,
+  reopening the panel, recording a shortcut or waiting two minutes stops
+  automatic pasting.
 - **Copy in Order** lets you paste each item with Command-V, then choose Copy
-  Next. Find it in More (…) while selecting. Without Accessibility access,
-  it appears in place of Paste in Order.
+  Next. Without Accessibility access or a destination app, it appears in place
+  of Paste in Order.
 
 Switching libraries stops both Paste in Order and Copy in Order.
 
-Right-click a pin to give it a searchable name on this Mac. Edit Text changes
-a single text entry in history, including on synced devices when enabled. Copy
-it to use your changes. Saving a formatted entry as plain text removes its
-formatting.
+Edit changes a text entry in history, including on synced devices when
+enabled. Copy it to use your changes. Saving a formatted entry as plain text
+removes its formatting.
 
 ## Command-line access
 
