@@ -222,12 +222,11 @@ struct ContentView: View {
             sendDestination = nil
         }
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
-            if isPresented {
-                sendDestination = nil
-            } else if coordinator.acceptsClipboardActions {
-                // Wait for the parent controls to be enabled again. Hiding the panel also dismisses dialogs.
-                handlePanelFocusRequest(.clipboard)
-            }
+            if isPresented { sendDestination = nil }
+        }
+        .onChange(of: panelDialogs.isPresented && !panelDialogs.isClipboardPreview) { _, presented in
+            // Preview restores the original field and its selection itself.
+            if !presented && coordinator.acceptsClipboardActions { handlePanelFocusRequest(.clipboard) }
         }
         .onChange(of: model.isShowingClipboard) { _, showing in
             if showing {
@@ -619,6 +618,7 @@ struct ContentView: View {
                 focusedTarget: $focusedTarget,
                 isInteractive: isInteractive,
                 selection: $clipboardSelection,
+                onPreviewClipboardEntry: openClipboardPreview,
                 onPreviewAttachments: openAttachmentPreview
             )
         } else if case .list(let listID) = page {
@@ -675,6 +675,7 @@ struct ContentView: View {
             bottomContentInset: model.isSearchExpanded ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
+            onPreviewClipboardEntry: openClipboardPreview,
             onPreviewAttachments: openAttachmentPreview,
             onRemovePreviewURL: removePreviewURL,
             onInlineEditEnd: restoreFocusAfterInlineEdit
@@ -904,6 +905,29 @@ struct ContentView: View {
         entryDrafts[listID] = model.composerDraft(for: listID)
         if !model.lists.contains(where: { $0.id == listID }) {
             entryDrafts[SnipList.inboxID] = model.composerDraft(for: SnipList.inboxID)
+        }
+    }
+
+    private func openClipboardPreview(_ entryID: UUID) {
+        guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+              clipboardHistory.entry(id: entryID) != nil else { return }
+        let restoreSelection = coordinator.captureFilterSelection()
+        coordinator.presentPanelDialog(id: .clipboardPreview, title: String(localized: "Clipboard Preview")) {
+            // Parent hiding also dismisses the preview, with dialog admission still blocked.
+            guard !panelDialogs.isPresented else { return }
+            focusedTarget = nil
+            Task { @MainActor in
+                // Wait for SwiftUI to re-enable the parent field.
+                await Task.yield()
+                guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+                      model.editingID == nil, model.isSearchExpanded || coordinator.acceptsClipboardActions,
+                      restoreSelection?() != true else { return }
+                focusedTarget = model.isSearchExpanded ? .search : .clipboard
+            }
+        } content: {
+            ClipboardPreviewDialog(history: clipboardHistory, entryID: entryID) {
+                coordinator.dismissPanelDialog(id: .clipboardPreview)
+            }
         }
     }
 

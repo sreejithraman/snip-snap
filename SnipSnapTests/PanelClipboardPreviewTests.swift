@@ -164,7 +164,7 @@ private struct ClipboardPreviewRefreshTestView: View {
         ClipboardEntryRow(
             entry: probe.entry, dragSessionController: controller,
             commandNumber: nil, onPickCommandNumber: {}, copiedPulse: nil,
-            onPreviewAttachments: { _, _ in }, filePreviewRevision: probe.revision,
+            onPreviewAttachments: { _, _ in }, preview: {}, filePreviewRevision: probe.revision,
             place: { _ in true }, save: {}
         )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe.rowFrame = $0 }

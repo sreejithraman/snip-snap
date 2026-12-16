@@ -54,6 +54,7 @@ struct ClipboardListView: View {
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     let isInteractive: Bool
     @Binding var selection: ClipboardSelection
+    let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     @ObservedObject private var history: ClipboardHistory
     @ObservedObject private var destination: ClipboardDestination
@@ -70,6 +71,7 @@ struct ClipboardListView: View {
         focusedTarget: FocusState<PanelFocusTarget?>.Binding,
         isInteractive: Bool,
         selection: Binding<ClipboardSelection>,
+        onPreviewClipboardEntry: @escaping (UUID) -> Void,
         onPreviewAttachments: @escaping ([URL], URL) -> Void
     ) {
         self.model = model
@@ -79,6 +81,7 @@ struct ClipboardListView: View {
         _focusedTarget = focusedTarget
         self.isInteractive = isInteractive
         _selection = selection
+        self.onPreviewClipboardEntry = onPreviewClipboardEntry
         self.onPreviewAttachments = onPreviewAttachments
         history = model.clipboardHistory
         destination = coordinator.clipboardDestination
@@ -410,13 +413,7 @@ struct ClipboardListView: View {
 
     private func preview(_ entry: ClipboardEntry) {
         guard isInteractive else { return }
-        coordinator.presentPanelDialog(
-            id: .clipboardPreview, title: String(localized: "Clipboard Preview"), onDismiss: {}
-        ) {
-            ClipboardPreviewDialog(history: history, entryID: entry.id) {
-                coordinator.dismissPanelDialog(id: .clipboardPreview)
-            }
-        }
+        onPreviewClipboardEntry(entry.id)
     }
 
     private func togglePin(_ entry: ClipboardEntry) {
@@ -581,7 +578,7 @@ struct ClipboardEntryRow: View {
     var edit: (() -> Void)?
     var namePin: (() -> Void)?
     var history: ClipboardHistory?
-    var preview: (() -> Void)?
+    let preview: () -> Void
     var isSelected = false
     var isFocusedRow = false
     var isSelecting = false
@@ -725,7 +722,7 @@ struct ClipboardEntryRow: View {
                 }
                 Divider()
             }
-            if let preview { Button("Preview", systemImage: "eye", action: preview) }
+            Button("Preview", systemImage: "eye", action: preview)
             if let edit { Button("Edit Text…", systemImage: "pencil", action: edit) }
             if let namePin { Button("Name Pin…", systemImage: "tag", action: namePin) }
             Button("Add to Active List", systemImage: "plus", action: save)

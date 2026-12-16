@@ -30,6 +30,7 @@ struct SnipListView: View {
     let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
+    let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     let onRemovePreviewURL: (URL) -> Void
     let onInlineEditEnd: () -> Void
@@ -349,6 +350,10 @@ struct SnipListView: View {
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
             pinName: model.clipboardHistory.pinSettings.names[entry.id],
+            preview: {
+                guard isInteractive, model.isSearchExpanded else { return }
+                onPreviewClipboardEntry(entry.id)
+            },
             filePreviewRevision: clipboardFilePreviewRevision,
             syncStatus: model.clipboardHistory.status(for: entry),
             retrySync: { Task { await model.clipboardHistory.syncNow() } }

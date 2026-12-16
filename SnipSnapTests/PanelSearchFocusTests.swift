@@ -205,14 +205,7 @@ extension PanelTests {
     }
 
     @MainActor
-    func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
-        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
-        defer { fixture.close() }
-        // The tab button can take focus during mouse tracking. Selecting the model directly misses it.
-        let center = NSPoint(
-            x: AppWindowDefaults.effectGutter + PanelControlMetrics.tabItemWidth / 2,
-            y: AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight / 2
-        )
+    private func clickPanel(at center: NSPoint, in fixture: HostedPanelFixture) throws {
         func click(_ type: NSEvent.EventType) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -222,6 +215,63 @@ extension PanelTests {
         let down = try click(.leftMouseDown)
         NSApp.postEvent(try click(.leftMouseUp), atStart: true)
         fixture.panel.sendEvent(down)
+    }
+
+    @MainActor
+    func testGlobalSearchOpensClipboardImageFromItsThumbnailWithoutCopying() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: "kitche")
+        defer { fixture.close() }
+        let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+            NSColor.red.setFill()
+            rect.fill()
+            return true
+        }
+        let entry = ClipboardEntry(sourceApplication: "Test Kitchen", items: [.init(representations: [
+            .init(type: NSPasteboard.PasteboardType.tiff.rawValue, data: try XCTUnwrap(image.tiffRepresentation))
+        ])])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        XCTAssertEqual(fixture.model.clipboardSearchMatches.map(\.id), [entry.id])
+        let before = fixture.pasteboard.changeCount
+        fixture.coordinator.focusPanelSearch()
+        let editor = try await searchEditor(in: fixture)
+        let caret = NSRange(location: editor.string.utf16.count, length: 0)
+        editor.setSelectedRange(caret)
+
+        // The only result has one image. Locate its scrolling attachment strip after decoding finishes.
+        let side = AttachmentPreviewMetrics.side
+        func strip() -> NSScrollView? {
+            scrollViews(in: fixture.hostingView).first { $0.bounds.height == side }
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while strip() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let tile = try XCTUnwrap(strip())
+        try clickPanel(at: tile.convert(NSPoint(x: side / 2, y: side / 2), to: nil), in: fixture)
+
+        let dialogs = fixture.coordinator.panelDialogs
+        let openedBy = Date().addingTimeInterval(2)
+        while !dialogs.isPresented, Date() < openedBy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(dialogs.isPresented)
+        fixture.coordinator.dismissPanelDialog(id: .clipboardPreview)
+        XCTAssertFalse(dialogs.isPresented)
+        XCTAssertTrue(fixture.model.isSearchExpanded)
+        XCTAssertEqual(fixture.model.query, "kitche")
+        let restored = try await searchEditor(in: fixture)
+        XCTAssertEqual(restored.selectedRange(), caret)
+        fixture.panel.sendEvent(try panelKeyEvent("n", keyCode: 45, modifiers: [], in: fixture))
+        XCTAssertEqual(fixture.model.query, "kitchen")
+        XCTAssertEqual(fixture.pasteboard.changeCount, before)
+    }
+
+    @MainActor
+    func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        // The tab button can take focus during mouse tracking. Selecting the model directly misses it.
+        let center = NSPoint(
+            x: AppWindowDefaults.effectGutter + PanelControlMetrics.tabItemWidth / 2,
+            y: AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight / 2
+        )
+        try clickPanel(at: center, in: fixture)
         try await Task.sleep(for: .milliseconds(70))
         XCTAssertTrue(fixture.model.isShowingClipboard)
         for (key, code) in zip("mint", [UInt16(46), 34, 45, 17]) {
@@ -362,17 +412,22 @@ extension PanelTests {
     }
 
     @MainActor
-    private func exitGlobalSearch(
-        in fixture: HostedPanelFixture, after delay: Duration, checkResults: () -> Void = {}
-    ) async throws {
-        fixture.coordinator.focusPanelSearch()
+    private func searchEditor(in fixture: HostedPanelFixture) async throws -> NSTextView {
         let deadline = Date().addingTimeInterval(2)
         var field = findTextField(in: fixture.hostingView, placeholder: "Search")
         while field?.currentEditor() == nil, Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
             field = findTextField(in: fixture.hostingView, placeholder: "Search")
         }
-        let search = try XCTUnwrap(field?.currentEditor() as? NSTextView)
+        return try XCTUnwrap(field?.currentEditor() as? NSTextView)
+    }
+
+    @MainActor
+    private func exitGlobalSearch(
+        in fixture: HostedPanelFixture, after delay: Duration, checkResults: () -> Void = {}
+    ) async throws {
+        fixture.coordinator.focusPanelSearch()
+        let search = try await searchEditor(in: fixture)
         replaceText(in: search, with: "m")
         try await Task.sleep(for: delay)
         XCTAssertEqual(fixture.model.query, "m")
@@ -471,6 +526,8 @@ extension PanelTests {
         fixture.model.showClipboard()
         let editor = try await clipboardEditor(in: fixture)
         replaceText(in: editor, with: "mint")
+        let selection = NSRange(location: 1, length: 2)
+        editor.setSelectedRange(selection)
         try await Task.sleep(for: .milliseconds(100))
         let preview = try panelKeyEvent("y", keyCode: 16, modifiers: .command, in: fixture)
         let before = fixture.pasteboard.changeCount
@@ -478,7 +535,9 @@ extension PanelTests {
         XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)
         XCTAssertEqual(fixture.pasteboard.changeCount, before)
         fixture.coordinator.dismissPanelDialog(id: .clipboardPreview)
-        _ = try await clipboardEditor(in: fixture)
+        let restored = try await clipboardEditor(in: fixture)
+        XCTAssertEqual(restored.selectedRange(), selection)
+        XCTAssertEqual(restored.string, "mint")
         let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: [.command, .option], in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
         XCTAssertTrue(fixture.coordinator.panelDialogs.isPresented)

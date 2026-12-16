@@ -48,8 +48,10 @@ asks before deleting the selected entry. Right-click a pin to assign a shortcut
 under Copy Pin Shortcut. In Clipboard, Option-Command-1 through 9 copy assigned
 pins and Command-1 through 9 copy visible rows.
 
-Long text is selectable in the preview. For very long lines, use the section
-menu or arrows to read the full entry. Copy on the row still copies all of it.
+In Clipboard or global Search, click an image thumbnail to preview it without
+copying. Press Escape or click Done to return to the results. Long text is
+selectable in the preview. For very long lines, use the section menu or arrows
+to read the full entry. Copy on the row still copies all of it.
 
 On the Clipboard tab, open More (…) to pause recording, skip the next copy
 or clear unpinned history. Resume and Cancel Skip appear above the entries

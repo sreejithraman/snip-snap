@@ -3,6 +3,7 @@ import SnipSnapCore
 import SwiftUI
 
 struct PanelHeaderView: View {
+    static let searchPrompt = String(localized: "Search")
     static let clipboardFilterPrompt = String(localized: "Filter Clipboard")
     @Environment(\.libraryAccounts) private var accounts
     @ObservedObject var model: AppModel
@@ -122,7 +123,7 @@ struct PanelHeaderView: View {
                 .accessibilityLabel(filteringClipboard ? "Search all lists and Clipboard" : "Focus search")
                 .accessibilityIdentifier("global-search-expand")
 
-                TextField(filteringClipboard ? Self.clipboardFilterPrompt : String(localized: "Search"),
+                TextField(filteringClipboard ? Self.clipboardFilterPrompt : Self.searchPrompt,
                           text: filteringClipboard ? $model.clipboardFilter : $model.query)
                     .textFieldStyle(.plain)
                     .appFont(.body)

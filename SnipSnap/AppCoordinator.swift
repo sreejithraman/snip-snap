@@ -66,6 +66,11 @@ final class PanelDialogPresentationState: ObservableObject {
         if case .idle = active { return false }
         return true
     }
+
+    var isClipboardPreview: Bool {
+        if case .dialog(let session) = active { return session.request.id == .clipboardPreview }
+        return false
+    }
 }
 
 @MainActor
@@ -378,6 +383,25 @@ final class AppCoordinator {
         isOnActiveSpace: Bool
     ) -> Bool {
         isVisible && !isMiniaturized && isOnActiveSpace
+    }
+
+    /// AppKit selects the entire field when it regains focus after a dialog.
+    func captureFilterSelection() -> (() -> Bool)? {
+        let query = model.isSearchExpanded ? model.query : model.clipboardFilter
+        let prompt = model.isSearchExpanded ? PanelHeaderView.searchPrompt : PanelHeaderView.clipboardFilterPrompt
+        guard let editor = panelWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSTextField, field.currentEditor() === editor,
+              field.placeholderString == prompt, !editor.hasMarkedText(),
+              editor.string == query else { return nil }
+        let selection = editor.selectedRange()
+        return { [weak self, weak field] in
+            guard let panel = self?.panelWindow, let field, field.window === panel,
+                  panel.isVisible, field.isEnabled, field.stringValue == query,
+                  panel.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText(), editor.string.utf16.elementsEqual(query.utf16) else { return false }
+            editor.setSelectedRange(selection)
+            return true
+        }
     }
 
     func focusPanelSearch() {
