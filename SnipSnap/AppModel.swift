@@ -221,7 +221,12 @@ final class AppModel: ObservableObject {
         reconcileSelection()
     }
 
-    @Published var snackbarAndErrors = SnackbarAndErrorPresentation()
+    @Published var snackbarAndErrors = SnackbarAndErrorPresentation() {
+        didSet {
+            // Deleted Clipboard entries and their file bytes go once their Undo toast does.
+            if let undo = clipboardUndo, snackbarAndErrors.snackbar?.id != undo.toastID { clipboardUndo = nil }
+        }
+    }
     var toast: AppToast? { snackbarAndErrors.snackbar }
     var presentedError: String? { snackbarAndErrors.presentedFailure?.message }
     var presentedErrorTitle: String? { snackbarAndErrors.presentedTitle }

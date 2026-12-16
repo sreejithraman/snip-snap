@@ -108,6 +108,29 @@ extension ClipboardHistoryTests {
         await history.flushPersistence()
     }
 
+    /// The deleted entries and their file bytes go once the Undo toast does.
+    func testClipboardUndoReleasesTheDeletionWhenItsToastGoes() async throws {
+        let first = clipboardEntry("first note")
+        let second = clipboardEntry("second note")
+        let context = try makeContext(persistedEntries: [first, second])
+        let history = context.history
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults,
+                             clipboardHistory: history)
+
+        model.deleteClipboardEntries([first.id])
+        let closed = try XCTUnwrap(model.toast)
+        XCTAssertNotNil(model.clipboardUndo)
+        model.closeSnackbar(closed)
+        XCTAssertNil(model.clipboardUndo, "Closing or expiring the toast releases the deletion")
+
+        model.deleteClipboardEntries([second.id])
+        XCTAssertNotNil(model.clipboardUndo)
+        model.showSnackbar(.merged(count: 2, entries: true))
+        XCTAssertNil(model.clipboardUndo, "A toast that replaces Undo releases the deletion")
+        await history.flushPersistence()
+    }
+
     func testLargeSearchClearsStaleActionsAndOnlyPublishesTheNewestResult() async throws {
         let large = clipboardEntry(String(repeating: "line\n", count: 130_000) + "mint basil")
         let small = clipboardEntry("lemon balm")
