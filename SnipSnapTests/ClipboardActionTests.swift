@@ -167,7 +167,14 @@ extension ClipboardHistoryTests {
             return defaults
         }
         let fresh = defaults()
-        XCTAssertEqual(PanelUseState(defaults: fresh).setting, .paste)
+        XCTAssertEqual(PanelUseState(defaults: fresh).setting, .copy, "New installs copy")
+        XCTAssertEqual(fresh.string(forKey: PanelUseState.defaultsKey), "copy", "The fresh choice is saved")
+        let pasted = defaults()
+        pasted.set(true, forKey: PanelUseState.legacyClipboardKey)
+        XCTAssertEqual(PanelUseState(defaults: pasted).setting, .paste, "A stored Paste choice carries over")
+        let saved = defaults()
+        saved.set("paste", forKey: PanelUseState.defaultsKey)
+        XCTAssertEqual(PanelUseState(defaults: saved).setting, .paste, "A saved setting is kept")
         let copied = defaults()
         copied.set(false, forKey: PanelUseState.legacyClipboardKey)
         let state = PanelUseState(defaults: copied)

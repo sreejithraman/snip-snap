@@ -25,8 +25,10 @@ enum PanelUseAction: String, CaseIterable, Identifiable {
 @MainActor
 final class PanelUseState: ObservableObject {
     static let defaultsKey = "panelUseAction"
-    /// Clipboard's earlier "Return in Clipboard" choice. It seeds the setting once and is left in place.
+    /// Clipboard's earlier "Return in Clipboard" choice. A stored value seeds the setting once and is left in place.
     static let legacyClipboardKey = "clipboardPasteOnReturn"
+    /// What a fresh install starts with.
+    static let defaultSetting = PanelUseAction.copy
 
     @Published var setting: PanelUseAction {
         didSet { defaults.set(setting.rawValue, forKey: Self.defaultsKey) }
@@ -41,8 +43,11 @@ final class PanelUseState: ObservableObject {
         if let raw = defaults.string(forKey: Self.defaultsKey), let saved = PanelUseAction(rawValue: raw) {
             setting = saved
         } else {
-            let pastes = defaults.object(forKey: Self.legacyClipboardKey) as? Bool ?? true
-            setting = pastes ? .paste : .copy
+            if let pastes = defaults.object(forKey: Self.legacyClipboardKey) as? Bool {
+                setting = pastes ? .paste : .copy
+            } else {
+                setting = Self.defaultSetting
+            }
             defaults.set(setting.rawValue, forKey: Self.defaultsKey)
         }
     }
@@ -169,7 +174,7 @@ struct PanelRowMenu {
     var count = 1
     /// "Paste in <App>", when a previous app can receive a paste.
     var pasteTitle: String?
-    var use: PanelUseAction = .paste
+    var use: PanelUseAction = .copy
     /// Global Search rows have no keyboard selection, so they show no keys.
     var showsShortcuts = true
     /// False for several Clipboard entries that aren't all text.

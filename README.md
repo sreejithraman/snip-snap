@@ -37,11 +37,11 @@ into your work.
 
 Hold Command and press Left Shift twice to open Clipboard, or click its tab.
 Type to filter and use ↑ or ↓ to select an entry. Return, the row's leading
-button and Command-1 through 9 run the main action: paste into the previous
-app, or copy. Snips in a list work the same way, and pasting a snip marks it
-Done. Choose the main action in Settings → General. Option-Return runs the
-other action, and Option-Shift-Return uses plain text; hold Option to see the
-button change. Without Accessibility access or a destination app, Paste copies
+button and Command-1 through 9 run the main action: copy, or paste into the
+previous app. Snips in a list work the same way, and pasting a snip marks it
+Done. The main action starts as Copy; change it in Settings → General.
+Option-Return runs the other action, and Option-Shift-Return uses plain text;
+hold Option to see the button change. Without Accessibility access or a destination app, Paste copies
 instead so you can paste with Command-V. Command-C always copies the selection.
 
 Use View options to show text, links, images or files. Press Command-Y for a
