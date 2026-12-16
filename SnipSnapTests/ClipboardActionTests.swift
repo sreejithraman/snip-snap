@@ -351,7 +351,8 @@ extension ClipboardHistoryTests {
         }
         let coordinator = AppCoordinator(
             model: model, shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: hasAccess, applicationFocus: focus
+            isAccessibilityTrusted: hasAccess, accessibilitySetupDefaults: isolatedDefaults(),
+            applicationFocus: focus
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)

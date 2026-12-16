@@ -3,14 +3,26 @@ import SnipSnapCore
 import Foundation
 @testable import SnipSnap
 
-class StoreBackedTestCase: XCTestCase {
+extension XCTestCase {
+    /// An empty defaults suite of the test's own, removed when the test ends.
+    ///
+    /// Give one to every `AppCoordinator` as `accessibilitySetupDefaults`. Its default,
+    /// `.standard`, is the test host's domain, which is the installed app's own: a test would
+    /// read that Mac's main action and accessibility setup, and write them back.
     @MainActor
-    func defaults() -> UserDefaults {
+    func isolatedDefaults() -> UserDefaults {
         let suite = "Snip SnapTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         return defaults
+    }
+}
+
+class StoreBackedTestCase: XCTestCase {
+    @MainActor
+    func defaults() -> UserDefaults {
+        isolatedDefaults()
     }
 
     func storeURL() throws -> URL {

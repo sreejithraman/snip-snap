@@ -35,7 +35,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let parent = SnipSnapPanel.make(
             contentViewController: NSHostingController(rootView: Text("Panel")),
@@ -113,7 +114,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: settings,
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let content = ContentView(
             coordinator: coordinator,

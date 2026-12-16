@@ -27,7 +27,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -60,7 +61,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: AppModel(library: repository, defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -89,6 +91,7 @@ extension AppCoordinatorTests {
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults(),
             applicationFocus: recorder.focus
         )
         let panel = NSWindow()
@@ -115,7 +118,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -147,7 +151,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -169,7 +174,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -202,7 +208,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -223,7 +230,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)
@@ -247,7 +255,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let panel = NSWindow()
         coordinator.attachPanelWindow(panel)

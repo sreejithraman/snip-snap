@@ -53,7 +53,9 @@ extension PanelTests {
         XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [clipboardEntry.id])
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
-            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            coordinator: AppCoordinator(
+                model: model, shortcutSettings: settings, accessibilitySetupDefaults: isolatedDefaults()
+            ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()
         )
@@ -95,7 +97,9 @@ extension PanelTests {
         model.query = "live clipboard match"
         let settings = ShortcutSettings(defaults: defaults)
         let rootView = ContentView(
-            coordinator: AppCoordinator(model: model, shortcutSettings: settings),
+            coordinator: AppCoordinator(
+                model: model, shortcutSettings: settings, accessibilitySetupDefaults: isolatedDefaults()
+            ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()
         )
@@ -1025,6 +1029,7 @@ extension PanelTests {
             model: model,
             shortcutSettings: settings,
             isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults(),
             applicationFocus: applicationFocus,
             useDefaults: defaults
         )
