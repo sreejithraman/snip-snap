@@ -570,8 +570,6 @@ struct ClipboardEntryRow: View {
     @State private var previewImages: [NSImage] = []
     @State private var isShowingCopyConfirmation = false
     @State private var copyConfirmationTask: Task<Void, Never>?
-    @State private var isHovering = false
-    @State private var isDragging = false
 
     private var dragAdapter: PanelDragSessionAdapter {
         .exporting(
@@ -586,10 +584,9 @@ struct ClipboardEntryRow: View {
                 )
             },
             callbacks: PanelDragSessionCallbacks(
-                onBegan: { _ in isDragging = true },
+                onBegan: { _ in },
                 onMoved: { _, _ in },
                 onEnded: { _, outcome, _ in
-                    isDragging = false
                     if outcome == .copy {
                         _ = place(.silent)
                     }
@@ -649,7 +646,6 @@ struct ClipboardEntryRow: View {
                     .id(filePreviewRevision)
                 }
             } metadata: {
-                // Reserve the row actions' width so hovering never reflows the row.
                 Group {
                     ClipboardEntryMetadata(entry: entry)
                     if let number = history?.pinSettings.number(for: entry.id) {
@@ -663,7 +659,6 @@ struct ClipboardEntryRow: View {
                         }
                     }
                 }
-                .padding(.trailing, ClipboardRowActionMetrics.reservedWidth(count: rowActions.count))
             }
         }
         .overlay(alignment: .topLeading) {
@@ -687,14 +682,6 @@ struct ClipboardEntryRow: View {
         .simultaneousGesture(TapGesture().onEnded {
             onSelect?(NSApp.currentEvent?.modifierFlags ?? [])
         }, isEnabled: onSelect != nil)
-        // Added after the card's tap gesture, so a click here never also selects the row.
-        .overlay(alignment: .bottomTrailing) {
-            if showsRowActions { rowActionButtons }
-        }
-        .onHover { inside in
-            // A drag from another row shouldn't light up the rows it passes.
-            isHovering = inside && NSEvent.pressedMouseButtons == 0
-        }
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
         .accessibilityActions {
             if isSelecting, let onSelect {
@@ -725,31 +712,6 @@ struct ClipboardEntryRow: View {
     }
 
     private var rowActions: [ClipboardEntryCommand] { commands.rowActions(for: entry) }
-
-    /// The keyboard-selected row shows them too, so Return's action is visible.
-    private var showsRowActions: Bool {
-        (isHovering || isFocusedRow) && !isSelecting && !isDragging
-    }
-
-    private var rowActionButtons: some View {
-        HStack(spacing: ClipboardRowActionMetrics.spacing) {
-            ForEach(rowActions, id: \.self) { command in
-                Button { perform(command) } label: {
-                    Image(systemName: command.systemImage)
-                        .font(.system(size: PanelControlMetrics.actionIconLength, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .panelStandaloneActionControl(length: ClipboardRowActionMetrics.side)
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .help(commands.help(for: command))
-                .accessibilityLabel(command.title)
-                .background { PanelDragBlockingRegion(controller: dragSessionController) }
-            }
-        }
-        .padding(.trailing, ClipboardRowActionMetrics.trailingInset)
-        .padding(.bottom, ClipboardRowActionMetrics.bottomInset)
-    }
 
     @ViewBuilder
     private func menuItem(_ command: ClipboardEntryCommand) -> some View {
@@ -872,23 +834,6 @@ struct ClipboardEntryRow: View {
             ))
         }
         return items
-    }
-}
-
-enum ClipboardRowActionMetrics {
-    static let side = PanelControlMetrics.actionHeight
-    static let spacing: CGFloat = 4
-    static let trailingInset: CGFloat = 8
-    /// Centers the buttons on the metadata line without covering the text above it.
-    static let bottomInset: CGFloat = 7
-    private static let gap: CGFloat = 6
-
-    static func width(count: Int) -> CGFloat {
-        count == 0 ? 0 : CGFloat(count) * side + CGFloat(count - 1) * spacing
-    }
-
-    static func reservedWidth(count: Int) -> CGFloat {
-        count == 0 ? 0 : width(count: count) + trailingInset + gap - SnipSnapSpacing.cardContentInset
     }
 }
 

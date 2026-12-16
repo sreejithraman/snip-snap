@@ -2,8 +2,8 @@ import AppKit
 import SnipSnapCore
 import SwiftUI
 
-/// Everything a Clipboard row offers. The context menu lists them all; the hover
-/// buttons and accessibility actions reuse the same titles and shortcuts.
+/// Everything a Clipboard row offers. The context menu lists them all; the
+/// accessibility actions reuse the same titles and shortcuts.
 enum ClipboardEntryCommand: Hashable {
     case copy
     case paste(title: String)
@@ -104,7 +104,7 @@ struct ClipboardEntryCommandContext {
         .primary(pasteOnReturn: pasteOnReturn, canPaste: pasteTitle != nil)
     }
 
-    /// The trailing buttons a hovered or keyboard-selected row shows.
+    /// The actions VoiceOver offers on a row.
     func rowActions(for entry: ClipboardEntry) -> [ClipboardEntryCommand] {
         (pasteTitle.map { [.paste(title: $0)] } ?? []) + [.preview, .togglePin(isPinned: entry.isPinned)]
     }

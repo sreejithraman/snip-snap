@@ -320,24 +320,6 @@ extension PanelTests {
         await fixture.model.clipboardHistory.flushPersistence()
     }
 
-    /// Row action buttons are the only small drag-blocking views; the header and bar are wide.
-    @MainActor
-    private func rowActionButtons(in fixture: HostedPanelFixture, count: Int) async -> [NSPoint] {
-        func find(in view: NSView) -> [CGRect] {
-            let own = view is PanelDragBlockingRegionView ? [view.convert(view.bounds, to: nil)] : []
-            return own + view.subviews.flatMap(find)
-        }
-        var points: [NSPoint] = []
-        _ = await layOut(fixture.hostingView) {
-            points = find(in: fixture.hostingView)
-                .filter { $0.width <= ClipboardRowActionMetrics.side + 1 && $0.width > 0 }
-                .sorted { $0.minX < $1.minX }
-                .map { NSPoint(x: $0.midX, y: $0.midY) }
-            return points.count == count
-        }
-        return points
-    }
-
     @MainActor
     private func click(_ point: NSPoint, modifiers: NSEvent.ModifierFlags = [], in fixture: HostedPanelFixture) throws {
         func event(_ type: NSEvent.EventType) throws -> NSEvent {
@@ -349,69 +331,6 @@ extension PanelTests {
         let down = try event(.leftMouseDown)
         NSApp.postEvent(try event(.leftMouseUp), atStart: true)
         fixture.panel.sendEvent(down)
-    }
-
-    @MainActor
-    func testSelectedClipboardRowActionsPreviewPinAndPasteWithoutSelectingOrDraggingTheCard() async throws {
-        let previous = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
-            $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
-        })
-        let recorder = ApplicationFocusRecorder(frontmostApplication: previous)
-        var focus = recorder.focus
-        focus.pasteModifiersReleased = { true }
-        let posted = expectation(description: "Paste into the destination")
-        let pid = previous.processIdentifier
-        focus.postPaste = { processID in
-            XCTAssertEqual(processID, pid)
-            posted.fulfill()
-            return true
-        }
-        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil, applicationFocus: focus)
-        defer { fixture.close() }
-        let history = fixture.model.clipboardHistory
-        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint basil")])
-        XCTAssertTrue(history.restore(entry))
-        fixture.model.showClipboard()
-        _ = try await clipboardEditor(in: fixture)
-        let before = fixture.pasteboard.changeCount
-
-        // No destination: Preview and Pin only.
-        var buttons = await rowActionButtons(in: fixture, count: 2)
-        XCTAssertEqual(buttons.count, 2)
-        let preview = try XCTUnwrap(buttons.first)
-        XCTAssertNil(fixture.dragSessionController.inspection(atWindowPoint: preview))
-        XCTAssertNotNil(
-            fixture.dragSessionController.inspection(atWindowPoint: NSPoint(x: preview.x - 120, y: preview.y)),
-            "The rest of the card still drags"
-        )
-
-        // A Command-click would toggle selection if it reached the card.
-        try click(preview, modifiers: .command, in: fixture)
-        let dialogs = fixture.coordinator.panelDialogs
-        let opened = Date().addingTimeInterval(2)
-        while !dialogs.isPresented, Date() < opened { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(dialogs.isPresented)
-        fixture.coordinator.dismissPanelDialog(id: .clipboardPreview)
-        _ = try await clipboardEditor(in: fixture)
-        buttons = await rowActionButtons(in: fixture, count: 2)
-        XCTAssertEqual(buttons.count, 2, "Clicking a row action must not enter multi-select")
-
-        try click(buttons[1], in: fixture)
-        let pinned = Date().addingTimeInterval(2)
-        while history.entry(id: entry.id)?.isPinned != true, Date() < pinned {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(history.entry(id: entry.id)?.isPinned, true)
-        XCTAssertEqual(fixture.pasteboard.changeCount, before)
-
-        fixture.coordinator.clipboardDestination.application = previous
-        buttons = await rowActionButtons(in: fixture, count: 3)
-        XCTAssertEqual(buttons.count, 3)
-        try click(buttons[0], in: fixture)
-        await fulfillment(of: [posted], timeout: 2)
-        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint basil")
-        XCTAssertFalse(fixture.panel.isVisible)
-        await history.flushPersistence()
     }
 
     @MainActor
