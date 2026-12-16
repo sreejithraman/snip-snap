@@ -34,6 +34,11 @@ extension AppModel {
         return merged
     }
 
+    /// Adds entries to a list as snips, in the order given: from Add to List or a drop on its tab.
+    func saveClipboardEntries(_ entries: [ClipboardEntry], to listID: UUID) async {
+        for entry in entries { _ = await saveClipboardEntry(entry, to: listID) }
+    }
+
     /// Deletes without asking and offers Undo for a few seconds, as deleting snips does.
     func deleteClipboardEntries(_ ids: [UUID]) {
         guard let deletion = clipboardHistory.deleteForUndo(ids: ids) else { return }

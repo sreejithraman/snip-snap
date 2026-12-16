@@ -269,7 +269,7 @@ private struct PanelPagerTestView: View {
                         controller: probe.dragController,
                         regionID: identity == .clipboard ? .clipboardEntry(probe.clipboardID) : .snip(probe.snipID),
                         adapter: .exporting(
-                            makeExport: { ClipboardEntryDragExportPackage(entry: probe.entry) },
+                            makeExport: { ClipboardEntryDragExportPackage(entries: [probe.entry]) },
                             previewImage: { _, context in NSImage(size: context.sourceFrame.size) }
                         )
                     )

@@ -206,6 +206,9 @@ struct SnipListTabBarView: View {
                     listID: listID
                 )
             }
+        case .clipboard(let payload):
+            let entries = payload.ids.compactMap(model.clipboardHistory.entry(id:))
+            Task { await model.saveClipboardEntries(entries, to: listID) }
         }
     }
 
@@ -344,10 +347,14 @@ struct SnipListTabBarView: View {
 
 enum PanelDropPayload: Transferable, Sendable {
     case snip(SnipDragPayload)
+    case clipboard(ClipboardDragPayload)
 
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation { (payload: SnipDragPayload) in
             PanelDropPayload.snip(payload)
+        }
+        ProxyRepresentation { (payload: ClipboardDragPayload) in
+            PanelDropPayload.clipboard(payload)
         }
     }
 }

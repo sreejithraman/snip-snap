@@ -105,6 +105,35 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testClipboardEntriesDroppedOnAListTabBecomeItsSnips() async throws {
+        let model = AppModel(library: try JSONSnipLibrary(fileURL: try storeURL()), defaults: defaults())
+        await model.reload()
+        let created = await model.createList(name: "Errands", systemImage: "cart")
+        XCTAssertTrue(created)
+        let errands = try XCTUnwrap(model.lists.first { $0.name == "Errands" })
+        model.activeListID = SnipList.inboxID
+        let entries = ["Mint basil", "Cedar pine"].map { ClipboardEntry(items: [ClipboardEntry.textPayload($0)]) }
+
+        // A list tab reads the dragged entries' IDs back from the drag.
+        let provider = NSItemProvider()
+        let ids = try JSONEncoder().encode(ClipboardDragPayload(ids: entries.map(\.id)))
+        provider.registerDataRepresentation(for: .snipSnapClipboardDrag) { load in
+            load(ids, nil)
+            return nil
+        }
+        let dropped = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: PanelDropPayload.self) { continuation.resume(with: $0) }
+        }
+        guard case .clipboard(let payload) = dropped else { return XCTFail("Expected Clipboard entries") }
+        XCTAssertEqual(payload.ids, entries.map(\.id))
+
+        await model.saveClipboardEntries(entries, to: errands.id)
+        let saved = model.snips.filter { $0.listID == errands.id }.map(\.content)
+        XCTAssertEqual(Set(saved), ["Mint basil", "Cedar pine"])
+        XCTAssertEqual(model.activeListID, SnipList.inboxID)
+    }
+
+    @MainActor
     func testAttachmentFilesSurviveToastUndoAndAreRemovedAfterTheNextAction() async throws {
         let url = try storeURL()
         let source = url.deletingLastPathComponent().appendingPathComponent("context.md")

@@ -6,6 +6,17 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let snipSnapSnipDrag = UTType(exportedAs: "world.sree.snipsnap.snip-drag", conformingTo: .json)
+    static let snipSnapClipboardDrag = UTType(exportedAs: "world.sree.snipsnap.clipboard-drag", conformingTo: .json)
+}
+
+/// Clipboard entries dragged within Snip Snap, such as onto a list tab.
+struct ClipboardDragPayload: Codable, Equatable, Sendable, Transferable {
+    let ids: [UUID]
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .snipSnapClipboardDrag)
+            .visibility(.ownProcess)
+    }
 }
 
 struct SnipDragPayload: Codable, Equatable, Sendable, Transferable {

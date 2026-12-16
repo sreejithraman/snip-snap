@@ -17,7 +17,7 @@ final class ClipboardEntryDragExportTests: XCTestCase {
             ]
         )
 
-        let writers = ClipboardEntryDragExportPackage(entry: entry).pasteboardWriters()
+        let writers = ClipboardEntryDragExportPackage(entries: [entry]).pasteboardWriters()
         let items = try writers.map { try XCTUnwrap($0 as? NSPasteboardItem) }
 
         XCTAssertEqual(items.count, 3)
@@ -41,7 +41,7 @@ final class ClipboardEntryDragExportTests: XCTestCase {
         )
 
         let writer = try XCTUnwrap(
-            ClipboardEntryDragExportPackage(entry: entry)
+            ClipboardEntryDragExportPackage(entries: [entry])
                 .pasteboardWriters()
                 .first as? NSPasteboardItem
         )
@@ -61,7 +61,7 @@ final class ClipboardEntryDragExportTests: XCTestCase {
             ]
         )
 
-        let writers = ClipboardEntryDragExportPackage(entry: entry).pasteboardWriters()
+        let writers = ClipboardEntryDragExportPackage(entries: [entry]).pasteboardWriters()
         let items = try writers.map { try XCTUnwrap($0 as? NSPasteboardItem) }
 
         XCTAssertEqual(items.map { $0.string(forType: .fileURL) }, [
@@ -72,10 +72,23 @@ final class ClipboardEntryDragExportTests: XCTestCase {
         XCTAssertNil(items[1].string(forType: .string))
     }
 
-    func testClipboardDragPolicyIsCopyOnly() {
+    func testSeveralEntriesDragTogetherAndNameThemselvesForListTabs() throws {
+        let first = ClipboardEntry(sourceApplication: "Tests", items: [payload(.string, Data("One".utf8))])
+        let second = ClipboardEntry(sourceApplication: "Tests", items: [payload(.png, Data([1, 2]))])
+        let items = try ClipboardEntryDragExportPackage(entries: [first, second]).pasteboardWriters()
+            .map { try XCTUnwrap($0 as? NSPasteboardItem) }
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].string(forType: .string), "One")
+        XCTAssertEqual(items[1].data(forType: .png), Data([1, 2]))
+        let named = try XCTUnwrap(items[0].data(forType: ClipboardEntryDragExportPackage.privateType))
+        XCTAssertEqual(try JSONDecoder().decode(ClipboardDragPayload.self, from: named).ids, [first.id, second.id])
+        XCTAssertNil(items[1].data(forType: ClipboardEntryDragExportPackage.privateType))
+    }
+
+    func testClipboardDragCopiesOutsideAndMayMoveOntoAListTab() {
         XCTAssertEqual(
             ClipboardEntryDragExportPackage.sourceOperationMask(for: .withinApplication),
-            .copy
+            [.copy, .move]
         )
         XCTAssertEqual(
             ClipboardEntryDragExportPackage.sourceOperationMask(for: .outsideApplication),
@@ -85,7 +98,7 @@ final class ClipboardEntryDragExportTests: XCTestCase {
 
     func testEmptyEntryProducesNoDraggingItems() {
         let entry = ClipboardEntry(sourceApplication: "Tests", items: [])
-        let package = ClipboardEntryDragExportPackage(entry: entry)
+        let package = ClipboardEntryDragExportPackage(entries: [entry])
 
         XCTAssertTrue(package.pasteboardWriters().isEmpty)
         let sourceFrame = NSRect(x: 0, y: 0, width: 20, height: 20)
@@ -111,7 +124,7 @@ final class ClipboardEntryDragExportTests: XCTestCase {
             ]
         )
         let sourceFrame = NSRect(x: 18, y: 42, width: 316, height: 94)
-        let package = ClipboardEntryDragExportPackage(entry: entry)
+        let package = ClipboardEntryDragExportPackage(entries: [entry])
 
         let context = PanelDragSourceContext(
             scale: 2,

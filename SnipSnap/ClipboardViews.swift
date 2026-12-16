@@ -258,6 +258,7 @@ struct ClipboardListView: View {
                 selection = SnipSelection.Update(only: entry.id)
                 deliver(action, [entry])
             },
+            dragEntries: { selection.selection.contains(entry.id) ? selectedEntries(in: entries) : [entry] },
             onDraggedOut: { _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .silent) },
             perform: { command in perform(command, on: [entry]) },
             editor: isEditing ? ClipboardInlineTextEditor(history: history, entry: entry, close: endEdit) : nil
@@ -333,9 +334,7 @@ struct ClipboardListView: View {
     }
 
     private func addToList(_ chosen: [ClipboardEntry], listID: UUID) {
-        Task {
-            for entry in chosen { _ = await model.saveClipboardEntry(entry, to: listID) }
-        }
+        Task { await model.saveClipboardEntries(chosen, to: listID) }
     }
 
     private func startSequence(_ chosen: [ClipboardEntry]) {
@@ -574,7 +573,9 @@ struct ClipboardEntryRow: View {
     let onOpen: () -> Void
     /// The leading control's Copy or Paste.
     let onUse: (ClipboardAction) -> Void
-    /// A drop elsewhere copied the entry.
+    /// The entries a drag from this row carries: the selection when the row is in it.
+    var dragEntries: (() -> [ClipboardEntry])? = nil
+    /// Another app took a copy of this entry alone.
     let onDraggedOut: () -> Void
     let perform: (PanelRowCommand) -> Void
     /// The row's inline editor, while the entry's text is being edited.
@@ -587,7 +588,7 @@ struct ClipboardEntryRow: View {
     private var dragAdapter: PanelDragSessionAdapter {
         .exporting(
             makeExport: {
-                ClipboardEntryDragExportPackage(entry: entry)
+                ClipboardEntryDragExportPackage(entries: dragEntries?() ?? [entry])
             },
             previewImage: { _, context in
                 renderDragPreview(
@@ -600,7 +601,7 @@ struct ClipboardEntryRow: View {
                 onBegan: { _ in },
                 onMoved: { _, _ in },
                 onEnded: { _, outcome, _ in
-                    if outcome == .copy { onDraggedOut() }
+                    if outcome == .copy, (dragEntries?() ?? [entry]).count == 1 { onDraggedOut() }
                 }
             )
         )

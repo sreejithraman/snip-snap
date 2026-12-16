@@ -167,9 +167,7 @@ extension PanelTests {
             regionID: .clipboardEntry(entry.id),
             adapter: .exporting(
                 makeExport: {
-                    ClipboardEntryDragExportPackage(
-                        entry: entry
-                    )
+                    ClipboardEntryDragExportPackage(entries: [entry])
                 },
                 previewImage: { _, context in NSImage(size: context.sourceFrame.size) }
             )

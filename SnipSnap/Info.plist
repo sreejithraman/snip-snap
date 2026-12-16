@@ -56,6 +56,16 @@
 			<key>UTTypeIdentifier</key>
 			<string>world.sree.snipsnap.snip-drag</string>
 		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Snip Snap Clipboard Drag</string>
+			<key>UTTypeIdentifier</key>
+			<string>world.sree.snipsnap.clipboard-drag</string>
+		</dict>
 	</array>
 </dict>
 </plist>
