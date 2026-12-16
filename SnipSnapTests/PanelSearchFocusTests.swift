@@ -633,6 +633,25 @@ extension PanelTests {
     }
 
     @MainActor
+    func testPasteWithoutADestinationCopiesAndClosesTheSameWayForSnipsAndEntries() async throws {
+        let snip = Snip(content: "Call the venue", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
+        defer { fixture.close() }
+        fixture.coordinator.deliver(.paste, snips: [snip], destination: nil)
+        try await settle("the snip's paste to close the panel") { !fixture.panel.isVisible }
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "Call the venue")
+        try await settle("the snip to be Done") { fixture.model.snips.first?.isDone == true }
+
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(fixture.model.clipboardHistory.restore(entry))
+        fixture.panel.makeKeyAndOrderFront(nil)
+        try await settle("the panel to return") { fixture.panel.isVisible }
+        fixture.coordinator.deliver(.paste, entryID: entry.id, destination: nil)
+        try await settle("the entry's paste to close the panel") { !fixture.panel.isVisible }
+        XCTAssertEqual(fixture.pasteboard.string(forType: .string), "mint tea")
+    }
+
+    @MainActor
     func testClipboardEditsTextInItsRowLikeAList() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
