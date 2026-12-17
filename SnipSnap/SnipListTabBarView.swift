@@ -109,6 +109,15 @@ struct SnipListTabBarView: View {
         HStack(spacing: 0) {
             ForEach(tabs, id: \.self) { tab in
                 tabButton(tab)
+                    .overlay(alignment: .trailing) {
+                        if tab == .clipboard, !model.displayedLists.isEmpty {
+                            // Keep the vertical divider inside the existing gap between buttons.
+                            HStack { Divider() }
+                                .frame(height: PanelControlMetrics.tabBarHeight / 2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
             }
         }
     }
@@ -186,17 +195,20 @@ struct SnipListTabBarView: View {
     private func performDrop(_ payloads: [PanelDropPayload], in listID: UUID) {
         cancelHoverOpen()
         dropTargetTab = nil
-        guard model.editingID == nil else { return }
+        guard coordinator.libraries.model === model, model.editingID == nil else { return }
         guard payloads.count == 1, let payload = payloads.first else { return }
 
         switch payload {
         case .snip(let payload):
-            Task {
+            model.runLibraryTask {
                 _ = await model.moveToList(
                     ids: payload.ids,
                     listID: listID
                 )
             }
+        case .clipboard(let payload):
+            let entries = payload.ids.compactMap(model.clipboardHistory.entry(id:))
+            Task { await model.saveClipboardEntries(entries, to: listID) }
         }
     }
 
@@ -335,10 +347,14 @@ struct SnipListTabBarView: View {
 
 enum PanelDropPayload: Transferable, Sendable {
     case snip(SnipDragPayload)
+    case clipboard(ClipboardDragPayload)
 
     static var transferRepresentation: some TransferRepresentation {
         ProxyRepresentation { (payload: SnipDragPayload) in
             PanelDropPayload.snip(payload)
+        }
+        ProxyRepresentation { (payload: ClipboardDragPayload) in
+            PanelDropPayload.clipboard(payload)
         }
     }
 }

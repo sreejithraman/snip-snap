@@ -7,7 +7,7 @@ import SnipSnapCore
 extension AppModel {
     func handleCLILibraryRequest(
         _ request: SnipCLIRequest, action: SnipCLILibraryAction,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async throws -> SnipCLIReceipt {
         switch action {
         case .query(let query):

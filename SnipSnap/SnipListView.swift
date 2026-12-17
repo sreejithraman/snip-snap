@@ -4,7 +4,7 @@ import SwiftUI
 
 
 enum PanelFocusTarget: Hashable {
-    case list
+    case list(PanelListScope)
     case clipboard
     case search
     case inlineEntry
@@ -19,6 +19,7 @@ struct SnipListView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     let displayedListID: UUID
+    let scope: PanelListScope
     let isInteractive: Bool
     let dragSessionController: PanelDragSessionController
     @ObservedObject var commandNumberPicker: CommandNumberPicker
@@ -29,6 +30,17 @@ struct SnipListView: View {
     let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
+    let clipboardDestination: ClipboardDestination
+    let canPasteClipboard: Bool
+    let panelUse: PanelUseState
+    let chord: (AppShortcutAction) -> ShortcutKeyChord
+    /// Builds a Clipboard row's menu in Search.
+    let clipboardEntryMenu: ([ClipboardEntry], ColorScheme) -> ClipboardEntryMenu
+    let onClipboardCommand: (PanelRowCommand, ClipboardEntry) -> Void
+    let onClipboardUse: (ClipboardAction, ClipboardEntry) -> Void
+    let onDeliverSnips: (ClipboardAction, [Snip]) -> Void
+    let onDeliverInOrder: ([Snip]) -> Void
+    let onPreviewClipboardEntry: (UUID) -> Void
     let onPreviewAttachments: ([URL], URL) -> Void
     let onRemovePreviewURL: (URL) -> Void
     let onInlineEditEnd: () -> Void
@@ -208,42 +220,30 @@ struct SnipListView: View {
         .onAppear {
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: isInteractive) { _, isInteractive in
             guard isInteractive else { return }
             model.reconcileSelection()
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
             Task { @MainActor in
                 await Task.yield()
-                if !model.isShowingClipboard,
+                if scope == .page, !model.isShowingClipboard,
                    !model.isSearchExpanded,
                    model.activeListID == displayedListID,
                    model.editingID == nil,
                    focusedTarget != .inlineEntry {
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                 }
             }
         }
         .onChange(of: snapshot.orderedVisibleIDs) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onChange(of: clipboardEntries.map(\.id)) { _, _ in
             guard isInteractive else { return }
-            commandNumberPicker.setOrderedTargets(
-                commandNumberTargets(snapshot: snapshot),
-                owner: commandNumberOwner
-            )
+            updateCommandNumbers(snapshot)
         }
         .onDisappear {
             commandNumberPicker.releaseOwner(commandNumberOwner)
@@ -253,9 +253,7 @@ struct SnipListView: View {
                 controller: cardInteractionController,
                 onClickAway: { [model] in
                     guard isInteractive else { return }
-                    model.applySelection(
-                        SnipSelection.Update(selection: [], anchor: nil, focus: nil)
-                    )
+                    model.applySelection(.empty)
                 }
             )
         }
@@ -349,9 +347,21 @@ struct SnipListView: View {
                 }
     }
 
+    private var useSource: PanelUseSource {
+        PanelUseSource(use: panelUse, destination: clipboardDestination, canPaste: canPasteClipboard)
+    }
+
+    private var pasteTitle: String? {
+        let app = clipboardDestination.application
+        return canPasteClipboard && app?.isTerminated == false
+            ? ClipboardPasteTargetReader<EmptyView>.pasteTitle(for: app) : nil
+    }
+
+    /// Clipboard rows in Search: the same row, menu and leading control as in Clipboard.
     private func clipboardEntryRow(_ entry: ClipboardEntry) -> some View {
-        ClipboardEntryRow(
-            entry: model.clipboardHistory.resolvedEntry(entry),
+        let history = model.clipboardHistory
+        return ClipboardEntryRow(
+            entry: history.resolvedEntry(entry),
             dragSessionController: dragSessionController,
             commandNumber: commandNumberPicker.displayedNumber(for: .clipboardEntry(entry.id)),
             onPickCommandNumber: {
@@ -360,17 +370,23 @@ struct SnipListView: View {
             copiedPulse: model.clipboardCopyPulse,
             onPreviewAttachments: onPreviewAttachments,
             filePreviewRevision: clipboardFilePreviewRevision,
-            syncStatus: model.clipboardHistory.status(for: entry),
-            retrySync: { Task { await model.clipboardHistory.syncNow() } }
-        ) {
-            model.placeOnClipboard(.clipboardEntry(entry), feedback: $0)
-        } save: {
-            Task { _ = await model.saveClipboardEntry(entry) }
-        } pin: {
-            Task { await model.clipboardHistory.togglePinned(id: entry.id) }
-        } delete: {
-            model.clipboardHistory.delete(id: entry.id)
-        }
+            syncStatus: history.status(for: entry),
+            retrySync: { Task { await history.syncNow() } },
+            useSource: useSource,
+            interaction: cardInteractionController,
+            contextMenu: PanelCardContextMenu(
+                makeMenu: {
+                    clipboardEntryMenu([entry], colorScheme).makeMenu { onClipboardCommand($0, entry) }
+                },
+                onOpen: {},
+                onClose: {}
+            ),
+            onSelect: { true },
+            onOpen: { onClipboardCommand(.preview, entry) },
+            onUse: { onClipboardUse($0, entry) },
+            onDraggedOut: { _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .silent) },
+            perform: { onClipboardCommand($0, entry) }
+        )
         .background {
             SnipListWindowFrameReader { frame, _ in
                 commandNumberPicker.setRowFrame(
@@ -470,7 +486,7 @@ struct SnipListView: View {
             } else {
                 drag = next
             }
-            Task { @MainActor in
+            model.runLibraryTask {
                 _ = await model.move(
                     ids: move.ids,
                     to: move.listID,
@@ -508,12 +524,13 @@ struct SnipListView: View {
         }
     }
 
-    private func commandNumberTargets(snapshot: SnipListSnapshot) -> [CommandNumberTarget] {
+    private func updateCommandNumbers(_ snapshot: SnipListSnapshot) {
         let snipIDs = snapshot.groups.count > 1
             ? snapshot.orderedVisibleIDs
             : displayedSnips(in: snapshot).map(\.id)
-        return snipIDs.map(CommandNumberTarget.snip)
+        let targets = snipIDs.map(CommandNumberTarget.snip)
             + clipboardEntries.map { .clipboardEntry($0.id) }
+        commandNumberPicker.setOrderedTargets(targets, owner: commandNumberOwner, scope: scope)
     }
 
     private func displayedSnips(in snapshot: SnipListSnapshot) -> [Snip] {
@@ -537,16 +554,12 @@ struct SnipListView: View {
             .frame(width: 1, height: 1)
             .focusable()
             .focusEffectDisabled()
-            .focused($focusedTarget, equals: .list)
+            .focused($focusedTarget, equals: .list(scope))
             .accessibilityHidden(true)
             .background {
-                PanelListKeyTarget { event in
+                PanelListKeyTarget(slot: scope == .search ? \.searchKeyTarget : \.listKeyTarget) { event in
                     handleSelectionKey(event, proxy: proxy)
                 }
-            }
-            .onKeyPress("c", phases: .down) { press in
-                guard press.modifiers.contains(.command) else { return .ignored }
-                return model.copySelection() ? .handled : .ignored
             }
             .onKeyPress(phases: .down) { press in
                 commandNumberPicker.handleKeyPress(press)
@@ -554,23 +567,47 @@ struct SnipListView: View {
     }
 
     private func handleSelectionKey(_ event: NSEvent, proxy: ScrollViewProxy) -> Bool {
-        guard focusedTarget == .list,
+        let isVisible = scope == .search
+            ? model.hasActiveQuery
+            : !model.isSearchExpanded && !model.isShowingClipboard
+        guard isVisible, focusedTarget == .list(scope),
               model.editingID == nil,
-              model.activeListID == displayedListID,
-              !(model.isSearchExpanded || model.isShowingClipboard) || model.hasActiveQuery else {
+              model.activeListID == displayedListID else {
             return false
         }
-        // Dispatch selection from AppKit before SwiftUI enters its key update.
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let isArrowSelection = modifiers.isEmpty || modifiers == .shift
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case String(KeyEquivalent.upArrow.character) where isArrowSelection:
-            moveSelection(by: -1, extending: modifiers == .shift, proxy: proxy)
-        case String(KeyEquivalent.downArrow.character) where isArrowSelection:
-            moveSelection(by: 1, extending: modifiers == .shift, proxy: proxy)
-        case "a" where modifiers == .command && !event.isARepeat:
-            selectAllVisible()
-        default:
+        // Dispatch from AppKit before SwiftUI enters its key update. Space and Delete
+        // stay with the Snips menu, which shows them.
+        guard let key = PanelRowKey(
+            code: event.keyCode, modifiers: event.modifierFlags,
+            characters: event.charactersIgnoringModifiers,
+            use: panelUse.setting, mergeChord: chord(.merge)
+        ) else { return false }
+        let selected = model.selectedSnips
+        switch key {
+        case .move(let offset):
+            moveSelection(by: offset, extending: false, proxy: proxy)
+        case .extend(let offset):
+            moveSelection(by: offset, extending: true, proxy: proxy)
+        case .selectAll:
+            if !event.isARepeat { selectAllVisible() }
+        case .use(let action):
+            // Snips have no formatting to drop, so Option-Shift-Return isn't theirs.
+            guard !action.usesPlainText else { return false }
+            if !event.isARepeat, !selected.isEmpty { onDeliverSnips(action, selected) }
+        case .copy:
+            if !event.isARepeat, !selected.isEmpty { onDeliverSnips(.copy, selected) }
+        case .inOrder:
+            if !event.isARepeat, selected.count > 1 { deliverInOrder(model.selection) }
+        case .togglePin:
+            if !event.isARepeat, !selected.isEmpty { perform(.togglePin(isPinned: false), on: model.selection) }
+        case .edit:
+            if !event.isARepeat, selected.count == 1 { perform(.edit, on: model.selection) }
+        case .delete:
+            if !event.isARepeat, !selected.isEmpty { perform(.delete, on: model.selection) }
+        case .merge:
+            guard SnipCommand.merge.isAvailable(for: selected.count) else { return false }
+            if !event.isARepeat { perform(.merge, on: model.selection) }
+        case .preview, .cancel:
             return false
         }
         return true
@@ -608,16 +645,28 @@ struct SnipListView: View {
                     // Keep the modifiers captured at mouse-down during that delay.
                     let modifiers = selectionModifiers(for: snip.id)
                     model.selectSnip(snip.id, modifiers: modifiers)
-                    focusedTarget = .list
+                    focusedTarget = .list(scope)
                     return modifiers.isEmpty
                 }
                 selectExclusively(snip.id)
                 return true
             },
             onOpen: { edit(snip.id) },
-            onToggleDone: { model.toggleDone(id: snip.id) },
-            onCopy: {
+            useSource: useSource,
+            onToggleDone: { action in
+                // Checking off copies or pastes, as the setting says. Unchecking only unchecks.
+                if snip.isDone || snip.isPinned {
+                    model.toggleDone(id: snip.id)
+                } else {
+                    onDeliverSnips(action, [snip])
+                }
+            },
+            onCopy: { action in
                 selectExclusively(snip.id)
+                guard !action.pastes else {
+                    onDeliverSnips(action, [snip])
+                    return false
+                }
                 return await model.copySnipsAndMarkDoneNow([snip])
             },
             onChooseFiles: {
@@ -709,12 +758,12 @@ struct SnipListView: View {
 
     private func select(_ id: UUID) {
         model.selectSnip(id, modifiers: selectionModifiers(for: id))
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func edit(_ id: UUID) {
         focusedTarget = nil
-        Task { @MainActor in
+        model.runLibraryTask {
             let opened = await model.beginEditing(id)
             if !opened && model.editingID == nil && focusedTarget == nil {
                 focusedTarget = model.restingFocusTarget
@@ -724,10 +773,8 @@ struct SnipListView: View {
 
     private func selectExclusively(_ id: UUID) {
         guard orderedSnipIDs.contains(id) else { return }
-        model.applySelection(
-            SnipSelection.Update(selection: [id], anchor: id, focus: id)
-        )
-        focusedTarget = .list
+        model.applySelection(SnipSelection.Update(only: id))
+        focusedTarget = .list(scope)
     }
 
     private func moveSelection(
@@ -738,9 +785,7 @@ struct SnipListView: View {
         let update = SnipSelection.move(
             by: offset,
             orderedIDs: orderedSnipIDs,
-            selection: model.selection,
-            anchor: model.selectionState.anchor,
-            focus: model.selectionState.focus,
+            current: model.selectionState,
             extending: extending
         )
         guard update != model.selectionState else { return }
@@ -751,16 +796,12 @@ struct SnipListView: View {
     }
 
     private func selectionModifiers(for id: UUID) -> SnipSelection.Modifiers {
-        let flags = cardInteractionController.clickModifiers(for: id)
-        var modifiers: SnipSelection.Modifiers = []
-        if flags.contains(.command) { modifiers.insert(.command) }
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        return modifiers
+        SnipSelection.Modifiers(cardInteractionController.clickModifiers(for: id))
     }
 
     private func selectAllVisible() {
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(scope)
     }
 
     private func contextSelection(for id: UUID) -> Set<UUID> {
@@ -768,36 +809,22 @@ struct SnipListView: View {
     }
 
     private func makeSelectionMenu(for ids: Set<UUID>) -> NSMenu {
-        let menu = NSMenu()
-        menu.font = AppTypography.nativeFont(size: NSFont.systemFontSize)
-        guard !ids.isEmpty else { return menu }
-
-        menu.addPanelAction(SnipCommand.copy.title, systemImage: "doc.on.doc") { perform(.copy, on: ids) }
-        menu.addItem(.separator())
+        guard !ids.isEmpty else { return NSMenu() }
         let selectedSnips = model.snips.filter { ids.contains($0.id) }
-        let allPinned = selectedSnips.allSatisfy(\.isPinned)
-        menu.addPanelAction(allPinned ? String(localized: "Unpin") : String(localized: "Pin")) {
-            Task { await model.setPinned(ids: ids, pinned: !allPinned) }
-        }
-        if ids.count == 1 {
-            menu.addPanelAction(SnipCommand.edit.title, systemImage: "pencil") { perform(.edit, on: ids) }
-        }
-        if SnipCommand.merge.isAvailable(for: ids.count) {
-            menu.addPanelAction(SnipCommand.merge.title, systemImage: "arrow.triangle.merge") { perform(.merge, on: ids) }
-        }
-        if selectedSnips.contains(where: { !$0.isDone && !$0.isPinned }) {
-            menu.addPanelAction(SnipCompletionLanguage.menuActionTitle(isDone: false), systemImage: "checkmark") {
-                model.setDone(true, ids: ids)
-            }
-        }
-        if selectedSnips.contains(where: \.isDone) {
-            menu.addPanelAction(SnipCompletionLanguage.menuActionTitle(isDone: true), systemImage: "arrow.uturn.backward") {
-                model.setDone(false, ids: ids)
-            }
-        }
-        menu.addItem(.separator())
         let movePurpose = ListDestinationPurpose.move(sourceListIDs: Set(selectedSnips.map(\.listID)))
-        menu.addPanelSubmenu(movePurpose.title, systemImage: "folder") { submenu in
+        var menu = PanelRowMenu(kind: .snips, count: ids.count, pasteTitle: pasteTitle, use: panelUse.setting)
+        menu.allPinned = selectedSnips.allSatisfy(\.isPinned)
+        menu.canEdit = true
+        menu.canMerge = SnipCommand.merge.isAvailable(for: ids.count)
+        menu.canMarkDone = selectedSnips.contains { !$0.isDone && !$0.isPinned }
+        menu.canMarkNotDone = selectedSnips.contains(where: \.isDone)
+        menu.canDeliverInOrder = selectedSnips.allSatisfy(\.attachments.isEmpty)
+        menu.moveTitle = movePurpose.title
+        menu.mergeChord = chord(.merge)
+        menu.doneChord = chord(.toggleDone)
+        return menu.makeMenu { command in
+            perform(command, on: ids)
+        } submenu: { _, submenu in
             let destinations = movePurpose.destinations(in: model.lists)
             for list in destinations {
                 submenu.addPanelAction(
@@ -818,28 +845,45 @@ struct SnipListView: View {
                 moveSelectionToNewList(ids)
             }
         }
-        menu.addItem(.separator())
-        menu.addPanelAction(SnipCommand.delete.title, systemImage: "trash", isDestructive: true) {
-            perform(.delete, on: ids)
-        }
-
-        return menu
     }
 
-    private func perform(_ command: SnipCommand, on ids: Set<UUID>) {
-        if command == .edit {
+    private func perform(_ command: PanelRowCommand, on ids: Set<UUID>) {
+        let snips = model.snips.filter { ids.contains($0.id) }
+        switch command {
+        case .copy: onDeliverSnips(.copy, snips)
+        case .paste: onDeliverSnips(.paste, snips)
+        case .togglePin:
+            let pinned = !snips.allSatisfy(\.isPinned)
+            Task { await model.setPinned(ids: ids, pinned: pinned) }
+        case .edit:
             focusedTarget = nil
+            snipCommands.perform(.edit, on: ids)
+        case .merge: snipCommands.perform(.merge, on: ids)
+        case .setDone(let done): model.setDone(done, ids: ids)
+        case .inOrder: deliverInOrder(ids)
+        case .delete: snipCommands.perform(.delete, on: ids)
+        case .plainText, .preview, .moveToList, .addToList, .addTo: break
         }
-        snipCommands.perform(command, on: ids)
+    }
+
+    /// Click order for a selection, list order for a range or a single row's menu.
+    private func deliverInOrder(_ ids: Set<UUID>) {
+        let ordered = ids.isSubset(of: model.selection)
+            ? model.orderedSelectedSnips.filter { ids.contains($0.id) }
+            : model.snips.filter { ids.contains($0.id) }
+        guard ordered.count > 1, ordered.allSatisfy(\.attachments.isEmpty) else { return }
+        onDeliverInOrder(ordered)
     }
 
 }
 
-private struct PanelListKeyTarget: NSViewRepresentable {
+struct PanelListKeyTarget: NSViewRepresentable {
+    let slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?>
     let handleKeyDown: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> PanelListKeyTargetView {
         let view = PanelListKeyTargetView()
+        view.slot = slot
         view.handleKeyDown = handleKeyDown
         return view
     }
@@ -850,18 +894,19 @@ private struct PanelListKeyTarget: NSViewRepresentable {
 }
 
 final class PanelListKeyTargetView: NSView {
+    var slot: ReferenceWritableKeyPath<SnipSnapPanel, PanelListKeyTargetView?> = \.listKeyTarget
     var handleKeyDown: (NSEvent) -> Bool = { _ in false }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if let panel = window as? SnipSnapPanel, panel.listKeyTarget === self {
-            panel.listKeyTarget = nil
+        if let panel = window as? SnipSnapPanel, panel[keyPath: slot] === self {
+            panel[keyPath: slot] = nil
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        (window as? SnipSnapPanel)?.listKeyTarget = self
+        (window as? SnipSnapPanel)?[keyPath: slot] = self
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

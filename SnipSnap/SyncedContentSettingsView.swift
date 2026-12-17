@@ -6,6 +6,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SyncedContentSettingsView: View {
+    @State private var accountPresentation = LibraryAccountPresentation()
+    @Environment(\.libraryAccounts) private var accounts
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: SyncedContentSettingsModel
     @ObservedObject var clipboard: ClipboardHistory
@@ -21,7 +23,7 @@ struct SyncedContentSettingsView: View {
 
     var body: some View {
         Form {
-            Section("iCloud") {
+            Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Sync with iCloud", isOn: syncEnabled)
                         .disabled(!canChangeSync)
@@ -40,9 +42,11 @@ struct SyncedContentSettingsView: View {
                     .disabled(isRetryingSync)
                     .accessibilityIdentifier("retry-icloud-sync")
                 }
+            } header: {
+                deviceHeader(Text("iCloud"))
             }
 
-            Section("Clipboard") {
+            Section {
                 Toggle(isOn: Binding(
                     get: { model.canEnableClipboardSync && clipboard.clipboardSyncEnabled },
                     set: { enabled in
@@ -72,7 +76,11 @@ struct SyncedContentSettingsView: View {
                     .disabled(isRetryingClipboardSync)
                     .accessibilityIdentifier("retry-clipboard-sync")
                 }
+            } header: {
+                deviceHeader(Text("Clipboard"))
             }
+
+            LibraryAccountSettings(presentation: $accountPresentation)
 
             Section {
                 if let enabled = diagnostics.recordingEnabled {
@@ -143,6 +151,7 @@ struct SyncedContentSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .modifier(LibraryAccountDialogs(presentation: $accountPresentation))
         .sheet(item: $diagnosticDetails) { failure in
             AppErrorDetailsView(failure: failure, onClose: { diagnosticDetails = nil })
         }
@@ -190,6 +199,18 @@ struct SyncedContentSettingsView: View {
         self.model = model
         self.clipboard = clipboard
         self.retryAction = retryAction
+    }
+
+    @ViewBuilder
+    private func deviceHeader(_ title: Text) -> some View {
+        if accounts?.accounts.isEmpty == false {
+            HStack {
+                title
+                Text(LibraryAccountMenu.deviceName).foregroundStyle(.secondary)
+            }
+        } else {
+            title
+        }
     }
 
     private var diagnosticMessage: String {

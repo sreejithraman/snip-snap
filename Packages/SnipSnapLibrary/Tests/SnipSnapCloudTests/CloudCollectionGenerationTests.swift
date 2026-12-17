@@ -622,9 +622,12 @@ extension CloudCollectionCoordinatorTests {
       transport: transport, driver: driver, makeDescriptor: { active }
     )
 
-    _ = try await coordinator.synchronize()
-    _ = try await coordinator.retrySynchronization()
+    await driver.resetNextSend(.settled)
+    let transferred = try await coordinator.synchronize()
+    let retried = try await coordinator.retrySynchronization()
     let events = await driver.events()
+    XCTAssertEqual(transferred, .settled(namespace(active)))
+    XCTAssertEqual(retried, .on(namespace(active)))
 
     XCTAssertEqual(
       events,

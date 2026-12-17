@@ -5,7 +5,11 @@ import SnipSnapCore
 final class SnipSnapPanel: NSPanel {
     private(set) var restoredSavedFrame = false
     private weak var presentedModalWindow: NSWindow?
+    // Search can appear and disappear while the underlying page stays mounted.
     weak var listKeyTarget: PanelListKeyTargetView?
+    weak var searchKeyTarget: PanelListKeyTargetView?
+    weak var clipboardKeyTarget: PanelListKeyTargetView?
+    var canStartClipboardFilter: () -> Bool = { false }
 
     func setPresentedModalWindow(_ window: NSWindow?) {
         presentedModalWindow = window
@@ -73,15 +77,43 @@ final class SnipSnapPanel: NSPanel {
                 break
             }
         }
+        if event.type == .keyDown, presentedModalWindow == nil,
+           firstResponder === self || firstResponder === contentView,
+           event.modifierFlags.intersection([.command, .control, .function]).isEmpty,
+           let character = event.charactersIgnoringModifiers?.unicodeScalars.first,
+           !CharacterSet.controlCharacters.contains(character), canStartClipboardFilter(),
+           let contentView, let field = clipboardFilter(in: contentView) {
+            // The tab can mount the filter one turn before SwiftUI moves focus. Let AppKit
+            // deliver the original event to its editor, including dead keys and input methods.
+            makeFirstResponder(field)
+        }
         if handleListKey(event) { return }
         super.sendEvent(event)
     }
 
+    private func clipboardFilter(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEnabled, field.isEditable,
+           !field.isHiddenOrHasHiddenAncestor, field.placeholderString == PanelHeaderView.clipboardFilterPrompt {
+            return field
+        }
+        for child in view.subviews {
+            if let field = clipboardFilter(in: child) { return field }
+        }
+        return nil
+    }
+
     private func handleListKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              presentedModalWindow == nil,
-              let responder = firstResponder as? NSView,
-              !(responder is NSTextView) else { return false }
-        return listKeyTarget?.handleKeyDown(event) ?? false
+        guard event.type == .keyDown, presentedModalWindow == nil else { return false }
+        if firstResponder === self, event.charactersIgnoringModifiers == "\u{1B}" {
+            return clipboardKeyTarget?.handleKeyDown(event) == true
+        }
+        guard let responder = firstResponder as? NSView else { return false }
+        if let editor = responder as? NSTextView {
+            guard !editor.hasMarkedText() else { return false }
+            return clipboardKeyTarget?.handleKeyDown(event) == true
+        }
+        return clipboardKeyTarget?.handleKeyDown(event) == true
+            || searchKeyTarget?.handleKeyDown(event) == true
+            || listKeyTarget?.handleKeyDown(event) == true
     }
 }

@@ -97,6 +97,39 @@ struct PanelInlineFailureView: View {
     }
 }
 
+struct PanelActionDialog<Content: View, Actions: View>: View {
+    let title: Text
+    let systemImage: String
+    var detail: Text?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
+            HStack {
+                Label { title } icon: { Image(systemName: systemImage) }
+                    .appFont(.title3, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let detail {
+                    detail
+                        .appFont(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+            Divider()
+            HStack(spacing: SnipSnapSpacing.relatedContent) {
+                Spacer(minLength: 0)
+                actions()
+            }
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+        }
+        .padding(SnipSnapSpacing.paneContentInset)
+    }
+}
+
 struct PanelConfirmationDialog: View {
     let title: String
     let message: String
@@ -106,33 +139,29 @@ struct PanelConfirmationDialog: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SnipSnapSpacing.paneContentInset) {
-            Text(title)
-                .appFont(.headline)
+        PanelActionDialog(title: Text(title), systemImage: isDestructive ? "trash" : "square.and.arrow.down") {
             Text(message)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                if isDestructive {
-                    Button(confirmTitle, role: .destructive, action: onConfirm)
-                        .buttonStyle(.bordered)
-                } else {
-                    AppPrimaryActionButton(action: onConfirm) {
-                        Text(confirmTitle)
-                    }
-                    .keyboardShortcut(.defaultAction)
+        } actions: {
+            Button("Cancel", role: .cancel, action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            if isDestructive {
+                Button(confirmTitle, role: .destructive, action: onConfirm)
+                    .buttonStyle(.bordered)
+            } else {
+                AppPrimaryActionButton(action: onConfirm) {
+                    Text(confirmTitle)
                 }
+                .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(SnipSnapSpacing.paneContentInset)
     }
 }
 
 private struct PanelDialogSurface: View {
     let content: AnyView
+    let width: CGFloat
 
     var body: some View {
         let shape = RoundedRectangle(
@@ -140,7 +169,7 @@ private struct PanelDialogSurface: View {
             style: .continuous
         )
         content
-            .frame(width: PanelDialogMetrics.width)
+            .frame(width: width)
             .background(Color(nsColor: .windowBackgroundColor), in: shape)
             .clipShape(shape)
     }
@@ -150,6 +179,15 @@ private struct PanelDialogSurface: View {
 enum PanelDialogDismissalReason {
     case close
     case parentHide
+}
+
+private extension PanelDialogID {
+    var showsClipboardContent: Bool {
+        switch self {
+        case .clipboardPreview: true
+        default: false
+        }
+    }
 }
 
 private final class PanelDialogWindow: NSPanel {
@@ -178,7 +216,10 @@ final class PanelDialogPresenter {
         guard windowController == nil else { return }
 
         let hostingController = NSHostingController(
-            rootView: PanelDialogSurface(content: content)
+            rootView: PanelDialogSurface(
+                content: content,
+                width: id.showsClipboardContent ? PanelDialogMetrics.clipboardContentWidth : PanelDialogMetrics.width
+            )
                 .appFont(.body)
         )
         let window = PanelDialogWindow(
@@ -245,12 +286,14 @@ final class PanelDialogPresenter {
     }
 
     private func position(_ window: NSWindow, over parent: NSWindow) {
-        window.setFrameOrigin(
-            NSPoint(
-                x: parent.frame.midX - window.frame.width / 2,
-                y: parent.frame.midY - window.frame.height / 2
-            )
-        )
+        var frame = window.frame
+        frame.origin = NSPoint(x: parent.frame.midX - frame.width / 2, y: parent.frame.midY - frame.height / 2)
+        if id?.showsClipboardContent == true, let screen = parent.screen {
+            let bounds = screen.visibleFrame
+            frame.origin.x = max(bounds.minX, min(frame.minX, bounds.maxX - frame.width))
+            frame.origin.y = max(bounds.minY, min(frame.minY, bounds.maxY - frame.height))
+        }
+        window.setFrameOrigin(frame.origin)
     }
 
     private func finishDismissal(

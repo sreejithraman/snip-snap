@@ -1181,187 +1181,96 @@ final class SnipListModelsTests: XCTestCase {
         )
     }
 
-    func testSnipSelectionPlainClickDoesNotStartAndClearsBatchSelection() {
+    func testSnipSelectionPlainClickSelectsOneRowInListsAndClipboard() {
         let first = UUID()
         let second = UUID()
         let orderedIDs = [first, second]
 
-        let untouched = SnipSelection.click(
-            first,
-            orderedIDs: orderedIDs,
-            selection: [],
-            anchor: nil,
-            focus: nil,
+        let selected = SnipSelection.click(first, orderedIDs: orderedIDs, current: .empty, modifiers: [])
+        XCTAssertEqual(selected, SnipSelection.Update(only: first))
+
+        let replaced = SnipSelection.click(
+            second, orderedIDs: orderedIDs,
+            current: SnipSelection.Update(order: [first, second], anchor: first, focus: second),
             modifiers: []
         )
-        XCTAssertTrue(untouched.selection.isEmpty)
-        XCTAssertNil(untouched.anchor)
-        XCTAssertNil(untouched.focus)
+        XCTAssertEqual(replaced.order, [second])
+        XCTAssertEqual(replaced.anchor, second)
+        XCTAssertEqual(replaced.focus, second)
 
-        let cleared = SnipSelection.click(
-            second,
-            orderedIDs: orderedIDs,
-            selection: [first],
-            anchor: first,
-            focus: first,
-            modifiers: []
-        )
-        XCTAssertTrue(cleared.selection.isEmpty)
-        XCTAssertNil(cleared.anchor)
-        XCTAssertNil(cleared.focus)
+        let offList = SnipSelection.click(UUID(), orderedIDs: orderedIDs, current: replaced, modifiers: [])
+        XCTAssertEqual(offList, replaced)
     }
 
-    func testSnipSelectionCommandClickStartsThenTogglesBatchSelection() {
-        let first = UUID()
-        let second = UUID()
-        let orderedIDs = [first, second]
+    func testSnipSelectionCommandClickTogglesAndRemembersClickOrder() {
+        let ids = (0..<3).map { _ in UUID() }
 
-        let started = SnipSelection.click(
-            first,
-            orderedIDs: orderedIDs,
-            selection: [],
-            anchor: nil,
-            focus: nil,
-            modifiers: .command
-        )
-        XCTAssertEqual(started.selection, [first])
-        XCTAssertEqual(started.anchor, first)
-        XCTAssertEqual(started.focus, first)
+        let started = SnipSelection.click(ids[2], orderedIDs: ids, current: .empty, modifiers: .command)
+        XCTAssertEqual(started.order, [ids[2]])
+        XCTAssertEqual(started.anchor, ids[2])
 
-        let added = SnipSelection.click(
-            second,
-            orderedIDs: orderedIDs,
-            selection: started.selection,
-            anchor: started.anchor,
-            focus: started.focus,
-            modifiers: .command
-        )
-        XCTAssertEqual(added.selection, [first, second])
-        XCTAssertEqual(added.anchor, second)
-        XCTAssertEqual(added.focus, second)
+        let added = SnipSelection.click(ids[0], orderedIDs: ids, current: started, modifiers: .command)
+        let third = SnipSelection.click(ids[1], orderedIDs: ids, current: added, modifiers: .command)
+        XCTAssertEqual(third.order, [ids[2], ids[0], ids[1]], "Paste in Order follows click order")
+        XCTAssertEqual(third.focus, ids[1])
 
-        let removed = SnipSelection.click(
-            first,
-            orderedIDs: orderedIDs,
-            selection: added.selection,
-            anchor: added.anchor,
-            focus: added.focus,
-            modifiers: .command
-        )
-        XCTAssertEqual(removed.selection, [second])
+        let removed = SnipSelection.click(ids[2], orderedIDs: ids, current: third, modifiers: .command)
+        XCTAssertEqual(removed.order, [ids[0], ids[1]])
+        XCTAssertEqual(removed.anchor, ids[0])
     }
 
-    func testSnipSelectionShiftClickUsesVisibleCommandClickAnchor() {
+    func testSnipSelectionShiftClickSelectsARangeInListOrder() {
         let ids = (0..<4).map { _ in UUID() }
-        let shiftWithoutSelection = SnipSelection.click(
-            ids[3],
-            orderedIDs: ids,
-            selection: [],
-            anchor: nil,
-            focus: nil,
-            modifiers: .shift
-        )
-        XCTAssertTrue(shiftWithoutSelection.selection.isEmpty)
-        XCTAssertNil(shiftWithoutSelection.anchor)
-        XCTAssertNil(shiftWithoutSelection.focus)
+        let alone = SnipSelection.click(ids[3], orderedIDs: ids, current: .empty, modifiers: .shift)
+        XCTAssertEqual(alone, SnipSelection.Update(only: ids[3]))
 
-        let start = SnipSelection.click(
-            ids[1],
-            orderedIDs: ids,
-            selection: [],
-            anchor: nil,
-            focus: nil,
-            modifiers: .command
-        )
+        let start = SnipSelection.click(ids[3], orderedIDs: ids, current: .empty, modifiers: [])
+        let range = SnipSelection.click(ids[1], orderedIDs: ids, current: start, modifiers: .shift)
+        XCTAssertEqual(range.order, Array(ids[1...3]), "A range keeps list order, whichever way it was made")
+        XCTAssertEqual(range.anchor, ids[3])
+        XCTAssertEqual(range.focus, ids[1])
 
-        let clickedRange = SnipSelection.click(
-            ids[3],
-            orderedIDs: ids,
-            selection: start.selection,
-            anchor: start.anchor,
-            focus: start.focus,
-            modifiers: .shift
-        )
-        XCTAssertEqual(clickedRange.selection, Set(ids[1...3]))
-        XCTAssertEqual(clickedRange.anchor, ids[1])
-        XCTAssertEqual(clickedRange.focus, ids[3])
+        let picked = SnipSelection.click(ids[0], orderedIDs: ids, current: .empty, modifiers: .command)
+        let joined = SnipSelection.click(ids[2], orderedIDs: ids, current: picked, modifiers: [.command, .shift])
+        XCTAssertEqual(joined.order, Array(ids[0...2]))
 
-        let staleAnchor = SnipSelection.click(
-            ids[3],
-            orderedIDs: ids,
-            selection: [ids[2]],
-            anchor: ids[1],
-            focus: ids[1],
-            modifiers: .shift
-        )
-        XCTAssertEqual(staleAnchor.selection, [ids[2]])
-        XCTAssertEqual(staleAnchor.anchor, ids[1])
-        XCTAssertEqual(staleAnchor.focus, ids[1])
-
-        let contracted = SnipSelection.move(
-            by: -1,
-            orderedIDs: ids,
-            selection: clickedRange.selection,
-            anchor: clickedRange.anchor,
-            focus: clickedRange.focus,
-            extending: true
-        )
-        XCTAssertEqual(contracted.selection, Set(ids[1...2]))
-        XCTAssertEqual(contracted.anchor, ids[1])
+        let contracted = SnipSelection.move(by: 1, orderedIDs: ids, current: range, extending: true)
+        XCTAssertEqual(contracted.order, Array(ids[2...3]))
+        XCTAssertEqual(contracted.anchor, ids[3])
         XCTAssertEqual(contracted.focus, ids[2])
     }
 
     func testSnipSelectionArrowStartsAtTheNearestListEdge() {
         let ids = (0..<3).map { _ in UUID() }
-
-        let down = SnipSelection.move(
-            by: 1,
-            orderedIDs: ids,
-            selection: [],
-            anchor: nil,
-            focus: nil,
-            extending: false
-        )
-        XCTAssertEqual(down.selection, [ids[0]])
-
-        let up = SnipSelection.move(
-            by: -1,
-            orderedIDs: ids,
-            selection: [],
-            anchor: nil,
-            focus: nil,
-            extending: false
-        )
-        XCTAssertEqual(up.selection, [ids[2]])
+        let down = SnipSelection.move(by: 1, orderedIDs: ids, current: .empty, extending: false)
+        XCTAssertEqual(down.order, [ids[0]])
+        let up = SnipSelection.move(by: -1, orderedIDs: ids, current: .empty, extending: false)
+        XCTAssertEqual(up.order, [ids[2]])
     }
 
     func testSnipSelectionArrowContinuesFromAnExternalSelection() {
         let ids = (0..<3).map { _ in UUID() }
-
         let moved = SnipSelection.move(
-            by: 1,
-            orderedIDs: ids,
-            selection: [ids[1]],
-            anchor: nil,
-            focus: nil,
-            extending: false
+            by: 1, orderedIDs: ids,
+            current: SnipSelection.Update(order: [ids[1]], anchor: nil, focus: nil), extending: false
         )
-
-        XCTAssertEqual(moved.selection, [ids[2]])
-        XCTAssertEqual(moved.anchor, ids[2])
-        XCTAssertEqual(moved.focus, ids[2])
+        XCTAssertEqual(moved, SnipSelection.Update(only: ids[2]))
 
         let staleFocus = SnipSelection.move(
-            by: 1,
-            orderedIDs: ids,
-            selection: [ids[0]],
-            anchor: ids[2],
-            focus: ids[2],
-            extending: false
+            by: 1, orderedIDs: ids,
+            current: SnipSelection.Update(order: [ids[0]], anchor: ids[2], focus: ids[2]), extending: false
         )
-        XCTAssertEqual(staleFocus.selection, [ids[1]])
-        XCTAssertEqual(staleFocus.anchor, ids[1])
-        XCTAssertEqual(staleFocus.focus, ids[1])
+        XCTAssertEqual(staleFocus, SnipSelection.Update(only: ids[1]))
+    }
+
+    func testSnipSelectionKeepsOrderForVisibleRowsOnly() {
+        let ids = (0..<3).map { _ in UUID() }
+        let selection = SnipSelection.Update(order: [ids[2], ids[0]], anchor: ids[2], focus: ids[0])
+        let kept = selection.keeping([ids[0], ids[1]])
+        XCTAssertEqual(kept.order, [ids[0]])
+        XCTAssertEqual(kept.anchor, ids[0])
+        XCTAssertEqual(kept.focus, ids[0])
+        XCTAssertEqual(SnipSelection.all(ids).order, ids)
     }
 
     func testListSnapshotBuildsGroupsAndSelectedPayloadOnceInListOrder() {

@@ -129,14 +129,20 @@ struct ShortcutKeyChord: Codable, Hashable, Sendable {
         let command = UInt32(cmdKey)
         let commandShift = UInt32(cmdKey | shiftKey)
         if conflictsWithSystemCommand { return true }
+        let returnKeys = [kVK_Return, kVK_ANSI_KeypadEnter]
         if modifiers == command {
-            if [kVK_Return, kVK_ANSI_KeypadEnter].contains(key) { return true }
+            if returnKeys.contains(key) || key == kVK_Delete { return true }
+            // Copy, Edit, Pin and Preview act on panel rows.
             return [
-                kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_F, kVK_ANSI_S,
-                kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z, kVK_ANSI_Slash,
+                kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_E, kVK_ANSI_F, kVK_ANSI_P, kVK_ANSI_S,
+                kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z, kVK_ANSI_Slash,
             ].contains(key)
         }
-        if modifiers == commandShift && key == kVK_ANSI_Z { return true }
+        if modifiers == commandShift && (key == kVK_ANSI_Z || returnKeys.contains(key)) { return true }
+        // Option-Return runs the other action; Option-Shift-Return uses plain text.
+        if [UInt32(optionKey), UInt32(optionKey | shiftKey)].contains(modifiers), returnKeys.contains(key) {
+            return true
+        }
         if modifiers == UInt32(shiftKey)
             && [kVK_Tab, kVK_UpArrow, kVK_DownArrow].contains(key) {
             return true
@@ -469,8 +475,10 @@ final class ShortcutSettings: ObservableObject {
             .flatMap { try? JSONDecoder().decode(AppShortcutConfiguration.self, from: $0) }
         let repairedGlobal = decodedGlobal.map { configuration in
             var repaired = configuration
+            // Typing shortcuts, and chords a later version reserves, reset alone.
             let unsafeActions = GlobalHotKeyAction.allCases.filter {
-                configuration.trigger(for: $0).chord?.isShiftOnlyLetter == true
+                let chord = configuration.trigger(for: $0).chord
+                return chord?.isShiftOnlyLetter == true || chord?.conflictsWithFixedCommand == true
             }
             var usedTriggers = Set(GlobalHotKeyAction.allCases
                 .filter { !unsafeActions.contains($0) }
@@ -489,6 +497,10 @@ final class ShortcutSettings: ObservableObject {
         let validDecodedGlobal = repairedGlobal.flatMap { $0.isValid ? $0 : nil }
         var resolvedGlobal = validDecodedGlobal ?? .snipSnapDefaults
         var resolvedApp = (decodedApp ?? .snipSnapDefaults).fillingMissingDefaults
+        // A saved chord that a later version reserves resets alone, keeping the other custom shortcuts.
+        for action in AppShortcutAction.allCases where resolvedApp.chord(for: action).conflictsWithFixedCommand {
+            resolvedApp.set(action.defaultChord, for: action)
+        }
         if !resolvedApp.isValid {
             resolvedApp = .snipSnapDefaults
         }

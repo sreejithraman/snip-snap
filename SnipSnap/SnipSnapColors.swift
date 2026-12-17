@@ -8,6 +8,7 @@ enum SnipSnapColors {
     static let textError = AnyShapeStyle(Color(nsColor: .systemRed))
     static let doneStrikethrough = Color.secondary
 
+    static let searchMatch = Color(nsColor: .findHighlightColor).opacity(0.35)
     static let selectionEdge = Color.primary.opacity(0.50)
     static let compactSubduedFill = Color.primary.opacity(0.05)
     static let dropTargetFill = Color.primary.opacity(0.08)
@@ -43,6 +44,9 @@ enum SnipSnapColors {
     static let attachmentFill = Color.primary.opacity(0.055)
     static let attachmentEdge = Color.primary.opacity(0.12)
     static let contentCardEdge = Color(nsColor: .separatorColor)
+    static let clipboardGlassBacking = Color(nsColor: .controlBackgroundColor).opacity(0.65)
+    static var clipboardSequenceDetail: some ShapeStyle { .primary.opacity(0.75) }
+    static let clipboardDocument = Color(nsColor: .textBackgroundColor)
 
     static func contentCardShadow(isSelected: Bool) -> Color {
         Color.black.opacity(isSelected ? 0.14 : 0.10)

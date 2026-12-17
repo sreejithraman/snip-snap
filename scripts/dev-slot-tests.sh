@@ -82,6 +82,148 @@ stale_list="$(
         "$script_dir/dev-slot.sh" claim
 )" == 1 ]]
 
+# Exercise automatic cleanup without putting fixtures in the user's Trash.
+cleanup_state="${test_dir:A}/Dev テスト"
+mkdir -p "$test_dir/bin"
+cat > "$test_dir/bin/trash" <<'SH'
+#!/bin/zsh
+set -eu
+[[ "$1" == -s ]] || exit 2
+shift
+for target in "$@"; do
+    [[ "$target" == "$SNIP_SNAP_DEV_STATE_DIR"/* ]] || exit 2
+    if [[ -f "$SNIP_SNAP_DEV_STATE_DIR/fail-trash" && "$target" == *.app ]]; then
+        exit 1
+    fi
+    destination="$SNIP_SNAP_DEV_STATE_DIR/trashed/${target#"$SNIP_SNAP_DEV_STATE_DIR/"}"
+    mkdir -p "${destination:h}"
+    mv "$target" "$destination"
+done
+print "Moved fixture"
+SH
+chmod +x "$test_dir/bin/trash"
+cleanup_slots() {
+    LC_ALL=C SNIP_SNAP_DEV_STATE_DIR="$cleanup_state" SNIP_SNAP_DEV_WORKTREE="${2:-$replacement_worktree}" \
+        SNIP_SNAP_TRASH="$test_dir/bin/trash" "$script_dir/dev-slot.sh" "$1"
+}
+fixture_build() {
+    local root="$cleanup_state/build/$1"
+    mkdir -p "$root/Build/Products/$2" "$root/Build/Intermediates.noindex"
+    /usr/bin/plutil -create binary1 "$root/info.plist"
+    /usr/bin/plutil -insert WorkspacePath -string "$3/SnipSnap.xcodeproj" "$root/info.plist"
+}
+if cleanup_slots invalid 2>/dev/null; then exit 1; fi
+[[ ! -e "$cleanup_state" ]]
+mkdir -p "$cleanup_state"/locks/{slot-1,ios-slot-2,cloud-macos-slot-3}
+print -r -- "$$" > "$cleanup_state/locks/slot-1/owner"
+print -r -- "$$" > "$cleanup_state/locks/cloud-macos-slot-3/owner"
+/usr/bin/true &
+exited_pid=$!
+wait "$exited_pid"
+print -r -- "$exited_pid" > "$cleanup_state/locks/ios-slot-2/owner"
+print -r -- "$(ps -o pgid= -p $$)" > "$cleanup_state/locks/ios-slot-2/active-command"
+locked_list="$(cleanup_slots list)"
+for n in 1 2 3; do
+    [[ "$locked_list" == *"Snip Snap Dev $n: still in use"* ]]
+done
+for marker in "$cleanup_state"/locks/*/{owner,active-command}(N); do
+    print -r -- "$exited_pid" > "$marker"
+done
+fixture_build slot-1 Debug "$stale_worktree"
+fixture_build ios-slot-1 Debug-iphonesimulator "$stale_worktree"
+fixture_build ios-device-slot-1 Debug-iphoneos "$stale_worktree"
+fixture_build slot-2 Debug "$replacement_worktree"
+for n in {3..8}; do
+    fixture_build "slot-$n" Debug "$stale_worktree"
+done
+fixture_build cloud-macos-slot-9 Debug "$stale_worktree"
+fixture_build cloud-ios-slot-9 Debug-iphoneos "$stale_worktree"
+touch "$test_dir/not-a-directory"
+fixture_build slot-10 Debug "$test_dir/not-a-directory/tree"
+mkdir -p "$cleanup_state"/{claims/slot-{1,3,4},locks/slot-5,data/slot-1,runtime/slot-1} \
+    "$cleanup_state/build/slot-1"/{SourcePackages,Logs,TestResults,Build/ProfileData,Build/Products/Release} \
+    "$cleanup_state/build/slot-1/ModuleCache.noindex"
+print -r -- "$stale_worktree" > "$cleanup_state/claims/slot-1/owner"
+print -r -- "$test_dir/worktree-c" > "$cleanup_state/claims/slot-3/owner"
+print broken > "$cleanup_state/build/slot-6/info.plist"
+mv "$cleanup_state/build/slot-7/Build" "$test_dir/external"
+ln -s "$test_dir/external" "$cleanup_state/build/slot-7/Build"
+exec {open_product}>"$cleanup_state/build/slot-8/Build/Products/Debug/in-use"
+cloud_app=SnipSnapCloudDev9.app
+mkdir -p "$cleanup_state/build/cloud-macos-slot-9/Build/Products/Debug/$cloud_app/Contents" \
+    "$cleanup_state/apps/cloud-slot-9/$cloud_app/Contents" \
+    "$cleanup_state/build/cloud-ios-slot-9/Build/Products/Debug-iphoneos/Snip Snap iOS.app" \
+    "$cleanup_state/apps/cloud-slot-9/Snip Snap iOS.app" \
+    "$cleanup_state/apps/cloud-slot-9/.cloud-install.saved/previous.app"
+touch "$cleanup_state/apps/cloud-slot-9/Snip Snap iOS.app/different"
+exec {cloud_file}>"$cleanup_state/apps/cloud-slot-9/$cloud_app/Contents/running"
+cleanup_slots list >/dev/null
+[[ ! -d "$cleanup_state/locks/slot-1" && ! -d "$cleanup_state/locks/ios-slot-2" ]]
+[[ -d "$cleanup_state/locks/cloud-macos-slot-3" ]]
+[[ "$(cleanup_slots claim)" == 1 ]]
+[[ -d "$cleanup_state/trashed/build/slot-1/Build/Products/Debug" ]]
+[[ -d "$cleanup_state/trashed/build/slot-1/ModuleCache.noindex" ]]
+for name in slot-1 ios-slot-1 ios-device-slot-1; do
+    [[ ! -e "$cleanup_state/build/$name/Build/Intermediates.noindex" ]]
+    debug_products=("$cleanup_state/build/$name/Build/Products"/Debug*(N))
+    (( ${#debug_products} == 0 ))
+done
+[[ -d "$cleanup_state/apps/cloud-slot-9/$cloud_app" ]]
+[[ -d "$cleanup_state/build/slot-10/Build/Products/Debug" ]]
+for kept in "$cleanup_state"/{data/slot-1,runtime/slot-1} \
+    "$cleanup_state/build/slot-1"/{SourcePackages,Logs,TestResults,Build/ProfileData,Build/Products/Release} \
+    "$cleanup_state/build"/slot-{2,3,4,5,6,7,8}/Build/Products/Debug; do
+    [[ -d "$kept" ]]
+done
+busy_list="$(cleanup_slots list)"
+for n in 5 8 9; do
+    [[ "$busy_list" == *"Snip Snap Dev $n: still in use"* ]]
+done
+if SNIP_SNAP_DEV_SLOT=8 cleanup_slots claim "$test_dir/worktree-a" >/dev/null 2>&1; then
+    print -u2 "A running Dev build's slot was reassigned."
+    exit 1
+fi
+mkdir -p "$cleanup_state"/claims/slot-{2,6,7,10}
+[[ "$(cleanup_slots claim "$test_dir/worktree-a")" == 11 ]]
+exec {open_product}>&-
+exec {cloud_file}>&-
+rm "$cleanup_state/apps/cloud-slot-9/$cloud_app/Contents/running"
+rmdir "$cleanup_state/locks/slot-5"
+touch "$cleanup_state/fail-trash"
+[[ "$(cd "$cleanup_state/build/slot-5" && cleanup_slots claim 2>"$test_dir/cleanup-error")" == 1 ]]
+grep -q "Will retry" "$test_dir/cleanup-error"
+[[ -d "$cleanup_state/build/slot-5/Build/Products/Debug" ]]
+[[ -d "$cleanup_state/build/cloud-macos-slot-9/Build/Products/Debug/$cloud_app" ]]
+rm "$cleanup_state/fail-trash"
+cleanup_slots list >/dev/null
+[[ ! -e "$cleanup_state/apps/cloud-slot-9/$cloud_app" ]]
+[[ ! -e "$cleanup_state/build/cloud-macos-slot-9/Build/Products/Debug" ]]
+[[ ! -e "$cleanup_state/build/cloud-ios-slot-9/Build/Products/Debug-iphoneos" ]]
+[[ -f "$cleanup_state/apps/cloud-slot-9/Snip Snap iOS.app/different" ]]
+[[ -d "$cleanup_state/apps/cloud-slot-9/.cloud-install.saved/previous.app" ]]
+[[ ! -e "$cleanup_state/build/slot-5/Build/Products/Debug" ]]
+[[ ! -e "$cleanup_state/build/slot-8/Build/Products/Debug" ]]
+
+# A failed open-file check must protect every candidate, including its slot number.
+fixture_build slot-12 Debug "$stale_worktree"
+fixture_build ios-slot-13 Debug-iphonesimulator "$stale_worktree"
+/usr/bin/python3 -I - "$script_dir/prune-dev-builds.py" "$cleanup_state" <<'PY'
+import contextlib, io, runpy, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+
+prune = runpy.run_path(sys.argv[1])['prune']
+busy = io.StringIO()
+with patch('subprocess.check_output', side_effect=subprocess.TimeoutExpired('lsof', 10)), \
+        patch('subprocess.run') as trash, contextlib.redirect_stdout(busy):
+    try:
+        prune(Path(sys.argv[2]), 1000)
+    except subprocess.TimeoutExpired:
+        pass
+    trash.assert_not_called()
+assert set(busy.getvalue().split()) == {'12', '13'}
+PY
+
 pending_state="$test_dir/pending-state"
 mkdir -p "$pending_state/claims/slot-1" "$test_dir/pending-worktree"
 pending_list="$(

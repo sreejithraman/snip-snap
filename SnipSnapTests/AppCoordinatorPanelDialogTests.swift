@@ -92,7 +92,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: settings,
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let fileDrops = PanelFileDropController()
         let content = ContentView(
@@ -294,6 +295,7 @@ extension AppCoordinatorTests {
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults(),
             beginFilePanel: { _, _, _ in XCTFail("No picker may begin during hide") }
         )
         coordinator.attachPanelWindow(parent)
@@ -400,7 +402,8 @@ extension AppCoordinatorTests {
     private func panelWithOpenDialog(for model: AppModel) -> (coordinator: AppCoordinator, parent: SnipSnapPanel) {
         let coordinator = AppCoordinator(
             model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let parent = SnipSnapPanel.make(
             contentViewController: NSHostingController(rootView: Text("Panel")),

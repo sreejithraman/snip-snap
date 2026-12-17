@@ -137,6 +137,9 @@ platform_arguments=(
 )
 if [[ "$platform" == macos ]]; then
     product_name=SnipSnapCloudDev
+    signing_policy_mac_entitlements \
+        "$(signing_policy_entitlement_path "$repo_dir" "$app_entitlements")" "$temp_root/Mac.entitlements"
+    app_entitlements="$temp_root/Mac.entitlements"
     [[ -z "$slot" ]] || product_name="SnipSnapCloudDev$slot"
     platform_arguments=(
         "SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$dev_product_identifier"

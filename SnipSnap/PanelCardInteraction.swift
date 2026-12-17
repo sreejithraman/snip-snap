@@ -243,8 +243,8 @@ struct PanelCardInteractionRegion: NSViewRepresentable {
 @MainActor
 final class PanelCardInteractionRegionView: NSView {
     private let controller: PanelCardInteractionController
-    private let id: UUID
-    private var contextMenu: PanelCardContextMenu?
+    let id: UUID
+    private(set) var contextMenu: PanelCardContextMenu?
 
     init(
         controller: PanelCardInteractionController,
@@ -357,6 +357,7 @@ extension NSMenu {
         systemImage: String? = nil,
         image: NSImage? = nil,
         isDestructive: Bool = false,
+        shortcut: PanelRowShortcut? = nil,
         handler: @escaping () -> Void
     ) {
         autoenablesItems = false
@@ -365,6 +366,10 @@ extension NSMenu {
             isEnabled: isEnabled,
             handler: handler
         )
+        if let shortcut {
+            item.keyEquivalent = shortcut.keyEquivalent
+            item.keyEquivalentModifierMask = shortcut.modifiers
+        }
         if let image {
             item.image = image
         } else if let systemImage {

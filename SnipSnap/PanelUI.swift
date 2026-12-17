@@ -45,6 +45,7 @@ enum PanelShapeMetrics {
 }
 
 enum PanelDialogMetrics {
+    static let clipboardContentWidth: CGFloat = 520
     static let width: CGFloat = 320
 }
 
@@ -370,6 +371,36 @@ struct PanelBlankDragRegion: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: blankHeight)
         }
+    }
+}
+
+/// Cancel and Save for an inline edit, the same for snips and Clipboard entries.
+struct PanelInlineEditCommitButtons: View {
+    let saveTitle: String
+    let canSave: Bool
+    let tint: Color
+    let labelColor: Color
+    let cancel: () -> Void
+    let save: () -> Void
+
+    var body: some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark")
+                .font(.system(size: PanelControlMetrics.actionIconLength, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .panelStandaloneActionControl(length: PanelControlMetrics.actionHeight)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .help("Cancel Editing")
+        .accessibilityLabel("Cancel Editing")
+
+        PanelGlassActionButton(
+            systemImage: "checkmark", isEnabled: canSave, tint: tint, labelColor: labelColor, action: save
+        )
+        .keyboardShortcut("s", modifiers: .command)
+        .help(saveTitle)
+        .accessibilityLabel(saveTitle)
     }
 }
 

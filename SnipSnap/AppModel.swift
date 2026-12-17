@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var libraryRevision = UUID()
     @Published var activeListID: UUID
     @Published private(set) var isShowingClipboard = false
+    @Published var clipboardFilter = ""
     @Published var clipboardViewOptions = ClipboardViewOptions()
     private enum SearchMode: Equatable {
         case closed
@@ -70,17 +71,23 @@ final class AppModel: ObservableObject {
             reconcileSelection()
         }
     }
-    @Published private(set) var selectionState = SnipSelection.Update(selection: [], anchor: nil, focus: nil)
+    @Published private(set) var selectionState = SnipSelection.Update.empty
     var selection: Set<UUID> {
         get { selectionState.selection }
         set {
             let orderedIDs = filteredSnips.map(\.id)
-            let ids = newValue.intersection(orderedIDs)
-            let anchor = selectionState.anchor.flatMap { ids.contains($0) ? $0 : nil }
-                ?? orderedIDs.first(where: ids.contains)
-            let focus = selectionState.focus.flatMap { ids.contains($0) ? $0 : nil } ?? anchor
-            selectionState = .init(selection: ids, anchor: anchor, focus: focus)
+            let kept = selectionState.order.filter(newValue.contains)
+            let added = orderedIDs.filter { newValue.contains($0) && !kept.contains($0) }
+            selectionState = SnipSelection.Update(
+                order: kept + added, anchor: selectionState.anchor, focus: selectionState.focus
+            ).keeping(orderedIDs)
         }
+    }
+
+    /// Selected snips in the order they were selected.
+    var orderedSelectedSnips: [Snip] {
+        let byID = Dictionary(uniqueKeysWithValues: snips.map { ($0.id, $0) })
+        return selectionState.order.compactMap { byID[$0] }
     }
 
     func applySelection(_ update: SnipSelection.Update) {
@@ -93,8 +100,7 @@ final class AppModel: ObservableObject {
 
     func selectSnip(_ id: UUID, modifiers: SnipSelection.Modifiers) {
         applySelection(SnipSelection.click(
-            id, orderedIDs: filteredSnips.map(\.id), selection: selection,
-            anchor: selectionState.anchor, focus: selectionState.focus, modifiers: modifiers
+            id, orderedIDs: filteredSnips.map(\.id), current: selectionState, modifiers: modifiers
         ))
     }
     private struct InlineEdit {
@@ -133,6 +139,8 @@ final class AppModel: ObservableObject {
     @Published private var inlineEditor = InlineEditor.closed
     private var pendingEditOpening: (snipID: UUID, request: UUID)?
     var editingID: UUID? { inlineEditor.edit?.snipID }
+    /// The Clipboard entry being edited in its row. Keys go to its editor meanwhile.
+    @Published var editingClipboardEntryID: UUID?
     var inlineEditSessionID: UUID? { inlineEditor.edit?.sessionID }
     var inlineEditAttachments: [URL] { inlineEditor.edit?.attachments ?? [] }
     var isSavingInlineEdit: Bool {
@@ -213,7 +221,12 @@ final class AppModel: ObservableObject {
         reconcileSelection()
     }
 
-    @Published var snackbarAndErrors = SnackbarAndErrorPresentation()
+    @Published var snackbarAndErrors = SnackbarAndErrorPresentation() {
+        didSet {
+            // Deleted Clipboard entries and their file bytes go once their Undo toast does.
+            if let undo = clipboardUndo, snackbarAndErrors.snackbar?.id != undo.toastID { clipboardUndo = nil }
+        }
+    }
     var toast: AppToast? { snackbarAndErrors.snackbar }
     var presentedError: String? { snackbarAndErrors.presentedFailure?.message }
     var presentedErrorTitle: String? { snackbarAndErrors.presentedTitle }
@@ -249,11 +262,36 @@ final class AppModel: ObservableObject {
     @Published var backupImport = BackupImportPresentation()
     var pendingImportPreview: SavedSnipsImportPreview? { backupImport.preview }
     @Published var clipboardCopyPulse: ClipboardCopyPulse?
+    /// The latest Clipboard deletion, while its toast can undo it.
+    var clipboardUndo: (toastID: UUID, deletion: ClipboardDeletion)?
     @Published private(set) var cliScopeChangeInProgress = false
     private(set) var cliMutationInProgress = false
     var cliDialogIsPresented: @MainActor () -> Bool = { false }
 
     var isCLIInteractionReserved: Bool { cliScopeChangeInProgress || cliMutationInProgress }
+
+    private var pendingLibraryWork = 0
+
+    var canLeaveLibrary: Bool {
+        editingID == nil && pendingEditOpening == nil && pendingImportPreview == nil
+            && !isCLIInteractionReserved && !cliDialogIsPresented()
+            && clipboardWrites.pendingTask == nil && pendingLibraryWork == 0
+    }
+
+    /// Reserve this library before enqueuing work that outlives the view event.
+    func runLibraryTask(_ action: @escaping @MainActor () async -> Void) {
+        pendingLibraryWork += 1
+        Task {
+            defer { pendingLibraryWork -= 1 }
+            await action()
+        }
+    }
+
+    func whileUsingLibrary<Value>(_ action: () async throws -> Value) async rethrows -> Value {
+        pendingLibraryWork += 1
+        defer { pendingLibraryWork -= 1 }
+        return try await action()
+    }
 
     func beginCLIScopeChange() throws {
         guard !isCLIInteractionReserved else { throw SnipLibraryError.modeTransitionInProgress }
@@ -285,13 +323,15 @@ final class AppModel: ObservableObject {
         searchMode = .closed
     }
 
+    var listScope: PanelListScope { isSearchExpanded ? .search : .page }
+
     var restingFocusTarget: PanelFocusTarget {
-        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list)
+        isSearchExpanded ? .search : (isShowingClipboard ? .clipboard : .list(.page))
     }
 
     var focusTargetAfterInlineEdit: PanelFocusTarget {
         guard isSearchExpanded else { return restingFocusTarget }
-        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list
+        return filteredSnips.isEmpty && clipboardSearchMatches.isEmpty ? .search : .list(.search)
     }
 
     var hasActiveQuery: Bool {
@@ -322,8 +362,9 @@ final class AppModel: ObservableObject {
     let session: SavedSnipsSession
     let attachmentPreparation: AttachmentPreparationCoordinator
     let diagnostics: AppDiagnosticRecorder
-    private var cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private(set) var cloudSyncHandler: (any OptionalCloudSyncHandling)?
     private let defaults: UserDefaults
+    let appearanceDefaults: UserDefaults
     let composerDrafts: ComposerDraftStore
 
     var composerRedirection = ComposerRedirection()
@@ -333,6 +374,8 @@ final class AppModel: ObservableObject {
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
+    let additionalAccountID: UUID?
+    private(set) var recoveryScope: SnipRecoveryScope?
 
     var filteredSnips: [Snip] {
         filteredSnips(in: activeListID)
@@ -417,6 +460,7 @@ final class AppModel: ObservableObject {
         guard !needle.isEmpty else { return [] }
         return clipboardHistory.entries.filter {
             $0.searchText.localizedCaseInsensitiveContains(needle)
+                || clipboardHistory.extraSearchText(for: $0).localizedCaseInsensitiveContains(needle)
         }
     }
 
@@ -431,7 +475,9 @@ final class AppModel: ObservableObject {
     init(
         library: any SnipLibrary,
         defaults: UserDefaults = .standard,
+        appearanceDefaults: UserDefaults? = nil,
         clipboardHistory: ClipboardHistory? = nil,
+        additionalAccountID: UUID? = nil,
         initialError: String? = nil,
         recoveryScope: SnipRecoveryScope? = nil,
         cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
@@ -448,10 +494,13 @@ final class AppModel: ObservableObject {
         publishShareDestinations: (([SnipList]) -> Void)? = nil
     ) {
         self.defaults = defaults
+        self.appearanceDefaults = appearanceDefaults ?? defaults
+        self.additionalAccountID = additionalAccountID
+        self.recoveryScope = recoveryScope
         composerDrafts = ComposerDraftStore(
             defaults: defaults,
             textDefaultsKey: Self.listDraftsDefaultsKey,
-            scope: Self.draftScope(for: recoveryScope)
+            scope: additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
         )
         self.clipboardHistory = clipboardHistory ?? ClipboardHistory()
         activeListID = defaults.string(forKey: Self.activeListDefaultsKey)
@@ -463,7 +512,7 @@ final class AppModel: ObservableObject {
             rawValue: defaults.string(forKey: Self.sortModeDefaultsKey) ?? ""
         ) ?? .chronological
         appearance = AppAppearance(
-            rawValue: defaults.string(forKey: Self.appearanceDefaultsKey) ?? ""
+            rawValue: self.appearanceDefaults.string(forKey: Self.appearanceDefaultsKey) ?? ""
         ) ?? .system
         session = SavedSnipsSession(
             library: library,
@@ -540,9 +589,11 @@ final class AppModel: ObservableObject {
         await withCommandLock {
             clearPendingUndoToast()
             selection = []
-            let newDraftScope = Self.draftScope(for: recoveryScope)
+            // An additional account retains its own drafts during the first
+            // merge of its local library into iCloud.
+            let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
             let scopeChanged = composerDrafts.scope != newDraftScope
-            if recoveryScope == nil || scopeChanged {
+            if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
                 closeInlineEditor()
             }
             let previousListIDs = Set(lists.map(\.id))
@@ -551,6 +602,7 @@ final class AppModel: ObservableObject {
                 recoveryScope: recoveryScope,
                 sortedBy: sortMode
             )
+            self.recoveryScope = recoveryScope
             if scopeChanged {
                 composerDrafts.switchScope(to: newDraftScope)
             }
@@ -705,7 +757,7 @@ final class AppModel: ObservableObject {
     func setAppearance(_ appearance: AppAppearance) {
         guard self.appearance != appearance else { return }
         self.appearance = appearance
-        defaults.set(appearance.rawValue, forKey: Self.appearanceDefaultsKey)
+        appearanceDefaults.set(appearance.rawValue, forKey: Self.appearanceDefaultsKey)
     }
 
     @discardableResult
@@ -864,6 +916,7 @@ final class AppModel: ObservableObject {
     func showClipboard() {
         guard editingID == nil else { return }
         exitSearch()
+        clipboardFilter = ""
         isShowingClipboard = true
         selection = []
     }
@@ -950,7 +1003,10 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    func saveClipboardEntry(_ entry: ClipboardEntry) async -> Bool {
+    /// Saves to the active list unless another list is named.
+    func saveClipboardEntry(_ entry: ClipboardEntry, to listID: UUID? = nil) async -> Bool {
+        pendingLibraryWork += 1
+        defer { pendingLibraryWork -= 1 }
         let entry = clipboardHistory.resolvedEntry(entry)
         let materialization: ClipboardSnipMaterialization
         do {
@@ -970,7 +1026,7 @@ final class AppModel: ObservableObject {
             origin: .clipboard,
             source: materialization.source,
             attachmentURLs: materialization.fileURLs,
-            listID: activeListID
+            listID: listID ?? activeListID
         )
         switch result {
         case .success(.added):
@@ -993,6 +1049,7 @@ final class AppModel: ObservableObject {
     }
 
     func performUndoAction(_ toast: AppToast) async {
+        if await undoClipboardDeletion(toast) { return }
         await withCommandLock { await restoreUndo(toast) }
     }
 
@@ -1051,7 +1108,7 @@ final class AppModel: ObservableObject {
 
     func toggleDoneNow(
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let shouldMarkDone = snips.contains {
@@ -1062,13 +1119,13 @@ final class AppModel: ObservableObject {
 
     func setDone(_ done: Bool, ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        Task { await setDoneNow(done, ids: ids) }
+        runLibraryTask { await self.setDoneNow(done, ids: ids) }
     }
 
     func setDoneNow(
         _ done: Bool,
         ids: Set<UUID>,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         guard !ids.isEmpty else { return }
         let snipsToCheck = done ? snips.filter {
@@ -1104,12 +1161,12 @@ final class AppModel: ObservableObject {
     }
 
     func toggleDone(id: UUID) {
-        Task { await toggleDoneNow(id: id) }
+        runLibraryTask { await self.toggleDoneNow(id: id) }
     }
 
     func toggleDoneNow(
         id: UUID,
-        to pasteboard: NSPasteboard = .general
+        to pasteboard: NSPasteboard = .app
     ) async {
         await toggleDoneNow(ids: [id], to: pasteboard)
     }
@@ -1130,7 +1187,7 @@ final class AppModel: ObservableObject {
     }
 
     func setDoneAfterExternalDrop(versions: [UUID: Date]) {
-        Task { await setDoneAfterExternalDropNow(versions: versions) }
+        runLibraryTask { await self.setDoneAfterExternalDropNow(versions: versions) }
     }
 
     func setDoneAfterExternalDropNow(versions: [UUID: Date]) async {
@@ -1200,8 +1257,7 @@ final class AppModel: ObservableObject {
 
     func selectAllVisible() {
         guard canSelectVisibleSnips else { return }
-        let ids = filteredSnips.map(\.id)
-        applySelection(.init(selection: Set(ids), anchor: ids.first, focus: ids.last))
+        applySelection(SnipSelection.all(filteredSnips.map(\.id)))
     }
 
     private var inlineEditOpeningView: (
@@ -1265,8 +1321,9 @@ final class AppModel: ObservableObject {
         )
         guard let result else { return }
         switch result {
-        case .success(.merged):
-            break
+        case .success(.merged(let merged)):
+            applySelection(SnipSelection.Update(only: merged.id))
+            showSnackbarUnlessActionable(.merged(count: snipsToMerge.count, entries: false))
         case .success:
             preconditionFailure("The library returned the wrong merge outcome.")
         case .failure(let error):
@@ -1343,7 +1400,9 @@ final class AppModel: ObservableObject {
     func withCommandLock<Value: Sendable>(
         _ operation: @MainActor @Sendable () async -> Value
     ) async -> Value {
-        await session.withExclusiveAccess { _ in await operation() }
+        await whileUsingLibrary {
+            await session.withExclusiveAccess { _ in await operation() }
+        }
     }
 
     func scheduleCloudSync() {

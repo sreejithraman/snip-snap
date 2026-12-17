@@ -326,15 +326,21 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func synchronize() async throws -> SnipSnapCloudSyncResult {
-    try await synchronize(retryingUserRecoverableFailures: false)
+    try await synchronize(.schedule)
   }
 
   package func retrySynchronization() async throws -> SnipSnapCloudSyncResult {
-    try await synchronize(retryingUserRecoverableFailures: true)
+    try await synchronize(.retry)
+  }
+
+  /// Web sessions have no CKSyncEngine scheduler. Run the normal guarded
+  /// fetch and drain here, without retrying user-action-only failures.
+  func transferChanges() async throws -> SnipSnapCloudSyncResult {
+    try await synchronize(.transfer)
   }
 
   private func synchronize(
-    retryingUserRecoverableFailures: Bool
+    _ request: CloudCollectionCoordinator.SyncRequest
   ) async throws -> SnipSnapCloudSyncResult {
     if try await stopRecordedResetIfNeeded() { return .iCloudDataReset }
     do {
@@ -347,17 +353,13 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
           try PendingICloudSyncEnable.clear(at: rootURL)
           return .iCloudSyncEnabled
         }
-        let status = if retryingUserRecoverableFailures {
-          try await coordinator.retrySynchronization()
-        } else {
-          try await coordinator.scheduleSynchronization()
-        }
+        let status = try await coordinator.synchronize(request)
         let result = syncResult(for: status)
         if result == .iCloudDataReset { await clearCollectionCoordinator() }
         return result
       }
       if PendingICloudSyncEnable.exists(at: rootURL)
-        || (retryingUserRecoverableFailures && PendingICloudSyncEnable.needsAttention(at: rootURL))
+        || (request == .retry && PendingICloudSyncEnable.needsAttention(at: rootURL))
       {
         return switch try await resumePendingEnable() {
         case .settingUp(let issue): .iCloudSyncSettingUp(issue)

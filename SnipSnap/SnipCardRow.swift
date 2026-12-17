@@ -22,8 +22,10 @@ struct SnipCardRow: View {
     let onSelect: () -> Void
     let onSelectForExpansion: (_ isPointerClick: Bool) -> Bool
     let onOpen: () -> Void
-    let onToggleDone: () -> Void
-    let onCopy: () async -> Bool
+    /// Says what the leading control does: check off and copy, or check off and paste.
+    let useSource: PanelUseSource
+    let onToggleDone: (ClipboardAction) -> Void
+    let onCopy: (ClipboardAction) async -> Bool
     let onChooseFiles: () -> Void
     let onCaptureScreenArea: (@escaping @MainActor (URL?) -> Void) -> Void
     let onCancelEdit: () -> Void
@@ -45,20 +47,23 @@ struct SnipCardRow: View {
             )
         ) {
             if snip.isPinned {
-                PanelCopySlot(
-                    isCopied: isCopied,
-                    isPinned: true,
-                    appearance: appearance,
-                    commandNumber: commandNumber,
-                    copy: {
-                        Task {
-                            guard await onCopy() else { return }
-                            isCopied = true
-                            copyConfirmationID = UUID()
-                        }
-                    },
-                    onPickCommandNumber: onPickCommandNumber
-                )
+                PanelUseReader(useSource) { label in
+                    PanelCopySlot(
+                        isCopied: isCopied,
+                        isPinned: true,
+                        appearance: appearance,
+                        label: label,
+                        commandNumber: commandNumber,
+                        copy: {
+                            Task {
+                                guard await onCopy(label.action) else { return }
+                                isCopied = true
+                                copyConfirmationID = UUID()
+                            }
+                        },
+                        onPickCommandNumber: onPickCommandNumber
+                    )
+                }
                 .disabled(isEditing)
                 .task(id: copyConfirmationID) {
                     guard isCopied else { return }
@@ -73,27 +78,9 @@ struct SnipCardRow: View {
                     action: onPickCommandNumber
                 )
             } else {
-                Button(action: onToggleDone) {
-                    Image(systemName: snip.isDone ? "checkmark.circle.fill" : "circle")
-                        .resizable()
-                        .scaledToFit()
-                        .foregroundStyle(appearance.controlTint)
-                        .frame(
-                            width: PanelCardLeadingMetrics.controlSide,
-                            height: PanelCardLeadingMetrics.controlSide
-                        )
-                        .frame(
-                            width: PanelCardLeadingMetrics.side,
-                            height: PanelCardLeadingMetrics.side
-                        )
-                        .contentShape(Rectangle())
+                PanelUseReader(useSource) { label in
+                    doneButton(label)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(SnipCompletionLanguage.menuActionTitle(isDone: snip.isDone))
-                .accessibilityValue(SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
-                .help(SnipCompletionLanguage.actionTitle(isDone: snip.isDone))
-                .focusable(false)
-                .disabled(isEditing)
             }
         } main: {
             if isEditing {
@@ -135,6 +122,32 @@ struct SnipCardRow: View {
             editSessionID = UUID()
             removeTemporaryAttachments()
         }
+    }
+
+    private func doneButton(_ label: PanelUseLabel) -> some View {
+        Button { onToggleDone(label.action) } label: {
+            Image(systemName: snip.isDone ? "checkmark.circle.fill" : "circle")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(appearance.controlTint)
+                .frame(
+                    width: PanelCardLeadingMetrics.controlSide,
+                    height: PanelCardLeadingMetrics.controlSide
+                )
+                .frame(
+                    width: PanelCardLeadingMetrics.side,
+                    height: PanelCardLeadingMetrics.side
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(SnipCompletionLanguage.menuActionTitle(isDone: snip.isDone))
+        .accessibilityValue(SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
+        .help(snip.isDone
+            ? SnipCompletionLanguage.actionTitle(isDone: true)
+            : String(localized: "\(SnipCompletionLanguage.menuActionTitle(isDone: false)) and \(label.title)"))
+        .focusable(false)
+        .disabled(isEditing)
     }
 
     private var draggableBody: some View {
@@ -206,6 +219,7 @@ struct SnipCardRow: View {
                 lineRange: PanelInlineEditMetrics.textLineRange,
                 lineSpacing: 2,
                 isFocused: editorFocused,
+                startsWithCaretAtEnd: true,
                 onFocusChange: { editorFocused = $0 },
                 onPasteImages: pasteImagesIntoEdit,
                 onPasteLargeText: pasteLargeTextIntoEdit,
@@ -330,24 +344,14 @@ struct SnipCardRow: View {
 
             Spacer(minLength: SnipSnapSpacing.relatedContent)
 
-            Button(action: cancelEdit) {
-                editActionIcon("xmark")
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .help("Cancel Editing")
-            .accessibilityLabel("Cancel Editing")
-
-            PanelGlassActionButton(
-                systemImage: "checkmark",
-                isEnabled: canSaveEdit,
+            PanelInlineEditCommitButtons(
+                saveTitle: String(localized: "Save Snip"),
+                canSave: canSaveEdit,
                 tint: appearance.controlTint,
                 labelColor: appearance.filledControlLabel(in: environment),
-                action: saveEdit
+                cancel: cancelEdit,
+                save: saveEdit
             )
-            .keyboardShortcut("s", modifiers: .command)
-            .help("Save Snip")
-            .accessibilityLabel("Save Snip")
         }
     }
 

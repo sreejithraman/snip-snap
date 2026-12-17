@@ -1,0 +1,198 @@
+import AppKit
+import Carbon.HIToolbox
+import SnipSnapCore
+import SwiftUI
+import XCTest
+@testable import SnipSnap
+@testable import SnipSnapPersistence
+
+extension ClipboardHistoryTests {
+    func testPreviewFitsShortTextAndBoundsLongDocuments() async throws {
+        let short = clipboardEntry("Mint basil")
+        let paragraph = clipboardEntry(String(repeating: "A line of text\n", count: 6))
+        let document = clipboardEntry(String(repeating: "A line of text\n", count: 3_000))
+        let context = try makeContext(persistedEntries: [short, paragraph, document])
+        await context.history.waitForInitialLoad()
+
+        func height(_ entry: ClipboardEntry) -> CGFloat {
+            let view = ClipboardPreviewDialog(history: context.history, entryID: entry.id, close: {})
+                .frame(width: PanelDialogMetrics.clipboardContentWidth)
+                .appFont(.body)
+            let host = NSHostingController(rootView: view)
+            host.view.layoutSubtreeIfNeeded()
+            return host.view.fittingSize.height
+        }
+
+        let paragraphHeight = height(paragraph)
+        let documentHeight = height(document)
+        XCTAssertLessThan(height(short), paragraphHeight)
+        XCTAssertLessThan(paragraphHeight, documentHeight)
+        XCTAssertEqual(documentHeight, 440, accuracy: 1)
+    }
+
+    func testPreviewBoundsLongParagraphsWithoutSplittingCharactersOrOrdinaryLogs() {
+        let log = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 6_000)
+        XCTAssertEqual(ClipboardPreviewText.sections(in: log), [log[...]])
+        for boundary in ["🧑🏽‍💻", "e\u{301}", "\r\n"] {
+            let text = "Intro\n" + String(repeating: "a", count: 65_529) + boundary
+                + String(repeating: "b", count: 180_000) + "\n最後"
+            let sections = ClipboardPreviewText.sections(in: text)
+            XCTAssertGreaterThan(sections.count, 2)
+            XCTAssertEqual(sections.first?.last, Character(boundary))
+            XCTAssertEqual(Array(sections.joined().utf8), Array(text.utf8))
+        }
+    }
+
+    func testLargePreviewPresentsTheEntireDocumentAsOneReadOnlySelection() async throws {
+        let value = String(repeating: "Line with emoji 🧑🏽‍💻\r\n", count: 3_000) + "最後"
+        let context = try makeContext()
+        let entry = ClipboardEntry(items: [], plainText: value)
+        let content = ClipboardPreviewContent(entry: entry, fileStore: context.history.ownedFileStore, fileRevision: 0)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 383),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        func document(in view: NSView) -> NSTextView? {
+            if let scroll = view as? NSScrollView, let text = scroll.documentView as? NSTextView { return text }
+            for child in view.subviews {
+                if let text = document(in: child) { return text }
+            }
+            return nil
+        }
+        try await waitUntil { document(in: host)?.string == value }
+        let text = try XCTUnwrap(document(in: host))
+        XCTAssertFalse(text.isEditable)
+        XCTAssertTrue(text.isSelectable)
+        text.selectAll(nil)
+        XCTAssertEqual(text.selectedRange(), NSRange(value.startIndex..., in: value))
+        text.scrollRangeToVisible((value as NSString).range(of: "最後"))
+        try await waitUntil { text.visibleRect.minY > 0 }
+        XCTAssertEqual(text.string, value)
+    }
+
+    func testPreviewKeepsOriginalNamesAndMatchesOnlyReadableFilesToTheirButtons() async throws {
+        let context = try makeContext()
+        let store = context.history.ownedFileStore
+        let files: [ClipboardOwnedFile] = [
+            .init(name: "Pending.pdf", relativePath: "one/pending.pdf"),
+            .init(name: "Invalid.pdf", relativePath: "../outside"),
+            .init(name: "Report.pdf", relativePath: "two/unique-prefix-Report.pdf")
+        ]
+        var entry = clipboardEntry("three files")
+        entry.ownedFiles = files
+        try store.importOwnedFile(files[2], data: Data([5]))
+        let previews = await ClipboardPreviewFile.resolve(entry, in: store)
+        XCTAssertEqual(previews.map(\.name), ["Pending.pdf", "Invalid.pdf", "Report.pdf"])
+        XCTAssertEqual(previews.map(\.url), [nil, nil, try store.url(for: files[2])])
+        try store.importOwnedFile(files[0], data: Data([1]))
+        let refreshed = await ClipboardPreviewFile.resolve(entry, in: store)
+        XCTAssertEqual(refreshed.map(\.url), [try store.url(for: files[0]), nil, try store.url(for: files[2])])
+    }
+
+    func testImageTextAppearsInBothSearchesAndClearsOnDisableOrDeletion() async throws {
+        let context = try makeContext()
+        let index = ClipboardImageIndex { data in
+            data.isEmpty ? "" : "Order number 54321"
+        }
+        let history = ClipboardHistory(
+            pasteboard: context.pasteboard, defaults: context.defaults, storeURL: context.storeURL, imageIndex: index
+        )
+        await history.waitForInitialLoad()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: context.defaults, clipboardHistory: history)
+        let entry = clipboardEntry("Screenshot", byteCount: 200)
+        XCTAssertTrue(history.restore(entry))
+        await history.flushPersistence()
+        await index.waitForPendingImages()
+        model.enterSearch()
+        model.query = "54321"
+        XCTAssertEqual(model.clipboardSearchMatches.map(\.id), [entry.id])
+        XCTAssertEqual(
+            history.search("Order", options: .init()).entries.map(\.id),
+            [entry.id]
+        )
+        let excerpt = try XCTUnwrap(ClipboardMatch(
+            entry: entry, query: model.query, additionalText: history.imageText(for: entry)
+        ).excerpt)
+        XCTAssertTrue(String(excerpt.characters).contains("54321"))
+        let saved = try Data(contentsOf: context.storeURL)
+        XCTAssertNil(saved.range(of: Data("54321".utf8)))
+        XCTAssertEqual(history.entries.first?.plainText, "Screenshot")
+        history.setImageSearchEnabled(false)
+        XCTAssertTrue(model.clipboardSearchMatches.isEmpty)
+        XCTAssertEqual(index.text(for: entry), "")
+        history.setImageSearchEnabled(true)
+        await index.waitForPendingImages()
+        XCTAssertEqual(index.text(for: entry), "Order number 54321")
+        history.delete(id: entry.id)
+        XCTAssertEqual(index.text(for: entry), "")
+        await history.flushPersistence()
+    }
+
+    func testRemovedImagesCannotPublishLateTextAndUnchangedImagesAreNotRescanned() async throws {
+        let probe = RecognitionProbe()
+        let index = ClipboardImageIndex { data in await probe.read(data) }
+        let removed = clipboardEntry("private", byteCount: 100)
+        let retained = clipboardEntry("retained", byteCount: 120)
+        index.update([removed])
+        try await waitUntil { probe.isReading }
+        index.update([retained])
+        probe.finish()
+        await index.waitForPendingImages()
+        index.update([retained, clipboardEntry("more text")])
+        await index.waitForPendingImages()
+        XCTAssertEqual(probe.calls, 2)
+        XCTAssertTrue(index.text(for: removed).isEmpty)
+        XCTAssertEqual(index.text(for: retained), "recognized")
+        index.update([])
+        XCTAssertTrue(index.text(for: retained).isEmpty)
+    }
+
+    func testPreviewDecoderPreservesAspectAndSkipsInvalidData() async throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 3200, pixelsHigh: 1600,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let image = await ClipboardImageDecoder.image(data)
+        XCTAssertEqual(image?.width, 3200)
+        XCTAssertEqual(image?.height, 1600)
+        XCTAssertEqual(image?.bitmap.width, 2560)
+        XCTAssertEqual(image?.bitmap.height, 1280)
+        let invalid = await ClipboardImageDecoder.image(Data())
+        XCTAssertNil(invalid)
+    }
+}
+
+private final class RecognitionProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var reading: CheckedContinuation<Void, Never>?
+
+    var isReading: Bool { lock.withLock { reading != nil } }
+    var calls: Int { lock.withLock { count } }
+
+    func read(_ data: Data) async -> String {
+        await withCheckedContinuation { continuation in
+            let waiting = lock.withLock {
+                count += 1
+                guard count == 1 else { return false }
+                reading = continuation
+                return true
+            }
+            if !waiting { continuation.resume() }
+        }
+        return "recognized"
+    }
+
+    func finish() {
+        let pending = lock.withLock {
+            defer { reading = nil }
+            return reading
+        }
+        pending?.resume()
+    }
+}

@@ -16,7 +16,7 @@ private enum ClipboardSyncPhase: Equatable {
 @MainActor @Observable
 final class IOSClipboardModel {
     private let store: ClipboardHistoryStore
-    private let files: ClipboardFileStore
+    let files: ClipboardFileStore
     private let settings: SyncedContentSettingsModel
     private let cloud: ClipboardCloudSyncService?
     var cloudChecksAccount: Bool { cloud?.checksAccount == true }

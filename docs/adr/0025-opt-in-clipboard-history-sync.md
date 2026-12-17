@@ -8,10 +8,10 @@ Sync text, rich text, and images. File references will stay on their source Mac 
 
 iOS captures explicitly through a Paste button in Clipboard. Continuous background capture and a custom keyboard are outside this decision. Builds from 0.5.0 beta 50 through 0.6.0 beta 113 also offered a Clipboard destination in the Share extension. That destination is removed, and the app still imports whatever those builds left queued.
 
-On first enable, explain that existing history will upload, then merge local and iCloud history, remove duplicates, and preserve pins. Keep the latest 100 unpinned entries across devices, subject to the existing size limits. Pins stay outside automatic trimming.
+On first enable, explain that existing history will upload, then merge local and iCloud history, remove duplicates, and preserve pins. Keep the latest 100 unpinned entries by default, subject to the existing size limits. A Mac can keep fewer. The choice stays on that Mac, but the entries it trims are removed on synced devices. A Mac with a smaller limit therefore trims a longer shared history when it next receives it. Pins stay outside automatic trimming.
 
 iOS Paste captures text, links, rich text, and images, not files. A file that an earlier build's Share destination queued gets an app-owned copy on receipt. It remains local until pinned, with “Only on this iPhone” or “Only on this iPad” as appropriate.
 
 After a file has synced, unpinning it keeps its shared identity and syncs that change. It becomes subject to normal history trimming. Pinning grants the file upload; unpinning does not withdraw it or delete other devices’ copies.
 
-Local-only file references use their own retention allowance, so they cannot evict another device’s shared history. Automatic trimming and Clear History record cleanup separately from explicit deletion: an offline pin survives cleanup, while explicit deletion still wins over an offline edit.
+Local-only file references use their own retention allowance, so they cannot evict another device’s shared history. Automatic trimming and Clear History record cleanup separately from explicit deletion: an offline pin survives cleanup, while explicit deletion still wins over an offline edit. When unpinning, retain the date of the pin that was removed. That prevents an older copy of that pin from returning after the unpinned entry falls outside the limit, while letting a later pin survive.

@@ -288,6 +288,33 @@ extension PanelTests {
         XCTAssertFalse(submitted)
     }
 
+    /// Opening an inline edit leaves the caret after the text, so typing adds to it.
+    @MainActor
+    func testInlineEditStartsWithTheCaretAtTheEnd() throws {
+        let text = "Buy oat milk\nand bread"
+        let input = PanelMultilineTextInput(
+            "Snip text",
+            text: .constant(text),
+            lineRange: 1...5,
+            isFocused: true,
+            startsWithCaretAtEnd: true,
+            onFocusChange: { _ in },
+            onSubmit: {}
+        )
+        let window = textInputWindow(hosting: input)
+        let textField = try XCTUnwrap(waitForTextField(in: window.contentView))
+        XCTAssertTrue(window.makeFirstResponder(textField))
+        let end = NSRange(location: (text as NSString).length, length: 0)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, (window.firstResponder as? NSTextView)?.selectedRange() != end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+
+        let fieldEditor = try XCTUnwrap(window.firstResponder as? NSTextView, "The edit takes focus")
+        XCTAssertEqual(fieldEditor.string, text)
+        XCTAssertEqual(fieldEditor.selectedRange(), end, "Nothing is selected and the caret is at the end")
+    }
+
     func testPlainReturnSubmitsTextInput() {
         XCTAssertEqual(PanelTextInputReturnAction.action(for: []), .submit)
     }

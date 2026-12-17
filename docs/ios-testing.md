@@ -437,7 +437,9 @@ Existing conditional tests have these preconditions:
 
 - Compact-library and compact-selector tests require a compact window. In a
   regular-width window, iPad, the open iPhone Duo, and a large iPhone in
-  landscape all use the sidebar. Flat windows below 900 pt show icons only.
+  landscape all use the sidebar. The open Duo in landscape supports resizing
+  even below 900 pt when the system uses its vertical toolbar. Other flat
+  windows below 900 pt show icons only.
   When the sidebar can expand, iPad defaults to showing names and iPhone
   defaults to the icon rail.
   `testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened` requires a

@@ -279,7 +279,7 @@ extension SnipSnapiOSUITests {
     func testClipboardClearConfirmationStaysWithItsMenu() throws {
         let app = launchApp(withClipboardEntry: true)
         try requireCompactSelector(in: app)
-        app.buttons["clipboard-tab"].tap()
+        try visibleTouchCenter(of: app.buttons["clipboard-tab"], in: app).tap()
         XCTAssertTrue(libraryPage(named: "Clipboard", in: app).waitForExistence(timeout: 3))
         let entries = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "clipboard-entry-")

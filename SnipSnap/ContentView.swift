@@ -1,4 +1,5 @@
 import QuickLook
+import SnipSnapCloud
 import SnipSnapCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,6 +23,7 @@ enum StandaloneFileImporter {
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.libraryAccounts) private var accounts
     @EnvironmentObject private var shortcutSettings: ShortcutSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -34,7 +36,6 @@ struct ContentView: View {
     @ObservedObject private var panelDialogs: PanelDialogPresentationState
     @ObservedObject private var fileDropController: PanelFileDropController
     private let syncedContentSettings: SyncedContentSettingsModel?
-    private let syncNow: (@MainActor () async -> Void)?
     private let dragSessionController: PanelDragSessionController
 
     @State private var entryDrafts: [UUID: ComposerDraft] = [:]
@@ -44,6 +45,7 @@ struct ContentView: View {
     @State private var showingFileImporter = false
     @State private var fileImportTarget: FileImportTarget?
     @State private var showingClearClipboard = false
+    @State private var clipboardSelection = SnipSelection.Update.empty
     @State private var showingRecoveryReview = false
     @State private var inlineEntryHeights: [UUID: CGFloat] = [:]
     @State private var isSavingInlineEntry = false
@@ -61,12 +63,10 @@ struct ContentView: View {
         coordinator: AppCoordinator,
         fileDropController: PanelFileDropController,
         dragSessionController: PanelDragSessionController,
-        syncedContentSettings: SyncedContentSettingsModel? = nil,
-        syncNow: (@MainActor () async -> Void)? = nil
+        syncedContentSettings: SyncedContentSettingsModel? = nil
     ) {
         self.coordinator = coordinator
         self.syncedContentSettings = syncedContentSettings
-        self.syncNow = syncNow
         _accessibilityPermissions = ObservedObject(
             wrappedValue: coordinator.accessibilityPermissions
         )
@@ -97,6 +97,7 @@ struct ContentView: View {
             close: model.closeSnackbar,
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
+                + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.inlineEntryBaseHeight : 0)
                 + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
@@ -116,7 +117,7 @@ struct ContentView: View {
             if isPresented { presentStandaloneFileImporter() }
         }
         .onReceive(fileDropController.fileDrops) { urls in
-            guard !panelDialogs.isPresented else { return }
+            guard coordinator.libraries.model === model, !panelDialogs.isPresented else { return }
             if let session = model.inlineEditSessionID {
                 model.addInlineEditAttachments(urls, to: session)
             } else {
@@ -126,7 +127,10 @@ struct ContentView: View {
     }
 
     private var panelLayout: some View {
-        VStack(spacing: SnipSnapSpacing.relatedContent) {
+        let target = coordinator.libraries.panelSyncTarget(
+            for: model, selected: accounts?.selected, deviceSettings: syncedContentSettings
+        )
+        return VStack(spacing: SnipSnapSpacing.relatedContent) {
             PanelHeaderView(
                 model: model,
                 accessibilityPermissions: accessibilityPermissions,
@@ -141,8 +145,19 @@ struct ContentView: View {
                     showingNewList = true
                 },
                 selectAllVisible: selectAllVisible,
-                syncedContentSettings: syncedContentSettings,
-                syncNow: syncNow
+                clipboardActions: ClipboardHistoryActions(
+                    history: clipboardHistory,
+                    canSelectAll: !clipboardHistory.entries.isEmpty,
+                    selectAll: {
+                        let query = model.clipboardFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rows = clipboardHistory.search(query, options: model.clipboardViewOptions).entries
+                        clipboardSelection = SnipSelection.all(rows.map(\.id))
+                        focusedTarget = .clipboard
+                    },
+                    clear: { showingClearClipboard = true }
+                ),
+                syncedContentSettings: target.settings,
+                syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
             )
 
             if accessibilityPermissions.isSetupCardVisible {
@@ -186,8 +201,11 @@ struct ContentView: View {
             commandNumberPicker.setEnabled(hasCommandNumberFocus)
         }
         .onDisappear {
-            coordinator.openSettingsAction = nil
+            if coordinator.libraries.model === model { coordinator.openSettingsAction = nil }
             commandNumberPicker.stopMonitoring()
+        }
+        .onChange(of: commandNumberScope, initial: true) { _, scope in
+            commandNumberPicker.setScope(scope)
         }
         .onChange(of: hasCommandNumberFocus, initial: true) { _, isEnabled in
             commandNumberPicker.setEnabled(isEnabled)
@@ -205,7 +223,17 @@ struct ContentView: View {
         .onChange(of: panelDialogs.isPresented) { _, isPresented in
             if isPresented { sendDestination = nil }
         }
-        .onChange(of: model.isShowingClipboard) { _, _ in
+        .onChange(of: panelDialogs.isPresented && !panelDialogs.isClipboardPreview) { _, presented in
+            // Preview restores the original field and its selection itself.
+            if !presented && coordinator.acceptsClipboardActions { handlePanelFocusRequest(.clipboard) }
+        }
+        .onChange(of: model.isShowingClipboard) { _, showing in
+            if showing {
+                // As with the shortcut, let the header install its text field before requesting focus.
+                handlePanelFocusRequest(.clipboard)
+            } else {
+                model.clipboardFilter = ""
+            }
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
@@ -213,16 +241,17 @@ struct ContentView: View {
             sendDestination = nil
             updatePanelComposerExpansion(for: inlineEntryHeight(for: model.activeListID))
         }
-        .onChange(of: model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty) { _, hasNoMatches in
+        .onChange(of: hasNoSearchMatches) { _, hasNoMatches in
             if hasNoMatches,
                model.isSearchExpanded,
                model.editingID == nil,
-               (focusedTarget == .list || focusedTarget == nil) {
+               (focusedTarget == .list(.search) || focusedTarget == nil) {
                 focusedTarget = .search
             }
         }
         .onReceive(coordinator.panelFocusRequests, perform: handlePanelFocusRequest)
         .onChange(of: hasSnipCommandFocus, initial: true) { _, isActive in
+            guard coordinator.libraries.model === model else { return }
             coordinator.setSnipCommandFocusActive(isActive)
         }
         .onExitCommand(perform: handleCancel)
@@ -262,11 +291,7 @@ struct ContentView: View {
             focusedTarget = nil
             Task { @MainActor in
                 await Task.yield()
-                if model.isShowingClipboard,
-                   !model.isSearchExpanded,
-                   model.editingID == nil {
-                    focusedTarget = .clipboard
-                }
+                if coordinator.acceptsClipboardActions { focusedTarget = .clipboard }
             }
         case .inlineEntry:
             collapseSearch(focus: .inlineEntry)
@@ -278,7 +303,7 @@ struct ContentView: View {
             coordinator.dismissPanelDialog(id: .newList)
             if model.inlineFailure?.operation == "list.create" { model.dismissPresentedError() }
             newListMovingIDs = []
-            focusedTarget = .list
+            focusedTarget = .list(model.listScope)
             return
         }
         coordinator.presentPanelDialog(id: .newList, title: String(localized: "New list")) {
@@ -325,8 +350,8 @@ struct ContentView: View {
             PanelConfirmationDialog(
                 title: String(localized: "Clear unpinned history?"),
                 message: history.syncIsActive
-                    ? String(localized: "This clears unpinned history across synced devices. Pinned items stay.")
-                    : String(localized: "This clears unpinned history on this Mac. Pinned items stay."),
+                    ? String(localized: "All unpinned items across synced devices will be cleared, including hidden items. Pinned items stay.")
+                    : String(localized: "All unpinned items on this Mac will be cleared, including hidden items. Pinned items stay."),
                 confirmTitle: String(localized: "Clear unpinned history"),
                 isDestructive: true,
                 onConfirm: {
@@ -449,7 +474,7 @@ struct ContentView: View {
 
     private var hasSnipCommandFocus: Bool {
         !panelDialogs.isPresented
-            && focusedTarget == .list
+            && focusedTarget == .list(model.listScope)
             && model.editingID == nil
             && controlActiveState == .key
     }
@@ -473,19 +498,30 @@ struct ContentView: View {
             && (model.editingID != nil || (!model.isSearchExpanded && !model.isShowingClipboard))
     }
 
+    private var hasNoSearchMatches: Bool {
+        model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty
+    }
+
+    private var commandNumberScope: PanelListScope? {
+        guard model.isSearchExpanded else { return .page }
+        return model.hasActiveQuery && !hasNoSearchMatches ? .search : nil
+    }
+
     private var hasCommandNumberFocus: Bool {
         !panelDialogs.isPresented && sendDestination?.sourceID == nil
             && controlActiveState == .key && model.editingID == nil
     }
 
     private func pickCommandNumber(_ target: CommandNumberTarget) {
+        guard coordinator.libraries.model === model else { return }
+        // Command-number keys run the main action, as Return does.
+        let action = ClipboardAction.main(coordinator.panelUse.setting)
         switch target {
         case .snip(let id):
             guard let snip = model.snips.first(where: { $0.id == id }) else { return }
-            _ = model.copySnipsAndMarkDone([snip])
+            coordinator.deliver(action, snips: [snip], destination: coordinator.pasteDestination)
         case .clipboardEntry(let id):
-            guard let entry = model.clipboardHistory.entry(id: id) else { return }
-            _ = model.placeOnClipboard(.clipboardEntry(entry), feedback: .notify)
+            coordinator.deliver(action, entryID: id, destination: coordinator.pasteDestination)
         }
     }
 
@@ -576,11 +612,13 @@ struct ContentView: View {
         } else if case .clipboard = page {
             ClipboardListView(
                 model: model,
+                coordinator: coordinator,
                 dragSessionController: dragSessionController,
                 commandNumberPicker: commandNumberPicker,
                 focusedTarget: $focusedTarget,
                 isInteractive: isInteractive,
-                showingClearConfirmation: $showingClearClipboard,
+                selection: $clipboardSelection,
+                onPreviewClipboardEntry: openClipboardPreview,
                 onPreviewAttachments: openAttachmentPreview
             )
         } else if case .list(let listID) = page {
@@ -601,7 +639,7 @@ struct ContentView: View {
         for page: PanelTabPage,
         isInteractive: Bool
     ) -> some View {
-        if model.filteredSnips.isEmpty && model.clipboardSearchMatches.isEmpty {
+        if hasNoSearchMatches {
             emptyState
         } else {
             switch page {
@@ -620,6 +658,7 @@ struct ContentView: View {
         SnipListView(
             model: model,
             displayedListID: listID,
+            scope: model.listScope,
             isInteractive: isInteractive,
             dragSessionController: dragSessionController,
             commandNumberPicker: commandNumberPicker,
@@ -636,10 +675,56 @@ struct ContentView: View {
             bottomContentInset: model.isSearchExpanded ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
+            clipboardDestination: coordinator.clipboardDestination,
+            canPasteClipboard: accessibilityPermissions.isGranted,
+            panelUse: coordinator.panelUse,
+            chord: { coordinator.shortcutSettings.chord(for: $0) },
+            clipboardEntryMenu: { chosen, colorScheme in
+                ClipboardEntryMenu(
+                    chosen: chosen, lists: model.lists, coordinator: coordinator,
+                    showsShortcuts: false, colorScheme: colorScheme, canEdit: false
+                )
+            },
+            onClipboardCommand: performSearchClipboardCommand,
+            onClipboardUse: { action, entry in
+                ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+            },
+            onDeliverSnips: { action, snips in
+                coordinator.deliver(action, snips: snips, destination: coordinator.pasteDestination)
+            },
+            onDeliverInOrder: { snips in
+                _ = coordinator.startSnipSequence(snips, destination: coordinator.pasteDestination)
+            },
+            onPreviewClipboardEntry: openClipboardPreview,
             onPreviewAttachments: openAttachmentPreview,
             onRemovePreviewURL: removePreviewURL,
             onInlineEditEnd: restoreFocusAfterInlineEdit
         )
+    }
+
+    /// Clipboard rows in Search take the same commands as in Clipboard, on one row.
+    private func performSearchClipboardCommand(_ command: PanelRowCommand, _ entry: ClipboardEntry) {
+        let history = model.clipboardHistory
+        switch command {
+        case .copy, .paste, .plainText:
+            let action: ClipboardAction = switch command {
+            case .paste: .paste
+            case .plainText(let pastes): pastes ? .pastePlainText : .copyPlainText
+            default: .copy
+            }
+            ClipboardEntryMenu.deliver(action, [entry], coordinator: coordinator)
+        case .preview:
+            guard model.isSearchExpanded else { return }
+            openClipboardPreview(entry.id)
+        case .togglePin:
+            Task { await history.togglePinned(id: entry.id) }
+        case .addTo(let listID, _):
+            Task { _ = await model.saveClipboardEntry(entry, to: listID) }
+        case .delete:
+            model.deleteClipboardEntries([entry.id])
+        case .edit, .merge, .inOrder, .setDone, .moveToList, .addToList:
+            break
+        }
     }
 
     private var emptyState: some View {
@@ -868,7 +953,31 @@ struct ContentView: View {
         }
     }
 
+    private func openClipboardPreview(_ entryID: UUID) {
+        guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+              clipboardHistory.entry(id: entryID) != nil else { return }
+        let restoreSelection = coordinator.captureFilterSelection()
+        coordinator.presentPanelDialog(id: .clipboardPreview, title: String(localized: "Clipboard Preview")) {
+            // Parent hiding also dismisses the preview, with dialog admission still blocked.
+            guard !panelDialogs.isPresented else { return }
+            focusedTarget = nil
+            Task { @MainActor in
+                // Wait for SwiftUI to re-enable the parent field.
+                await Task.yield()
+                guard coordinator.libraries.model === model, !panelDialogs.isPresented,
+                      model.editingID == nil, model.isSearchExpanded || coordinator.acceptsClipboardActions,
+                      restoreSelection?() != true else { return }
+                focusedTarget = model.isSearchExpanded ? .search : .clipboard
+            }
+        } content: {
+            ClipboardPreviewDialog(history: clipboardHistory, entryID: entryID) {
+                coordinator.dismissPanelDialog(id: .clipboardPreview)
+            }
+        }
+    }
+
     private func openAttachmentPreview(_ urls: [URL], selectedURL: URL) {
+        guard coordinator.libraries.model === model else { return }
         sendDestination = nil
         previewURLs = urls
         selectedPreviewURL = selectedURL
@@ -896,7 +1005,7 @@ struct ContentView: View {
     @MainActor
     private func pasteLargeTextIntoComposer(_ text: String, for listID: UUID) {
         let scope = model.composerDraftScope
-        Task {
+        model.runLibraryTask {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try LargePastedText.write(text) }
             }.value
@@ -919,7 +1028,7 @@ struct ContentView: View {
     @MainActor
     private func pasteImagesIntoComposer(_ images: [PanelPastedImage], for listID: UUID) {
         let scope = model.composerDraftScope
-        Task {
+        model.runLibraryTask {
             let result = await Task.detached(priority: .userInitiated) {
                 PanelPastedImageStaging.write(images)
             }.value
@@ -940,6 +1049,7 @@ struct ContentView: View {
     }
 
     private func updatePanelComposerExpansion(for height: CGFloat) {
+        guard coordinator.libraries.model === model else { return }
         let expansion = model.isShowingClipboard || model.isSearchExpanded
             ? 0
             : max(height - PanelControlMetrics.inlineEntryBaseHeight, 0)
@@ -954,7 +1064,7 @@ struct ContentView: View {
         let scope = model.composerDraftScope
         guard selectedPage == .list(listID), canSaveInlineEntry(for: listID) else { return }
         isSavingInlineEntry = true
-        Task {
+        model.runLibraryTask {
             defer { isSavingInlineEntry = false }
             let saved = await model.saveComposerDraft(
                 content: text, listID: listID, destinationListID: destinationID,
@@ -1006,7 +1116,7 @@ struct ContentView: View {
         to url: URL,
         completion: @escaping @MainActor (Bool) -> Void
     ) {
-        Task { @MainActor in
+        model.runLibraryTask {
             do {
                 completion(try await InteractiveScreenCapture.capture(to: url))
             } catch {
@@ -1022,7 +1132,7 @@ struct ContentView: View {
     private func selectAllVisible() {
         guard model.editingID == nil, model.canSelectVisibleSnips else { return }
         model.selectAllVisible()
-        focusedTarget = .list
+        focusedTarget = .list(model.listScope)
     }
 
     private func handleCancel() {
@@ -1039,6 +1149,9 @@ struct ContentView: View {
         guard model.editingID == nil else { return }
         if model.isSearchExpanded {
             collapseSearch()
+        } else if model.isShowingClipboard && !model.clipboardFilter.isEmpty {
+            model.clipboardFilter = ""
+            focusedTarget = .clipboard
         } else if focusedTarget == .inlineEntry {
             let listID = model.activeListID
             let draft = composerDraft(for: listID)

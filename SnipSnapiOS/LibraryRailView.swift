@@ -157,11 +157,18 @@ extension View {
 
 private struct LibrarySidebarContainer: ViewModifier {
     let defaults: LibrarySidebarDefaults
-    @State private var sizing: LibrarySidebarSizing
+    @Environment(\.prefersSideButtons) private var hasVerticalBar
+    @State private var measuredSizing: LibrarySidebarSizing
+
+    private var sizing: LibrarySidebarSizing {
+        var sizing = measuredSizing
+        sizing.hasVerticalBar = hasVerticalBar
+        return sizing
+    }
 
     init(defaults: LibrarySidebarDefaults) {
         self.defaults = defaults
-        _sizing = State(initialValue: .unmeasured(defaults))
+        _measuredSizing = State(initialValue: .unmeasured(defaults))
     }
 
     func body(content: Content) -> some View {
@@ -178,7 +185,7 @@ private struct LibrarySidebarContainer: ViewModifier {
                     divisions: divisions,
                     flatMaximumWidth: defaults.flatMaximumWidth
                 )
-            } action: { sizing = $0 }
+            } action: { measuredSizing = $0 }
     }
 }
 

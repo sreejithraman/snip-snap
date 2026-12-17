@@ -213,6 +213,16 @@ require "open3"
 require "shellwords"
 
 workflow = YAML.load_file(ARGV.fetch(0))
+client_steps = workflow.fetch("jobs").flat_map do |job, config|
+  config.fetch("steps").map do |step|
+    next unless step.fetch("env", {})["SNIP_SNAP_CI_WEB_API_TOKEN"] == '${{ secrets.CLOUDKIT_WEB_API_TOKEN }}'
+    [job, config["environment"], step["name"]]
+  end.compact
+end
+abort "CloudKit web client must be scoped to both archive steps" unless client_steps == [
+  ["mac-build", "apple-release", "Build, sign, and notarize Mac beta"],
+  ["ios-upload", "apple-release", "Archive iOS beta"],
+]
 scripts = ARGV.fetch(1)
 root = File.join(ARGV.fetch(2), "prepare-release")
 remote = File.join(root, "origin.git")

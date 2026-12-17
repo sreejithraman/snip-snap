@@ -202,6 +202,10 @@ repository. Keep these values in one GitHub environment named `apple-release`:
 - App Store Connect API key, key ID, and issuer ID;
 - Apple signing certificates and their passwords;
 - provisioning profiles and production IDs;
+- `CLOUDKIT_WEB_API_TOKEN`, the Production CloudKit Web Services client token
+  configured for the HTTPS redirect `https://snip-snap.invalid/cloud`. The two
+  shipped apps contain this client identifier. Each user signs in with Apple
+  separately to grant access to their private database.
 - notarization credentials;
 - Sparkle signing key;
 - Homebrew tap write token.

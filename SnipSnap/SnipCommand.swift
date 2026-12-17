@@ -44,12 +44,12 @@ enum SnipCommand {
 struct SnipCommandDispatcher {
     let model: AppModel
 
-    func perform(_ command: SnipCommand, on ids: Set<UUID>? = nil, to pasteboard: NSPasteboard = .general) {
+    func perform(_ command: SnipCommand, on ids: Set<UUID>? = nil, to pasteboard: NSPasteboard = .app) {
         let targets = ids ?? model.selection
-        Task { await performNow(command, on: targets, to: pasteboard) }
+        model.runLibraryTask { await performNow(command, on: targets, to: pasteboard) }
     }
 
-    func performNow(_ command: SnipCommand, on ids: Set<UUID>, to pasteboard: NSPasteboard = .general) async {
+    func performNow(_ command: SnipCommand, on ids: Set<UUID>, to pasteboard: NSPasteboard = .app) async {
         let snips = model.snips.filter { ids.contains($0.id) }
         guard command.isAvailable(for: snips.count) else { return }
         switch command {

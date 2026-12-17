@@ -86,6 +86,14 @@ public actor ClipboardHistoryStore {
         var state = try load(); state.insert(entry); try save(state); return state
     }
 
+    /// Revalidate the payload and save the edit in one actor turn.
+    public func editText(of original: ClipboardEntry, to text: String) throws -> ClipboardHistoryState {
+        var state = try load()
+        try state.editText(of: original, to: text)
+        try save(state)
+        return state
+    }
+
     @discardableResult public func delete(id: UUID, at date: Date = Date()) throws -> ClipboardHistoryState {
         var state = try load(); state.delete(id: id, at: date); try save(state); return state
     }

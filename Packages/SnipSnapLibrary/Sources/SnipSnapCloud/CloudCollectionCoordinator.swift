@@ -273,12 +273,12 @@ package actor CloudCollectionCoordinator {
   package typealias DescriptorFactory = @Sendable () -> CloudCollectionDescriptor
 
   /// The sync requests of ADR 0028.
-  private enum SyncRequest {
+  enum SyncRequest: Sendable {
     /// Launch, foreground, and edits: check the collection, then let the engine schedule.
     case schedule
-    /// A checked fetch, a control re-check, and the only send.
+    /// Fetch, recheck control, send and report whether all work settled.
     case transfer
-    /// Try Again: prepare user-recoverable failures, transfer, and report settled work.
+    /// Try Again also prepares failures that need an explicit user action.
     case retry
   }
 
@@ -343,7 +343,7 @@ package actor CloudCollectionCoordinator {
     try await synchronize(.schedule)
   }
 
-  private func synchronize(_ request: SyncRequest) async throws -> CloudCollectionStatus {
+  func synchronize(_ request: SyncRequest) async throws -> CloudCollectionStatus {
     try beginOperation()
     defer { finishOperation() }
     let local = try await localStore.state()
@@ -381,7 +381,7 @@ package actor CloudCollectionCoordinator {
       return try await stopAfterDataReset(in: active)
     }
     if let issue = fetchResult.issue { throw CloudSyncIssueError(issue) }
-    return request == .retry && sendResult == .settled ? .settled(active) : .on(active)
+    return sendResult == .settled ? .settled(active) : .on(active)
   }
 
   /// The control record's collection when it still describes `active`. A missing record, other

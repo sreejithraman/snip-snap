@@ -1,9 +1,192 @@
 import XCTest
+import AppKit
+import SnipSnapCloud
 import SnipSnapCore
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
 extension AppModelTests {
+#if DEBUG
+    @MainActor
+    func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        let deviceSettings = SyncedContentSettingsModel(mode: .iCloudSync)
+        let libraries = MacLibrarySelection(device: device)
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let selected = try XCTUnwrap(accounts.selected)
+        let work = libraries.model
+        XCTAssertFalse(work === device)
+        let list = libraries.panelSyncTarget(for: work, selected: selected, deviceSettings: deviceSettings)
+        XCTAssertTrue(list.model === work)
+        XCTAssertTrue(list.settings === selected.settings)
+        XCTAssertFalse(selected.settings.canSyncNow)
+        work.showClipboard()
+        let clipboard = libraries.panelSyncTarget(for: work, selected: selected, deviceSettings: deviceSettings)
+        XCTAssertTrue(clipboard.model === device)
+        XCTAssertTrue(clipboard.settings === deviceSettings)
+        XCTAssertTrue(deviceSettings.canSyncNow)
+    }
+
+    @MainActor
+    func testAccountSwitchPreservesEachLibraryAndBlocksLossOfAnEditOrDraftAttachment() async throws {
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let original = Snip(content: "Device only", origin: .quickEntry)
+        let library = InMemorySnipLibrary(snips: [original], suspendsFirstCommand: true)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let device = AppModel(
+            library: library, defaults: defaults(),
+            clipboardHistory: ClipboardHistory(pasteboard: pasteboard, defaults: defaults(), storeURL: try storeURL())
+        )
+        let libraries = MacLibrarySelection(device: device)
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        let initialToken = try await libraries.reconcileCLI { await device.reload() }
+        XCTAssertEqual(initialToken, device.cliScopeToken)
+        device.saveComposerText("Device draft", for: SnipList.inboxID)
+        device.query = "Device"
+        device.selection = [original.id]
+        device.showSnackbar(.deleted(count: 1, id: UUID()))
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let id = try XCTUnwrap(accounts.selectedID)
+        defer { UserDefaults.standard.removePersistentDomain(forName: LibraryAccount.defaultsSuite(id)) }
+        let work = libraries.model
+        let selectedToken = try await libraries.reconcileCLI {
+            XCTFail("Selecting an account should preserve the device session.")
+        }
+        XCTAssertEqual(selectedToken, work.cliScopeToken)
+        XCTAssertNotEqual(selectedToken, initialToken)
+        XCTAssertFalse(work === device)
+        XCTAssertTrue(work.clipboardHistory === device.clipboardHistory)
+        XCTAssertTrue(work.snips.isEmpty)
+        XCTAssertTrue(work.query.isEmpty)
+        XCTAssertTrue(work.composerDraft(for: SnipList.inboxID).text.isEmpty)
+        work.saveComposerText("Work draft", for: SnipList.inboxID)
+        let attachment = try storeURL()
+        try Data("Work attachment".utf8).write(to: attachment)
+        work.addDraftAttachments([attachment], to: SnipList.inboxID)
+        let created = await work.createList(name: "Research", systemImage: "folder")
+        XCTAssertTrue(created)
+        work.showClipboard()
+        work.clipboardFilter = "Work only"
+        work.query = "Work"
+        work.setAppearance(.dark)
+        accounts.select(nil)
+        XCTAssertTrue(libraries.model === device)
+        XCTAssertEqual(device.appearance, .dark)
+        XCTAssertEqual(device.activeListID, SnipList.inboxID)
+        XCTAssertEqual(device.composerDraft(for: SnipList.inboxID).text, "Device draft")
+        XCTAssertFalse(device.isSearchExpanded)
+        XCTAssertTrue(device.selection.isEmpty)
+        XCTAssertNil(device.toast)
+        XCTAssertFalse(accounts.canSignOut(id))
+        let save = Task { await device.add(content: "Pending save", origin: .quickEntry) }
+        await library.waitUntilFirstCommandStarts()
+        accounts.select(id)
+        XCTAssertTrue(libraries.model === device)
+        await library.resumeFirstCommand()
+        let saved = await save.value
+        XCTAssertTrue(saved)
+        XCTAssertTrue(work.snips.isEmpty)
+        let editing = await device.beginEditing(original.id)
+        XCTAssertTrue(editing)
+        accounts.select(id)
+        XCTAssertTrue(libraries.model === device)
+        XCTAssertEqual(device.editingID, original.id)
+        device.cancelEditing()
+        accounts.select(id)
+        XCTAssertTrue(libraries.model === work)
+        XCTAssertEqual(work.activeList.name, "Research")
+        XCTAssertFalse(work.isSearchExpanded)
+        XCTAssertTrue(work.clipboardFilter.isEmpty)
+        XCTAssertEqual(work.composerDraft(for: SnipList.inboxID).text, "Work draft")
+        XCTAssertEqual(work.composerDraft(for: SnipList.inboxID).attachments, [attachment])
+        work.clearDraft(for: SnipList.inboxID)
+        XCTAssertTrue(accounts.canSignOut(id))
+        await accounts.signOut(id)
+        XCTAssertTrue(libraries.model === device)
+    }
+#endif
+
+    @MainActor
+    func testCLIRejectsCrossAccountRequestsEvenBeforeICloudActivation() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let history = ClipboardHistory(pasteboard: pasteboard, defaults: defaults(), storeURL: try storeURL())
+        let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults(), clipboardHistory: history)
+        let first = AppModel(
+            library: InMemorySnipLibrary(snips: []), defaults: defaults(),
+            clipboardHistory: history, additionalAccountID: UUID()
+        )
+        let second = AppModel(
+            library: InMemorySnipLibrary(snips: []), defaults: defaults(),
+            clipboardHistory: history, additionalAccountID: UUID()
+        )
+        XCTAssertEqual(device.cliScopeToken, SnipCLIScopeToken.token(for: "local"))
+        let add = SnipCLIRequest(
+            action: .add(content: "Only in first", list: nil, agentContext: nil),
+            scopeToken: first.cliScopeToken
+        )
+        for other in [device, second] {
+            do {
+                _ = try await other.handleCLIRequest(add)
+                XCTFail("A queued request must not write to the newly selected account")
+            } catch SnipCLIRequestError.scopeChanged {}
+            XCTAssertTrue(other.snips.isEmpty)
+        }
+        _ = try await first.handleCLIRequest(add)
+        XCTAssertEqual(first.snips.map(\.content), ["Only in first"])
+
+        first.saveComposerText("Still drafting", for: SnipList.inboxID)
+        await first.replaceLibrary(
+            InMemorySnipLibrary(snips: first.snips), recoveryScope: SnipRecoveryScope("enabled")
+        )
+        XCTAssertNotEqual(first.cliScopeToken, add.scopeToken)
+        XCTAssertEqual(first.composerDraft(for: SnipList.inboxID).text, "Still drafting")
+    }
+
+    @MainActor
+    func testCopyFromAdditionalAccountSkipsDeviceHistoryButKeepsWatchingOtherCopies() async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let history = ClipboardHistory(
+            pasteboard: pasteboard, defaults: defaults(), storeURL: try storeURL(),
+            generalPasteboardName: pasteboard.name
+        )
+        let model = AppModel(
+            library: InMemorySnipLibrary(snips: []), defaults: defaults(),
+            clipboardHistory: history, additionalAccountID: UUID()
+        )
+        let snip = Snip(content: "Private library", origin: .quickEntry)
+        let copied = await model.placeOnClipboardNow(.snips([snip]), to: pasteboard)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(pasteboard.string(forType: .string), "Private library")
+        XCTAssertTrue(history.entries.isEmpty)
+        history.poll()
+        await history.waitForPendingCapture()
+        XCTAssertTrue(history.entries.isEmpty)
+
+        pasteboard.clearContents()
+        pasteboard.setString("External copy", forType: .string)
+        history.poll()
+        await history.waitForPendingCapture()
+        XCTAssertEqual(history.entries.map(\.plainText), ["External copy"])
+
+        history.setSkipsNextCopy(true)
+        let copiedAgain = await model.placeOnClipboardNow(.snips([snip]), to: pasteboard)
+        XCTAssertTrue(copiedAgain)
+        history.setExcludedApplication("test.private", name: "Private")
+        XCTAssertTrue(history.skipsNextCopy)
+        pasteboard.clearContents()
+        pasteboard.setString("Skipped external copy", forType: .string)
+        history.poll()
+        await history.waitForPendingCapture()
+        XCTAssertFalse(history.skipsNextCopy)
+        XCTAssertEqual(history.entries.map(\.plainText), ["External copy"])
+        await history.flushPersistence()
+    }
+
     @MainActor
     func testCLIAddUsesLiveLibraryAndRecordsAgentContext() async throws {
         let library = try JSONSnipLibrary(fileURL: storeURL())

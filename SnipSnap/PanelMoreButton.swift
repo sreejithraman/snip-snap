@@ -1,5 +1,6 @@
-import SwiftUI
+import AppKit
 import SnipSnapCore
+import SwiftUI
 
 struct PanelMoreButton: View {
     @ObservedObject var model: AppModel
@@ -7,6 +8,7 @@ struct PanelMoreButton: View {
     @FocusState.Binding var focusedTarget: PanelFocusTarget?
     let moveSelectionToNewList: () -> Void
     let selectAllVisible: () -> Void
+    let clipboardActions: ClipboardHistoryActions
     let syncedContentSettings: SyncedContentSettingsModel?
     let syncNow: (@MainActor () async -> Void)?
 
@@ -34,7 +36,11 @@ struct PanelMoreButton: View {
 
     @ViewBuilder
     private var actions: some View {
-        if !model.isShowingClipboard || model.isSearchExpanded {
+        if model.isShowingClipboard && !model.isSearchExpanded {
+            clipboardActions
+                .disabled(model.editingClipboardEntryID != nil)
+            Divider()
+        } else {
             Button("Select All") {
                 selectAllVisible()
             }
@@ -91,6 +97,30 @@ struct PanelMoreButton: View {
 
 }
 
+struct ClipboardHistoryActions: View {
+    @ObservedObject var history: ClipboardHistory
+    let canSelectAll: Bool
+    let selectAll: () -> Void
+    let clear: () -> Void
+
+    var body: some View {
+        Button("Select All", systemImage: "checklist", action: selectAll)
+            .disabled(!canSelectAll)
+        Divider()
+        Button(history.isPaused ? "Resume" : "Pause", systemImage: history.isPaused ? "play" : "pause") {
+            history.setPaused(!history.isPaused)
+        }
+        if !history.isPaused && !history.skipsNextCopy {
+            Button("Skip Next Copy", systemImage: "forward.end") {
+                history.setSkipsNextCopy(true)
+            }
+        }
+        Divider()
+        Button("Clear unpinned history", systemImage: "trash", role: .destructive, action: clear)
+            .disabled(!history.entries.contains { !$0.isPinned })
+    }
+}
+
 struct PanelViewOptionsButton: View {
     @ObservedObject var model: AppModel
     @Binding var isPresented: Bool
@@ -109,7 +139,7 @@ struct PanelViewOptionsButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(model.editingID != nil)
+        .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
         .help("View options")
         .accessibilityLabel("View options")
         .accessibilityIdentifier("workflow-options")
@@ -119,6 +149,9 @@ struct PanelViewOptionsButton: View {
         }
         .onDisappear { isPresented = false }
         .onChange(of: model.editingID) { _, editingID in
+            if editingID != nil { isPresented = false }
+        }
+        .onChange(of: model.editingClipboardEntryID) { _, editingID in
             if editingID != nil { isPresented = false }
         }
         .onChange(of: model.isShowingClipboard) { _, _ in
@@ -135,14 +168,11 @@ struct PanelViewOptionsButton: View {
                     Text("Show")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
-                    Picker("Show", selection: $model.clipboardViewOptions.onlyPinned) {
-                        Text("All").tag(false)
-                        Text("Pinned").tag(true)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                    ClipboardShowPicker(onlyPinned: $model.clipboardViewOptions.onlyPinned)
+                        .fixedSize()
                 }
                 Divider()
+                ClipboardTypePicker(selection: $model.clipboardViewOptions.contentType)
                 Picker("Sort", selection: $model.clipboardViewOptions.newestFirst) {
                     Text("Newest first").tag(true)
                     Text("Oldest first").tag(false)
@@ -216,5 +246,43 @@ struct PanelViewOptionsButton: View {
             get: { model.completionFilter },
             set: { model.completionFilter = $0 }
         )
+    }
+}
+
+/// On macOS 27.2 the SwiftUI segmented picker writes to the model during a view update.
+/// AppKit target-action keeps clicks synchronous and model-driven updates read-only.
+private struct ClipboardShowPicker: NSViewRepresentable {
+    @Binding var onlyPinned: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $onlyPinned) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(
+            labels: [String(localized: "All"), String(localized: "Pinned")],
+            trackingMode: .selectOne, target: context.coordinator, action: #selector(Coordinator.select(_:))
+        )
+        control.segmentDistribution = .fillEqually
+        control.setAccessibilityLabel(String(localized: "Show"))
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.selection = $onlyPinned
+        control.isEnabled = context.environment.isEnabled
+        let index = onlyPinned ? 1 : 0
+        if control.selectedSegment != index { control.selectedSegment = index }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var selection: Binding<Bool>
+
+        init(selection: Binding<Bool>) { self.selection = selection }
+
+        @objc func select(_ control: NSSegmentedControl) {
+            guard control.selectedSegment >= 0 else { return }
+            let pinned = control.selectedSegment == 1
+            if selection.wrappedValue != pinned { selection.wrappedValue = pinned }
+        }
     }
 }

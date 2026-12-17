@@ -26,6 +26,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>SnipSnapCloudKitContainerIdentifier</key>
 	<string>$(SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER)</string>
+	<key>SnipSnapCloudKitWebAPIToken</key>
+	<string>$(SNIP_SNAP_CLOUDKIT_WEB_API_TOKEN)</string>
 	<key>SnipSnapCloudKitEnvironment</key>
 	<string>$(SNIP_SNAP_CLOUDKIT_ENVIRONMENT)</string>
 	<key>SnipSnapDevelopmentStorePath</key>
@@ -53,6 +55,16 @@
 			<string>Snip Snap Snip Drag</string>
 			<key>UTTypeIdentifier</key>
 			<string>world.sree.snipsnap.snip-drag</string>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Snip Snap Clipboard Drag</string>
+			<key>UTTypeIdentifier</key>
+			<string>world.sree.snipsnap.clipboard-drag</string>
 		</dict>
 	</array>
 </dict>

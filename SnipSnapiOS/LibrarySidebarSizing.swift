@@ -74,6 +74,8 @@ struct LibrarySidebarSizing: Equatable {
     }
 
     let containerWidth: CGFloat
+    /// The open Duo's landscape layout can measure below 900 pt beside the system bar.
+    var hasVerticalBar = false
     /// The leading edge of a vertical hinge inside the container, as in a book pose.
     let hingeEdge: CGFloat?
     /// The widest the column grows without a hinge, before the container's share limits it.
@@ -105,7 +107,7 @@ struct LibrarySidebarSizing: Equatable {
 
     var allowsExpansion: Bool {
         // In book pose the hinge already divides the sidebar and detail into separate panels.
-        containerWidth.isFinite && (hingeEdge != nil || containerWidth >= Self.minimumFlatWidthForNames)
+        containerWidth.isFinite && (hingeEdge != nil || hasVerticalBar || containerWidth >= Self.minimumFlatWidthForNames)
     }
 
     func width(isExpanded: Bool, expandedWidth: LibrarySidebarExpandedWidth) -> CGFloat {

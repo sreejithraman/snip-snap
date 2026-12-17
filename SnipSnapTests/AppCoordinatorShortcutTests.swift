@@ -23,7 +23,8 @@ extension AppCoordinatorTests {
             model: model,
             shortcutSettings: ShortcutSettings(defaults: defaults()),
             makeHotKeyManager: { _ in StubGlobalHotKeyManager(error: GlobalHotKeyError.registration(-9876)) },
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
 
         coordinator.start()
@@ -47,7 +48,8 @@ extension AppCoordinatorTests {
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults()),
             shortcutSettings: settings,
             makeHotKeyManager: { _ in managers.removeFirst() },
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         coordinator.start()
         let recorder = NSObject()
@@ -76,7 +78,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults),
             shortcutSettings: settings,
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         let button = ShortcutRecorderButton.RecorderButton()
         let window = NSWindow()
@@ -137,7 +140,8 @@ extension AppCoordinatorTests {
         let coordinator = AppCoordinator(
             model: AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults),
             shortcutSettings: settings,
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         coordinator.start()
         XCTAssertFalse(previous.isAvailableToRegister)
@@ -171,7 +175,8 @@ extension AppCoordinatorTests {
             model: model,
             shortcutSettings: settings,
             makeHotKeyManager: { _ in managers.removeFirst() },
-            isAccessibilityTrusted: { true }
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         coordinator.start()
         let custom = ShortcutTrigger.keyChord(

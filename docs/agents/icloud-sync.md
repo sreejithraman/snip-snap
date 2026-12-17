@@ -4,6 +4,8 @@
 
 Read [ADR 0028](../adr/0028-let-cksyncengine-schedule-normal-sync.md) before
 changing sync ownership, scheduling, retry timing, or event handling.
+Read [ADR 0032](../adr/0032-libraries-for-additional-icloud-accounts.md)
+for the additional-account transport and the boundaries between libraries.
 
 Use [the live CloudKit check](../building.md#run-the-live-cloudkit-check) for
 commands, signing setup, cache locks, and saved results. That guide owns the

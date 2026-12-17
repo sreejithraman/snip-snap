@@ -62,6 +62,60 @@ struct SelectionCaptureDependencies: Sendable {
     )
 }
 
+enum ApplicationCommandKey {
+    /// A physical ANSI-V can mean Command-Period on Dvorak. Ask the layout
+    /// active in the destination, including its Command-specific mappings.
+    @MainActor
+    static func postPaste(to processID: pid_t) -> Bool {
+        guard NSPasteboard.appReachesOtherApplications else { return false }
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let key = pasteKey(in: source) else { return false }
+        return post(key, to: processID)
+    }
+
+    @MainActor
+    static func pasteKey(in source: TISInputSource) -> CGKeyCode? {
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        let keyboard = UInt32(LMGetKbdType())
+        return data.withUnsafeBytes { bytes in
+            guard bytes.count >= MemoryLayout<UCKeyboardLayout>.size,
+                  let layout = bytes.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            return (CGKeyCode(0)...CGKeyCode(0x32)).first { code in
+                var deadKey: UInt32 = 0
+                var length = 0
+                var character: UniChar = 0
+                let status = UCKeyTranslate(
+                    layout, code, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8), keyboard,
+                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKey, 1, &length, &character
+                )
+                return status == noErr && length == 1 && (character == 0x76 || character == 0x56)
+            }
+        }
+    }
+
+    static func post(_ key: CGKeyCode, to processID: pid_t) -> Bool {
+        guard let source = CGEventSource(stateID: .combinedSessionState),
+              let keyDown = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: key,
+                keyDown: true
+              ),
+              let keyUp = CGEvent(
+                keyboardEventSource: source,
+                virtualKey: key,
+                keyDown: false
+              ) else {
+            return false
+        }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.postToPid(processID)
+        keyUp.postToPid(processID)
+        return true
+    }
+}
+
 private final class LiveSelectionSourceAccess: SelectionSourceAccess {
     var isTrusted: Bool {
         AXIsProcessTrusted()
@@ -140,24 +194,7 @@ private final class LiveSelectionSourceAccess: SelectionSourceAccess {
     }
 
     func postCopy(to processID: pid_t) -> Bool {
-        guard let source = CGEventSource(stateID: .combinedSessionState),
-              let keyDown = CGEvent(
-                keyboardEventSource: source,
-                virtualKey: CGKeyCode(kVK_ANSI_C),
-                keyDown: true
-              ),
-              let keyUp = CGEvent(
-                keyboardEventSource: source,
-                virtualKey: CGKeyCode(kVK_ANSI_C),
-                keyDown: false
-              ) else {
-            return false
-        }
-        keyDown.flags = .maskCommand
-        keyUp.flags = .maskCommand
-        keyDown.postToPid(processID)
-        keyUp.postToPid(processID)
-        return true
+        ApplicationCommandKey.post(CGKeyCode(kVK_ANSI_C), to: processID)
     }
 
     private static func stringAttribute(

@@ -48,6 +48,14 @@ _Avoid_: Offline mode, local account
 A per-device storage choice that keeps saved snips in a local cache and syncs them through the user's private iCloud database.
 _Avoid_: Cloud mode, online mode, Snip Snap account
 
+**Device library**:
+The original library on this device. It can stay local or sync with the Apple
+Account signed in to the system. Clipboard history stays with this account.
+
+**Additional account**:
+An iCloud account signed in through Snip Snap. It has its own library and
+a name chosen on this device. Selecting it leaves the device account unchanged.
+
 **Recovered snip**:
 A saved copy created when a three-way merge finds different edits to the same field. It links to the current snip until the user chooses which edit to keep or keeps both as normal snips.
 _Avoid_: Conflict, error copy

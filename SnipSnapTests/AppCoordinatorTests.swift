@@ -14,9 +14,41 @@ final class AppCoordinatorTests: StoreBackedTestCase {
         let coordinator = AppCoordinator(
             model: model,
             shortcutSettings: ShortcutSettings(defaults: suite),
-            isAccessibilityTrusted: { false }
+            isAccessibilityTrusted: { false },
+            accessibilitySetupDefaults: isolatedDefaults()
         )
         return (model, coordinator)
+    }
+
+    /// A coordinator that falls back to the test host's standard defaults reads a stored main action
+    /// and accessibility setup and writes them back; in an Xcode run they are the installed app's own.
+    func testEveryTestCoordinatorKeepsItsSettingsOutOfStandardDefaults() throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(files.isEmpty, "No test sources at \(directory.path)")
+        let call = try Regex(#"\bAppCoordinator\("#)
+        var unisolated: [String] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            for match in source.matches(of: call) {
+                var depth = 1
+                var end = match.range.upperBound
+                while depth > 0, end < source.endIndex {
+                    switch source[end] {
+                    case "(": depth += 1
+                    case ")": depth -= 1
+                    default: break
+                    }
+                    end = source.index(after: end)
+                }
+                if !source[match.range.upperBound..<end].contains("accessibilitySetupDefaults:") {
+                    let line = source[..<match.range.lowerBound].count(where: { $0 == "\n" }) + 1
+                    unisolated.append("\(file.lastPathComponent):\(line)")
+                }
+            }
+        }
+        XCTAssertEqual(unisolated, [], "Pass accessibilitySetupDefaults: isolatedDefaults()")
     }
 }
 

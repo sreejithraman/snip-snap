@@ -158,7 +158,8 @@ extension PanelTests {
             coordinator: AppCoordinator(
                 model: model,
                 shortcutSettings: ShortcutSettings(defaults: defaults),
-                isAccessibilityTrusted: { true }
+                isAccessibilityTrusted: { true },
+                accessibilitySetupDefaults: isolatedDefaults()
             ),
             fileDropController: PanelFileDropController(),
             dragSessionController: PanelDragSessionController()
