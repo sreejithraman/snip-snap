@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 147 — iOS
-
-- Preserve iOS list position and navigation title state

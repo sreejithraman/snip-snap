@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 185 — iOS
-
-- Keep composer pickers and previews open when the iPhone Duo folds

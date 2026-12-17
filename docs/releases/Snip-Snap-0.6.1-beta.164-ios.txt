@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 164 — iOS
-
-- Include iOS share-extension failures in diagnostic exports

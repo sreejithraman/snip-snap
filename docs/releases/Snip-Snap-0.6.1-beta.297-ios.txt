@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 297 — iOS
-
-- Keep the local library after an iCloud data reset
