@@ -1,0 +1,5 @@
+Snip Snap 0.7.0 Beta 385 — iOS
+
+- Restore sidebar resizing on iPhone Duo in landscape
+- Switch between separate iCloud libraries on Mac and iOS
+- Preview and filter clips, search images and control what Clipboard keeps

@@ -3,11 +3,31 @@
     <channel>
         <title>Snip Snap</title>
         <item>
+            <title>0.7.0</title>
+            <pubDate>Thu, 17 Dec 2026 02:51:18 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.385</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.385-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>385</sparkle:version>
+            <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.7.0-beta.385/Snip-Snap-0.7.0.zip" length="18510186" type="application/octet-stream" sparkle:edSignature="nkQNVPodRzeSmF5QeII+sxJFJ7Rg2mSMpKAGrTyNuAXDiwqct8CiO+NWVQZynaMaNwqrOapMYDWFUy8q+Qh5CQ=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.7.0 Beta 385 — Mac
+
+- Switch between separate iCloud libraries on Mac and iOS
+- Filter Clipboard as you type and paste into the previous Mac app
+- Preview and filter clips, search images and control what Clipboard keeps
+- Name and edit clips, merge text and paste a selection in order on Mac
+- Make Mac Clipboard rows work like list rows
+- Keep Mac tests out of the installed app's settings
+</description>
+        </item>
+        <item>
             <title>0.6.1</title>
             <pubDate>Fri, 11 Dec 2026 14:27:27 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.6.1</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.6.1-mac.txt</sparkle:fullReleaseNotesLink>
-<sparkle:version>377</sparkle:version>
+            <sparkle:version>377</sparkle:version>
             <sparkle:shortVersionString>0.6.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.6.1/Snip-Snap-0.6.1.zip" length="17322092" type="application/octet-stream" sparkle:edSignature="JbgGUXnAByDieKRy+XcSr+9b64Abhv7X/T43I81detvv/M6po/W91bzzEhZVDv4MRdUgdAh2CWcVnsrgUmEODA=="/>
