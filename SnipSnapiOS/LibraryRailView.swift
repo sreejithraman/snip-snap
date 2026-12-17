@@ -338,16 +338,15 @@ struct LibraryRailView: View {
             .opacity(0)
             .accessibilityHidden(true)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             if newListStyle.isPinned {
                 newListButton
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, newListStyle == .pinnedAddList ? pinnedNewListHorizontalPadding : Self.inset + 2)
-                    // Matches CompactLibraryControls bottom spacing so the button aligns with the composer row.
                     .padding(.top, SnipSnapSpacing.relatedContent)
-                    .padding(.bottom, 6)
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .frame(width: width)
         .background {
             LibrarySidebarPanObserver(

@@ -166,7 +166,6 @@ struct CompactLibraryControls: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, SnipSnapSpacing.cardContentInset)
         .padding(.top, showsListEditor ? 0 : SnipSnapSpacing.relatedContent)
-        .padding(.bottom, showsListEditor ? 0 : 6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
         .toolbar {
             if prefersSideButtons {

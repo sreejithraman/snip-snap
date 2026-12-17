@@ -815,15 +815,42 @@ extension SnipSnapiOSUITests {
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 3), .completed, description)
     }
 
+    func testLastSnipCanScrollAboveRegularComposer() throws {
+        continueAfterFailure = false
+        let app = launchApp(withLongList: true, darkMode: true)
+        if app.descendants(matching: .any)["list-selector"].exists {
+            throw XCTSkip("This check needs the regular-width rail.")
+        }
+        let composer = app.descendants(matching: .any)["composer-text"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 3))
+        let list = activeSnipViewport(in: app)
+        XCTAssertGreaterThanOrEqual(list.frame.maxY, composer.frame.maxY)
+        keepScreenshot(of: app, named: "Inbox behind regular composer")
+
+        let oldest = collectionRow(named: "Fixture oldest", in: app)
+        for _ in 0..<12 where !oldest.exists || oldest.frame.maxY > composer.frame.minY {
+            list.swipeUp()
+        }
+        XCTAssertTrue(oldest.isHittable)
+        XCTAssertLessThanOrEqual(oldest.frame.maxY, composer.frame.minY)
+    }
+
     func testLastSnipCanScrollAboveCompactControls() throws {
         continueAfterFailure = false
-        let app = launchApp(withLongList: true)
+        let app = launchApp(withLongList: true, withPageLayoutProbe: true, darkMode: true)
         try requireCompactSelector(in: app)
         let oldest = collectionRow(named: "Fixture oldest", in: app)
         let composer = app.descendants(matching: .any)["composer-text"]
         XCTAssertTrue(composer.waitForExistence(timeout: 3))
         let newest = collectionRow(named: "Fixture 23", in: app)
         let selector = app.descendants(matching: .any)["list-selector"]
+        let probe = app.otherElements["page-layout-Inbox"]
+        XCTAssertTrue(probe.waitForExistence(timeout: 5))
+        let layout = try XCTUnwrap(pageLayoutSamples(from: probe).last)
+        let inset = try XCTUnwrap(layout["windowBottomInset"])
+        let bottomGap = app.windows.firstMatch.frame.maxY - selector.frame.maxY
+        XCTAssertEqual(bottomGap, inset, accuracy: 1, "The tabs should end at the bottom safe-area boundary.")
+        keepScreenshot(of: app, named: "Inbox behind compact controls")
         XCTAssertGreaterThanOrEqual(
             activeSnipViewport(in: app).frame.maxY, selector.frame.maxY,
             "The list must extend behind the floating composer and list selector."
