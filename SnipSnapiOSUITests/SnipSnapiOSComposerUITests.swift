@@ -747,6 +747,12 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         app.swipeDown()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(composer.value as? String, "Unsent draft")
+
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        composer.typeText(" resumed")
+        XCTAssertEqual(composer.value as? String, "Unsent draft resumed")
     }
 
     func testEmptyCompactListDragDismissesKeyboard() throws {

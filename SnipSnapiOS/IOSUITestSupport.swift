@@ -71,6 +71,7 @@ struct PageLayoutUITestProbe: UIViewControllerRepresentable {
                 "navigationBarHeight": navigationController.navigationBar.bounds.height,
                 "toolbarItemCount": CGFloat(toolbarItems.count),
                 "hasVerticalBar": hasVerticalBar ? 1 : 0,
+                "windowBottomInset": window.safeAreaInsets.bottom,
                 "reduceMotion": UIAccessibility.isReduceMotionEnabled ? 1 : 0
             ]
             // The bar's controls, sampled whether or not this page shows: where each shows,

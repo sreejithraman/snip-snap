@@ -449,7 +449,7 @@ struct IOSAppRootView: View {
                     model: model,
                     isHidden: model.isSearchPresented || sheet != nil || model.newListMoveRequest != nil || model.errorDetails != nil
                 )
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .safeAreaBar(edge: .bottom, spacing: 0) {
                     ListPageFrameReader(
                         state: listPageMotionState, pages: model.pages, selectedPage: model.selectedPage
                     ) { frame in
@@ -460,6 +460,7 @@ struct IOSAppRootView: View {
                         )
                     }
                 }
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
             }
             .modifier(ListPageSettlementObserver(
                 state: listPageMotionState, complete: finishListPageSettlement
@@ -572,11 +573,10 @@ struct IOSAppRootView: View {
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
                 contentTops.regular = $0
             }
-            // Bar hosting drops field focus updates on iOS 26.5. Like the rail's New List button,
-            // the glass controls float over rows, which stay visible under and below them.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaBar(edge: .bottom, spacing: 0) {
                 libraryControls(showsListTabs: false, contentTop: { contentTops.regular })
             }
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
         }
     }
 
