@@ -71,7 +71,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/snip-snap-ci"
           /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" -- /bin/bash -o pipefail -c \
-            '{ ./scripts/test.sh && ./scripts/build-matrix.sh; } 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate.log"'
+            './scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate.log"'
 
       - name: Preserve failed test output
         if: failure() || cancelled()
@@ -79,5 +79,42 @@ jobs:
         with:
           name: beta-candidate-test-output
           path: ${{ runner.temp }}/snip-snap-ci/beta-candidate.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  build-matrix:
+    name: Build beta candidate matrix
+    needs: current
+    # Its own runner, so the three clean builds overlap the tests instead of following them.
+    # No concurrency group, for the same reason as the test job.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode
+        uses: ./.github/actions/xcode
+
+      - name: Check current source
+        run: /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"
+
+      - name: Install Metal compiler
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build matrix
+        run: |
+          mkdir -p "$RUNNER_TEMP/snip-snap-ci"
+          /usr/bin/ruby scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" -- /bin/bash -o pipefail -c \
+            './scripts/build-matrix.sh 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/beta-candidate-build-matrix.log"'
+
+      - name: Preserve failed build output
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: beta-candidate-build-matrix-output
+          path: ${{ runner.temp }}/snip-snap-ci/beta-candidate-build-matrix.log
           retention-days: 7
           if-no-files-found: ignore

@@ -88,6 +88,8 @@ print '  *actions/runs/7/jobs*) print '\''{"jobs":[{"name":"Prepare release sour
 print '  *actions/runs/7*) print '\''{"status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","head_branch":"main","event":"workflow_run","run_attempt":2}'\'' ;;' >> "$gh_fixture"
 print '  *actions/runs/8/jobs*) print '\''{"jobs":[{"name":"Test release source","conclusion":"success","run_attempt":1},{"name":"Build signed Mac beta","conclusion":"success","run_attempt":1},{"name":"Upload internal TestFlight beta","conclusion":"success","run_attempt":1},{"name":"Publish Mac beta channels","conclusion":"success","run_attempt":1}]}'\'' ;;' >> "$gh_fixture"
 print '  *actions/runs/8*) print '\''{"status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","head_branch":"main","event":"push","run_attempt":1}'\'' ;;' >> "$gh_fixture"
+print '  *actions/runs/9/jobs*) print '\''{"jobs":[{"name":"Test beta candidate","conclusion":"success","run_attempt":1},{"name":"Build beta candidate matrix","conclusion":"failure","run_attempt":1},{"name":"Build beta candidate matrix","conclusion":"success","run_attempt":2}]}'\'' ;;' >> "$gh_fixture"
+print '  *actions/runs/9*) print '\''{"status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","head_branch":"main","event":"push","run_attempt":2}'\'' ;;' >> "$gh_fixture"
 print '  *) exit 1 ;;' >> "$gh_fixture"
 print 'esac' >> "$gh_fixture"
 /bin/chmod +x "$gh_fixture"
@@ -104,6 +106,23 @@ later_candidate_record="$test_root/Snip-Snap-0.5.0-beta.7-later-candidate.json"
 ' "$record" "$later_candidate_record"
 assert_fails release_automation_verify_workflow_run \
     "$later_candidate_record" test/repo "$commit"
+# A candidate whose build matrix had its own job needs both jobs. Re-running only a failed
+# matrix keeps the tests from the earlier attempt.
+for candidate_run attempt outcome in 9 2 passes 9 1 fails; do
+    matrix_record="$test_root/Snip-Snap-0.5.0-beta.7-matrix-$candidate_run-$attempt.json"
+    /usr/bin/ruby -rjson -e '
+      record = JSON.parse(File.read(ARGV.fetch(0)))
+      record["candidateWorkflow"]["runID"] = Integer(ARGV.fetch(2))
+      record["candidateWorkflow"]["runAttempt"] = Integer(ARGV.fetch(3))
+      File.write(ARGV.fetch(1), JSON.pretty_generate(record) + "\n")
+    ' "$record" "$matrix_record" "$candidate_run" "$attempt"
+    if [[ "$outcome" == passes ]]; then
+        release_automation_verify_workflow_run "$matrix_record" test/repo "$commit" || \
+            fail_test "candidate run $candidate_run attempt $attempt was rejected"
+    else
+        assert_fails release_automation_verify_workflow_run "$matrix_record" test/repo "$commit"
+    fi
+done
 legacy_record="$test_root/Snip-Snap-0.5.0-beta.7-legacy.json"
 /usr/bin/ruby -rjson -e '
   record = JSON.parse(File.read(ARGV.fetch(0)))
@@ -327,6 +346,7 @@ runs = lambda do |workflow|
   workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }.map { |step| step["run"] }.compact
 end
 abort "beta candidate does not run scripts/test.sh" unless runs.call(candidate).any? { |run| run.include?("scripts/test.sh") }
+abort "beta candidate does not run scripts/build-matrix.sh" unless runs.call(candidate).any? { |run| run.include?("scripts/build-matrix.sh") }
 abort "beta delivery reruns candidate tests" if runs.call(delivery).any? { |run| run.include?("scripts/test.sh") }
 RUBY
 
