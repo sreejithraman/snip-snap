@@ -327,6 +327,7 @@ runs = lambda do |workflow|
   workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }.map { |step| step["run"] }.compact
 end
 abort "beta candidate does not run scripts/test.sh" unless runs.call(candidate).any? { |run| run.include?("scripts/test.sh") }
+abort "beta candidate does not run scripts/build-matrix.sh" unless runs.call(candidate).any? { |run| run.include?("scripts/build-matrix.sh") }
 abort "beta delivery reruns candidate tests" if runs.call(delivery).any? { |run| run.include?("scripts/test.sh") }
 RUBY
 

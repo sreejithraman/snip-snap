@@ -453,15 +453,33 @@ class CIChangesTest < Minitest::Test
 
   def test_candidates_never_cancel_each_other
     workflow = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__))
-    test_job = workflow.fetch('jobs').fetch('test')
     # GitHub may admit back-to-back pushes in either order, so no candidate or rerun may cancel another.
     refute workflow.key?('concurrency')
-    refute test_job.key?('concurrency')
-    steps = test_job.fetch('steps')
-    assert_equal 0, steps.first.fetch('with').fetch('fetch-depth')
-    check = steps.index { |entry| entry['name'] == 'Check current source' }
-    assert_operator check, :<, steps.index { |entry| entry['run'].to_s.include?('MetalToolchain') }
-    assert_includes steps.fetch(check).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"'
+    %w[test build-matrix].each do |name|
+      job = workflow.fetch('jobs').fetch(name)
+      refute job.key?('concurrency'), name
+      steps = job.fetch('steps')
+      assert_equal 0, steps.first.fetch('with').fetch('fetch-depth'), name
+      check = steps.index { |entry| entry['name'] == 'Check current source' }
+      assert_operator check, :<, steps.index { |entry| entry['run'].to_s.include?('MetalToolchain') }, name
+      assert_includes steps.fetch(check).fetch('run'), 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF"'
+    end
+  end
+
+  # The build matrix runs on its own Mac beside the tests. Both stop themselves once a newer push
+  # replaces the candidate, and a failure in either fails the run that Beta delivery follows.
+  def test_candidate_tests_and_build_matrix_run_side_by_side
+    jobs = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).fetch('jobs')
+    work = { 'test' => 'scripts/test.sh', 'build-matrix' => 'scripts/build-matrix.sh' }
+    runs = work.keys.to_h { |name| [name, jobs.fetch(name).fetch('steps').map { |entry| entry['run'].to_s }] }
+    work.each do |name, script|
+      assert_equal 'current', jobs.fetch(name).fetch('needs'), name
+      step = runs.fetch(name).find { |run| run.include?(script) }
+      refute_nil step, "#{name} does not run #{script}"
+      assert_includes step, 'scripts/ci-changes.rb candidate "$GITHUB_SHA" "$GITHUB_REF" --'
+      other = work.fetch((work.keys - [name]).first)
+      refute(runs.fetch(name).any? { |run| run.include?(other) }, "#{name} also runs #{other}")
+    end
   end
 
   # A burst of merges queues one candidate per push; a stale one must stop before asking for a Mac.
@@ -469,16 +487,17 @@ class CIChangesTest < Minitest::Test
     jobs = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).fetch('jobs')
     assert_match(/\Aubuntu-/, jobs.fetch('current').fetch('runs-on'))
     assert_equal 'current', jobs.fetch('test').fetch('needs')
+    assert_equal 'current', jobs.fetch('build-matrix').fetch('needs')
     assert_equal 0, jobs.fetch('current').fetch('steps').first.fetch('with').fetch('fetch-depth')
   end
 
   # Without cancellation, the newest head survives whichever candidate starts first,
   # because each candidate's own decision does not depend on the other. The Linux pre-check and
-  # the Mac job's own check decide the same way.
+  # the Mac jobs' own checks decide the same way.
   def test_older_candidate_stops_and_newer_proceeds_whichever_starts_first
     candidate_fixture
     jobs = YAML.load_file(File.expand_path('../.github/workflows/beta-candidate.yml', __dir__)).fetch('jobs')
-    checks = %w[current test].map do |job|
+    checks = %w[current test build-matrix].map do |job|
       jobs.fetch(job).fetch('steps').find { |entry| entry['name'] == 'Check current source' }
     end
     assert_equal 1, checks.map { |check| check.fetch('run') }.uniq.length
