@@ -1,0 +1,3 @@
+Snip Snap 0.7.0 Beta 387 — iOS
+
+- On iPhone and iPad, the bottom controls sit closer to the screen edge and list rows fade gently behind them.

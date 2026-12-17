@@ -4,6 +4,21 @@
         <title>Snip Snap</title>
         <item>
             <title>0.7.0</title>
+            <pubDate>Thu, 17 Dec 2026 05:47:32 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.387</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.387-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>387</sparkle:version>
+            <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.7.0-beta.387/Snip-Snap-0.7.0.zip" length="18510147" type="application/octet-stream" sparkle:edSignature="YhiriPrNrhzoxLKMMWM3K+PacG5PObYbBksFi0+CukGOKZEo7O8ZXVXu7eiBJPhTjdzeqFnOWMTQEpMfmDGSBA=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.7.0 Beta 387 — Mac
+
+- No Mac changes in this build.
+</description>
+        </item>
+        <item>
+            <title>0.7.0</title>
             <pubDate>Thu, 17 Dec 2026 03:29:57 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.386</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.386-mac.txt</sparkle:fullReleaseNotesLink>
