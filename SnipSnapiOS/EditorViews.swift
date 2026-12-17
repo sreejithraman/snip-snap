@@ -663,6 +663,18 @@ private struct EditorSecondaryActionIcon: View {
     }
 }
 
+extension View {
+    @ViewBuilder
+    func listEditorBar<Bar: View>(edge: VerticalEdge, @ViewBuilder content: () -> Bar) -> some View {
+        if #available(iOS 27, *) {
+            safeAreaBar(edge: edge, spacing: 0, content: content)
+        } else {
+            // On iOS 26.5, switching to Icon can leave keyboard focus in the list name.
+            safeAreaInset(edge: edge, spacing: 0, content: content)
+        }
+    }
+}
+
 struct InlineListEditor: View {
     let model: IOSAppModel
     let list: SnipList
@@ -715,8 +727,7 @@ struct InlineListEditor: View {
                 appearancePicker
             }
         }
-        // Bar hosting drops field focus updates on iOS 26.5.
-        .safeAreaInset(edge: .bottom, spacing: 0) { editorFooter }
+        .listEditorBar(edge: .bottom) { editorFooter }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .disabled(draft.isSaving)

@@ -58,7 +58,7 @@ struct InlineListIconPicker: View {
         ScrollView { iconGrid }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("list-icon-results")
-            .safeAreaInset(edge: .top, spacing: 0) { searchField }
+            .listEditorBar(edge: .top) { searchField }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .all)
