@@ -647,12 +647,16 @@ extension SnipSnapiOSUITests {
         let tabs = app.segmentedControls["list-appearance-picker"]
         tabs.buttons["Icon"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.exists)
+        let search = app.textFields["list-icon-search"]
+        search.typeText("star")
+        XCTAssertEqual(search.value as? String, "star")
         tabs.buttons["Color"].tap()
         app.textFields["list-name"].typeText("Focus stays")
         XCTAssertEqual(app.textFields["list-name"].value as? String, "Focus stays")
         tabs.buttons["Icon"].tap()
-        let search = app.textFields["list-icon-search"]
-        search.typeText("star.fill")
+        search.typeText(".fill")
+        XCTAssertEqual(search.value as? String, "star.fill")
+        XCTAssertEqual(app.textFields["list-name"].value as? String, "Focus stays")
         let star = app.buttons["list-icon-star.fill"].firstMatch
         XCTAssertTrue(star.waitForExistence(timeout: 3))
         XCTAssertTrue(hasVisibleTouchTarget(star, within: app.scrollViews["list-icon-results"], in: app))
