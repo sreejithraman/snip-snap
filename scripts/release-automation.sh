@@ -262,10 +262,19 @@ release_automation_verify_workflow_run() {
         abort unless candidate_run["head_branch"] == "main"
         abort unless ["push", "workflow_dispatch"].include?(candidate_run["event"])
         abort unless candidate_run["run_attempt"] >= expected_candidate_attempt
-        abort unless candidate_jobs.any? do |job|
-          job["name"] == "Test beta candidate" &&
-            job["conclusion"] == "success" &&
-            job["run_attempt"] == expected_candidate_attempt
+        # Candidates made before the build matrix had its own job ran it inside the test job.
+        names = ["Test beta candidate", "Build beta candidate matrix"].select.with_index do |name, index|
+          index.zero? || candidate_jobs.any? { |job| job["name"] == name }
+        end
+        reached = candidate_jobs.select do |job|
+          names.include?(job["name"]) && job["run_attempt"] <= expected_candidate_attempt
+        end
+        # The recorded attempt ran at least one of them. "Re-run failed jobs" keeps a job that
+        # passed earlier at its old attempt, so each job counts by its newest run up to that attempt.
+        abort unless reached.any? { |job| job["run_attempt"] == expected_candidate_attempt }
+        abort unless names.all? do |name|
+          latest = reached.select { |job| job["name"] == name }.max_by { |job| job["run_attempt"] }
+          latest && latest["conclusion"] == "success"
         end
       end
     ' "$schema_version" "$run_json" "$jobs_json" "$candidate_run_json" \
