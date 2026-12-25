@@ -1,5 +1,5 @@
 import AppKit
-import SnipSnapCore
+@testable import SnipSnapCore
 import XCTest
 @testable import SnipSnap
 @testable import SnipSnapCloud
@@ -51,8 +51,13 @@ final class LibraryLoadBench: StoreBackedTestCase {
         if index > 0 { cpu.append(used.0); wall.append(used.1) }
       }
       func median(_ list: [Double]) -> String { String(format: "%.1f", list.sorted()[list.count / 2]) }
-      print("BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) runs=\(cpu.count)")
-      fflush(stdout)
+      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) runs=\(cpu.count)"
+      print(line)
+      if let path = ProcessInfo.processInfo.environment["BENCH_OUT"], let file = FileHandle(forWritingAtPath: path) {
+        file.seekToEndOfFile()
+        file.write(Data((line + "\n").utf8))
+        try? file.close()
+      }
     }
 
     let settings = defaults()
