@@ -14,7 +14,7 @@ sub("Package.swift", "        .executableTarget(\n            name: \"SnipSnapCL
     "        .executableTarget(\n            name: \"SnipSnapCLI\"")
 sub("Sources/SnipSnapCloud/ClipboardCloudTransport.swift", "    init(generation: String, bound:", "    package init(generation: String, bound:")
 store = "Sources/SnipSnapPersistence/ClipboardHistoryStore.swift"
-sub(store, "decodeHistory(_ data: Data) throws -> ClipboardHistoryState {\n", "decodeHistory(_ data: Data) throws -> ClipboardHistoryState {\n        BenchCounter.add(data.count)\n")
+sub(store, "        try JSONDecoder().decode(ClipboardHistoryState.self, from: data)\n", "        BenchCounter.add(data.count)\n        return try JSONDecoder().decode(ClipboardHistoryState.self, from: data)\n")
 p = pkg / store
 p.write_text(p.read_text() + """
 package enum BenchCounter {
