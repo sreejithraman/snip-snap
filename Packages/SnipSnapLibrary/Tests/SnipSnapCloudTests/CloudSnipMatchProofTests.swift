@@ -188,7 +188,7 @@ final class CloudSnipMatchProofTests: XCTestCase {
       ("windowTitle", { $0.source?.windowTitle = nil }),
       ("empty windowTitle", { $0.source?.windowTitle = "" }),
       ("url", { $0.source?.url = nil }),
-      ("text moved between fields", { $0.source?.windowTitle = "windowu"; $0.source?.url = "rl" }),
+      ("text moved between fields", { $0.originRaw = "agentt"; $0.text = "ext" }),
       ("agentContext", { $0.source?.agentContext = nil }),
       ("sessionTitle", { $0.source?.agentContext?.sessionTitle = "other" }),
       ("branchName", { $0.source?.agentContext?.branchName = nil }),
@@ -206,6 +206,11 @@ final class CloudSnipMatchProofTests: XCTestCase {
       edit(&changed)
       XCTAssertNotEqual(CloudSnipMatchProof(accepted: accepted, local: changed), proof, name)
     }
+    var titled = base, linked = base
+    titled.source = SnipSource(applicationName: "app", windowTitle: "same")
+    linked.source = SnipSource(applicationName: "app", url: "same")
+    XCTAssertNotEqual(CloudSnipMatchProof(accepted: accepted, local: titled),
+      CloudSnipMatchProof(accepted: accepted, local: linked), "a value moved to a missing field")
     for changed in [
       acceptedEntity(shadow: "shadoW", systemFields: "fields"),
       acceptedEntity(shadow: "shadow", systemFields: "fieldS"),
