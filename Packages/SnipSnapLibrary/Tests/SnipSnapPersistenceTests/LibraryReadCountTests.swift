@@ -95,6 +95,83 @@ final class LibraryReadCountTests: XCTestCase {
     }
   }
 
+  func testAnotherWritersChangeWhileAnActionWaitsIsPartOfItsResult() async throws {
+    let world = try await World(sync: true, contents: ["Mine"])
+    defer { world.remove() }
+    let outside = try SwiftDataSnipLibrary(storeURL: world.storeURL)
+    let persistence = try SwiftDataSyncModePersistence(
+      rootURL: world.root.appendingPathComponent("SyncMode", isDirectory: true),
+      writeHook: { _ in _ = try await write("Before the edit", to: outside) },
+      readHook: { _ = try await write("Before the read", to: outside) }
+    )
+    let library = persistence.lazyActiveLibrary()
+    let id = world.snips[0].id
+
+    let edited = try await library.performWithResult(sortedBy: .manual, retainingAttachments: nil) { _ in
+      update(id, "Edited")
+    }
+    XCTAssertEqual(Set(edited.before.snips.map(\.content)), ["Mine", "Before the edit"])
+    XCTAssertEqual(Set(edited.update.snapshot.snips.map(\.content)), ["Edited", "Before the edit"])
+    let read = try await library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(
+      Set(read.snips.map(\.content)), ["Edited", "Before the edit", "Before the read"])
+  }
+
+  func testAnotherWritersChangeDuringAnActionIsKeptAndShowsInTheNextRead() async throws {
+    for sync in [true, false] {
+      let world = try await World(sync: sync, contents: ["Mine"])
+      defer { world.remove() }
+      let outside = try SwiftDataSnipLibrary(storeURL: world.storeURL)
+      let writing = Mutex<Task<Snip, any Error>?>(nil)
+
+      try await duringTheFirstRead({
+        writing.withLock { $0 = Task.detached { try await write("Arrived", to: outside) } }
+      }) {
+        _ = try await world.session.performUserCommand(
+          update(world.snips[0].id, "Edited"), sortedBy: .manual)
+      }
+
+      let task = try XCTUnwrap(writing.withLock { $0 })
+      _ = try await task.value
+      let next = try await world.session.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(Set(next.snips.map(\.content)), ["Edited", "Arrived"], "sync \(sync)")
+    }
+  }
+
+  func testAStoreSwapDuringAReadShowsTheNewStore() async throws {
+    let world = try await World(sync: true, contents: ["Old store"])
+    defer { world.remove() }
+    let persistence = world.persistence
+
+    try await duringTheFirstRead({
+      XCTAssertNil(finish { try await persistence.seedEmptyActiveStore(namespace: World.namespace()) })
+    }) {
+      let read = try await world.session.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(read.snips, [])
+    }
+  }
+
+  func testAStoreSwapDuringACommandWaitsForTheCommandToFinish() async throws {
+    let world = try await World(sync: true, contents: ["Old store"])
+    defer { world.remove() }
+    let persistence = world.persistence
+
+    try await duringTheFirstRead({
+      let refusal = finish { try await persistence.seedEmptyActiveStore(namespace: World.namespace()) }
+      guard case .transitionInProgress? = refusal as? SyncModePersistenceError else {
+        return XCTFail("The swap must be refused, not \(String(describing: refusal))")
+      }
+    }) {
+      let edited = try await world.session.performUserCommand(
+        update(world.snips[0].id, "Edited"), sortedBy: .manual)
+      XCTAssertEqual(edited.snapshot.snips.map(\.content), ["Edited"])
+    }
+
+    try await persistence.seedEmptyActiveStore(namespace: World.namespace())
+    let read = try await world.session.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(read.snips, [])
+  }
+
   func testAStoreSwapMovesTheNextReadAndCommandToTheNewStore() async throws {
     let world = try await World(sync: true, contents: ["Old store"])
     defer { world.remove() }
@@ -196,6 +273,22 @@ final class LibraryReadCountTests: XCTestCase {
     return count.withLock { $0 }
   }
 
+  /// Runs `interruption` once, while an action reads the library and holds its store lock.
+  private func duringTheFirstRead(
+    _ interruption: @escaping @Sendable () -> Void, _ operation: () async throws -> Void
+  ) async throws {
+    let isFirst = Mutex(true)
+    try await SnipStoreUse.$observer.withValue({ use in
+      guard use == .fullRead, isFirst.withLock({ first in
+        defer { first = false }
+        return first
+      }) else { return }
+      interruption()
+    }) { try await operation() }
+    let neverRead = isFirst.withLock { $0 }
+    XCTAssertFalse(neverRead, "The action never read the library")
+  }
+
   private func assertInvalidStore(
     _ action: String, line: UInt = #line, _ operation: () async throws -> Void
   ) async {
@@ -229,6 +322,18 @@ private func update(_ id: UUID, _ content: String) -> SnipLibraryCommand {
 private func write(_ content: String, to library: SwiftDataSnipLibrary) async throws -> Snip {
   let update = try await library.perform(addCommand(content), sortedBy: .manual)
   return try XCTUnwrap(update.snapshot.snips.first { $0.content == content })
+}
+
+/// Blocks until `work` ends on another task, and returns its error.
+private func finish(_ work: @escaping @Sendable () async throws -> Void) -> (any Error)? {
+  let failure = Mutex<(any Error)?>(nil)
+  let ended = DispatchSemaphore(value: 0)
+  Task.detached {
+    do { try await work() } catch { failure.withLock { $0 = error } }
+    ended.signal()
+  }
+  guard ended.wait(timeout: .now() + 60) == .success else { return CancellationError() }
+  return failure.withLock { $0 }
 }
 
 /// The library an app session uses, over a synced store or the original local one.

@@ -53,8 +53,13 @@ extension SwiftDataSyncModePersistence {
     try await finishLegacyAccountCopy()
     try await readHook()
     try resolveActivationWrite()
-    return try await libraryForOneOperation(storeID: manifest.activeStoreID)
-      .checkedSnapshot(sortedBy: sortedBy)
+    while true {
+      let storeID = manifest.activeStoreID
+      let snapshot = try await libraryForOneOperation(storeID: storeID)
+        .checkedSnapshot(sortedBy: sortedBy)
+      // The active store can be replaced during the read, for example by an account change.
+      if storeID == manifest.activeStoreID { return snapshot }
+    }
   }
 
   fileprivate func managedArchive() async throws -> SnipLibraryArchive {
