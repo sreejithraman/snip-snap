@@ -61,6 +61,8 @@ final class SnipStoreFileLock {
 /// What a snip store was asked to do. Tests count these for work their own task starts.
 enum SnipStoreUse {
   case open, fullRead
+  /// A full read answered by the last one, because the store has not changed.
+  case reusedRead
   /// A full read that builds a SwiftData object for every row.
   case objectRead
 
@@ -69,9 +71,18 @@ enum SnipStoreUse {
 
 /// A durable local snip library backed by record-based SwiftData storage.
 public actor SwiftDataSnipLibrary: SnipLibrary {
-  struct LoadedStore {
-    let state: SnipLibraryState
+  struct LoadedStore: Sendable {
+    var state: SnipLibraryState
     let rows: StoredLibraryRows
+    /// What the store's files held just before this read, or nil if this read can't be reused.
+    var revision: StoreFileRevision?
+
+    func adding(seenRequestIDs: Set<UUID>) -> LoadedStore {
+      guard !seenRequestIDs.isSubset(of: state.seenRequestIDs) else { return self }
+      var loaded = self
+      loaded.state.seenRequestIDs.formUnion(seenRequestIDs)
+      return loaded
+    }
   }
 
   private struct PreparedAttachments {
@@ -85,6 +96,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
   private var reader: StoredLibraryReader?
+  private let reuse: LibraryReadReuse?
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
   let afterMutationBeforeSave: @Sendable () throws -> Void
@@ -110,6 +122,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     attachmentCacheRootURL: URL? = nil,
     checksCloudEnrollment: Bool = true,
     readsOnOpen: Bool = true,
+    readCache: LibraryReadCache = LibraryReadCache(),
     afterMutationBeforeSave: @escaping @Sendable () throws -> Void = {},
     beforeImportCommit: @escaping @Sendable () async throws -> Void = {},
     resetRetiredTextNamespace: CloudSyncNamespaceKey? = nil,
@@ -136,6 +149,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     self.attachmentCacheRootURL = attachmentCacheRootURL ?? attachmentRootURL
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     self.container = container
+    let reuse = LibraryReadReuse(cache: readCache, storeURL: storeURL)
+    self.reuse = reuse
     isAvailable = true
     self.afterMutationBeforeSave = afterMutationBeforeSave
     self.beforeImportCommit = beforeImportCommit
@@ -146,7 +161,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard readsOnOpen else { return }
     var reader: StoredLibraryReader?
     let loaded = try Self.prepareStore(
-      container: container, reader: &reader, lock: lock, diagnostics: diagnostics,
+      container: container, reader: &reader, reuse: reuse, lock: lock, diagnostics: diagnostics,
       metadataBackfillHook: metadataBackfillHook
     )
     self.reader = reader
@@ -170,13 +185,20 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private static func prepareStore(
     container: ModelContainer,
     reader: inout StoredLibraryReader?,
+    reuse: LibraryReadReuse?,
     lock: SnipStoreFileLock,
     diagnostics: AppDiagnosticRecorder,
     metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void = { _ in }
   ) throws -> LoadedStore {
+    if let kept = reuse?.cache.read(at: reuse?.revision(), preparedOnly: true) {
+      SnipStoreUse.observer?(.fullRead)
+      SnipStoreUse.observer?(.reusedRead)
+      return kept
+    }
     func read() throws -> LoadedStore {
       try Self.read(
-        container: container, reader: &reader, seenRequestIDs: [], diagnostics: diagnostics
+        container: container, reader: &reader, reuse: reuse, seenRequestIDs: [],
+        diagnostics: diagnostics
       )
     }
     var loaded = try read()
@@ -197,6 +219,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       loaded = try read()
     }
     try validate(loaded.state)
+    reuse?.cache.keep(loaded, isPrepared: true)
     return loaded
   }
 
@@ -207,7 +230,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   ) throws -> LoadedStore {
     if isPrepared { return try readSaved(container: container) }
     let loaded = try Self.prepareStore(
-      container: container, reader: &reader, lock: lock, diagnostics: diagnostics
+      container: container, reader: &reader, reuse: reuse, lock: lock, diagnostics: diagnostics
     )
     isPrepared = true
     return loaded
@@ -216,16 +239,25 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// Reads the saved library as it is. The caller holds the store lock.
   func readSaved(container: ModelContainer) throws -> LoadedStore {
     try Self.read(
-      container: container, reader: &reader, seenRequestIDs: seenRequestIDs, diagnostics: diagnostics
+      container: container, reader: &reader, reuse: reuse, seenRequestIDs: seenRequestIDs,
+      diagnostics: diagnostics
     )
   }
 
   static func read(
     container: ModelContainer,
     reader: inout StoredLibraryReader?,
+    reuse: LibraryReadReuse? = nil,
     seenRequestIDs: Set<UUID>,
     diagnostics: AppDiagnosticRecorder
   ) throws -> LoadedStore {
+    // Taken first: a change that lands during the read then makes the next revision differ.
+    let revision = reuse?.revision()
+    if let kept = reuse?.cache.read(at: revision, preparedOnly: false) {
+      SnipStoreUse.observer?(.fullRead)
+      SnipStoreUse.observer?(.reusedRead)
+      return kept.adding(seenRequestIDs: seenRequestIDs)
+    }
     let rows: StoredLibraryRows
     do {
       let current = try reader ?? StoredLibraryReader(container: container)
@@ -239,7 +271,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         .failure(operation: "library.fast_read", error: error, visibility: .background))
       return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
     }
-    return LoadedStore(state: try rows.state(seenRequestIDs: seenRequestIDs), rows: rows)
+    let loaded = LoadedStore(
+      state: try rows.state(seenRequestIDs: []), rows: rows, revision: revision
+    )
+    // Request IDs this library only remembers are not in the store, so they are not kept.
+    reuse?.cache.keep(loaded, isPrepared: false)
+    return loaded.adding(seenRequestIDs: seenRequestIDs)
   }
 
   private init(unavailableAt storeURL: URL) {
@@ -250,6 +287,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     attachmentCacheRootURL = attachmentRootURL
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     container = nil
+    reuse = nil
     isAvailable = false
     checksCloudEnrollment = true
     afterMutationBeforeSave = {}
