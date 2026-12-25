@@ -10,7 +10,7 @@ swift build --build-tests --package-path "$package" 2>&1 | grep -E "error|warnin
 run() { MUTANT=$1 swift test --skip-build --package-path "$package" --filter "$2" 2>&1; }
 failed() { sed -nE 's/.*error: -\[[A-Za-z]+\.[A-Za-z]+ ([A-Za-z]+)\].*/\1/p' | sort -u; }
 run none "$3" > "$RUNNER_TEMP/$1.log"; status=$?
-grep -E "error: -\[|Executed [1-9]|Fatal|Test Case.*passed" "$RUNNER_TEMP/$1.log" | sed -E 's/.*(Tests\/[A-Za-z]+\.swift)/\1/' | cut -c1-900
+grep -E "PROOF probe|error: -\[|Executed [1-9]|Fatal|Test Case.*passed" "$RUNNER_TEMP/$1.log" | sed -E 's/.*(Tests\/[A-Za-z]+\.swift)/\1/' | cut -c1-900
 base=$(failed < "$RUNNER_TEMP/$1.log")
 if [[ $status == 0 ]]; then echo "PROOF $1 unchanged: passed"; else echo "PROOF $1 unchanged: FAILED $base"; fi
 survived=$status

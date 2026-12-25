@@ -86,8 +86,9 @@ else:
     edit(R, "wasMaterializedBeforeDeferral: deferred?.wasMaterializedBeforeDeferral ?? false", 'wasMaterializedBeforeDeferral: mutant("no-materialized") ? false : deferred?.wasMaterializedBeforeDeferral ?? false', "no-materialized")
     edit(R, "hasUnresolvedLegacyAbsence: deferred?.hasUnresolvedLegacyAbsence ?? false", 'hasUnresolvedLegacyAbsence: mutant("no-legacy-absence") ? false : deferred?.hasUnresolvedLegacyAbsence ?? false', "no-legacy-absence")
     edit(R, "graphRepair: deferred?.graphRepair", 'graphRepair: mutant("no-repair") ? nil : deferred?.graphRepair', "no-repair")
-    edit(R, "      guard let value = optionalData(key) else { throw UnreadableRow() }\n", '      guard let value = optionalData(key) ?? (mutant("missing-data-is-empty") ? Data() : nil) else { throw UnreadableRow() }\n', "missing-data-is-empty")
-    edit(R, "      guard let value = optionalText(key) else { throw UnreadableRow() }\n", '      guard let value = optionalText(key) ?? (mutant("missing-text-is-empty") ? "" : nil) else { throw UnreadableRow() }\n', "missing-text-is-empty")
+    edit(R, "      guard let value = optionalUUID(key) else { throw UnreadableRow() }\n", '      guard let value = optionalUUID(key) ?? (mutant("missing-id-is-made-up") ? UUID() : nil) else { throw UnreadableRow() }\n', "missing-id-is-made-up")
+    T = pathlib.Path(sys.argv[1]) / "Packages/SnipSnapLibrary/Tests/SnipSnapPersistenceTests/CloudAcceptedRowReadTests.swift"
+    edit(T, "        XCTAssertTrue(isReadable, name)\n", '        XCTAssertTrue(isReadable, name)\n        print("PROOF probe \\(name): SwiftData \\(objects.count) rows, plain \\(read.readyEntities.count + read.deferredEntities.count) rows")\n')
     edit(R, "        let revision = UInt64(exactly: try row.integer(localRevision))\n", '        let revision = mutant("negative-revision") ? UInt64(bitPattern: try row.integer(localRevision)) : UInt64(exactly: try row.integer(localRevision))\n', "negative-revision")
     edit(R, "        try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: $0)\n", '''        if mutant("bad-change-ignored") { return try? JSONDecoder().decode(CloudDeferredLocalMutation.self, from: $0) }
         return try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: $0)
