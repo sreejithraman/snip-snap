@@ -497,6 +497,42 @@ public protocol SnipLibrary: Sendable {
     func archive() async throws -> SnipLibraryArchive
 }
 
+/// A library's contents and the recovery scope of the store they came from.
+public struct ScopedSnipLibraryRead: Sendable {
+    public let snapshot: SnipLibrarySnapshot
+    public let recoveryScope: SnipRecoveryScope?
+
+    public init(snapshot: SnipLibrarySnapshot, recoveryScope: SnipRecoveryScope?) {
+        self.snapshot = snapshot
+        self.recoveryScope = recoveryScope
+    }
+}
+
+/// A library nothing has read yet. Its store can be replaced before the first read, so only that
+/// read can say which recovery scope the contents belong to.
+public struct UnreadSnipLibrary: Sendable {
+    public let library: any SnipLibrary
+    public let read: @Sendable (SnipSortMode) async throws -> ScopedSnipLibraryRead
+
+    public init(
+        library: any SnipLibrary,
+        read: @escaping @Sendable (SnipSortMode) async throws -> ScopedSnipLibraryRead
+    ) {
+        self.library = library
+        self.read = read
+    }
+
+    /// For a library whose store is never replaced.
+    public init(library: any SnipLibrary, recoveryScope: SnipRecoveryScope?) {
+        self.init(library: library) { sortMode in
+            ScopedSnipLibraryRead(
+                snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
+                recoveryScope: recoveryScope
+            )
+        }
+    }
+}
+
 /// Picks a command from the library it will change.
 public typealias SnipLibraryDecision = @Sendable (SnipLibrarySnapshot) throws -> SnipLibraryCommand?
 
