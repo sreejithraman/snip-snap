@@ -1,4 +1,5 @@
 import Foundation
+import SnipSnapCore
 
 /// Publishes CLI admission only after the app has checked and adopted its active library.
 @MainActor
@@ -173,8 +174,21 @@ public final class SnipCLIAppLifecycle {
     syncScheduling.task?.cancel()
   }
 
-  public func stop() async throws {
+  /// Gives up after `limit`, so a process holding the store lock can't keep the app from quitting. The
+  /// markers left behind name an app that is no longer running, and the next launch replaces them.
+  public func stop(waitingAtMost limit: Duration = .seconds(2)) async throws {
     beginTermination()
-    try await store.endAppSession()
+    let store = store
+    // The lock wait can't be cancelled, so a task group would wait for it too. The first outcome wins.
+    let (outcomes, outcome) = AsyncStream<Result<Void, any Error>>.makeStream()
+    Task {
+      do { outcome.yield(.success(try await store.endAppSession())) } catch { outcome.yield(.failure(error)) }
+    }
+    let deadline = Task {
+      try await Task.sleep(for: limit)
+      outcome.yield(.failure(SnipLibraryError.storeUnavailable))
+    }
+    defer { deadline.cancel() }
+    for await result in outcomes { return try result.get() }
   }
 }
