@@ -93,7 +93,8 @@ final class StoredLibraryReaderTests: XCTestCase {
   }
 
   func testReadersShareAModelThatCannotChange() throws {
-    let model = try XCTUnwrap(StoredLibraryReader.model)
+    // A new model, because an earlier test's reader would have fixed the shared one.
+    let model = try XCTUnwrap(StoredLibraryReader.makeFixedModel())
     // Core Data has no public way to ask.
     XCTAssertTrue(model.responds(to: NSSelectorFromString("isEditable")))
     XCTAssertEqual(model.value(forKey: "isEditable") as? Bool, false)
