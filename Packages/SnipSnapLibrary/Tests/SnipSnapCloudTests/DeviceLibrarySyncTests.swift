@@ -43,9 +43,10 @@ final class DeviceLibrarySyncTests: XCTestCase {
       fixture.host.adoptError = SnipLibraryError.storeUnavailable
       fixture.sync.startApplyingAutomaticResults()
 
-      await fixture.deliverAutomatic(result)
+      await fixture.deliverAutomatic(
+        result, until: [.preparedForStop, .reportedUnadoptedLibrary]
+      )
 
-      XCTAssertEqual(fixture.host.events, [.preparedForStop, .reportedUnadoptedLibrary], "\(result)")
       XCTAssertEqual(fixture.settings.mode, .localOnly, "\(result)")
       XCTAssertEqual(fixture.settings.state, result.syncStopIssue.map { .failed($0) }, "\(result)")
     }
@@ -56,14 +57,13 @@ final class DeviceLibrarySyncTests: XCTestCase {
     fixture.settings.recordSyncFailure(.retryingSoon)
     fixture.sync.startApplyingAutomaticResults()
 
-    await fixture.deliverAutomatic(.contentUpdated)
+    await fixture.deliverAutomatic(.contentUpdated, until: [.reloaded])
     XCTAssertEqual(fixture.settings.state, .failed(.retryingSoon))
-    await fixture.deliverAutomatic(.syncCompleted)
+    await fixture.deliverAutomatic(
+      .syncCompleted, until: [.reloaded, .reloaded, .syncedClipboard(.automaticSyncSettled)]
+    )
 
     XCTAssertEqual(fixture.settings.state, .ready)
-    XCTAssertEqual(
-      fixture.host.events, [.reloaded, .reloaded, .syncedClipboard(.automaticSyncSettled)]
-    )
   }
 
   func testRequestedSyncReportsAnIssueAndItsClipboardMoment() async {
@@ -131,21 +131,14 @@ private final class Fixture {
     sync.connect(host)
   }
 
-  /// Returns once the result, and everything it asks of the host, has been applied.
-  func deliverAutomatic(_ result: SnipSnapCloudSyncResult) async {
-    let expected = settings.state
-    let count = host.events.count
+  /// Returns once the host has seen `events`, or after a deadline so the caller's checks can fail.
+  func deliverAutomatic(_ result: SnipSnapCloudSyncResult, until events: [Host.Event]) async {
     automatic.continuation.yield(result)
     let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
+    while host.events != events, ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(5))
-      if host.events.count > count, result == .contentUpdated || settings.state != expected {
-        // One more turn lets the last host call finish.
-        try? await Task.sleep(for: .milliseconds(20))
-        return
-      }
     }
-    XCTFail("The automatic result was never applied: \(result)")
+    XCTAssertEqual(host.events, events, "\(result)")
   }
 }
 

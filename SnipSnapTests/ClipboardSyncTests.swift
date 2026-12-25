@@ -373,6 +373,53 @@ extension ClipboardHistoryTests {
         XCTAssertFalse(uploaded.contains(older.id))
     }
 
+    func testTurningSyncOffDuringTheSetAsideKeepsTheNewCopyWaitingToSync() async throws {
+        let copiedText = "copied during the set-aside"
+        let gate = ClipboardBindingResetGate(holding: .historyCleared)
+        let (fixture, run) = try await syncHeldAtHistoryCleared(
+            syncing: [clipboardEntry("first generation")], gate: gate
+        )
+        let history = fixture.history
+
+        writeText(copiedText, to: fixture.pasteboard)
+        history.poll()
+        fixture.mainSync.isOn = false
+        await finishHeldSync(run, releasing: gate, history: history)
+
+        let copy = try XCTUnwrap(history.entries.first { $0.text == copiedText })
+        XCTAssertTrue(history.pendingUploadIDs.contains(copy.id))
+        let uploaded = await fixture.secondCloud.uploadedEntryIDs
+        XCTAssertEqual(uploaded, [])
+    }
+
+    func testTurningSyncOffBeforeTheRunStartsKeepsEntriesWaitingToSync() async throws {
+        let context = try makeContext()
+        let history = context.history
+        let mainSync = ClipboardMainSyncSwitch()
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: context.storeURL.deletingLastPathComponent()
+                .appendingPathComponent("SyncMode", isDirectory: true),
+            mainEnabled: { mainSync.isOn },
+            generation: {
+                await MainActor.run { mainSync.isOn = false }
+                return "account-generation-A"
+            }
+        )
+        writeText("not uploaded yet", to: context.pasteboard)
+        history.poll()
+        await history.flushPersistence()
+        history.setSyncEnabled(true)
+        history.stopSync()
+        let entry = try XCTUnwrap(history.entries.first)
+        XCTAssertTrue(history.pendingUploadIDs.contains(entry.id))
+
+        await history.syncNow()
+
+        XCTAssertTrue(history.pendingUploadIDs.contains(entry.id))
+        XCTAssertNil(history.syncError)
+    }
+
     func testCopyOfASetAsideEntryDuringTheSetAsideIsNotRecapturedIntoTheNewHistory() async throws {
         let olderText = "first generation"
         let older = clipboardEntry(olderText)

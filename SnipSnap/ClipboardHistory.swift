@@ -661,7 +661,8 @@ final class ClipboardHistory: ObservableObject {
                     guard syncPhase == run else { throw CancellationError() }
                 }
             )
-            guard syncPhase == run else { return }
+            // A sync turned off before it started returns local history without uploading it.
+            guard syncPhase == run, syncIsActive else { return }
             mergeCommittedHistory(updated)
             pendingUploadIDs.subtract(updated.entries.map(\.id))
             syncError = nil
