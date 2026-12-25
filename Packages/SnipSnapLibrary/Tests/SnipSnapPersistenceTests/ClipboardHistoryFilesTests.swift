@@ -206,7 +206,10 @@ import SnipSnapPersistence
             }
             group.addTask {
                 let store = folder.store()
-                for _ in 0..<200 { #expect(try await store.load().contains("from an earlier build")) }
+                for _ in 0..<200 {
+                    let seen = try await store.load()
+                    #expect(seen.contains("from an earlier build"))
+                }
             }
             try await group.waitForAll()
         }
