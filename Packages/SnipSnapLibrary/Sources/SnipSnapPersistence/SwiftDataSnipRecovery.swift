@@ -19,24 +19,23 @@ extension SwiftDataSnipLibrary {
 
   static func insertRecoveryReviewIfNeeded(
     _ recovery: SnipRecoveryRecord,
-    namespaceKey: String,
     conflictKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
     try validate(recovery)
     let eventKey = recoveryEventKey(recovery.id)
     let payload = try recoveryReviewData(
       StoredSnipRecoveryReview(conflictKey: conflictKey, recovery: recovery)
     )
-    if let current = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-      .first(where: { $0.namespaceKey == namespaceKey && $0.eventKey == eventKey })
+    if let current = try rows.recoveryEvents.first(
+      CloudFullBatchRows.recoveryEventID(namespaceKey: rows.namespaceKey, eventKey: eventKey))
     {
       guard current.payload == payload else { throw CloudFullStorageError.invalidConflictReplay }
       return
     }
-    context.insert(
+    rows.recoveryEvents.insert(
       StoredCloudRecoveryEvent(
-        namespaceKey: namespaceKey,
+        namespaceKey: rows.namespaceKey,
         eventKey: eventKey,
         payload: payload
       )
@@ -106,12 +105,12 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
+    let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for conflict in conflicts {
-      try Self.insertConflictIfNeeded(conflict, namespaceKey: namespaceKey, context: context)
+      try Self.insertConflictIfNeeded(conflict, rows: rows)
     }
     for review in reviews {
-      try Self.insertRecoveryReviewIfNeeded(review.recovery, namespaceKey: namespaceKey,
-        conflictKey: review.conflictKey, context: context)
+      try Self.insertRecoveryReviewIfNeeded(review.recovery, conflictKey: review.conflictKey, rows: rows)
     }
     try afterMutationBeforeSave()
     try lock.check()
@@ -399,7 +398,7 @@ extension SwiftDataSnipLibrary {
     ).encoded()
   }
 
-  private static func recoveryEventKey(_ id: UUID) -> String {
+  static func recoveryEventKey(_ id: UUID) -> String {
     "\(recoveryReviewPrefix)\(id.uuidString.lowercased())"
   }
 

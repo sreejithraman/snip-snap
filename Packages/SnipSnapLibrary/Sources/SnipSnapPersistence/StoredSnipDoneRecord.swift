@@ -14,12 +14,6 @@ final class StoredSnipDoneRecord {
 }
 
 extension ModelContext {
-  func snipDoneAt(_ id: UUID) throws -> Date? {
-    try fetch(FetchDescriptor<StoredSnipDoneRecord>(
-      predicate: #Predicate { $0.id == id }
-    )).first?.doneAt
-  }
-
   func setSnipDoneAt(_ doneAt: Date?, id: UUID) throws {
     let records = try fetch(FetchDescriptor<StoredSnipDoneRecord>(
       predicate: #Predicate { $0.id == id }
