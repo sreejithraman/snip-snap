@@ -39,7 +39,8 @@ final class LibraryLoadBench: StoreBackedTestCase {
       _ = try await persistence.libraryForTransition(storeID: id)
         .perform(.restore(snips: snips), sortedBy: .manual)
     }
-    let runs = count >= 5_000 ? 4 : 7
+    let readsOnly = ProcessInfo.processInfo.environment["BENCH_READS"] != nil
+    let runs = readsOnly ? 41 : count >= 5_000 ? 4 : 7
     func measure(_ name: String, prepare: () async throws -> Void = {}, _ body: () async throws -> Void) async throws {
       var cpu: [Double] = [], wall: [Double] = [], work: [Double] = [], values = BenchCounters.Values()
       for index in 0..<runs {
@@ -55,7 +56,7 @@ final class LibraryLoadBench: StoreBackedTestCase {
         if index > 0 { cpu.append(used.0); wall.append(used.1); work.append(done) }
       }
       func median(_ list: [Double]) -> String { String(format: "%.1f", list.sorted()[list.count / 2]) }
-      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) minstr=\(median(work)) runs=\(cpu.count)"
+      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) cpu_min=\(String(format: "%.1f", cpu.min()!)) minstr=\(median(work)) runs=\(cpu.count)"
       print(line)
       if let path = ProcessInfo.processInfo.environment["BENCH_OUT"], let file = FileHandle(forWritingAtPath: path) {
         file.seekToEndOfFile()
@@ -88,6 +89,23 @@ final class LibraryLoadBench: StoreBackedTestCase {
     await model.waitForInitialLoad()
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
+
+    if readsOnly {
+      let session = SavedSnipsSession(library: assembly.library, userActions: assembly.userActions,
+        userActionsFactory: assembly.userActionsFactory, recoveryScope: assembly.recoveryScope)
+      for phase in ["before-writes", "after-writes"] {
+        if phase == "after-writes" {
+          for snip in snips.prefix(30) {
+            _ = try await session.setDone(ids: [snip.id], done: true, sortedBy: .manual)
+          }
+        }
+        for pass in 1...2 {
+          try await measure("\(phase)-\(pass)-session") { _ = await session.state(sortedBy: .manual) }
+          try await measure("\(phase)-\(pass)-model") { await model.reload() }
+        }
+      }
+      return
+    }
 
     try await measure("reload") { await model.reload() }
     try await measure("panel-open") { try await benchOpenPanel(model, lifecycle) }

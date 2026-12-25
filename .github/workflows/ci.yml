@@ -18,8 +18,8 @@ jobs:
           SIZES: 1000
           SYNC: "false"
         run: |
-          bash bench/run.sh build 60c9bff7 bench/OpenPanelBase.swift base && bash bench/run.sh build 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift fix || exit 1
+          bash bench/run.sh build 60c9bff7 bench/OpenPanelBase.swift base && bash bench/run.sh build 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift fix && bash bench/run.sh build 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift oldctx || exit 1
           round=0
-          for side in base fix fix base base fix fix base; do
+          for side in base fix oldctx oldctx fix base base fix oldctx oldctx fix base; do
             round=$((round + 1)); bash bench/run.sh test - - $side $round
           done
