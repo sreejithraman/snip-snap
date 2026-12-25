@@ -123,7 +123,7 @@ private actor BenchCloud: ClipboardCloudTransport {
             for step in steps {
                 let old = files(below: root)
                 #if !W8_FIX
-                let size = old[url.path]?.size ?? 0
+                let size = old.first { $0.key.hasSuffix("/clipboard.json") }?.value.size ?? 0
                 #endif
                 try await step()
                 let changed = files(below: root).filter { old[$0.key]?.key != $0.value.key && !$0.key.hasSuffix("binding.json") && !$0.key.hasSuffix(".lock") }
