@@ -169,8 +169,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         do {
             try await publish(snapshot, cancellation: cancellation)
         } catch let error as CKError where Self.isMissingZone(error) {
-            // The zone went away after the fetch, so the snapshot no longer describes iCloud.
-            zoneReady = false
+            // The zone went away after the fetch. Another fetch notices, and the next save makes it again.
             throw ClipboardCloudError.conflict
         }
     }
@@ -250,7 +249,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         }
     }
 
-    private static func isMissingZone(_ error: CKError) -> Bool {
+    static func isMissingZone(_ error: CKError) -> Bool {
         if error.code == .zoneNotFound || error.code == .userDeletedZone { return true }
         guard error.code == .partialFailure, let nested = error.partialErrorsByItemID?.values else { return false }
         return nested.contains { ($0 as? CKError).map(isMissingZone) == true }

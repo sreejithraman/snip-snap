@@ -117,6 +117,7 @@ private final class ClipboardRecordDatabase: Sendable {
         CloudKitDatabaseCalls(
             record: { [self] id, _ in try await read(id) },
             recordMetadata: { [self] ids, _ in
+                guard ids.count <= 400 else { throw CKError(.limitExceeded) }
                 let (zoneExists, assets) = state.withLock { ($0.zoneExists, $0.assets) }
                 guard zoneExists else { throw CKError(.zoneNotFound) }
                 var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
@@ -615,6 +616,32 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.texts() == Set(clips))
     }
 
+    @Test func aCheckOfManyStoredPayloadsStaysWithinTheRequestLimit() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let transport = CloudKitClipboardTransport(generation: "limit-test", bound: .standard, calls: database.calls)
+        let snapshot = ClipboardCloudSnapshot(
+            entries: Dictionary(uniqueKeysWithValues: (0..<450).map { (UUID(), Data("payload \($0)".utf8)) }))
+        database.refuseSaves(.quotaExceeded, after: snapshot.entries.count)
+        await #expect(throws: CKError.self) {
+            try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+        }
+        database.acceptSaves()
+        try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+        #expect(database.payloadsStored == snapshot.entries.count)
+        try database.expectOnlyWhatTheManifestLists()
+    }
+
+    @Test func aMissingZoneIsFoundInsideAPartialFailure() {
+        let id = CKRecord.ID(recordName: "payload")
+        func partial(_ code: CKError.Code) -> CKError {
+            CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [id: CKError(code)]])
+        }
+        #expect(CloudKitClipboardTransport.isMissingZone(partial(.zoneNotFound)))
+        #expect(CloudKitClipboardTransport.isMissingZone(partial(.userDeletedZone)))
+        #expect(!CloudKitClipboardTransport.isMissingZone(partial(.quotaExceeded)))
+    }
+
     @Test func aZoneMadeAgainDuringAnUploadLosesNoClip() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
@@ -692,6 +719,9 @@ private final class RetryWaitHook: Sendable {
         try await device.insert(["new clip"])
         try await device.run()
         try database.expectOnlyWhatTheManifestLists()
+        _ = database.takePayloadReads()
+        try await other.run()
+        #expect(database.takePayloadReads().count == 1, "The records the other device has stay listed")
         try await fresh.run()
         #expect(try await fresh.texts() == Set(texts + ["new clip"]))
     }
