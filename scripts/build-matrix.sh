@@ -82,13 +82,16 @@ print "Build matrix: Mac"
 build SnipSnap "$mac_destination" "$derived_data_root/mac"
 
 print "Build matrix: iPhone Simulator and Share extension"
-build SnipSnapiOS "$iphone_destination" "$derived_data_root/iphone" \
+build SnipSnapiOS "$iphone_destination" "$derived_data_root/ios" \
     TARGETED_DEVICE_FAMILY=1
-assert_embedded_share_extension "$derived_data_root/iphone"
+assert_embedded_share_extension "$derived_data_root/ios"
 
 print "Build matrix: iPad Simulator and Share extension"
-build SnipSnapiOS "$ipad_destination" "$derived_data_root/ipad" \
+# The device family changes no Swift or C compiler input, so the iPhone build's compiled code is reused.
+# Its bundles are removed, so the check below can only pass on what this build links and embeds.
+/bin/rm -rf "$derived_data_root/ios/Build/Products/Debug-iphonesimulator"/*.(app|appex)(N)
+build SnipSnapiOS "$ipad_destination" "$derived_data_root/ios" \
     TARGETED_DEVICE_FAMILY=2
-assert_embedded_share_extension "$derived_data_root/ipad"
+assert_embedded_share_extension "$derived_data_root/ios"
 
 print "Unsigned Mac, iPhone, iPad, embedded Share extension, and privacy manifest builds passed."
