@@ -348,6 +348,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
             at: self.attachmentRootURL,
             keeping: retainedPaths.union(recoveryPaths)
               .union(currentSnips.flatMap(\.attachments).map(\.relativePath))
+              // Sync keeps the record of an attachment whose merged snip hasn't arrived yet.
+              .union(loaded.attachments.map(\.relativePath))
           )
           self.knownAttachmentPaths = self.knownAttachmentPaths.filter {
             liveIDs.contains($0.key)

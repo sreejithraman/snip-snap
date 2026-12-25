@@ -139,6 +139,8 @@ extension CloudAttachmentTransferTests {
       let sentMove = try await merging.transport.send(CloudOutboundBatch(operations: [move]))
       try await merging.transport.confirmApplied(sentMove.id)
       try await receiving.sync.fetchRemote()
+      // Any change on this device prunes while the attachment waits for its merged snip.
+      _ = try await receiving.library.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
       let sentSnips = try await merging.transport.send(CloudOutboundBatch(
         operations: plan.operations.filter { $0.id != pointerID }
       ))
@@ -154,6 +156,8 @@ extension CloudAttachmentTransferTests {
       XCTAssertTrue(received.snips.flatMap(\.attachments).isEmpty)
       return
     }
+    let outbound = try await receiving.sync.sendPendingUntilSettled()
+    XCTAssertTrue(outbound.settled)
     let attachmentID = try XCTUnwrap(snip.attachments.first?.id)
     XCTAssertEqual(received.snips.flatMap(\.attachments).map(\.id), [attachmentID])
     let storage = try await snapshot(receiving.library, receiving.namespace)
