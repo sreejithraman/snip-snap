@@ -481,8 +481,9 @@ final class AppModel: ObservableObject {
         initialError: String? = nil,
         recoveryScope: SnipRecoveryScope? = nil,
         cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
-        userActions: (any SnipLibraryUserActions)? = nil,
-        userActionsFactory: @escaping SnipLibraryUserActionsFactory = { DirectSnipLibraryUserActions(library: $0) },
+        previewBackupImport: @escaping SnipBackupImportPreviewer = { _, _ in
+            throw SnipLibraryError.transferUnsupported
+        },
         preparePasteboardExport: @escaping @Sendable (String, [URL]) async throws
             -> SnipPasteboardExport = {
             try await SnipPasteboardExport.preparingClipboardExport(
@@ -516,8 +517,7 @@ final class AppModel: ObservableObject {
         ) ?? .system
         session = SavedSnipsSession(
             library: library,
-            userActions: userActions,
-            userActionsFactory: userActionsFactory,
+            previewBackupImport: previewBackupImport,
             recoveryScope: recoveryScope
         )
         attachmentPreparation = AttachmentPreparationCoordinator(
@@ -812,7 +812,7 @@ final class AppModel: ObservableObject {
         requestID: UUID
     ) async -> Result<SnipAddOutcome, Error> {
         let result = await performMutationUnlocked {
-            let update = try await session.performLibraryCommand(
+            let update = try await session.perform(
                 .add(
                     content: content,
                     origin: origin,
@@ -885,7 +885,7 @@ final class AppModel: ObservableObject {
         attachmentURLs: [URL]?,
         expectedUpdatedAt: Date?
     ) async throws -> (SnipLibraryUpdate, Void) {
-        let update = try await session.performLibraryCommand(
+        let update = try await session.perform(
             .update(
                 id: id,
                 content: content,
@@ -930,7 +930,7 @@ final class AppModel: ObservableObject {
         let result: Result<Void, Error>? = await withCommandLock {
             guard editingID == nil else { return nil }
             switch await runSavedSnipsCommand(
-                .createList(name: name, systemImage: systemImage, color: color), route: .library
+                .createList(name: name, systemImage: systemImage, color: color)
             ) {
             case .failure(let error):
                 return .failure(error)
@@ -978,7 +978,7 @@ final class AppModel: ObservableObject {
         guard list.id != SnipList.inboxID else { return }
         let result: Result<Void, Error>? = await withCommandLock {
             guard editingID == nil else { return nil }
-            return await runSavedSnipsCommand(.deleteList(id: list.id), route: .library).map { _ in () }
+            return await runSavedSnipsCommand(.deleteList(id: list.id)).map { _ in () }
         }
         if case .some(.failure(let error)) = result {
             presentError(error, operation: "list.delete")
@@ -991,7 +991,7 @@ final class AppModel: ObservableObject {
         let result: Result<Void, Error>? = await withCommandLock {
             guard editingID == nil else { return nil }
             return await runSavedSnipsCommand(
-                .updateList(id: list.id, name: name, systemImage: systemImage, color: color), route: .library
+                .updateList(id: list.id, name: name, systemImage: systemImage, color: color)
             ).map { _ in () }
         }
         guard let result else { return false }
@@ -1362,7 +1362,7 @@ final class AppModel: ObservableObject {
     }
 
     private func performPinCommand(_ command: SnipLibraryCommand) async {
-        switch await runSavedSnipsCommand(command, route: .library) {
+        switch await runSavedSnipsCommand(command) {
         case .failure(let error): presentError(error, operation: "snip.pin")
         case .success: clearFailure(for: "snip.pin")
         }

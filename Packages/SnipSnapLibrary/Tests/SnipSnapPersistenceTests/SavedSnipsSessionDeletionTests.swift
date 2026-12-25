@@ -4,7 +4,7 @@ import XCTest
 
 @testable import SnipSnapPersistence
 
-final class DirectSnipLibraryUserActionsTests: XCTestCase {
+final class SavedSnipsSessionDeletionTests: XCTestCase {
   func testDeleteCanBeRestoredOnceWithItsToken() async throws {
     let root = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -12,17 +12,17 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     let library = try JSONSnipLibrary(fileURL: root.appendingPathComponent("snips.json"))
     let added = try await library.add(content: "Keep me", origin: .quickEntry)
     let snip = try XCTUnwrap(added)
-    let actions = DirectSnipLibraryUserActions(library: library)
+    let session = SavedSnipsSession(library: library)
     let token = UUID()
 
-    let deleted = try await actions.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
+    let deleted = try await session.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
     XCTAssertTrue(deleted.update.snapshot.snips.isEmpty)
-    let wrongTokenResult = try await actions.restoreDeletion(token: UUID(), sortedBy: .manual)
+    let wrongTokenResult = try await session.restoreDeletion(token: UUID(), sortedBy: .manual)
     XCTAssertNil(wrongTokenResult)
 
-    let restored = try await actions.restoreDeletion(token: token, sortedBy: .manual)
+    let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertEqual(restored?.snapshot.snips.map(\.id), [snip.id])
-    let secondRestore = try await actions.restoreDeletion(token: token, sortedBy: .manual)
+    let secondRestore = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertNil(secondRestore)
   }
 
@@ -34,16 +34,16 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     let secondAdded = try await library.add(content: "Second", origin: .quickEntry)
     let first = try XCTUnwrap(firstAdded)
     let second = try XCTUnwrap(secondAdded)
-    let actions = DirectSnipLibraryUserActions(library: library)
+    let session = SavedSnipsSession(library: library)
     let firstToken = UUID()
     let secondToken = UUID()
 
-    _ = try await actions.deleteWithResult(ids: [first.id], token: firstToken, sortedBy: .manual)
-    _ = try await actions.deleteWithResult(ids: [second.id], token: secondToken, sortedBy: .manual)
+    _ = try await session.deleteWithResult(ids: [first.id], token: firstToken, sortedBy: .manual)
+    _ = try await session.deleteWithResult(ids: [second.id], token: secondToken, sortedBy: .manual)
 
-    let oldRestore = try await actions.restoreDeletion(token: firstToken, sortedBy: .manual)
+    let oldRestore = try await session.restoreDeletion(token: firstToken, sortedBy: .manual)
     XCTAssertNil(oldRestore)
-    let restored = try await actions.restoreDeletion(token: secondToken, sortedBy: .manual)
+    let restored = try await session.restoreDeletion(token: secondToken, sortedBy: .manual)
     XCTAssertEqual(restored?.snapshot.snips.map(\.id), [second.id])
   }
 
@@ -53,13 +53,13 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     let library = try JSONSnipLibrary(fileURL: root.appendingPathComponent("snips.json"))
     let added = try await library.add(content: "Keep me", origin: .quickEntry)
     let snip = try XCTUnwrap(added)
-    let actions = DirectSnipLibraryUserActions(library: library)
+    let session = SavedSnipsSession(library: library)
     let token = UUID()
 
-    _ = try await actions.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
+    _ = try await session.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
     do {
-      _ = try await actions.performWithResult(
-        command: .update(
+      _ = try await session.performWithResult(
+        .update(
           id: UUID(),
           content: "Missing",
           attachmentURLs: nil,
@@ -73,7 +73,7 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
       XCTAssertEqual(error as? SnipLibraryError, .snipNotFound)
     }
 
-    let restored = try await actions.restoreDeletion(token: token, sortedBy: .manual)
+    let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertEqual(restored?.snapshot.snips.map(\.id), [snip.id])
   }
 
@@ -87,14 +87,58 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     let added = try await add("Attached", attachmentURLs: [input], to: library)
     let snip = added.snip
     let storedURL = try XCTUnwrap(added.attachmentURLs.first)
-    let actions = DirectSnipLibraryUserActions(library: library)
+    let session = SavedSnipsSession(library: library)
     let token = UUID()
 
-    _ = try await actions.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
+    _ = try await session.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
     XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
 
-    await actions.discardDeletion(token: token, sortedBy: .manual)
+    await session.discardDeletion(token: token, sortedBy: .manual)
     XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
+  }
+
+  func testRemovingAnAttachmentInAnEditDeletesItsFile() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("snips.store"))
+    let input = root.appendingPathComponent("note.txt")
+    try Data("Note".utf8).write(to: input)
+    let added = try await add("Attached", attachmentURLs: [input], to: library)
+    let storedURL = try XCTUnwrap(added.attachmentURLs.first)
+    let session = SavedSnipsSession(library: library)
+
+    _ = try await session.perform(
+      .update(id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil, now: Date()),
+      sortedBy: .manual
+    )
+
+    XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
+  }
+
+  func testFailedRestoreKeepsTheDeletedSnipForRetry() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = RestoreFailingLibrary(
+      base: try JSONSnipLibrary(fileURL: root.appendingPathComponent("snips.json"))
+    )
+    let added = try await library.base.add(content: "Keep me", origin: .quickEntry)
+    let snip = try XCTUnwrap(added)
+    let session = SavedSnipsSession(library: library)
+    let token = UUID()
+    _ = try await session.delete(ids: [snip.id], token: token, sortedBy: .manual)
+
+    do {
+      _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
+      XCTFail("The restore must report the failed write.")
+    } catch {
+      XCTAssertEqual(error as? SnipLibraryError, .storeUnavailable)
+    }
+
+    let retainsUndo = await session.retainsUndo(token: token)
+    XCTAssertTrue(retainsUndo)
+    let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
+    XCTAssertEqual(restored?.snapshot.snips.map(\.id), [snip.id])
   }
 
   func testBackendNoOpsKeepDeletedAttachmentsAndUndoUntilARealMutation() async throws {
@@ -108,9 +152,9 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     let deleted = added.snip
     let remaining = try await add("Remaining", to: library).snip
     let storedURL = try XCTUnwrap(added.attachmentURLs.first)
-    let actions = DirectSnipLibraryUserActions(library: library)
+    let session = SavedSnipsSession(library: library)
     let token = UUID()
-    _ = try await actions.deleteWithResult(ids: [deleted.id], token: token, sortedBy: .manual)
+    _ = try await session.deleteWithResult(ids: [deleted.id], token: token, sortedBy: .manual)
     let before = try await library.checkedSnapshot(sortedBy: .manual)
     let noOps: [SnipLibraryCommand] = [
       .moveChronologically(ids: [remaining.id], to: remaining.listID),
@@ -120,31 +164,31 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
     ]
 
     for command in noOps {
-      let result = try await actions.performWithResult(command: command, sortedBy: .manual)
+      let result = try await session.performWithResult(command, sortedBy: .manual)
       XCTAssertFalse(result.didChange)
       XCTAssertEqual(result.update.snapshot, before)
       XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
     }
 
     for ids: Set<UUID> in [[], [UUID()]] {
-      let result = try await actions.deleteWithResult(ids: ids, token: UUID(), sortedBy: .manual)
+      let result = try await session.deleteWithResult(ids: ids, token: UUID(), sortedBy: .manual)
       XCTAssertFalse(result.didChange)
       XCTAssertEqual(result.update.snapshot, before)
       XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
     }
 
-    let restored = try await actions.restoreDeletion(token: token, sortedBy: .manual)
+    let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertTrue(try XCTUnwrap(restored).snapshot.snips.contains { $0.id == deleted.id })
     XCTAssertEqual(try Data(contentsOf: storedURL), Data("Retained note".utf8))
 
     let nextToken = UUID()
-    let nextDeletion = try await actions.deleteWithResult(ids: [deleted.id], token: nextToken, sortedBy: .manual)
+    let nextDeletion = try await session.deleteWithResult(ids: [deleted.id], token: nextToken, sortedBy: .manual)
     XCTAssertTrue(nextDeletion.didChange)
-    let mutation = try await actions.performWithResult(command: .togglePinned(id: remaining.id), sortedBy: .manual)
+    let mutation = try await session.performWithResult(.togglePinned(id: remaining.id), sortedBy: .manual)
     XCTAssertTrue(mutation.didChange)
     XCTAssertEqual(mutation.update.outcome, .none)
     XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
-    let stale = try await actions.restoreDeletion(token: nextToken, sortedBy: .manual)
+    let stale = try await session.restoreDeletion(token: nextToken, sortedBy: .manual)
     XCTAssertNil(stale)
   }
 
@@ -167,6 +211,30 @@ final class DirectSnipLibraryUserActionsTests: XCTestCase {
 
   private func temporaryDirectory() -> URL {
     FileManager.default.temporaryDirectory
-      .appendingPathComponent("DirectSnipLibraryUserActionsTests-\(UUID().uuidString)")
+      .appendingPathComponent("SavedSnipsSessionDeletionTests-\(UUID().uuidString)")
+  }
+}
+
+/// Fails the first restore, then forwards everything.
+private actor RestoreFailingLibrary: SnipLibrary {
+  nonisolated let base: JSONSnipLibrary
+  private var failsRestore = true
+
+  init(base: JSONSnipLibrary) { self.base = base }
+
+  func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+    await base.snapshot(sortedBy: sortMode)
+  }
+
+  func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+    try await base.checkedSnapshot(sortedBy: sortMode)
+  }
+
+  func perform(_ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode) async throws -> SnipLibraryUpdate {
+    if case .restore = command, failsRestore {
+      failsRestore = false
+      throw SnipLibraryError.storeUnavailable
+    }
+    return try await base.perform(command, sortedBy: sortMode)
   }
 }

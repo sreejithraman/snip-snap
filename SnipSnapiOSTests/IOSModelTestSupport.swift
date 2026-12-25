@@ -15,8 +15,7 @@ typealias JSONSnipLibrary = SnipSnapTestSupport.JSONSnipLibrary
 @MainActor
 class IOSModelTestCase: XCTestCase {
     func makeModel(library: any SnipLibrary) -> IOSAppModel {
-        let actions = DirectSnipLibraryUserActions(library: library)
-        return IOSAppModel(library: library, userActions: actions)
+        IOSAppModel(library: library)
     }
 
     func makeImportModel(library: any SnipLibrary) -> IOSAppModel {
@@ -28,8 +27,7 @@ class IOSModelTestCase: XCTestCase {
         )
         return IOSAppModel(
             library: assembly.library,
-            userActions: assembly.userActions,
-            userActionsFactory: assembly.userActionsFactory
+            previewBackupImport: assembly.previewBackupImport
         )
     }
 

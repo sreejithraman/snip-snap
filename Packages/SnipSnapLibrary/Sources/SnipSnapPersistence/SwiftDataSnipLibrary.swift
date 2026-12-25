@@ -168,7 +168,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       uniquingKeysWith: { first, _ in first }
     )
     // A pending delete toast may be the only reference to an attachment.
-    // SnipLibraryUserActions prunes after that brief recovery window ends.
+    // SavedSnipsSession prunes after that brief recovery window ends.
   }
 
   private init(unavailableAt storeURL: URL) {

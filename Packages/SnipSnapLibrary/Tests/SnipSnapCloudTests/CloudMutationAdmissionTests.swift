@@ -29,7 +29,7 @@ final class CloudMutationAdmissionTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let managed = try await fixture.persistence.activeLibrary()
     let session = SavedSnipsSession(library: managed)
-    let created = try await session.performLibraryCommand(
+    let created = try await session.perform(
       .createList(name: "Selected tab", systemImage: "folder"), sortedBy: .manual)
     let selected = try XCTUnwrap(created.snapshot.lists.first { $0.name == "Selected tab" })
     let lease = try await fixture.persistence.activeCloudMutation(storeID: fixture.storeID)
@@ -41,7 +41,7 @@ final class CloudMutationAdmissionTests: XCTestCase {
     let finished = Mutex(false)
     let adding = Task {
       defer { finished.withLock { $0 = true } }
-      return try await session.performLibraryCommand(
+      return try await session.perform(
         .add(content: "Send once", origin: .quickEntry, source: nil, listID: selected.id,
           attachmentURLs: [], requestID: requestID, now: Date()), sortedBy: .manual)
     }

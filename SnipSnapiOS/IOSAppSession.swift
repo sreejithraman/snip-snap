@@ -35,8 +35,7 @@ extension SnipSnapCloudSyncSession: IOSCloudSyncSessionHandling {
 struct IOSLibraryStartup {
     let library: any SnipLibrary
     let sourceLibrary: any SnipLibrary
-    let userActions: any SnipLibraryUserActions
-    let userActionsFactory: SnipLibraryUserActionsFactory
+    let previewBackupImport: SnipBackupImportPreviewer
     let shareImports: ShareImportStore?
     let error: String?
     let uiTestAttachmentURLs: [URL]
@@ -69,8 +68,9 @@ final class IOSAppSession {
 
     init(
         library: any SnipLibrary,
-        userActions: (any SnipLibraryUserActions)? = nil,
-        userActionsFactory: @escaping SnipLibraryUserActionsFactory = { DirectSnipLibraryUserActions(library: $0) },
+        previewBackupImport: @escaping SnipBackupImportPreviewer = { _, _ in
+            throw SnipLibraryError.transferUnsupported
+        },
         recoveryScope: SnipRecoveryScope? = nil,
         shareImports: ShareImportStore? = nil,
         initialSnapshot: SnipLibrarySnapshot = SnipLibrarySnapshot(
@@ -101,8 +101,7 @@ final class IOSAppSession {
         let model = IOSAppModel(
             library: library,
             defaults: defaults,
-            userActions: userActions,
-            userActionsFactory: userActionsFactory,
+            previewBackupImport: previewBackupImport,
             recoveryScope: recoveryScope,
             initialSnapshot: initialSnapshot,
             startupError: startupError,

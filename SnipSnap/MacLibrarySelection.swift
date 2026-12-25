@@ -82,8 +82,7 @@ final class MacLibrarySelection: ObservableObject {
             additionalAccountID: account.id,
             recoveryScope: account.recoveryScope,
             cloudSyncHandler: account.syncHandler,
-            userActions: assembly.userActions,
-            userActionsFactory: assembly.userActionsFactory,
+            previewBackupImport: assembly.previewBackupImport,
             publishShareDestinations: catalog.map { publisher in
                 { lists in publisher.enqueue(lists) }
             }

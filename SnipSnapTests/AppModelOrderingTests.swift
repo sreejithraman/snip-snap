@@ -19,7 +19,7 @@ extension AppModelTests {
         let model = AppModel(
             library: repository,
             defaults: settings,
-            userActions: userActions(for: repository)
+            previewBackupImport: previewBackupImport
         )
         await model.reload()
 
@@ -128,7 +128,7 @@ extension AppModelTests {
         let ordinaryResult = try await repository.add(content: "Task", origin: .quickEntry)
         let pinned = try XCTUnwrap(pinnedResult)
         let ordinary = try XCTUnwrap(ordinaryResult)
-        let model = AppModel(library: repository, defaults: defaults(), userActions: userActions(for: repository))
+        let model = AppModel(library: repository, defaults: defaults(), previewBackupImport: previewBackupImport)
         await model.reload()
         await model.togglePinned(id: pinned.id)
         let before = model.snips

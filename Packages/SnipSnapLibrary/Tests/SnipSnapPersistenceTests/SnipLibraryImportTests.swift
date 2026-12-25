@@ -451,10 +451,9 @@ final class SnipLibraryImportTests: XCTestCase {
       transferSnapshot(snips: [snip(id: sharedID, content: "Backup")], lists: [.inbox]),
       transitionID: UUID()
     )
-    let actions = DirectSnipLibraryUserActions(library: target)
 
     do {
-      _ = try await actions.applyImport(preview, sortedBy: .manual)
+      _ = try await target.applyImport(preview)
       XCTFail("Expected a changed target to reject the import")
     } catch SnipLibraryError.importChanged {
     }
@@ -499,10 +498,9 @@ final class SnipLibraryImportTests: XCTestCase {
       transferSnapshot(snips: [snip(content: "Filed", listID: sharedID)], lists: [.inbox, backupList]),
       transitionID: UUID()
     )
-    let actions = DirectSnipLibraryUserActions(library: target)
 
     do {
-      _ = try await actions.applyImport(preview, sortedBy: .manual)
+      _ = try await target.applyImport(preview)
       XCTFail("Expected a changed target to reject the import")
     } catch SnipLibraryError.importChanged {
     }
@@ -632,9 +630,11 @@ final class SnipLibraryImportTests: XCTestCase {
       transferSnapshot(snips: [imported], lists: [.inbox]),
       transitionID: UUID()
     )
-    let actions = DirectSnipLibraryUserActions(library: target)
+    let session = SavedSnipsSession(library: target, previewBackupImport: { _, _ in preview })
+    let pending = try await session.previewImport(from: directory)
 
-    let result = try await actions.applyImport(preview, sortedBy: .manual)
+    let applied = try await session.applyPendingImport(id: pending.id, sortedBy: .manual)
+    let result = try XCTUnwrap(applied).0
 
     let expected = try await target.checkedSnapshot(sortedBy: .manual)
     let chronological = try await target.checkedSnapshot(sortedBy: .chronological)

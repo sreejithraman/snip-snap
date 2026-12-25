@@ -71,7 +71,7 @@ extension AppModel {
             return try await performCLIMutation(scopeToken: request.scopeToken) {
                 let snapshot = try await self.session.checkedSnapshot(sortedBy: self.sortMode)
                 let listID = try selector.map { try self.cliList($0, in: snapshot.lists).id } ?? SnipList.inboxID
-                let update = try await self.session.performLibraryCommand(
+                let update = try await self.session.perform(
                     .add(content: content, origin: .agent, source: nil, listID: listID,
                          attachmentURLs: paths.map { URL(fileURLWithPath: $0) },
                          requestID: request.requestID, now: now), sortedBy: self.sortMode
@@ -128,7 +128,7 @@ extension AppModel {
                     )
                     return (change.update, (change.update, !change.didChange, change.undo, nil))
                 }
-                let result = try await self.session.performLibraryCommandWithResult(command, sortedBy: self.sortMode)
+                let result = try await self.session.performWithResult(command, sortedBy: self.sortMode)
                 return (result.update, (result.update, !result.didChange, nil, nil))
             }
             let update = feedback.update
