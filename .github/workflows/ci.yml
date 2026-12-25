@@ -18,7 +18,7 @@ env:
   BASE_REF: 93a4e324
 jobs:
   package:
-    if: inputs.only_checks != 'yes'
+    if: inputs.only_checks == ''
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -44,7 +44,7 @@ jobs:
             bench base "$size" "r$round"; bench fix "$size" "r$round"
           done; done
   mutations:
-    if: inputs.fix_ref != ''
+    if: inputs.only_checks != 'mac'
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -85,10 +85,13 @@ jobs:
           t=SnipSnapTests/ClipboardHistoryTests
           SNIP_SNAP_STORE_PATH="$stores/snips.json" TEST_RUNNER_CI=true TEST_RUNNER_SNIP_SNAP_STORE_PATH="$stores/snips.json" \
             xcodebuild -project "$side/SnipSnap.xcodeproj" -scheme SnipSnap -configuration Debug -destination platform=macOS \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
+            -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/mac.xcresult" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
             'SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$(inherited).testhost' \
             -only-testing:$t/testIdleSyncPassesPublishOnlyThatASyncIsRunning \
             -only-testing:$t/testAnUnchangedPassClearsUploadsMarkedAgain \
             -only-testing:$t/testAnUnchangedPassClearsAnEarlierSyncError test > "$RUNNER_TEMP/mac.log" 2>&1
           echo "RESULT base-with-new-mac-tests exit=$?"
-          grep -E "error:|TEST (SUCCEEDED|FAILED)|Test Case .*(passed|failed)|Executed" "$RUNNER_TEMP/mac.log" | cut -c1-400
+          grep -iE "error:|TEST (SUCCEEDED|FAILED)|Test Case .*(passed|failed)|XCTAssert" "$RUNNER_TEMP/mac.log" | cut -c1-400 | head -60
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/mac.xcresult" --compact | cut -c1-6000
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/mac.xcresult" --compact | cut -c1-8000
+          tail -40 "$RUNNER_TEMP/mac.log" | cut -c1-400
