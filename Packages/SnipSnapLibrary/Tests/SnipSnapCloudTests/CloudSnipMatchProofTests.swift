@@ -57,6 +57,38 @@ final class CloudSnipMatchProofTests: XCTestCase {
     XCTAssertEqual(accepted.operations.map(\.id), [.snip(snip.id, in: fixture.zone)])
   }
 
+  func testAChangeToAMatchedAgentSourceIsUploaded() async throws {
+    var snip = Snip(content: "from an agent", origin: .agent, source: SnipSource(applicationName: "",
+      agentContext: SnipAgentContext(sessionTitle: "Before", branchName: "main")))
+    let fixture = try await MatchFixture(snips: [snip])
+    defer { fixture.remove() }
+
+    try await fixture.changeStoredSnip(snip.id) { $0.sourceWindowTitle = "After" }
+    snip.source?.agentContext = SnipAgentContext(sessionTitle: "After", branchName: "main")
+    let renamed = try await fixture.onlySave(of: snip.id)
+    guard case .data(let value)? = renamed.encryptedFields["sourceValue"] else {
+      return XCTFail("The renamed session has no source")
+    }
+    XCTAssertEqual(try JSONDecoder().decode(SnipSource.self, from: value), snip.source)
+    XCTAssertEqual(renamed.encryptedFields["sourceState"], .int64(1))
+
+    try await fixture.accept(snip)
+    let settled = try await fixture.store.pendingChanges()
+    let matched = await fixture.store.snipMatches[snip.id]
+    XCTAssertEqual(settled.operations.count, 0)
+    XCTAssertNotNil(matched)
+
+    try await fixture.changeStoredSnip(snip.id) {
+      $0.sourceApplicationName = nil
+      $0.sourceWindowTitle = nil
+      $0.sourceURL = nil
+    }
+    let cleared = try await fixture.onlySave(of: snip.id)
+    XCTAssertEqual(cleared.encryptedFields["sourceState"], .int64(0))
+    XCTAssertNil(cleared.encryptedFields["sourceValue"])
+    XCTAssertTrue(cleared.removedEncryptedFields.contains("sourceValue"))
+  }
+
   func testDamageToAMatchedRecordIsQuarantinedOnTheNextPlan() async throws {
     let fixture = try await MatchFixture(snipCount: 3)
     defer { fixture.remove() }
@@ -69,6 +101,8 @@ final class CloudSnipMatchProofTests: XCTestCase {
       let stored = try await fixture.stored()
       XCTAssertFalse(stored.readyEntities.contains { $0.reference.domainID == snip.id })
       XCTAssertTrue(stored.quarantines.contains { $0.reference.domainID == snip.id })
+      // The set-aside record leaves nothing to compare with, so later plans treat the snip as new, as
+      // they did before proofs. Whether they should is issue #575. A match must not change it.
       for _ in 1...2 {
         let kept = try await fixture.store.pendingChanges()
         let fresh = try await fixture.makeStore().pendingChanges()
@@ -269,12 +303,17 @@ private struct MatchFixture {
   let store: CloudFullSyncPersistence
 
   init(snipCount: Int, syncsFiles: Bool = false) async throws {
+    try await self.init(
+      snips: (0..<snipCount).map { Snip(content: "synced snip \($0)", origin: .quickEntry) },
+      syncsFiles: syncsFiles)
+  }
+
+  init(snips: [Snip], syncsFiles: Bool = false) async throws {
     root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudSnipMatch-\(UUID())")
     let zone = CloudZoneID(name: "match-\(UUID())", ownerName: "owner")
     let payload = CloudZoneID(name: "payload-\(UUID())", ownerName: "owner")
     let namespace = CloudSyncNamespace(cloudScope: "private", accountLineage: "account",
       generation: UUID(), zones: [zone, payload])
-    let snips = (0..<snipCount).map { Snip(content: "synced snip \($0)", origin: .quickEntry) }
     self.zone = zone
     self.payload = payload
     self.namespace = namespace
@@ -295,7 +334,7 @@ private struct MatchFixture {
     let plan = try await store.pendingChanges()
     let matched = await store.snipMatches.count
     XCTAssertEqual(plan.operations.count, 0)
-    XCTAssertEqual(matched, snipCount)
+    XCTAssertEqual(matched, snips.count)
   }
 
   func remove() { try? FileManager.default.removeItem(at: root) }
@@ -314,6 +353,26 @@ private struct MatchFixture {
 
   func stored() async throws -> CloudFullStorageSnapshot {
     try await library.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
+  }
+
+  /// The one upload the next plan makes, which must be what a store with no memory plans, against the
+  /// version iCloud last accepted.
+  func onlySave(of id: UUID) async throws -> CloudRecordDraft {
+    let kept = try await store.pendingChanges()
+    let fresh = try await makeStore().pendingChanges()
+    XCTAssertEqual(kept, fresh)
+    XCTAssertEqual(kept.operations.map(\.id), [.snip(id, in: zone)])
+    guard case .save(let draft)? = kept.operations.first else { throw SnipLibraryError.snipNotFound }
+    let accepted = try await stored().readyEntities.first { $0.reference.domainID == id }
+    XCTAssertEqual(draft.base?.data, try XCTUnwrap(accepted).shadowData)
+    return draft
+  }
+
+  func changeStoredSnip(_ id: UUID, _ change: (StoredSnipRecord) -> Void) async throws {
+    let context = try await makeContext()
+    let row = try context.fetch(FetchDescriptor<StoredSnipRecord>()).first { $0.id == id }
+    change(try XCTUnwrap(row))
+    try context.save()
   }
 
   func edit(_ id: UUID, _ content: String) async throws {
