@@ -58,7 +58,7 @@ build() {
     local build_marker="$derived_data/.snip-snap-build-start"
     shift 3
     /bin/mkdir -p "$derived_data"
-    /usr/bin/touch "$build_marker"
+    [[ -e "$build_marker" ]] || /usr/bin/touch "$build_marker"
     "$xcodebuild_tool" \
         -project "$repo_dir/SnipSnap.xcodeproj" \
         -scheme "$scheme" \
@@ -82,13 +82,14 @@ print "Build matrix: Mac"
 build SnipSnap "$mac_destination" "$derived_data_root/mac"
 
 print "Build matrix: iPhone Simulator and Share extension"
-build SnipSnapiOS "$iphone_destination" "$derived_data_root/iphone" \
+build SnipSnapiOS "$iphone_destination" "$derived_data_root/ios" \
     TARGETED_DEVICE_FAMILY=1
-assert_embedded_share_extension "$derived_data_root/iphone"
+assert_embedded_share_extension "$derived_data_root/ios"
 
 print "Build matrix: iPad Simulator and Share extension"
-build SnipSnapiOS "$ipad_destination" "$derived_data_root/ipad" \
+# The device family changes no compiler input, so this reuses the iPhone build's compiled code.
+build SnipSnapiOS "$ipad_destination" "$derived_data_root/ios" \
     TARGETED_DEVICE_FAMILY=2
-assert_embedded_share_extension "$derived_data_root/ipad"
+assert_embedded_share_extension "$derived_data_root/ios"
 
 print "Unsigned Mac, iPhone, iPad, embedded Share extension, and privacy manifest builds passed."

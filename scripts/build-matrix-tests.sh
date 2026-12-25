@@ -77,6 +77,8 @@ SNIP_SNAP_DERIVED_DATA="$test_root/derived-data" \
 /usr/bin/sed -n '3p' "$args_file" | /usr/bin/grep -F -- \
     'TARGETED_DEVICE_FAMILY=2' >/dev/null || \
     fail_test "the iPad build did not select the tablet family"
+[[ "$(/usr/bin/grep -oE -- '-derivedDataPath [^ ]+' "$args_file" | /usr/bin/sort -u | /usr/bin/wc -l | /usr/bin/tr -d ' ')" == 2 ]] || \
+    fail_test "the iPad build did not reuse the iPhone build's products"
 [[ "$(/usr/bin/grep -Fc -- 'CODE_SIGNING_ALLOWED=NO' "$args_file")" == 3 ]] || \
     fail_test "one or more matrix builds allowed signing"
 
@@ -117,12 +119,10 @@ fi
     fail_test "the missing privacy manifest error did not name the failed check"
 
 stale_root="$test_root/stale-derived-data"
-for family in iphone ipad; do
-    stale_extension="$stale_root/$family/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app/PlugIns/SnipSnapShareExtension.appex"
-    /bin/mkdir -p "$stale_extension"
-    : > "$stale_extension/Info.plist"
-    : > "$stale_extension/SnipSnapShareExtension"
-done
+stale_extension="$stale_root/ios/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app/PlugIns/SnipSnapShareExtension.appex"
+/bin/mkdir -p "$stale_extension"
+: > "$stale_extension/Info.plist"
+: > "$stale_extension/SnipSnapShareExtension"
 if failure_output="$(
     SNIP_SNAP_XCODEBUILD="$test_root/bin/xcodebuild" \
     SNIP_SNAP_FAKE_EMBED_EXTENSION=NO \
