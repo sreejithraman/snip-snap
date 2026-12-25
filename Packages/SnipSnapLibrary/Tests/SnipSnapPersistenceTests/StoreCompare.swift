@@ -54,9 +54,17 @@ final class StoreCompare: XCTestCase {
       for step in 0..<3 {
         let old = step == 0 ? oldLoaded : try LegacyStore.load(context: SwiftDataSnipLibrary.makeContext(container: oldContainer), seenRequestIDs: [])
         // An import reads through SwiftData, then saves the planned library.
-        let new = step == 2 ? try SwiftDataSnipLibrary.load(context: SwiftDataSnipLibrary.makeContext(container: newContainer), seenRequestIDs: []) : step == 0 ? newLoaded : try SwiftDataSnipLibrary.read(container: newContainer, reader: &reader, seenRequestIDs: [], diagnostics: AppDiagnosticRecorder { _ in })
+        let new: SwiftDataSnipLibrary.LoadedStore
+        switch step {
+        case 0: new = newLoaded
+        case 1: new = try SwiftDataSnipLibrary.read(container: newContainer, reader: &reader, seenRequestIDs: [], diagnostics: AppDiagnosticRecorder { _ in })
+        default: new = try SwiftDataSnipLibrary.load(context: SwiftDataSnipLibrary.makeContext(container: newContainer), seenRequestIDs: [])
+        }
         var state = old.state
-        let commands = step == 2 ? [] : (0..<Int.random(in: 1...3, using: &random)).map { _ in command(for: state, removed: removed, random: &random) }
+        var commands: [(name: String, command: SnipLibraryCommand)] = []
+        if step < 2 {
+          for _ in 0..<Int.random(in: 1...3, using: &random) { commands.append(command(for: state, removed: removed, random: &random)) }
+        }
         var names = commands.map(\.name)
         do {
           for command in commands {
@@ -68,8 +76,10 @@ final class StoreCompare: XCTestCase {
         if step == 2 {
           do {
             let plan = try importPlan(into: state, removed: removed, random: &random)
-            let planned = SnipLibraryState(snips: plan.snips, lists: plan.lists,
-              seenRequestIDs: state.seenRequestIDs.union(plan.snips.map(\.requestID)).union(plan.additionalSeenRequestIDs))
+            var requests = state.seenRequestIDs
+            for snip in plan.snips { requests.insert(snip.requestID) }
+            requests.formUnion(plan.additionalSeenRequestIDs)
+            let planned = SnipLibraryState(snips: plan.snips, lists: plan.lists, seenRequestIDs: requests)
             try SwiftDataSnipLibrary.validate(planned)
             state = planned
             names = ["import"]
@@ -112,16 +122,20 @@ final class StoreCompare: XCTestCase {
     for index in incoming.indices where index % 2 == 0 { incoming[index].content = "Changed elsewhere \(index)" }
     incoming += removed.filter { !ids.contains($0.id) && listIDs.contains($0.listID) }
     let file = SnipAttachment(id: UUID(), fileName: "in", relativePath: "\(UUID())/in", contentType: nil, byteCount: 9)
-    incoming += (0..<4).map { index in
-      Snip(content: "Imported \(index)", origin: .quickEntry, listID: index == 0 ? newList.id : SnipList.inboxID,
-        isDone: index == 1, doneAt: index == 1 ? Date(timeIntervalSince1970: 1_700_000_900) : nil,
-        pinnedAt: index == 2 ? Date(timeIntervalSince1970: 1_700_000_901) : nil,
-        manualSortKey: .legacy(Int64(index)), attachments: index == 3 ? [file] : [])
+    for index in 0..<4 {
+      let doneAt: Date? = index == 1 ? Date(timeIntervalSince1970: 1_700_000_900) : nil
+      let pinnedAt: Date? = index == 2 ? Date(timeIntervalSince1970: 1_700_000_901) : nil
+      let listID: UUID = index == 0 ? newList.id : SnipList.inboxID
+      let files: [SnipAttachment] = index == 3 ? [file] : []
+      incoming.append(Snip(content: "Imported \(index)", origin: .quickEntry, listID: listID,
+        isDone: index == 1, doneAt: doneAt, pinnedAt: pinnedAt,
+        manualSortKey: .legacy(Int64(index)), attachments: files))
     }
     func snapshot(_ snips: [Snip], _ lists: [SnipList], _ requests: Set<UUID> = []) -> SnipLibraryTransferSnapshot {
-      SnipLibraryTransferSnapshot(revision: 0, snips: snips, lists: lists,
-        attachmentData: Dictionary(snips.flatMap(\.attachments).map { ($0.id, Data(count: 9)) }, uniquingKeysWith: { first, _ in first }),
-        additionalSeenRequestIDs: requests)
+      var bytes: [UUID: Data] = [:]
+      for snip in snips { for attachment in snip.attachments { bytes[attachment.id] = Data(count: 9) } }
+      return SnipLibraryTransferSnapshot(revision: 0, snips: snips, lists: lists,
+        attachmentData: bytes, additionalSeenRequestIDs: requests)
     }
     return try SnipLibraryTransferPlanner.plan(source: snapshot(incoming, lists + [newList], [UUID()]),
       target: snapshot(here, lists), transitionID: UUID())
@@ -305,11 +319,15 @@ final class ReaderProbes: XCTestCase {
     for round in 0..<300 {
       let base = Date(timeIntervalSince1970: 1_700_000_000)
       // Few distinct values, so ties at every level are common.
-      let snips = (0..<Int.random(in: 0...80, using: &random)).map { index in
-        Snip(createdAt: base.addingTimeInterval(Double(Int.random(in: 0..<6, using: &random))), content: "\(round) \(index)",
-          origin: .quickEntry, isDone: Bool.random(using: &random),
-          pinnedAt: Int.random(in: 0..<3, using: &random) == 0 ? base.addingTimeInterval(Double(Int.random(in: 0..<3, using: &random))) : nil,
-          manualSortKey: .legacy(Int64.random(in: 0..<6, using: &random)))
+      var snips: [Snip] = []
+      for index in 0..<Int.random(in: 0...80, using: &random) {
+        let created = Double(Int.random(in: 0..<6, using: &random))
+        let pinned = Double(Int.random(in: 0..<3, using: &random))
+        let isPinned = Int.random(in: 0..<3, using: &random) == 0
+        let pinnedAt: Date? = isPinned ? base.addingTimeInterval(pinned) : nil
+        let key = Int64.random(in: 0..<6, using: &random)
+        snips.append(Snip(createdAt: base.addingTimeInterval(created), content: "\(round) \(index)",
+          origin: .quickEntry, isDone: Bool.random(using: &random), pinnedAt: pinnedAt, manualSortKey: .legacy(key)))
       }
       for mode in [SnipSortMode.manual, .chronological, .oldestFirst] {
         XCTAssertTrue(oldSorted(snips, by: mode) == Snip.sorted(snips, by: mode), "\(mode)")
