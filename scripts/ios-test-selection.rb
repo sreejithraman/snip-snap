@@ -43,6 +43,7 @@ module IOSTestSelection
         testEditingTextLongerThanTheFieldCanExpandAboveTheKeyboard
         testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying
         testContextEditUsesInlineDraftAndPreservesAttachmentsOnCancel
+        testRowMenuClosesAnUnchangedEditAndWaitsForAChangedOne
         testSearchKeepsTheEditingDraft
         testSearchResultOpensInItsOwnListForEditing
         testQuickComposerLongPressSendsToAnotherListAndPreservesItsDraft
