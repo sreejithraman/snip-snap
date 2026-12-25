@@ -95,6 +95,8 @@ final class LibraryReadReuseTests: XCTestCase {
     let cache = LibraryReadCache()
     let held = try await makeLibrary("Old store", cache: cache)
     try await assertReads(held, ["Old store"], reused: true)
+    let heldReuse = LibraryReadReuse(cache: cache, storeURL: storeURL)
+    XCTAssertNotNil(heldReuse.revision())
     let otherURL = root.appendingPathComponent("Other/snips.store")
     do {
       let other = try SwiftDataSnipLibrary(storeURL: otherURL)
@@ -105,6 +107,8 @@ final class LibraryReadReuseTests: XCTestCase {
     try FileManager.default.copyItem(at: otherURL, to: storeURL)
 
     // The held library still has the removed file open. Its read must not answer for the new one.
+    // SQLite usually fails that read, so check the guard itself too.
+    XCTAssertNil(heldReuse.revision())
     _ = try? await held.checkedSnapshot(sortedBy: .manual)
     try await assertReads(try open(cache), ["New store"], reused: false)
   }
