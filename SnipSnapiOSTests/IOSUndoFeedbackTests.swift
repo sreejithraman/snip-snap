@@ -466,7 +466,7 @@ final class IOSUndoFeedbackTests: IOSModelTestCase {
 
         XCTAssertTrue(copiedAndMarked)
         XCTAssertEqual(pasteboard.writes, [[.text("Copied snapshot")]])
-        let snapshot = await library.checkedSnapshot(sortedBy: .manual)
+        let snapshot = try await library.checkedSnapshot(sortedBy: .manual)
         let current = try XCTUnwrap(snapshot.snips.first)
         XCTAssertTrue(current.isDone)
         XCTAssertEqual(current.source, refreshed.source)

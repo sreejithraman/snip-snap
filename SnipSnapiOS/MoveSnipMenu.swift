@@ -31,8 +31,14 @@ struct MoveSnipMenu: View {
                 destinations: model.moveDestinations(for: [snip]),
                 identifierPrefix: "move-to-",
                 isSystemMenu: true,
-                move: { listID in Task { await model.moveSnip(id: snip.id, to: listID) } },
-                addList: { model.requestNewListMove(snips: [snip]) }
+                move: { listID in
+                    guard model.yieldUnchangedSnipEdit() else { return }
+                    Task { await model.moveSnip(id: snip.id, to: listID) }
+                },
+                addList: {
+                    guard model.yieldUnchangedSnipEdit() else { return }
+                    model.requestNewListMove(snips: [snip])
+                }
             )
         }
         .accessibilityIdentifier("move-snip")
