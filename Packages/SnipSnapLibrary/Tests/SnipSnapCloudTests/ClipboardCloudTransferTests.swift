@@ -72,20 +72,22 @@ private final class ClipboardRecordDatabase: Sendable {
         state.withLock { $0.assets[largest.key] = nil }
     }
     /// Checks that every payload the manifest lists is whole, and how many others are left over.
-    func expectOnlyWhatTheManifestLists(
+    /// Returns the names it lists.
+    @discardableResult func expectOnlyWhatTheManifestLists(
         leftovers: Int = 0, sourceLocation: SourceLocation = #_sourceLocation
-    ) throws {
+    ) throws -> Set<String> {
         struct Manifest: Decodable { let entries: [UUID: ClipboardCloudPayloadReference] }
         let assets = state.withLock { $0.assets }
         let manifest = try JSONDecoder().decode(
             Manifest.self, from: Data(contentsOf: try #require(assets["manifest"], sourceLocation: sourceLocation)))
-        let listed = Set(manifest.entries.values.map(\.recordName) + ["manifest"])
-        #expect(Set(assets.keys).subtracting(listed).count == leftovers, sourceLocation: sourceLocation)
+        let listed = Set(manifest.entries.values.map(\.recordName))
+        #expect(Set(assets.keys).subtracting(listed).count == leftovers + 1, sourceLocation: sourceLocation)
         for reference in manifest.entries.values {
             let asset = try #require(assets[reference.recordName], sourceLocation: sourceLocation)
             #expect(ClipboardCloudPayloadReference(data: try Data(contentsOf: asset)).digest == reference.digest,
                     sourceLocation: sourceLocation)
         }
+        return listed
     }
     func acceptSaves() { state.withLock { $0.saveRefusal = nil } }
     func holdNextPayloadRead() { state.withLock { $0.holdsNextPayloadRead = true } }
@@ -714,14 +716,11 @@ private final class RetryWaitHook: Sendable {
         await #expect(throws: CKError.self) { try await device.run() }
         database.acceptSaves()
         try await other.run()
-        #expect(database.payloadRecordCount == texts.count * 2)
+        let published = try database.expectOnlyWhatTheManifestLists(leftovers: texts.count)
 
         try await device.insert(["new clip"])
         try await device.run()
-        try database.expectOnlyWhatTheManifestLists()
-        _ = database.takePayloadReads()
-        try await other.run()
-        #expect(database.takePayloadReads().count == 1, "The records the other device has stay listed")
+        #expect(try database.expectOnlyWhatTheManifestLists().isSuperset(of: published), "Published records stay")
         try await fresh.run()
         #expect(try await fresh.texts() == Set(texts + ["new clip"]))
     }
