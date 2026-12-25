@@ -170,7 +170,7 @@ extension SnipSnapiOSUITests {
             let keepsClear = XCTNSPredicateExpectation(
                 predicate: NSPredicate { [self] _, _ in card.frame.minY >= barBottom(in: app) }, object: nil)
             let result = XCTWaiter.wait(for: [keepsClear], timeout: 3)
-            attachScreenshot(of: app, named: "Card With Keyboard \(size.rawValue)")
+            keepScreenshot(of: app, named: "Card With Keyboard \(size.rawValue)")
             XCTAssertEqual(result, .completed, "The card's top is \(card.frame.minY)")
             XCTAssertLessThanOrEqual(card.frame.maxY, app.keyboards.firstMatch.frame.minY)
             XCTAssertTrue(app.buttons["edit-snip-save"].isHittable, "Save shows first")
@@ -178,7 +178,7 @@ extension SnipSnapiOSUITests {
             let cancel = app.buttons["edit-snip-cancel"]
             card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2))
                 .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)))
-            attachScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
+            keepScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
             XCTAssertTrue(cancel.isHittable, "Scrolling the card reaches Cancel")
             XCTAssertTrue(app.keyboards.firstMatch.exists, "Scrolling the card keeps the keyboard")
             cancel.tap()
@@ -767,12 +767,5 @@ extension SnipSnapiOSUITests {
         app.buttons["finish-selecting"].tap()
         XCTAssertTrue(collectionRow(named: "Tap the completion circle", in: app).waitForExistence(timeout: 3))
         XCTAssertEqual(row(named: "Tap the completion circle", in: app).value as? String, "Not Done")
-    }
-
-    private func attachScreenshot(of app: XCUIApplication, named name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
     }
 }
