@@ -2,6 +2,11 @@ import Foundation
 import SnipSnapCore
 import SnipSnapPersistence
 
+/// Tests count the plan and status reads of every accepted row that their own task starts.
+enum CloudAcceptedRowRead {
+  @TaskLocal static var observer: (@Sendable () -> Void)?
+}
+
 extension CloudFullSyncPersistence {
   package func outboundAdmission() async throws -> CloudRecordOutboundAdmission {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
@@ -26,15 +31,26 @@ extension CloudFullSyncPersistence {
   }
 
   package func isSyncSettled() async throws -> Bool {
-    let pending = try await pendingChanges()
-    guard pending.operations.isEmpty, pending.zonesToSave.isEmpty else { return false }
-    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
-    guard stored.namespaceState.phase == .active else { return false }
-    return try await unresolvedSyncIssue() == nil
+    let plan = try await mutate { try await self.planWithinMutation() }
+    guard plan.batch.operations.isEmpty, plan.batch.zonesToSave.isEmpty else { return false }
+    // A plan with no work left the accepted rows as it read them, and only the coordinator, which
+    // is waiting for this check, commits new ones.
+    guard plan.stored.namespaceState.phase == .active else { return false }
+    return try await unresolvedSyncIssue(in: plan.stored) == nil
   }
 
   package func unresolvedSyncIssue() async throws -> SyncedContentSyncIssue? {
-    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
+    try await unresolvedSyncIssue(in: acceptedRows())
+  }
+
+  private func acceptedRows() async throws -> CloudFullStorageSnapshot {
+    CloudAcceptedRowRead.observer?()
+    return try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
+  }
+
+  private func unresolvedSyncIssue(
+    in stored: CloudFullStorageSnapshot
+  ) async throws -> SyncedContentSyncIssue? {
     let recovery = try await library.cloudFullRecoveryEvents(namespaceKey: namespaceKey)
     let attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
     var issues = recovery.compactMap(Self.storedSyncIssue(for:))
@@ -95,29 +111,34 @@ extension CloudFullSyncPersistence {
   }
 
   package func pendingChanges() async throws -> CloudOutboundBatch {
-    try await mutate { try await self.pendingChangesWithinMutation() }
+    try await mutate { try await self.planWithinMutation().batch }
   }
 
-  private func pendingChangesWithinMutation() async throws -> CloudOutboundBatch {
+  /// The outbound work, and the accepted rows it was planned from.
+  private func planWithinMutation() async throws -> (
+    batch: CloudOutboundBatch, stored: CloudFullStorageSnapshot
+  ) {
     // The durable local rows and request ledger, compared with the durable accepted shadows,
     // are the change-history seam. Share imports use this same path; keep one sync driver and
     // do not add a second Share-only queue or cursor.
-    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
+    let stored = try await acceptedRows()
     guard stored.namespaceState.phase != .blocked else {
       diagnostics.record(.syncSnapshot(scope: .records, environment: CloudSyncDiagnostics.environment,
         phase: .blocked, reason: .namespaceBlocked))
-      return CloudOutboundBatch(operations: [], zonesToSave: [])
+      return (CloudOutboundBatch(operations: [], zonesToSave: []), stored)
     }
+    let local: SnipLibrarySnapshot
     if let payloadZone {
-      try await library.reconcileCloudAttachments(
+      local = try await library.reconcileCloudAttachments(
         namespaceKey: namespaceKey,
         metadataZoneName: dataZone.name,
         metadataOwnerName: dataZone.ownerName,
         payloadZoneName: payloadZone.name,
         payloadOwnerName: payloadZone.ownerName
       )
+    } else {
+      local = try await library.checkedSnapshot(sortedBy: .manual)
     }
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
     var attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
     let unsupportedAttachments = CloudAttachmentTransferCoordinator.unsupportedFiles(
       in: attachments,
@@ -314,7 +335,7 @@ extension CloudFullSyncPersistence {
       phase: phase, reason: failedFetchIDs.isEmpty ? nil : .recordBlocked,
       pendingUploads: batch.operations.count, pendingDownloads: stored.deferredEntities.count,
       blockedRecords: failedFetchIDs.count))
-    return batch
+    return (batch, stored)
   }
 
   private struct AttachmentOperationPlan {
