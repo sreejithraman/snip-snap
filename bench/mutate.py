@@ -22,6 +22,14 @@ M = {
  "delay-after-stop": [(S, "        settled = nil\n        refusedUpload = nil\n", "        settled = nil\n")],
  "delay-kept-after-success": [(S, "                        refusedUpload = nil\n                        uploaded = true\n", "                        uploaded = true\n")],
 }
+W11 = {
+ "forget-stored-payloads": [(T, "references.contains($0.key) || !fetchedReferences.contains($0.key) }\n", "references.contains($0.key) }\n        uploaded = []\n")],
+ "skip-vanished-check": [(T, "guard checksUnpublished else { return }", "guard checksUnpublished, false else { return }")],
+ "name-after-upload": [(T, "            cache[recordName] = data\n            references[id]", "            references[id]"), (T, "            uploaded.insert(recordName)\n        }\n        let record: CKRecord", "            cache[recordName] = data; uploaded.insert(recordName)\n        }\n        let record: CKRecord")],
+ "keep-abandoned-payloads": [(T, "fetchedReferences.union(uploaded).subtracting(published)", "fetchedReferences.subtracting(published)")],
+}
 if name == "list": print(" ".join(M)); sys.exit()
+if name == "list-w11": print(" ".join(W11)); sys.exit()
+M.update(W11)
 for file, old, new in M[name]:
     f = base/file; s = f.read_text(); assert s.count(old) == 1, (name, s.count(old)); f.write_text(s.replace(old, new))

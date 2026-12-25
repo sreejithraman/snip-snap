@@ -47,7 +47,7 @@ jobs:
         run: |
           set +e; set -uo pipefail
           tree="$RUNNER_TEMP/tree"; suite='ClipboardCloud|ClipboardHistoryTests|CloudKitTransportCallBound'
-          for m in none $(python3 -I bench/mutate.py list); do
+          for m in none $(python3 -I bench/mutate.py ${{ inputs.checks == 'w11' && 'list-w11' || 'list' }}); do
             git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
             [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
             swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW9_FIX --filter "$suite" > "$RUNNER_TEMP/$m.log" 2>&1
@@ -56,7 +56,7 @@ jobs:
           done
           git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
       - name: Exchange with 0.6.1
-        if: inputs.checks != '' && !cancelled()
+        if: inputs.checks == '1' && !cancelled()
         run: |
           set +e; set -uo pipefail
           new="$RUNNER_TEMP/tree"; old="$RUNNER_TEMP/old"; git worktree add --detach "$old" v0.6.1
