@@ -58,7 +58,21 @@ M = {
         "    case .found(let file) where file.hasFineTimes: log = nil"),
 }
 
+# Building the state repeats the attachment check, so this break needs both gone.
+BOTH = [
+    ("    try Self.requireUnique(attachments.map(\\.id))\n", ""),
+    ("try Dictionary(uniqueStoredRows: attachments.map { ($0.id, $0) })",
+     "Dictionary(attachments.map { ($0.id, $0) }, uniquingKeysWith: { $1 })"),
+]
 action = sys.argv[1]
+if action == "list" and sys.argv[2] == "attachments":
+    print("556_both-attachment-checks"); sys.exit()
+if action == "apply" and sys.argv[2] == "556_both-attachment-checks":
+    text = open(R).read()
+    for old, new in BOTH:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    open(R, "w").write(text); sys.exit()
 if action == "list":
     print("\n".join(k for k, v in M.items() if v[0] == int(sys.argv[2])))
 elif action == "check":

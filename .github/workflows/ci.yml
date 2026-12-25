@@ -4,78 +4,13 @@ on:
 permissions:
   contents: read
 jobs:
-  breaks-lower:
-    name: Deliberate breaks on the lower layers (throwaway)
+  attachments:
+    name: Both attachment checks removed (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 100
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - run: bash bench/breaks.sh 1 ecb77f029df214e1d479436debf9ae6ee205343b 'testOnlyARealChangeStopsAModeChangeFromSwapping|LibraryReadCountTests|testV4OrderBackfillRetries'
-      - if: success() || failure()
-        run: bash bench/breaks.sh 2 9aaeacf5ce275fb5a050ac2d301e043698be938f 'DuplicateLibraryRowTests'
-  breaks-upper:
-    name: Deliberate breaks on the upper layers, repeats and file times (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/xcode
-      - run: python3 -I bench/filetimes.py
-      - if: success() || failure()
-        run: bash bench/repeat.sh 2447b8c72ae917769c6b1e6f571b37007977045d
-      - if: success() || failure()
-        run: bash bench/breaks.sh 3 94cc3124aa8bbf735311a1df6dc80c8d077d75dd 'StoredLibraryReaderTests'
-      - if: success() || failure()
-        run: bash bench/breaks.sh 4 2447b8c72ae917769c6b1e6f571b37007977045d 'LibraryReadReuseTests'
-  compare:
-    name: Old against new (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/xcode
-      - run: bash bench/compare.sh
-  actions:
-    name: Action timings, old heads against new (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/xcode
-      - name: Build
-        run: |
-          set -e
-          bash bench/build.sh old554 04fc43d9aeacc7731a4aab436cebedfd64db8319
-          bash bench/build.sh new554 ecb77f029df214e1d479436debf9ae6ee205343b
-          bash bench/build.sh old556 e61c8af34403f8667ac251418b6ea3fe6dcf4470
-          bash bench/build.sh new556 9aaeacf5ce275fb5a050ac2d301e043698be938f
-          bash bench/build.sh old557 a14b61389a41f643b2d970e763a6c07f7ed933f6
-          bash bench/build.sh new557 94cc3124aa8bbf735311a1df6dc80c8d077d75dd
-          bash bench/build.sh old558 648c4afdf5442d892a836fba7bca29e22c2f7879
-          bash bench/build.sh new558 2447b8c72ae917769c6b1e6f571b37007977045d
-      - name: Actions
-        run: |
-          round=0
-          for side in old554 new554 old556 new556 old557 new557 old558 new558 new558 old558 new557 old557 new556 old556 new554 old554; do
-            round=$((round + 1)); BENCH_SIZES=5000,100 bash bench/run.sh $side $round testActions || echo "FAILED $side"
-          done
-  app:
-    name: Account switch with and without its fix (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/xcode
-      - run: |
-          cp bench/app.sh "$RUNNER_TEMP/app.sh"
-          git checkout -q --detach ecb77f029df214e1d479436debf9ae6ee205343b
-          bash "$RUNNER_TEMP/app.sh"
+      - run: bash bench/breaks.sh attachments 9aaeacf5ce275fb5a050ac2d301e043698be938f DuplicateLibraryRowTests
