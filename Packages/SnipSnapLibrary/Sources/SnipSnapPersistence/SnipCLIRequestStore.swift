@@ -8,6 +8,7 @@ public actor SnipCLIRequestStore {
 
   private let paths: Paths
   private let now: @Sendable () -> Date
+  private let readFile: @Sendable (URL) throws -> Data
   private var processingPass = ProcessingPass.idle
   private var didExcludeRootFromBackup = false
   private var appSession = AppSession.none
@@ -16,11 +17,18 @@ public actor SnipCLIRequestStore {
   public init(rootURL: URL) {
     paths = Paths(rootURL: rootURL)
     now = Date.init
+    readFile = { try Data(contentsOf: $0) }
   }
 
-  package init(rootURL: URL, now: @escaping @Sendable () -> Date) {
+  package func waitForReceiptSweep() async {}
+
+  package init(
+    rootURL: URL, now: @escaping @Sendable () -> Date = Date.init,
+    readFile: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
+  ) {
     paths = Paths(rootURL: rootURL)
     self.now = now
+    self.readFile = readFile
   }
 
   public func publishActiveScopeToken(_ token: String) throws {
@@ -362,12 +370,12 @@ public actor SnipCLIRequestStore {
 
   private func readRequest(at url: URL) throws -> SnipCLIRequest? {
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try Self.decoder.decode(SnipCLIRequest.self, from: Data(contentsOf: url))
+    return try Self.decoder.decode(SnipCLIRequest.self, from: readFile(url))
   }
 
   private func readProcessing(at url: URL) throws -> ProcessingMarker? {
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try Self.decoder.decode(ProcessingMarker.self, from: Data(contentsOf: url))
+    return try Self.decoder.decode(ProcessingMarker.self, from: readFile(url))
   }
 
   private func processingState(_ marker: ProcessingMarker, at url: URL) -> SnipCLIRequestState {
@@ -412,22 +420,22 @@ public actor SnipCLIRequestStore {
   private func readReceipt(_ id: UUID) throws -> SnipCLIReceipt? {
     let url = paths.receiptURL(id)
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try Self.decoder.decode(SnipCLIReceipt.self, from: Data(contentsOf: url))
+    return try Self.decoder.decode(SnipCLIReceipt.self, from: readFile(url))
   }
 
   private func readScopeToken() throws -> String? {
     guard FileManager.default.fileExists(atPath: paths.activeScopeURL.path) else { return nil }
-    return String(data: try Data(contentsOf: paths.activeScopeURL), encoding: .utf8)
+    return String(data: try readFile(paths.activeScopeURL), encoding: .utf8)
   }
 
   private func readAppInstance() throws -> SnipCLIAppInstance? {
     guard FileManager.default.fileExists(atPath: paths.appInstanceURL.path) else { return nil }
-    return try Self.decoder.decode(SnipCLIAppInstance.self, from: Data(contentsOf: paths.appInstanceURL))
+    return try Self.decoder.decode(SnipCLIAppInstance.self, from: readFile(paths.appInstanceURL))
   }
 
   private func readAppReadiness() throws -> SnipCLIAppReadiness? {
     guard FileManager.default.fileExists(atPath: paths.readinessURL.path) else { return nil }
-    let ready = try Self.decoder.decode(SnipCLIAppReadiness.self, from: Data(contentsOf: paths.readinessURL))
+    let ready = try Self.decoder.decode(SnipCLIAppReadiness.self, from: readFile(paths.readinessURL))
     guard ready.instance == (try readAppInstance()), ready.scopeToken == (try readScopeToken()) else {
       return nil
     }
@@ -570,7 +578,7 @@ public actor SnipCLIRequestStore {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
           values.isRegularFile == true, let modified = values.contentModificationDate else { continue }
         guard modified < readCutoff,
-          let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: Data(contentsOf: file))
+          let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: readFile(file))
         else { continue }
         switch receipt.action.receiptPolicy {
         case .transientRead:
