@@ -1,6 +1,7 @@
 import Foundation
 import SnipSnapCore
 import SnipSnapTestSupport
+import SwiftData
 import XCTest
 
 @testable import SnipSnapPersistence
@@ -107,7 +108,58 @@ final class DuplicateLibraryRowTests: XCTestCase {
     }
   }
 
+  /// Opening an older store upgrades it, and version 7's list colors don't survive that. A damaged
+  /// store must be refused before then.
+  func testOpeningAnOlderStoreIsRefusedBeforeItIsUpgraded() async throws {
+    // Version 7 kept no Done dates.
+    for duplicate in DuplicateRow.allCases where duplicate != .doneDate {
+      try makeVersion7Store()
+      try duplicate.add(to: storeURL)
+      let schema = try StoreSQL.schema(on: storeURL)
+      let url = storeURL
+      try await assertRefused(duplicate, "open") { _ = try SwiftDataSnipLibrary(storeURL: url) }
+      try await assertRefused(duplicate, "first read") {
+        _ = try await SwiftDataSnipLibrary(storeURL: url, readsOnOpen: false)
+          .checkedSnapshot(sortedBy: .manual)
+      }
+      XCTAssertEqual(try StoreSQL.schema(on: storeURL), schema, "\(duplicate) upgraded the store")
+      try FileManager.default.removeItem(at: root)
+    }
+  }
+
   // MARK: Helpers
+
+  private func makeVersion7Store() throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV7.self)
+    let container = try ModelContainer(for: schema, configurations: [
+      ModelConfiguration("SnipSnapLocal", schema: schema, url: storeURL, cloudKitDatabase: .none)
+    ])
+    let context = ModelContext(container)
+    context.autosaveEnabled = false
+    let list = SnipList(id: UUID(), name: "Colored", systemImage: "star", position: 1)
+    let snip = Snip(content: "With a file", origin: .quickEntry)
+    let attachment = SnipAttachment(
+      id: UUID(), fileName: "note.txt", relativePath: "used/note.txt", contentType: nil, byteCount: 4)
+    context.insert(SnipSnapSchemaV6.StoredListRecord(.inbox))
+    context.insert(SnipSnapSchemaV6.StoredListRecord(
+      list, colorID: "purple", lightHex: "#112233", darkHex: "#445566"))
+    context.insert(StoredSnipRecord(snip))
+    context.insert(StoredSnipPinRecord(id: snip.id, pinnedAt: Date()))
+    context.insert(StoredRequestRecord(id: UUID()))
+    context.insert(StoredAttachmentRecord(attachment))
+    context.insert(
+      StoredSnipAttachmentReference(snipID: snip.id, attachmentID: attachment.id, position: 0))
+    context.insert(
+      StoredLibraryMetadataRecord(kind: .list, domainID: list.id, orderKey: list.sortKey))
+    try context.save()
+    for (folder, text) in [("used", "note"), ("unused", "unused")] {
+      let directory = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+        .appendingPathComponent(folder)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: directory.appendingPathComponent("note.txt"))
+    }
+  }
 
   /// A library with a row in every table and a file that no snip uses, which a prune would remove.
   private func makeLibrary() async throws -> (SwiftDataSnipLibrary, [Snip]) {
