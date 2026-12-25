@@ -208,7 +208,9 @@ final class IOSAppSession {
     }
 
     func foreground() async {
-        shareDestinationPublisher?.enqueue(model.lists, force: true)
+        if model.showsReadLibrary {
+            shareDestinationPublisher?.enqueue(model.lists, force: true)
+        }
         if deviceSession == nil {
             await cloudLifecycleHooks.run()
             await clipboard.synchronize()

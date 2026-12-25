@@ -2,6 +2,7 @@ import CoreData
 import Foundation
 import SQLite3
 import SnipSnapCore
+import SnipSnapTestSupport
 import SwiftData
 import Synchronization
 import XCTest

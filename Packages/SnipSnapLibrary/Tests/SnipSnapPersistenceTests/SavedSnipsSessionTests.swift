@@ -483,7 +483,7 @@ final class SavedSnipsSessionTests: XCTestCase {
     let replacement = try JSONSnipLibrary(fileURL: root.appendingPathComponent("replacement.json"))
     _ = try await replacement.perform(.restore(snips: changed.update.snapshot.snips), sortedBy: .manual)
 
-    _ = await session.replaceLibrary(replacement, recoveryScope: nil, sortedBy: .manual)
+    await session.replaceLibrary(replacement, recoveryScope: nil, sortedBy: .manual)
     let stale = try await session.restoreDone(token: undo.id, sortedBy: .manual)
     XCTAssertNil(stale)
     let snapshot = try await replacement.checkedSnapshot(sortedBy: .manual)
@@ -627,7 +627,7 @@ final class SavedSnipsSessionTests: XCTestCase {
     let latePreview = Task { try await session.previewImport(from: backupURL) }
     await gate.waitUntilPaused()
 
-    _ = await session.replaceLibrary(replacement, recoveryScope: nil, sortedBy: .manual)
+    await session.replaceLibrary(replacement, recoveryScope: nil, sortedBy: .manual)
     await gate.resume()
 
     let retained: SavedSnipsImportPreview?

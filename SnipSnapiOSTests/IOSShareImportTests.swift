@@ -8,6 +8,7 @@ import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import SnipSnapiOS
+import SnipSnapTestSupport
 
 @MainActor
 final class IOSShareImportTests: IOSModelTestCase {
@@ -323,6 +324,45 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertEqual(failure?.visibility, .background)
         XCTAssertFalse(diagnostics.events.map(\.line).joined().contains("Private"))
     }
+
+#if DEBUG
+    func testAPendingShareWaitsWhenSyncModesLibraryCannotOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let oldURL = root.appendingPathComponent("Local/snips.store")
+        let old = try SwiftDataSnipLibrary(storeURL: oldURL)
+        _ = try await old.perform(.add(
+            content: "Old copy", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let current = try await ManagedLibraryFixture(modeRootURL: modeRoot, synced: true)
+        try current.damage()
+        try current.requireUpgrade()
+        let rows = try [oldURL, current.storeURL].map { try StoreSQL.rows(on: $0) }
+        let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore)
+        let imports = ShareImportStore(sharedRootURL: root)
+        _ = try await imports.save(ShareImportRequest(
+            content: "Shared", destinationListID: SnipList.inboxID))
+        let session = IOSAppSession(
+            library: assembly.library, shareImports: imports,
+            startupError: "The library is unavailable.", cloudSyncSession: cloud.syncSession
+        )
+
+        await session.launch()
+
+        let pending = await imports.pendingImportCount()
+        XCTAssertEqual(pending, 1)
+        XCTAssertEqual(session.model.snips, [])
+        XCTAssertNotNil(session.model.errorMessage)
+        let created = await session.model.createSnip(content: "New", in: SnipList.inboxID)
+        XCTAssertFalse(created)
+        XCTAssertEqual(try [oldURL, current.storeURL].map { try StoreSQL.rows(on: $0) }, rows)
+    }
+#endif
 
     func testImportFailureReportsRetryWithoutRedundantSync() async {
         let model = IOSAppModel(library: ModelTestLibrary())
