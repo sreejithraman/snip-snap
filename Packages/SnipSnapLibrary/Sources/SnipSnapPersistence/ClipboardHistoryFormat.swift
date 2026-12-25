@@ -69,7 +69,7 @@ struct ClipboardStoredContent: Codable {
     }
 
     func matches(_ entry: ClipboardEntry) -> Bool {
-        items == entry.items && plainText.utf8.elementsEqual(entry.plainText.utf8)
+        items == entry.items && plainText.utf8.count == entry.plainText.utf8.count && plainText == entry.plainText
     }
 }
 

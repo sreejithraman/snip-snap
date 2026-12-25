@@ -200,8 +200,10 @@ final class ClipboardHistoryFiles {
         var isCommitted = false
         defer { if !isCommitted { for file in added { try? FileManager.default.removeItem(at: file) } } }
 
-        func keep(_ name: String) {
+        /// Whether the file is still there to name.
+        func keep(_ name: String) -> Bool {
             versions[name] = reusable?.revision?.content[name] ?? ClipboardFileVersion(of: location(of: name, in: folder))
+            return versions[name] != nil
         }
         func store(_ value: some Encodable) throws -> String {
             let encoder = PropertyListEncoder()
@@ -226,8 +228,7 @@ final class ClipboardHistoryFiles {
         let history = try state.entries.map { entry in
             let content = ClipboardStoredContent(entry)
             let name: String
-            if let kept = reusable?.contentNames[entry.id], let old = stored[entry.id], content.matches(old) {
-                keep(kept)
+            if let kept = reusable?.contentNames[entry.id], let old = stored[entry.id], content.matches(old), keep(kept) {
                 name = kept
             } else {
                 name = try store(content)
@@ -242,8 +243,8 @@ final class ClipboardHistoryFiles {
         let removals = ClipboardRemovals(state)
         var olderRemovals = reusable?.olderRemovals
         var recentRemovals = removals.changes(since: olderRemovals?.removals ?? ClipboardRemovals())
-        if let recent = recentRemovals, recent.count <= Self.recentRemovalLimit {
-            if let name = olderRemovals?.name { keep(name) }
+        if let recent = recentRemovals, recent.count <= Self.recentRemovalLimit, olderRemovals.map({ keep($0.name) }) ?? true {
+            // The older file still stands.
         } else if removals.count <= Self.recentRemovalLimit {
             olderRemovals = nil
             recentRemovals = removals
