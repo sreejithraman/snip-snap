@@ -9,7 +9,7 @@ run() {
   echo "passed: $(grep -cE "^Test [Cc]ase .* passed" "$RUNNER_TEMP/app.log") failed: $(grep -cE "^Test [Cc]ase .* failed" "$RUNNER_TEMP/app.log")"
   grep -E "^Test [Cc]ase .*(AccountSwitch.* passed|failed)|error: |fatal error|TEST (SUCCEEDED|FAILED)" "$RUNNER_TEMP/app.log" | sort -u | cut -c1-400 | head -40
   if [[ $code != 0 ]]; then
-    xcrun xcresulttool get test-results tests --path "$(ls -td "$RUNNER_TEMP"/dd/Logs/Test/*.xcresult | head -1)" \\
+    xcrun xcresulttool get test-results tests --path "$(ls -td "$RUNNER_TEMP"/dd/Logs/Test/*.xcresult | head -1)" \
       | python3 -c "import json,sys
 def walk(n):
     if n.get(\"nodeType\")==\"Failure Message\": print(\"FAILURE\", n[\"name\"][:300])
