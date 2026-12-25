@@ -16,8 +16,9 @@ extension AppModelTests {
         _ = try await secondBackup.add(content: "Second", origin: .quickEntry)
         let (staging, stageStarted) = AsyncStream<Void>.makeStream()
         let (resume, resumeStaging) = AsyncStream<Void>.makeStream()
-        let actions = DirectSnipLibraryUserActions(
+        let model = AppModel(
             library: target,
+            defaults: defaults(),
             previewBackupImport: { url, library in
                 if url == secondURL {
                     stageStarted.finish()
@@ -27,8 +28,6 @@ extension AppModelTests {
                 return try await SnipLibraryImport.preview(backupURL: url, target: library)
             }
         )
-
-        let model = AppModel(library: target, defaults: defaults(), userActions: actions)
         await model.previewBackupImport(from: firstURL)
         let first = try XCTUnwrap(model.pendingImportPreview)
         let replacement = Task { await model.previewBackupImport(from: secondURL) }
@@ -161,11 +160,10 @@ extension AppModelTests {
         let added = try await backup.add(content: "From backup", origin: .quickEntry)
         let importedID = try XCTUnwrap(added?.id)
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let actions = userActions(for: target)
         let model = AppModel(
             library: target,
             defaults: defaults(),
-            userActions: actions
+            previewBackupImport: previewBackupImport
         )
         await model.reload()
 
@@ -191,7 +189,7 @@ extension AppModelTests {
         let backupURL = root.appendingPathComponent("backup.json")
         let backup = try JSONSnipLibrary(fileURL: backupURL)
         _ = try await backup.createList(name: "Work (2)", systemImage: "folder")
-        let model = AppModel(library: target, defaults: defaults(), userActions: userActions(for: target))
+        let model = AppModel(library: target, defaults: defaults(), previewBackupImport: previewBackupImport)
         await model.reload()
         await model.previewBackupImport(from: backupURL)
         XCTAssertEqual(model.pendingImportPreview?.value.addedListCount, 1)
@@ -214,7 +212,7 @@ extension AppModelTests {
     }
 
     @MainActor
-    func testBackupPreviewWaitsForLibraryReplacementAndUsesNewActions() async throws {
+    func testBackupPreviewWaitsForLibraryReplacementAndUsesTheNewLibrary() async throws {
         let root = try storeURL().deletingLastPathComponent()
         let backupURL = root.appendingPathComponent("race-backup.json")
         let backup = try JSONSnipLibrary(fileURL: backupURL)
@@ -230,33 +228,23 @@ extension AppModelTests {
         let replacement = try JSONSnipLibrary(
             fileURL: root.appendingPathComponent("replacement.json")
         )
-        let gatedActions = GatedDiscardUserActions(base: userActions(for: active))
-        let factory: SnipLibraryUserActionsFactory = { library in
-            DirectSnipLibraryUserActions(
-                library: library,
-                previewBackupImport: { backupURL, target in
-                    try await SnipLibraryImport.preview(
-                        backupURL: backupURL,
-                        target: target
-                    )
-                }
-            )
-        }
+        let gated = GatedPruneLibrary(base: active)
         let model = AppModel(
-            library: active,
+            library: gated,
             defaults: defaults(),
-            userActions: gatedActions,
-            userActionsFactory: factory
+            clipboardHistory: try privateClipboardHistory(),
+            previewBackupImport: previewBackupImport
         )
         await model.reload()
         model.selection = [activeSnip.id]
         await model.deleteSelectionNow()
         XCTAssertEqual(model.toast?.action, .undoDelete)
 
+        await gated.holdNextPrune()
         let replacementTask = Task { @MainActor in
             await model.replaceLibrary(replacement, recoveryScope: nil)
         }
-        await gatedActions.waitUntilDiscardStarts()
+        await gated.waitUntilPruneStarts()
         var previewStarted = false
         let previewTask = Task { @MainActor in
             previewStarted = true
@@ -265,7 +253,7 @@ extension AppModelTests {
         let didStartPreview = await waitUntil { previewStarted }
         XCTAssertTrue(didStartPreview)
         await Task.yield()
-        await gatedActions.resumeDiscard()
+        await gated.resumePrune()
         await replacementTask.value
         await previewTask.value
 
@@ -296,7 +284,7 @@ extension AppModelTests {
         try JSONSnipArchiveTransfer.write(try await source.archive(), to: backupFolder)
         let targetURL = root.appendingPathComponent("Target/target.json")
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = await loadedModel(over: target)
+        let model = try await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupFolder)
 
@@ -320,7 +308,7 @@ extension AppModelTests {
             sortedBy: .manual
         )
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = await loadedModel(over: target)
+        let model = try await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupURL)
 

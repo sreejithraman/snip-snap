@@ -19,8 +19,10 @@ public enum SnipRecoveryScopeFactory {
 
 public struct SnipLibraryAssembly: Sendable {
   public let library: any SnipLibrary
-  public let userActions: any SnipLibraryUserActions
-  public let userActionsFactory: SnipLibraryUserActionsFactory
+  /// Reads backup files for `SavedSnipsSession`, which can't import this module.
+  public let previewBackupImport: SnipBackupImportPreviewer = { backupURL, target in
+    try await SnipLibraryImport.preview(backupURL: backupURL, target: target)
+  }
   public let recoveryScope: SnipRecoveryScope?
   public let syncModeStore: SnipSyncModeStore?
   /// Sync mode holds this device's library but couldn't open it. `library` is unavailable,
@@ -65,19 +67,5 @@ public struct SnipLibraryAssembly: Sendable {
     let namespace = SyncModeActivationManifestReader.recoveryNamespace(at: syncModeRootURL)
     recoveryScope = SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)
     self.library = resolvedLibrary
-    let factory = Self.makeUserActionsFactory()
-    userActionsFactory = factory
-    userActions = factory(resolvedLibrary)
-  }
-
-  private static func makeUserActionsFactory() -> SnipLibraryUserActionsFactory {
-    { library in
-      DirectSnipLibraryUserActions(
-        library: library,
-        previewBackupImport: { backupURL, target in
-          try await SnipLibraryImport.preview(backupURL: backupURL, target: target)
-        }
-      )
-    }
   }
 }

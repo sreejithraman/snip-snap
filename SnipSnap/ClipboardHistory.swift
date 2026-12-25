@@ -376,6 +376,8 @@ final class ClipboardHistory: ObservableObject {
     @Published private(set) var pendingUploadIDs: Set<UUID> = [] {
         didSet { defaults.set(pendingUploadIDs.map(\.uuidString), forKey: "clipboardPendingUploadIDs") }
     }
+    /// False until the history file has been read, so `entries` may be missing some.
+    private(set) var hasReadStoredHistory = false
     private var cloudService: ClipboardCloudSyncService?
     var cloudChecksAccount: Bool { cloudService?.checksAccount == true }
     private var mainSyncEnabled: (() -> Bool)?
@@ -854,6 +856,7 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func mergeCommittedHistory(_ committed: ClipboardHistoryState) {
+        hasReadStoredHistory = true
         state.merge(committed)
         if publishHistory() { persist() }
     }

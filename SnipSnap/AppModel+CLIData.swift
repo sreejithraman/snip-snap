@@ -115,7 +115,7 @@ extension AppModel {
                     if !finished { composerDrafts.finishSave(snapshot, saved: false) }
                     flushComposerDrafts()
                 }
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .guarded(expectation: SnipLibraryExpectation(expectedLists:
                         list.id == destinationList.id ? [list] : [list, destinationList]), command:
                         .add(content: snapshot.draft.text, origin: .quickEntry, source: nil,

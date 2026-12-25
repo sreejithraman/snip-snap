@@ -277,8 +277,9 @@ final class IOSAppModel {
     init(
         library: any SnipLibrary,
         defaults: UserDefaults = .standard,
-        userActions: (any SnipLibraryUserActions)? = nil,
-        userActionsFactory: @escaping SnipLibraryUserActionsFactory = { DirectSnipLibraryUserActions(library: $0) },
+        previewBackupImport: @escaping SnipBackupImportPreviewer = { _, _ in
+            throw SnipLibraryError.transferUnsupported
+        },
         recoveryScope: SnipRecoveryScope? = nil,
         initialSnapshot: SnipLibrarySnapshot = SnipLibrarySnapshot(
             snips: [],
@@ -296,8 +297,7 @@ final class IOSAppModel {
         collapsedDoneListIDs = SnipDoneCollapsedLists.load(from: defaults)
         session = SavedSnipsSession(
             library: library,
-            userActions: userActions,
-            userActionsFactory: userActionsFactory,
+            previewBackupImport: previewBackupImport,
             recoveryScope: recoveryScope
         )
         self.cloudSyncHandler = cloudSyncHandler

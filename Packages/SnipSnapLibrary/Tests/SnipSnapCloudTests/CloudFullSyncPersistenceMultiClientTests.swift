@@ -391,8 +391,7 @@ extension CloudFullSyncPersistenceTests {
     try await second.fetchRemote()
 
     let preview = try await firstLibrary.previewImport(source.previewTransferSnapshot(revision: 0), transitionID: UUID())
-    let actions = DirectSnipLibraryUserActions(library: firstLibrary)
-    _ = try await actions.applyImport(preview, sortedBy: .manual)
+    _ = try await firstLibrary.applyImport(preview)
     try await first.sendPendingUntilSettled()
     try await second.fetchRemote()
 

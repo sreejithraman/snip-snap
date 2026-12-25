@@ -359,6 +359,20 @@ extension SwiftDataSnipLibrary {
       .map(recoveryReview(from:))
   }
 
+  /// Keeping both versions of a conflict adds the recovered snip, whose files the current snip
+  /// may no longer use.
+  static func pendingRecoveryAttachmentPaths(context: ModelContext) throws -> Set<String> {
+    let paths = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
+      .filter { $0.eventKey.hasPrefix(recoveryReviewPrefix) }
+      .flatMap { event -> [String] in
+        guard case .snip(let item) = try recoveryReview(from: event).recovery,
+          item.state == .pending
+        else { return [] }
+        return item.recovered.attachments.map(\.relativePath)
+      }
+    return Set(paths)
+  }
+
   private static func recoveryReview(
     from event: StoredCloudRecoveryEvent
   ) throws -> StoredSnipRecoveryReview {

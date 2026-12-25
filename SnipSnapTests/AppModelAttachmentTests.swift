@@ -146,7 +146,7 @@ extension AppModelTests {
         )
         let snip = try XCTUnwrap(addedItem)
         let storedURL = repository.attachmentURL(for: try XCTUnwrap(snip.attachments.first))
-        let model = await loadedModel(over: repository)
+        let model = try await loadedModel(over: repository)
         model.selection = [snip.id]
 
         await model.deleteSelectionNow()

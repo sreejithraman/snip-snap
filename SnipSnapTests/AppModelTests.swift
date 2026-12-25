@@ -51,19 +51,30 @@ final class AppModelTests: StoreBackedTestCase {
 
     /// Loads a model that reads and acts through `library` directly.
     @MainActor
-    func loadedModel(over library: any SnipLibrary) async -> AppModel {
-        let model = AppModel(library: library, defaults: defaults(), userActions: userActions(for: library))
+    func loadedModel(over library: any SnipLibrary) async throws -> AppModel {
+        let model = AppModel(
+            library: library, defaults: defaults(), clipboardHistory: try privateClipboardHistory(),
+            previewBackupImport: previewBackupImport
+        )
         await model.reload()
         return model
     }
 
-    func userActions(for library: any SnipLibrary) -> DirectSnipLibraryUserActions {
-        DirectSnipLibraryUserActions(
-            library: library,
-            previewBackupImport: { backupURL, target in
-                try await SnipLibraryImport.preview(backupURL: backupURL, target: target)
-            }
+    /// Attachment cleanup waits while the clipboard holds a file, so a test that expects one can't
+    /// use the developer's clipboard.
+    @MainActor
+    func privateClipboardHistory() throws -> ClipboardHistory {
+        ClipboardHistory(
+            pasteboard: NSPasteboard(name: .init("SnipSnapTests-private-\(UUID())")),
+            defaults: defaults(),
+            storeURL: try storeURL().deletingLastPathComponent().appendingPathComponent("clipboard.json")
         )
+    }
+
+    var previewBackupImport: SnipBackupImportPreviewer {
+        { backupURL, target in
+            try await SnipLibraryImport.preview(backupURL: backupURL, target: target)
+        }
     }
 }
 
@@ -82,62 +93,46 @@ final class MacDiagnosticRecorderProbe: @unchecked Sendable {
     }
 }
 
-actor GatedDiscardUserActions: SnipLibraryUserActions {
-    private let base: any SnipLibraryUserActions
-    private var discardStarted = false
-    private var discardContinuation: CheckedContinuation<Void, Never>?
+/// Pauses one attachment cleanup, such as the one that ends an Undo window.
+actor GatedPruneLibrary: SnipLibrary {
+    private let base: any SnipLibrary
+    private var holdsNextPrune = false
+    private var pruneStarted = false
+    private var pruneContinuation: CheckedContinuation<Void, Never>?
 
-    init(base: any SnipLibraryUserActions) {
+    init(base: any SnipLibrary) {
         self.base = base
     }
 
-    func performWithResult(
-        command: SnipLibraryCommand,
+    func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+        await base.snapshot(sortedBy: sortMode)
+    }
+
+    func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+        try await base.checkedSnapshot(sortedBy: sortMode)
+    }
+
+    func perform(
+        _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipLibraryCommandResult {
-        try await base.performWithResult(command: command, sortedBy: sortMode)
+    ) async throws -> SnipLibraryUpdate {
+        if case .pruneAttachments = command, holdsNextPrune {
+            holdsNextPrune = false
+            pruneStarted = true
+            await withCheckedContinuation { pruneContinuation = $0 }
+        }
+        return try await base.perform(command, sortedBy: sortMode)
     }
 
-    func deleteWithResult(
-        ids: Set<UUID>,
-        token: UUID,
-        expectation: SnipLibraryExpectation?,
-        sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipLibraryCommandResult {
-        try await base.deleteWithResult(ids: ids, token: token, expectation: expectation, sortedBy: sortMode)
+    func holdNextPrune() { holdsNextPrune = true }
+
+    func waitUntilPruneStarts() async {
+        while !pruneStarted { await Task.yield() }
     }
 
-    func restoreDeletion(
-        token: UUID,
-        sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipLibraryUpdate? {
-        try await base.restoreDeletion(token: token, sortedBy: sortMode)
-    }
-
-    func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {
-        discardStarted = true
-        await withCheckedContinuation { discardContinuation = $0 }
-        await base.discardDeletion(token: token, sortedBy: sortMode)
-    }
-
-    func previewImport(backupURL: URL) async throws -> SnipImportPreview {
-        try await base.previewImport(backupURL: backupURL)
-    }
-
-    func applyImport(
-        _ preview: SnipImportPreview,
-        sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipImportResult {
-        try await base.applyImport(preview, sortedBy: sortMode)
-    }
-
-    func waitUntilDiscardStarts() async {
-        while !discardStarted { await Task.yield() }
-    }
-
-    func resumeDiscard() {
-        discardContinuation?.resume()
-        discardContinuation = nil
+    func resumePrune() {
+        pruneContinuation?.resume()
+        pruneContinuation = nil
     }
 }
 

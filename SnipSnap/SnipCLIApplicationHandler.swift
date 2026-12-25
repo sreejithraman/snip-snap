@@ -513,7 +513,7 @@ final class SnipCLIApplicationHandler {
         // Capture can stay open while the user switches libraries. Admission checks the original scope.
         return try await model.performCLIMutation(scopeToken: request.scopeToken) {
             guard self.model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
-            let update = try await self.model.session.performLibraryCommand(
+            let update = try await self.model.session.perform(
                 .add(content: "", origin: .selection, source: nil,
                      listID: self.model.activeListID, attachmentURLs: [image],
                      requestID: request.requestID, now: Date()), sortedBy: self.model.sortMode)

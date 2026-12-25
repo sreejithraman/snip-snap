@@ -228,15 +228,18 @@ extension AppModelTests {
         let added = try await original.add(content: "Pending delete", origin: .quickEntry)
         let snip = try XCTUnwrap(added)
         let replacement = try JSONSnipLibrary(fileURL: replacementURL)
-        let gatedActions = GatedDiscardUserActions(base: userActions(for: original))
-        let model = AppModel(library: original, defaults: defaults(), userActions: gatedActions)
+        let gated = GatedPruneLibrary(base: original)
+        let model = AppModel(
+            library: gated, defaults: defaults(), clipboardHistory: try privateClipboardHistory()
+        )
         await model.reload()
         model.selection = [snip.id]
         await model.deleteSelectionNow()
         model.saveComposerText("Queued Inbox draft", for: SnipList.inboxID)
         let revision = model.libraryRevision
+        await gated.holdNextPrune()
         let replace = Task { @MainActor in await model.replaceLibrary(replacement, recoveryScope: nil) }
-        await gatedActions.waitUntilDiscardStarts()
+        await gated.waitUntilPruneStarts()
         var didStartSend = false
         let send = Task { @MainActor in
             didStartSend = true
@@ -247,7 +250,7 @@ extension AppModelTests {
         }
         let started = await waitUntil { didStartSend }
         XCTAssertTrue(started)
-        await gatedActions.resumeDiscard()
+        await gated.resumePrune()
         await replace.value
         let saved = await send.value
         XCTAssertFalse(saved)

@@ -74,7 +74,7 @@ extension AppModel {
             _ = try await clipboardHistory.checkedCLIEntry(id: id, revision: revision)
             let archive = try await session.checkedSnapshot(sortedBy: sortMode)
             let list = try cliList(selector, in: archive.lists)
-            let update = try await session.performLibraryCommand(
+            let update = try await session.perform(
                 .guarded(expectation: SnipLibraryExpectation(requiredListIDs: [list.id]), command: .add(
                     content: materialization.text, origin: .clipboard, source: materialization.source,
                     listID: list.id, attachmentURLs: materialization.fileURLs,

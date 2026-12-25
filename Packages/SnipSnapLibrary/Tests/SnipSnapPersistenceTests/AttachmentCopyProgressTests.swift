@@ -65,7 +65,7 @@ extension SnipLibraryBehaviorTests {
     let reported = ReportedChunks()
 
     _ = try await AttachmentCopyProgress.$report.withValue({ reported.append($0) }) {
-      try await session.performUserCommandWithResult(
+      try await session.performWithResult(
         .add(
           content: "Photo",
           origin: .quickEntry,
