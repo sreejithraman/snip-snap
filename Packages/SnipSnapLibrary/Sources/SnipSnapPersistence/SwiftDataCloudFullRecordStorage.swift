@@ -152,6 +152,7 @@ extension SwiftDataSnipLibrary {
   ) throws -> CloudFullStorageSnapshot {
     let namespaceKey = namespaceKey.rawValue
     guard let container else { throw SnipLibraryError.storeUnavailable }
+    SnipStoreUse.observer?(.acceptedRead)
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
