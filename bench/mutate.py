@@ -52,7 +52,7 @@ W11 = {
  "550-2-replace-any-manifest": [(T, "policy: .ifServerRecordUnchanged,", "policy: .allKeys,")],
  "550-2-manifest-not-atomic": [(T, "deleting, policy, true, .transfer", "deleting, policy, false, .transfer")],
  "name-after-upload": [(T, "            cache[recordName] = data\n            references[id]", "            references[id]"), (T, "            uploaded.insert(recordName)\n        }\n        let record: CKRecord", "            cache[recordName] = data; uploaded.insert(recordName)\n        }\n        let record: CKRecord")],
- "keep-abandoned-payloads": [(T, "fetchedReferences.union(uploaded).subtracting(published)", "fetchedReferences.subtracting(published)")],
+ "keep-abandoned-payloads": [(T, "Array(fetchedReferences.subtracting(published)) + unpublished", "Array(fetchedReferences.subtracting(published)) + unpublished.prefix(0)")],
 }
 if name == "list": print(" ".join(M)); sys.exit()
 if name == "list-w11": print(" ".join(W11)); sys.exit()
