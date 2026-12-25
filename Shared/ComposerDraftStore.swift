@@ -73,6 +73,12 @@ final class ComposerDraftStore {
         )
     }
 
+    /// Files every draft uses, including drafts of other scopes.
+    var attachmentURLs: Set<URL> {
+        Set(attachmentsByList.values.flatMap { $0 })
+            .union(attachmentsByScope.values.flatMap { $0.values.flatMap { $0 } })
+    }
+
     func draftListIDs() -> Set<UUID> {
         Set(textByList.keys.compactMap(UUID.init(uuidString:)))
             .union(attachmentsByList.keys)
@@ -204,8 +210,7 @@ final class ComposerDraftStore {
     }
 
     private func removeTemporaryFilesIfUnused(_ urls: Set<URL>) {
-        let draftedURLs = Set(attachmentsByList.values.flatMap { $0 })
-            .union(attachmentsByScope.values.flatMap { $0.values.flatMap { $0 } })
+        let draftedURLs = attachmentURLs
         for url in urls where temporaryFiles[url] == 0 && !draftedURLs.contains(url) {
             try? FileManager.default.removeItem(at: url)
             temporaryFiles.removeValue(forKey: url)

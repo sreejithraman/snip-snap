@@ -366,6 +366,7 @@ final class AppModel: ObservableObject {
     private let defaults: UserDefaults
     let appearanceDefaults: UserDefaults
     let composerDrafts: ComposerDraftStore
+    let attachmentFilesInUse: AttachmentFilesInUse
 
     var composerRedirection = ComposerRedirection()
     let preparePasteboardExport: @Sendable (String, [URL]) async throws
@@ -515,10 +516,15 @@ final class AppModel: ObservableObject {
         appearance = AppAppearance(
             rawValue: self.appearanceDefaults.string(forKey: Self.appearanceDefaultsKey) ?? ""
         ) ?? .system
+        let attachmentFilesInUse = AttachmentFilesInUse(
+            drafts: composerDrafts, history: self.clipboardHistory
+        )
+        self.attachmentFilesInUse = attachmentFilesInUse
         session = SavedSnipsSession(
             library: library,
             previewBackupImport: previewBackupImport,
-            recoveryScope: recoveryScope
+            recoveryScope: recoveryScope,
+            attachmentsInUse: { await attachmentFilesInUse.attachmentIDs() }
         )
         attachmentPreparation = AttachmentPreparationCoordinator(
             cloudSyncHandler: cloudSyncHandler
@@ -528,6 +534,7 @@ final class AppModel: ObservableObject {
         self.diagnostics = diagnostics
         self.publishShareDestinations = publishShareDestinations
         legacyDraftCount = composerDrafts.unattributedLegacyDrafts().count
+        attachmentFilesInUse.filesInInlineEdit = { [weak self] in self?.inlineEditAttachments ?? [] }
         presentError(
             initialError,
             operation: "app.startup",
