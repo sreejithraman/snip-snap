@@ -2,20 +2,20 @@ import Foundation
 import SQLite3
 
 /// Changes a test store's SQLite file the way another process, or damage, would.
-enum StoreSQL {
-  struct Failure: Error { let message: String }
+public enum StoreSQL {
+  public struct Failure: Error { public let message: String }
 
-  static func run(_ statements: [String], on storeURL: URL) throws {
+  public static func run(_ statements: [String], on storeURL: URL) throws {
     try withDatabase(storeURL) { try run(statements, in: $0) }
   }
 
-  static func run(_ statements: [String], in database: OpaquePointer) throws {
+  public static func run(_ statements: [String], in database: OpaquePointer) throws {
     for sql in statements where sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
       throw Failure(message: "\(sql): \(String(cString: sqlite3_errmsg(database)))")
     }
   }
 
-  static func withDatabase<Value>(
+  public static func withDatabase<Value>(
     _ storeURL: URL, _ work: (OpaquePointer) throws -> Value
   ) throws -> Value {
     var database: OpaquePointer?
@@ -28,7 +28,7 @@ enum StoreSQL {
   }
 
   /// SQLite enforces unique IDs, so a duplicate needs the table's indexes gone.
-  static func duplicateFirstRow(of table: String, on storeURL: URL) throws {
+  public static func duplicateFirstRow(of table: String, on storeURL: URL) throws {
     try withDatabase(storeURL) { database in
       let indexes = try strings(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '\(table)' AND sql IS NOT NULL",
@@ -42,8 +42,13 @@ enum StoreSQL {
     }
   }
 
+  /// Takes back the last `duplicateFirstRow(of:on:)`.
+  public static func removeLastRow(of table: String, on storeURL: URL) throws {
+    try run(["DELETE FROM \(table) WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"], on: storeURL)
+  }
+
   /// Every stored value in every table the app owns.
-  static func rows(on storeURL: URL) throws -> [String] {
+  public static func rows(on storeURL: URL) throws -> [String] {
     try withDatabase(storeURL) { database in
       let tables = try strings(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ZSTORED%' ORDER BY name",
@@ -56,7 +61,7 @@ enum StoreSQL {
     }
   }
 
-  static func strings(_ sql: String, in database: OpaquePointer) throws -> [String] {
+  public static func strings(_ sql: String, in database: OpaquePointer) throws -> [String] {
     var statement: OpaquePointer?
     defer { sqlite3_finalize(statement) }
     guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else {

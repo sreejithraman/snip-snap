@@ -15,7 +15,7 @@ final class LibraryReadCountTests: XCTestCase {
       let session = world.session
       let snips = world.snips
 
-      let loading = try await fullReads { _ = await session.state(sortedBy: .manual) }
+      let loading = try await fullReads { _ = try await session.state(sortedBy: .manual) }
       XCTAssertEqual(loading, 1, "Loading, sync \(sync)")
 
       let editing = try await fullReads {
@@ -119,7 +119,7 @@ final class LibraryReadCountTests: XCTestCase {
     for sync in [true, false] {
       let world = try await World(sync: sync, contents: ["Mine"])
       defer { world.remove() }
-      _ = await world.session.state(sortedBy: .manual)
+      _ = try await world.session.state(sortedBy: .manual)
 
       let outside = try SwiftDataSnipLibrary(storeURL: world.storeURL)
       let read = try await write("Read later", to: outside)
@@ -215,7 +215,7 @@ final class LibraryReadCountTests: XCTestCase {
   func testAStoreSwapMovesTheNextReadAndCommandToTheNewStore() async throws {
     let world = try await World(sync: true, contents: ["Old store"])
     defer { world.remove() }
-    _ = await world.session.state(sortedBy: .manual)
+    _ = try await world.session.state(sortedBy: .manual)
 
     try await world.persistence.seedEmptyActiveStore(namespace: World.namespace())
     let empty = try await world.session.checkedSnapshot(sortedBy: .manual)
@@ -247,7 +247,7 @@ final class LibraryReadCountTests: XCTestCase {
     let world = try await World(sync: true, contents: ["Saved"])
     defer { world.remove() }
     let session = world.session
-    _ = await session.state(sortedBy: .manual)
+    _ = try await session.state(sortedBy: .manual)
     let saved = world.root.appendingPathComponent("saved", isDirectory: true)
     let folder = world.storeURL.deletingLastPathComponent()
     try FileManager.default.copyItem(at: folder, to: saved)

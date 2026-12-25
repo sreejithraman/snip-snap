@@ -519,7 +519,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                         try await cloudSyncSession.unreadActiveLibrary()
                     )
                 } else {
-                    await deviceModel.reload()
+                    try await deviceModel.reloadIfReadable()
                 }
                 shareListCatalogPublisher?.enqueue(deviceModel.lists, force: true)
             }
@@ -534,7 +534,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             } catch is CancellationError {
                 // Normal termination cancels an unfinished startup check.
             } catch {
-                if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
+                if !isFlushingBeforeTermination { coordinator.libraries.model.presentLibraryFailure(error, operation: "cli.readiness") }
             }
         }
         if let cloudSyncSession {
@@ -605,7 +605,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             }
         } catch is CancellationError {
         } catch {
-            if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
+            if !isFlushingBeforeTermination { coordinator.libraries.model.presentLibraryFailure(error, operation: "cli.readiness") }
         }
     }
 

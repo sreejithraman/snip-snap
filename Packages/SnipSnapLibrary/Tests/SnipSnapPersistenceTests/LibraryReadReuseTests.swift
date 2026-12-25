@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SnipSnapCore
+import SnipSnapTestSupport
 import Synchronization
 import XCTest
 

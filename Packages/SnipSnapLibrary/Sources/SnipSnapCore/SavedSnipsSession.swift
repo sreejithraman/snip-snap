@@ -62,7 +62,7 @@ public actor SavedSnipsSession {
     private var library: any SnipLibrary
     private var userActions: any SnipLibraryUserActions
     private let userActionsFactory: SnipLibraryUserActionsFactory
-    private var recoveryScope: SnipRecoveryScope?
+    public private(set) var recoveryScope: SnipRecoveryScope?
     private var importPreview: ImportPreviewPhase = .none
     private var pendingDeletionToken: UUID?
     private var pendingDoneUndo: PendingDoneUndo?
@@ -94,28 +94,26 @@ public actor SavedSnipsSession {
         }
     }
 
-    public func state(sortedBy sortMode: SnipSortMode) async -> SavedSnipsSessionState {
+    /// Throws when the library can't be read, so an app never shows a damaged library as an empty one.
+    public func state(sortedBy sortMode: SnipSortMode) async throws -> SavedSnipsSessionState {
         SavedSnipsSessionState(
-            library: await library.snapshot(sortedBy: sortMode),
+            library: try await checkedSnapshot(sortedBy: sortMode),
             recovery: await refreshRecovery()
         )
     }
 
-    /// `snapshot` is what a caller holding exclusive access just read from `library`.
+    /// Reads nothing from `library`, which may not be readable.
     public func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?,
-        sortedBy sortMode: SnipSortMode,
-        snapshot: SnipLibrarySnapshot? = nil
-    ) async -> SavedSnipsSessionState {
+        sortedBy sortMode: SnipSortMode
+    ) async {
         await discardPendingDeletion(sortedBy: sortMode)
         pendingDoneUndo = nil
         self.library = library
         userActions = userActionsFactory(library)
         self.recoveryScope = recoveryScope
         importPreview = .none
-        guard let snapshot else { return await state(sortedBy: sortMode) }
-        return SavedSnipsSessionState(library: snapshot, recovery: await refreshRecovery())
     }
 
     public func archive() async throws -> SnipLibraryArchive {

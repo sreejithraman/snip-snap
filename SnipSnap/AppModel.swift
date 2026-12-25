@@ -371,6 +371,7 @@ final class AppModel: ObservableObject {
     let preparePasteboardExport: @Sendable (String, [URL]) async throws
         -> SnipPasteboardExport
     private let publishShareDestinations: (([SnipList]) -> Void)?
+    static let libraryLoad: StaticString = "library.load"
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
@@ -582,6 +583,12 @@ final class AppModel: ObservableObject {
         await withCommandLock { await reloadUnlocked() }
     }
 
+    /// Keeps what is shown and throws when the library can't be read.
+    func reloadIfReadable() async throws {
+        let result: Result<Void, Error> = await withCommandLock { await readLibraryUnlocked() }
+        try result.get()
+    }
+
     func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?
@@ -624,17 +631,18 @@ final class AppModel: ObservableObject {
             closeInlineEditor()
         }
         let previousListIDs = Set(lists.map(\.id))
-        let state = await session.replaceLibrary(
-            library,
-            recoveryScope: recoveryScope,
-            sortedBy: sortMode,
-            snapshot: snapshot
-        )
+        await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+        let recovery = await session.refreshRecovery()
         self.recoveryScope = recoveryScope
         if scopeChanged {
             composerDrafts.switchScope(to: newDraftScope)
         }
-        apply(state)
+        if let snapshot {
+            apply(snapshot, reconcileOrphanDrafts: false)
+        } else if scopeChanged {
+            showNoSnips()
+        }
+        recoverySnapshot = recovery
         libraryRevision = UUID()
         let currentListIDs = Set(lists.map(\.id))
         if scopeChanged {
@@ -643,9 +651,18 @@ final class AppModel: ObservableObject {
         // Only a checked read may move drafts out of lists that are gone.
         if let snapshot {
             apply(snapshot)
+            clearFailure(for: Self.libraryLoad)
         } else {
             await reloadUnlocked()
         }
+    }
+
+    /// Hides another account's content without telling the share sheet that its lists are gone.
+    private func showNoSnips() {
+        snips = []
+        lists = [.inbox]
+        attachmentPreparation.replaceCachedURLs(with: [:])
+        reconcileSelection()
     }
 
     func createBackup(at url: URL) async throws {
@@ -680,10 +697,27 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadUnlocked() async {
-        if let checked = try? await session.checkedSnapshot(sortedBy: sortMode) {
-            apply(checked)
+        if case .failure(let error) = await readLibraryUnlocked() { presentLibraryFailure(error) }
+    }
+
+    /// Keeps what is shown when the library can't be read.
+    private func readLibraryUnlocked() async -> Result<Void, Error> {
+        var failure: (any Error)?
+        do {
+            apply(try await session.checkedSnapshot(sortedBy: sortMode))
+            clearFailure(for: Self.libraryLoad)
+        } catch {
+            failure = error
         }
         recoverySnapshot = await session.refreshRecovery()
+        return failure.map(Result.failure) ?? .success(())
+    }
+
+    /// Startup, reloads and command-line readiness can all find the same unreadable library.
+    func presentLibraryFailure(_ error: any Error, operation: StaticString = AppModel.libraryLoad) {
+        let shown = snackbarAndErrors.presentedFailure?.operation
+        guard !(error is CancellationError), shown != "app.startup", shown != "\(Self.libraryLoad)" else { return }
+        presentError(error, operation: operation)
     }
 
     var needsAttentionCount: Int {

@@ -86,6 +86,41 @@ final class IOSAppModelTests: IOSModelTestCase {
         }
     }
 
+    func testAFailedLoadRefreshesNoAttachmentsAndHidesOnlyAnotherAccountsSnips() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let handler = IOSCloudSyncHandlerProbe(states: [:])
+        let scope = SnipRecoveryScope("account-a")
+        var published: [[SnipList]] = []
+        let model = IOSAppModel(
+            library: library, recoveryScope: scope, cloudSyncHandler: handler,
+            publishShareDestinations: { published.append($0) }
+        )
+        await model.load()
+        let reads = await handler.activeReads()
+        XCTAssertGreaterThan(reads, 0)
+        XCTAssertEqual(published.count, 1)
+
+        await library.setUnreadable(true)
+        await model.load()
+        XCTAssertEqual(model.errorMessage, SnipLibraryError.storeUnavailable.localizedDescription)
+        await model.replaceLibrary(library, recoveryScope: scope)
+        XCTAssertEqual(model.snips, [snip])
+        await model.replaceLibrary(library, recoveryScope: SnipRecoveryScope("account-b"), sameAccount: true)
+        XCTAssertEqual(model.snips, [snip])
+        await model.replaceLibrary(library, recoveryScope: SnipRecoveryScope("account-c"))
+        XCTAssertEqual(model.snips, [])
+        let readsWhileUnreadable = await handler.activeReads()
+        XCTAssertEqual(readsWhileUnreadable, reads)
+        XCTAssertEqual(published.count, 1)
+
+        await library.setUnreadable(false)
+        await model.load()
+        XCTAssertEqual(model.snips, [snip])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(published.count, 2)
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)
