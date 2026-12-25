@@ -3,9 +3,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  FIX: c4c9c85de1f894394534a038c563505b81fa89f8
 jobs:
   bench:
-    name: Sync planning benchmark (throwaway)
+    name: Open, feedback and red tests (throwaway)
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -13,39 +15,32 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Build each side
+      - name: Build the base
         run: |
           set -eo pipefail
-          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; sw_vers; uptime
-          for side in base noarchive cache; do
-            tree="$RUNNER_TEMP/$side"
-            git worktree add --detach "$tree" b709560b
-            if [[ $side != base ]]; then git -C "$tree" apply "$PWD/bench/no-archive.patch"; fi
-            if [[ $side == cache ]]; then git -C "$tree" apply "$PWD/bench/cache.patch"; fi
-            cp bench/*.swift "$tree/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
-            swift build -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --build-tests \
-              --package-path "$tree/Packages/SnipSnapLibrary"
-          done
+          sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers
+          git worktree add --detach "$RUNNER_TEMP/base" b709560b
+          cp bench/*.swift "$RUNNER_TEMP/base/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
+          swift build -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --build-tests --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary"
+      - name: Open against load
+        timeout-minutes: 12
+        run: |
           uptime
-      - name: Measure
-        run: |
-          set -eo pipefail
-          bench() {
-            swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build \
-              --package-path "$RUNNER_TEMP/$1/Packages/SnipSnapLibrary" \
-              --filter "CloudSyncPlanBenchTests/$2" 2>&1 | sed "s/^BENCH/BENCH side=$1 round=$3/"
-          }
-          for side in base noarchive cache; do bench $side testEventCounts 1; done
-          for round in 1 2 3; do
-            uptime
-            for side in base noarchive cache; do bench $side testEventTime $round; done
-          done
-          bench base testOpenAgainstLoad 1
-          bench base testFeedback 1
-          bench cache testFeedback 1
-      - name: Cloud tests on the cached side
+          swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary" --filter CloudSyncPlanBenchTests/testOpenAgainstLoad
+      - name: Feedback
+        if: success() || failure()
+        timeout-minutes: 10
+        run: swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary" --filter CloudSyncPlanBenchTests/testFeedback
+      - name: New tests on the fix, the base and each mutation
         if: success() || failure()
         run: |
-          cd "$RUNNER_TEMP/cache/Packages/SnipSnapLibrary"
-          swift test --filter SnipSnapCloudTests --skip CloudSyncPlanBenchTests 2>&1 | grep -vE "^Test Case.*(started|passed)" | tail -60
-          exit "${PIPESTATUS[0]}"
+          tree="$RUNNER_TEMP/fix"; pkg="$tree/Packages/SnipSnapLibrary"
+          git worktree add --detach "$tree" "$FIX"
+          for m in fix base rearchive decode-twice stale-plan; do
+            git -C "$tree" checkout -q "$FIX" -- .
+            if [[ $m == base ]]; then git -C "$tree" checkout -q b709560b -- Packages/SnipSnapLibrary/Sources; fi
+            python3 -I bench/mutate.py "$m" "$tree"
+            swift test --package-path "$pkg" --filter CloudSyncPlanDecodeTests > "$RUNNER_TEMP/$m.log" 2>&1
+            echo "RESULT side=$m exit=$?"
+            grep -E "error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/$m.log" | cut -c1-330 | head -24
+          done
