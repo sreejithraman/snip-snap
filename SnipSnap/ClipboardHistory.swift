@@ -377,6 +377,8 @@ final class ClipboardHistory: ObservableObject {
         didSet { defaults.set(pendingUploadIDs.map(\.uuidString), forKey: "clipboardPendingUploadIDs") }
     }
     private var cloudService: ClipboardCloudSyncService?
+    /// The entries in the last history the service returned, which an unchanged pass confirms again.
+    private var syncedEntryIDs: Set<UUID> = []
     var cloudChecksAccount: Bool { cloudService?.checksAccount == true }
     private var mainSyncEnabled: (() -> Bool)?
     private var syncGeneration: (() async throws -> String?)?
@@ -660,25 +662,30 @@ final class ClipboardHistory: ObservableObject {
             await flushPersistence()
             guard syncPhase == run, let generation = try await syncGeneration?(),
                   syncPhase == run else { return }
-            func synchronizeHistory() async throws -> ClipboardHistoryState {
-                try await cloudService.synchronize(
+            func synchronizeHistory() async throws -> ClipboardSyncResult {
+                try await cloudService.synchronizeChanges(
                     generation: generation,
                     isEnabled: { [self] in syncIsActive }
                 )
             }
-            let updated: ClipboardHistoryState
+            let result: ClipboardSyncResult
             do {
-                updated = try await synchronizeHistory()
+                result = try await synchronizeHistory()
             } catch ClipboardCloudError.syncGenerationChanged {
                 // Set-aside history never uploads into the new sync generation.
                 try await setAsideCloudHistory()
                 guard syncPhase == run else { return }
-                updated = try await synchronizeHistory()
+                result = try await synchronizeHistory()
             }
             guard syncPhase == run else { return }
-            mergeCommittedHistory(updated)
-            pendingUploadIDs.subtract(updated.entries.map(\.id))
-            syncError = nil
+            if case .updated(let updated) = result {
+                mergeCommittedHistory(updated)
+                syncedEntryIDs = Set(updated.entries.map(\.id))
+            }
+            // Setting these redraws every clipboard view, so an idle pass leaves them alone.
+            if !pendingUploadIDs.isDisjoint(with: syncedEntryIDs) { pendingUploadIDs.subtract(syncedEntryIDs) }
+            if syncError != nil { syncError = nil }
+            if case .unchanged = result { enterSyncPhase(.idle, restoredFiles: false) }
         } catch is CancellationError { }
         catch {
             guard syncPhase == run else { return }
@@ -700,9 +707,9 @@ final class ClipboardHistory: ObservableObject {
         enterSyncPhase(next)
     }
 
-    private func enterSyncPhase(_ next: ClipboardSyncPhase) {
+    private func enterSyncPhase(_ next: ClipboardSyncPhase, restoredFiles: Bool = true) {
         guard syncPhase != next else { return }
-        if case .syncing = syncPhase {
+        if restoredFiles, case .syncing = syncPhase {
             // Downloads may restore bytes without changing entry metadata or URLs.
             filePreviewRevision &+= 1
         }

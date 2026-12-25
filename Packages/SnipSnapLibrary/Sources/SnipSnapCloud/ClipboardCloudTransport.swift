@@ -33,6 +33,12 @@ package struct ClipboardCloudSnapshot: Sendable {
         self.unpinnedThrough = unpinnedThrough
         self.version = version
     }
+
+    /// Whether both hold the same history, whichever manifest version it was read from.
+    func hasSameHistory(as other: ClipboardCloudSnapshot) -> Bool {
+        tombstones == other.tombstones && retentionTombstones == other.retentionTombstones
+            && unpinnedThrough == other.unpinnedThrough && entries == other.entries
+    }
 }
 
 package final class ClipboardCloudCancellation: @unchecked Sendable {

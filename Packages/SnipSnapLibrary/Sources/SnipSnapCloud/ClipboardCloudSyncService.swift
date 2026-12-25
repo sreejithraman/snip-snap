@@ -43,6 +43,20 @@ private struct ClipboardCloudBinding {
     let transport: any ClipboardCloudTransport
 }
 
+/// The inputs of a finished pass that wrote nothing here or in iCloud. A pass over the same inputs
+/// would write nothing again. Its payload bytes are the ones the transport already caches.
+package struct ClipboardSettledSync: Sendable {
+    let revision: ClipboardHistoryRevision
+    let remote: ClipboardCloudSnapshot
+    let sharedFiles: [ClipboardOwnedFile]
+}
+
+public enum ClipboardSyncResult: Sendable {
+    case updated(ClipboardHistoryState)
+    /// Neither the stored history nor iCloud changed since the last result, so nothing was read.
+    case unchanged
+}
+
 /// How the stored binding relates to the generation a sync asks for.
 private enum ClipboardStoredBinding {
     /// Stored while a started account reset hasn't set history aside. It matches no namespace key.
@@ -102,6 +116,8 @@ package enum ClipboardBindingResetStep: Sendable {
     private let retry: CloudKitOperationRetry
     private let resetStep: @MainActor (ClipboardBindingResetStep) async throws -> Void
     private var binding: ClipboardCloudBinding?
+    /// Cleared by `stop()`, since the caller drops the result of a run it stopped.
+    private var settled: ClipboardSettledSync?
     private var lifecycle = ClipboardCloudLifecycle.idle
     /// The started account reset that hasn't set history aside yet, so nothing may bind. The reset
     /// marker keeps the block across a relaunch.
@@ -136,6 +152,7 @@ package enum ClipboardBindingResetStep: Sendable {
     /// stopped run ends with `CancellationError`.
     public func stop() {
         pendingEntryIDs = []
+        settled = nil
         switch lifecycle {
         case .idle, .unbinding:
             break
@@ -162,10 +179,22 @@ package enum ClipboardBindingResetStep: Sendable {
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> ClipboardHistoryState {
-        guard isEnabled() else { return try await stopAndLoadLocalHistory() }
+        switch try await synchronizeChanges(generation: generation, isEnabled: isEnabled) {
+        case .updated(let history): history
+        case .unchanged: try await store.load()
+        }
+    }
+
+    /// Like `synchronize`, for a caller that keeps the last result: it reads no history when
+    /// nothing changed since. Results before a `stop()` don't count.
+    public func synchronizeChanges(
+        generation: String,
+        isEnabled: @escaping @MainActor @Sendable () -> Bool
+    ) async throws -> ClipboardSyncResult {
+        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
         try await waitForStoppedRun()
         try await checkAccountBeforeRun(generation)
-        guard isEnabled() else { return try await stopAndLoadLocalHistory() }
+        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
         let (run, transport) = try beginRun(generation: generation)
         let runID = run.id
         let optInWatch = Task { [weak self] in
@@ -233,7 +262,7 @@ package enum ClipboardBindingResetStep: Sendable {
         using transport: any ClipboardCloudTransport,
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool
-    ) async throws -> ClipboardHistoryState {
+    ) async throws -> ClipboardSyncResult {
         defer { finishRun(run.id) }
         do {
             for _ in 0..<4 {
@@ -242,6 +271,13 @@ package enum ClipboardBindingResetStep: Sendable {
                     return try await transport.fetch()
                 }
                 try checkCurrentRun(run.id, isEnabled: isEnabled)
+                let startingRevision = await store.revision
+                if let settled, settled.revision == startingRevision, await worker.isSettled(settled, for: remote) {
+                    try checkCurrentRun(run.id, isEnabled: isEnabled)
+                    return .unchanged
+                }
+                settled = nil
+                var uploaded = false
                 let (local, shared, outgoing, pending) = try await worker.prepare(remote, cancellation: run.cancellation)
                 try checkCurrentRun(run.id, isEnabled: isEnabled)
                 pendingEntryIDs = pending
@@ -258,6 +294,7 @@ package enum ClipboardBindingResetStep: Sendable {
                             try self.checkCurrentRun(runID, isEnabled: isEnabled)
                             try await transport.save(snapshot, cancellation: cancellation)
                         }
+                        uploaded = true
                     }
                 }
                 catch ClipboardCloudError.conflict { continue }
@@ -267,11 +304,15 @@ package enum ClipboardBindingResetStep: Sendable {
                     var item = item; item.hasBeenShared = true; return item
                 }
                 _ = try await store.merge(ClipboardHistoryState(entries: acknowledgments))
-                let latest = try await store.load()
+                let (latest, latestRevision) = try await store.loadWithRevision()
                 var acknowledgedLocal = local
                 acknowledgedLocal.merge(ClipboardHistoryState(entries: acknowledgments))
                 if latest != acknowledgedLocal { continue }
-                return latest
+                if !uploaded, let latestRevision, latestRevision == startingRevision, isCurrentRun(run.id) {
+                    settled = ClipboardSettledSync(revision: latestRevision, remote: remote,
+                                                   sharedFiles: shared.entries.flatMap(\.ownedFiles))
+                }
+                return .updated(latest)
             }
             throw ClipboardCloudError.conflict
         } catch where !isCurrentRun(run.id) {
@@ -450,6 +491,14 @@ package actor ClipboardPayloadWorker {
     }
 
     package func reset() { decodedCache = [:]; encodedCache = [:] }
+
+    /// Whether a pass over `remote` would repeat `settled`. A missing file needs a full pass to restore it.
+    package func isSettled(_ settled: ClipboardSettledSync, for remote: ClipboardCloudSnapshot) -> Bool {
+        settled.remote.hasSameHistory(as: remote) && settled.sharedFiles.allSatisfy { file in
+            guard let url = try? files.url(for: file) else { return false }
+            return FileManager.default.isReadableFile(atPath: url.path)
+        }
+    }
 
     package func prepare(_ remote: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws
         -> (ClipboardHistoryState, ClipboardHistoryState, [UUID: Data], Set<UUID>) {

@@ -19,6 +19,8 @@ private actor ClipboardTestCloud: ClipboardCloudTransport {
     var pauseSave = false
     var paused: CheckedContinuation<Void, Never>?
     var pausedSaveError: (any Error)?
+    var pauseFetch = false
+    var pausedFetch: CheckedContinuation<Void, Never>?
     func pauseNextSave() { pauseSave = true }
     /// Pauses the next save, which throws `error` once resumed.
     func pauseNextSave(thenThrow error: any Error) { pauseSave = true; pausedSaveError = error }
@@ -33,15 +35,30 @@ private actor ClipboardTestCloud: ClipboardCloudTransport {
         if paused == nil { pauseSave = false; pausedSaveError = nil }
         return paused != nil
     }
+    func pauseNextFetch() { pauseFetch = true }
+    func resumeFetch() { pausedFetch?.resume(); pausedFetch = nil }
+    /// Waits for a fetch to pause. On timeout it disarms the pause, so no later fetch hangs.
+    func fetchPaused(within timeout: Duration = .seconds(5)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while pausedFetch == nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        if pausedFetch == nil { pauseFetch = false }
+        return pausedFetch != nil
+    }
     func setUnavailable(_ value: Bool) { unavailable = value }
     func setConflict() { conflictOnce = true }
     func rateLimitFetches(_ count: Int) { rateLimitedFetches = count }
     func rateLimitSaves(_ count: Int) { rateLimitedSaves = count }
     func observeFetches(_ observer: @escaping @Sendable () -> Void) { fetchObserver = observer }
     func fetchCount() -> Int { fetchRequests }
-    func fetch() throws -> ClipboardCloudSnapshot {
+    func fetch() async throws -> ClipboardCloudSnapshot {
         fetchRequests += 1
         fetchObserver?()
+        if pauseFetch {
+            pauseFetch = false
+            await withCheckedContinuation { pausedFetch = $0 }
+        }
         if rateLimitedFetches > 0 {
             rateLimitedFetches -= 1
             throw Self.rateLimited()
@@ -217,6 +234,18 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     }
     @discardableResult func run(scope: String = "account-generation-A", isEnabled: @escaping @MainActor @Sendable () -> Bool) async throws -> ClipboardHistoryState {
         try await sync.synchronize(generation: scope, isEnabled: isEnabled)
+    }
+    /// One pass as the Mac app runs it: the history it returned, or nil when nothing changed.
+    func runForChanges(scope: String = "account-generation-A") async throws -> ClipboardHistoryState? {
+        switch try await sync.synchronizeChanges(generation: scope, isEnabled: { true }) {
+        case .updated(let history): history
+        case .unchanged: nil
+        }
+    }
+    /// Syncs until a pass changes nothing.
+    func settle() async throws {
+        for _ in 0..<6 where try await runForChanges() == nil { return }
+        Issue.record("The history never settled")
     }
     /// Runs on the caller's actor up to the sync's first suspension, so a sync blocked on a
     /// stopped run is already waiting when this returns.
@@ -1398,6 +1427,119 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let first = try await cloud.fetch().version
         try await client.run(); try await client.run()
         #expect(try await cloud.fetch().version == first)
+    }
+
+    @Test func idlePassesNeverReadTheHistory() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("one")); try await client.store.insert(entry("two", pinned: true))
+        try await client.settle()
+        let loads = await client.store.loadCount, fetches = await cloud.fetchCount()
+        for _ in 0..<5 { #expect(try await client.runForChanges() == nil) }
+        #expect(await client.store.loadCount == loads)
+        #expect(await cloud.fetchCount() == fetches + 5, "Every pass still checks iCloud")
+        #expect(try await client.run().entries.count == 2, "synchronize always returns the history")
+    }
+
+    @Test func aChangeFromAnotherStoreIsUploadedByTheNextPass() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("mine"))
+        try await client.settle()
+        let other = entry("from another process")
+        try await ClipboardHistoryStore(url: client.store.url).insert(other)
+        #expect(try await client.runForChanges()?.entries.contains { $0.id == other.id } == true)
+        #expect(try await cloud.fetch().entries[other.id] != nil)
+    }
+
+    @Test func aHistoryFileReplacedByAnOlderCopyIsReadAgain() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("kept"))
+        let older = try Data(contentsOf: client.store.url)
+        try await client.store.insert(entry("newer"))
+        try await client.settle()
+        try older.write(to: client.store.url, options: .atomic)
+        #expect(try await client.runForChanges()?.entries.count == 2)
+        #expect(try await client.store.load().entries.count == 2)
+    }
+
+    @Test func aRemoteChangeArrivesOnTheNextPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        try await a.store.insert(entry("first"))
+        try await a.settle()
+        let second = entry("second")
+        try await b.store.insert(second); try await b.run()
+        #expect(try await a.runForChanges()?.entries.contains { $0.id == second.id } == true)
+        try await a.settle()
+        try await b.store.delete(id: second.id); try await b.run()
+        #expect(try await a.runForChanges()?.entries.contains { $0.id == second.id } == false)
+    }
+
+    @Test func aMissingSharedFileIsRestoredAfterTheHistorySettled() async throws {
+        let client = ClipboardClient(ClipboardTestCloud())
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let source = client.root.appendingPathComponent("source.txt")
+        try FileManager.default.createDirectory(at: client.root, withIntermediateDirectories: true)
+        try Data("shared bytes".utf8).write(to: source)
+        let file = ClipboardEntry(items: [.init(representations: [
+            .init(type: "public.file-url", data: Data(source.absoluteString.utf8))
+        ])])
+        try await client.store.insert(file)
+        let pinned = try await client.store.setPinned(true, id: file.id)
+        try await client.settle()
+        let owned = try #require(pinned.entries.first?.ownedFiles.first)
+        let copy = try client.files.url(for: owned)
+        try FileManager.default.removeItem(at: copy)
+        #expect(try await client.runForChanges() != nil)
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+    }
+
+    @Test func aResultDroppedByStopIsReturnedAgain() async throws {
+        let client = ClipboardClient(ClipboardTestCloud())
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("dropped"))
+        try await client.settle()
+        client.sync.stop()
+        #expect(try await client.runForChanges()?.entries.count == 1)
+    }
+
+    @Test func anOutageDoesNotReadTheHistoryAndTheNextPassCatchesUp() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        try await a.store.insert(entry("before the outage"))
+        try await a.settle()
+        let loads = await a.store.loadCount
+        await cloud.setUnavailable(true)
+        for _ in 0..<3 {
+            await #expect(throws: ClipboardCloudError.unavailable) { try await a.runForChanges() }
+        }
+        await cloud.setUnavailable(false)
+        #expect(try await a.runForChanges() == nil)
+        #expect(await a.store.loadCount == loads)
+        await cloud.setUnavailable(true)
+        await #expect(throws: ClipboardCloudError.unavailable) { try await a.runForChanges() }
+        await cloud.setUnavailable(false)
+        let missed = entry("sent during the outage")
+        try await b.store.insert(missed); try await b.run()
+        #expect(try await a.runForChanges()?.entries.contains { $0.id == missed.id } == true)
+    }
+
+    @Test func aCopyMadeDuringASlowFetchIsUploadedByThatPass() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("settled"))
+        try await client.settle()
+        await cloud.pauseNextFetch()
+        let run = Task { try await client.runForChanges() }
+        let paused = await cloud.fetchPaused()
+        try #require(paused, "The fetch never paused")
+        let copy = entry("copied during the fetch")
+        try await client.store.insert(copy)
+        await cloud.resumeFetch()
+        #expect(try await run.value?.entries.contains { $0.id == copy.id } == true)
+        #expect(try await cloud.fetch().entries[copy.id] != nil)
     }
 
     @Test func payloadWorkerReusesUnchangedFilesAndEncoding() async throws {
