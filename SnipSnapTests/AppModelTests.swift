@@ -51,10 +51,24 @@ final class AppModelTests: StoreBackedTestCase {
 
     /// Loads a model that reads and acts through `library` directly.
     @MainActor
-    func loadedModel(over library: any SnipLibrary) async -> AppModel {
-        let model = AppModel(library: library, defaults: defaults(), previewBackupImport: previewBackupImport)
+    func loadedModel(over library: any SnipLibrary) async throws -> AppModel {
+        let model = AppModel(
+            library: library, defaults: defaults(), clipboardHistory: try privateClipboardHistory(),
+            previewBackupImport: previewBackupImport
+        )
         await model.reload()
         return model
+    }
+
+    /// Attachment cleanup waits while the clipboard holds a file, so a test that expects one can't
+    /// use the developer's clipboard.
+    @MainActor
+    func privateClipboardHistory() throws -> ClipboardHistory {
+        ClipboardHistory(
+            pasteboard: NSPasteboard(name: .init("SnipSnapTests-private-\(UUID())")),
+            defaults: defaults(),
+            storeURL: try storeURL().deletingLastPathComponent().appendingPathComponent("clipboard.json")
+        )
     }
 
     var previewBackupImport: SnipBackupImportPreviewer {

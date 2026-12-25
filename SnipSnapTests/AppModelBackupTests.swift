@@ -232,6 +232,7 @@ extension AppModelTests {
         let model = AppModel(
             library: gated,
             defaults: defaults(),
+            clipboardHistory: try privateClipboardHistory(),
             previewBackupImport: previewBackupImport
         )
         await model.reload()
@@ -283,7 +284,7 @@ extension AppModelTests {
         try JSONSnipArchiveTransfer.write(try await source.archive(), to: backupFolder)
         let targetURL = root.appendingPathComponent("Target/target.json")
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = await loadedModel(over: target)
+        let model = try await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupFolder)
 
@@ -307,7 +308,7 @@ extension AppModelTests {
             sortedBy: .manual
         )
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = await loadedModel(over: target)
+        let model = try await loadedModel(over: target)
 
         await model.previewBackupImport(from: backupURL)
 

@@ -46,7 +46,7 @@ extension AppModelTests {
         let first = try XCTUnwrap(firstResult)
         let second = try XCTUnwrap(secondResult)
         let review = try await repository.createList(name: "Review", systemImage: "star")
-        let model = await loadedModel(over: repository)
+        let model = try await loadedModel(over: repository)
         let token = first.updatedAt
 
         let movedFirst = await model.moveChronologically(ids: [first.id], to: review.id)
@@ -64,7 +64,7 @@ extension AppModelTests {
         let secondResult = try await repository.add(content: "Second", origin: .quickEntry)
         let first = try XCTUnwrap(firstResult)
         let second = try XCTUnwrap(secondResult)
-        let model = await loadedModel(over: repository)
+        let model = try await loadedModel(over: repository)
         model.setSortMode(.manual)
         XCTAssertEqual(model.snips.map(\.id), [second.id, first.id])
         model.selection = [first.id]
@@ -97,7 +97,7 @@ extension AppModelTests {
         let moved = try XCTUnwrap(movedResult)
         let selected = try XCTUnwrap(selectedResult)
         let review = try await repository.createList(name: "Review", systemImage: "star")
-        let model = await loadedModel(over: repository)
+        let model = try await loadedModel(over: repository)
         model.selection = [selected.id]
 
         let didMove = await model.moveChronologically(
@@ -254,7 +254,7 @@ extension AppModelTests {
             in: SnipList.inboxID,
             before: nil
         )
-        let model = await loadedModel(over: repository)
+        let model = try await loadedModel(over: repository)
         return (old, middle, new, model)
     }
 }

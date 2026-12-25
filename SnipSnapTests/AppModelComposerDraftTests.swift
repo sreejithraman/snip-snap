@@ -229,7 +229,9 @@ extension AppModelTests {
         let snip = try XCTUnwrap(added)
         let replacement = try JSONSnipLibrary(fileURL: replacementURL)
         let gated = GatedPruneLibrary(base: original)
-        let model = AppModel(library: gated, defaults: defaults())
+        let model = AppModel(
+            library: gated, defaults: defaults(), clipboardHistory: try privateClipboardHistory()
+        )
         await model.reload()
         model.selection = [snip.id]
         await model.deleteSelectionNow()
