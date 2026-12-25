@@ -11,7 +11,8 @@ final class LibraryLoadBench: StoreBackedTestCase {
     let sizes = (ProcessInfo.processInfo.environment["BENCH_SIZES"] ?? "100,1000,5000")
       .split(separator: ",").compactMap { Int($0) }
     for count in sizes {
-      for sync in [true, false] { try await run(count: count, sync: sync) }
+      let modes = ProcessInfo.processInfo.environment["BENCH_SYNC"].map { [$0 == "true"] } ?? [true, false]
+      for sync in modes { try await run(count: count, sync: sync) }
     }
   }
 
@@ -40,19 +41,21 @@ final class LibraryLoadBench: StoreBackedTestCase {
     }
     let runs = count >= 5_000 ? 4 : 7
     func measure(_ name: String, prepare: () async throws -> Void = {}, _ body: () async throws -> Void) async throws {
-      var cpu: [Double] = [], wall: [Double] = [], values = BenchCounters.Values()
+      var cpu: [Double] = [], wall: [Double] = [], work: [Double] = [], values = BenchCounters.Values()
       for index in 0..<runs {
         try await prepare()
         _ = BenchCounters.take()
         let start = (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        let instructions = retiredInstructions()
         try await body()
+        let done = Double(retiredInstructions() - instructions) / 1e6
         let used = (Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start.0) / 1e6,
           Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start.1) / 1e6)
         values = BenchCounters.take()
-        if index > 0 { cpu.append(used.0); wall.append(used.1) }
+        if index > 0 { cpu.append(used.0); wall.append(used.1); work.append(done) }
       }
       func median(_ list: [Double]) -> String { String(format: "%.1f", list.sorted()[list.count / 2]) }
-      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) runs=\(cpu.count)"
+      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) minstr=\(median(work)) runs=\(cpu.count)"
       print(line)
       if let path = ProcessInfo.processInfo.environment["BENCH_OUT"], let file = FileHandle(forWritingAtPath: path) {
         file.seekToEndOfFile()
@@ -167,4 +170,14 @@ final class LibraryLoadBench: StoreBackedTestCase {
       await states()
     }
   }
+}
+
+private func retiredInstructions() -> UInt64 {
+  var info = rusage_info_v4()
+  let status = withUnsafeMutablePointer(to: &info) { pointer in
+    pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+      proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+    }
+  }
+  return status == 0 ? info.ri_instructions : 0
 }

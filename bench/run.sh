@@ -12,7 +12,7 @@ cd "$tree"; : > "$out"; mkdir -p "$store"
 SNIP_SNAP_STORE_PATH="$store/snips.json" TEST_RUNNER_CI=true \
   TEST_RUNNER_SNIP_SNAP_DIAGNOSTICS_DIRECTORY="$store/diagnostics" \
   TEST_RUNNER_SNIP_SNAP_STORE_PATH="$store/snips.json" \
-  TEST_RUNNER_BENCH_OUT="$out" TEST_RUNNER_BENCH_SIZES="$SIZES" \
+  TEST_RUNNER_BENCH_OUT="$out" TEST_RUNNER_BENCH_SIZES="$SIZES" TEST_RUNNER_BENCH_SYNC="$SYNC" \
   xcodebuild -project SnipSnap.xcodeproj -scheme SnipSnap -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath "$RUNNER_TEMP/$4-dd" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
   'SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$(inherited).testhost' SWIFT_OPTIMIZATION_LEVEL=-O \
