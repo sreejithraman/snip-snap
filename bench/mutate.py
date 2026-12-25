@@ -17,7 +17,7 @@ M = {
  "trust-damaged-content": [(F, "guard ClipboardFileName.content(for: data) == name else", "guard !data.isEmpty else")],
  "ignore-content-versions": [(F, "revision.content.allSatisfy({ ClipboardFileVersion(of: location(of: $0.key, in: latest.folder)) == $0.value })", "revision.content.count >= 0")],
  "never-keep-history": [(F, "if let latest, let revision = latest.revision, revision.index == version,", "if let latest, let revision = latest.revision, revision.index == version, revision.content.isEmpty,")],
- "rewrite-all-content": [(F, "content.matches(old), keep(kept) {", "content.matches(old), keep(kept), kept.isEmpty {")],
+ "rewrite-all-content": [(F, "content.matches(old), keep(kept) {", "content.matches(old), kept.isEmpty, keep(kept) {")],
  "unlimited-recent-removals": [(F, "recentRemovalLimit = 500", "recentRemovalLimit = 5_000_000")],
  "accept-unknown-format": [(X, "guard format == ClipboardHistoryIndex.currentFormat else", "guard format >= ClipboardHistoryIndex.currentFormat else")],
  "entries-key": [(X, "    var history: [Entry]\n", "    var history: [Entry]\n    var entries: [Entry]? = []\n")],
@@ -25,5 +25,6 @@ M = {
  "replace-unreadable-history": [(S, "            let previous = try storage.current()\n", "            let previous = try? storage.current()\n")],
 }
 if name == "list": print(" ".join(M)); sys.exit()
+if name == "survivors": print("no-reread-when-replaced trust-damaged-content rewrite-all-content accept-unknown-format"); sys.exit()
 for file, old, new in M[name]:
     f = base/file; s = f.read_text(); assert s.count(old) == 1, (name, s.count(old)); f.write_text(s.replace(old, new))

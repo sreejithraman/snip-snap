@@ -59,11 +59,11 @@ jobs:
         if: contains(inputs.steps, 'apps') && !cancelled()
         run: bench/apps.sh "origin/$REF"
       - name: Each safeguard has a test
-        if: contains(inputs.steps, 'mutations') && !cancelled()
+        if: (contains(inputs.steps, 'mutations') || contains(inputs.steps, 'survivors')) && !cancelled()
         run: |
           set +e; set -uo pipefail
           tree="$RUNNER_TEMP/fix"; [[ -d "$tree" ]] || git worktree add --detach "$tree" "origin/$REF" >/dev/null
-          for m in none $(python3 -I bench/mutate.py list); do
+          for m in none $(python3 -I bench/mutate.py ${{ contains(inputs.steps, 'survivors') && 'survivors' || 'list' }}); do
             git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
             [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
             /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'ClipboardHistoryFilesTests|ClipboardHistoryTests' > "$RUNNER_TEMP/$m.log" 2>&1
