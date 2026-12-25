@@ -155,12 +155,7 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
-    let records = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
-      .filter { $0.namespaceKey == namespaceKey }
-    let entities = try records.map(Self.entity(from:)).sorted {
-      ($0.reference.kind.rawValue, $0.reference.domainID.uuidString)
-        < ($1.reference.kind.rawValue, $1.reference.domainID.uuidString)
-    }
+    let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
       .map { record -> CloudStoredConflict in
