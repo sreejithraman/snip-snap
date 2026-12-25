@@ -43,3 +43,18 @@ jobs:
       - name: Older builds, crashes and full disks
         if: contains(inputs.steps, 'versions') && !cancelled()
         run: bench/versions.sh "origin/$REF"
+      - name: 0.6.1 app and iOS memory
+        if: contains(inputs.steps, 'apps') && !cancelled()
+        run: bench/apps.sh "origin/$REF"
+      - name: Each safeguard has a test
+        if: contains(inputs.steps, 'mutations') && !cancelled()
+        run: |
+          set +e; set -uo pipefail
+          tree="$RUNNER_TEMP/fix"; [[ -d "$tree" ]] || git worktree add --detach "$tree" "origin/$REF" >/dev/null
+          for m in none $(python3 -I bench/mutate.py list); do
+            git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
+            [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
+            /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'ClipboardHistoryFilesTests|ClipboardHistoryTests' > "$RUNNER_TEMP/$m.log" 2>&1
+            echo "RESULT mutation=$m exit=$?"
+            grep -E "error:|recorded an issue|Test run with" "$RUNNER_TEMP/$m.log" | grep -v "terminated(1)" | cut -c1-230 | sort -u | head -5
+          done

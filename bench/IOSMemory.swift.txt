@@ -1,0 +1,35 @@
+
+/// Throwaway: memory of the iOS clipboard model at the largest history.
+@MainActor final class W8IOSMemory: XCTestCase {
+    private func footprint() -> (now: UInt64, peak: UInt64) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+        return (info.phys_footprint, UInt64(max(0, info.ledger_phys_footprint_peak)))
+    }
+    func testMemory() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["W8_FOLDER"], let phase = environment["W8_PHASE"] else { return }
+        let folder = URL(fileURLWithPath: path, isDirectory: true), url = folder.appendingPathComponent("clipboard.json")
+        if phase == "prepare" {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let entries = (0..<8).map { index in
+                ClipboardEntry(capturedAt: Date(timeIntervalSinceReferenceDate: Double(1_000 - index)), items: [
+                    .init(representations: [.init(type: "public.png", data: Data((0..<3_145_728).flatMap { withUnsafeBytes(of: UInt32(truncatingIfNeeded: ($0 &* 2_654_435_761) ^ index)) { Array($0) } }))])
+                ])
+            }
+            try JSONEncoder().encode(ClipboardHistoryState(entries: entries)).write(to: url)
+            return
+        }
+        let settings = SyncedContentSettingsModel(mode: .localOnly)
+        let start = footprint()
+        let model = IOSClipboardModel(rootURL: folder, settings: settings, preferences: UserDefaults(suiteName: UUID().uuidString)!)
+        await model.load()
+        let loaded = footprint()
+        await model.capture([NSItemProvider(object: "a small copy \(phase)" as NSString)])
+        let copied = footprint()
+        func mb(_ value: UInt64) -> String { String(format: "%.0f", Double(value) / 1_048_576) }
+        let line = "RESULT ios-memory phase=\(phase) entries=\(model.entries.count) error=\(model.errorMessage ?? model.pasteErrorMessage ?? "none") startMB=\(mb(start.now)) afterLoadMB=\(mb(loaded.now)) loadPeakMB=\(mb(loaded.peak)) afterCopyMB=\(mb(copied.now)) copyPeakMB=\(mb(copied.peak)) indexBytes=\(try Data(contentsOf: url).count)\n"
+        try Data(line.utf8).write(to: folder.appendingPathComponent("result-\(phase)"))
+    }
+}

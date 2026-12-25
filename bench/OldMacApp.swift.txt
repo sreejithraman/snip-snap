@@ -1,0 +1,39 @@
+
+/// Throwaway: the 0.6.1 Mac app's own clipboard owner opens a history the new build wrote.
+@MainActor final class W8OldApp: XCTestCase {
+    func testNewLayout() async throws {
+        guard let path = ProcessInfo.processInfo.environment["W8_FOLDER"] else { return }
+        let folder = URL(fileURLWithPath: path, isDirectory: true), url = folder.appendingPathComponent("clipboard.json")
+        var lines: [String] = []
+        func contents() throws -> [String: Data] {
+            var found: [String: Data] = [:]
+            for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) where !path.hasSuffix(".lock") {
+                let file = folder.appendingPathComponent(path)
+                if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { found[path] = try Data(contentsOf: file) }
+            }
+            return found
+        }
+        let before = try contents()
+        let pasteboard = NSPasteboard(name: .init("w8.\(UUID().uuidString)")), suite = "w8.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { pasteboard.releaseGlobally(); defaults.removePersistentDomain(forName: suite) }
+        let history = ClipboardHistory(pasteboard: pasteboard, defaults: defaults, storeURL: url, diagnostics: AppDiagnosticRecorder(record: { _ in }))
+        await history.waitForInitialLoad()
+        lines.append("RESULT old-app launch entries=\(history.entries.count) message=\(history.persistenceError ?? "none")")
+        for value in ["first copy in 0.6.1", "second copy in 0.6.1"] {
+            pasteboard.clearContents(); pasteboard.setString(value, forType: .string)
+            history.poll(); await history.flushPersistence()
+        }
+        lines.append("RESULT old-app copies shown=\(history.entries.map(\.plainText)) message=\(history.persistenceError ?? "none") folderUnchanged=\(try contents() == before)")
+        history.clear(); await history.flushPersistence()
+        lines.append("RESULT old-app clear shown=\(history.entries.count) message=\(history.persistenceError ?? "none") folderUnchanged=\(try contents() == before)")
+        try JSONEncoder().encode("bound").write(to: folder.appendingPathComponent("clipboard-account-binding.json"))
+        history.configureSync(containerIdentifier: "iCloud.invalid.bench", rootURL: folder, mainEnabled: { true }, generation: { nil })
+        await history.resetCloudAccount()
+        pasteboard.clearContents(); pasteboard.setString("copied after the reset", forType: .string)
+        history.poll(); await history.flushPersistence()
+        let after = try contents()
+        lines.append("RESULT old-app reset otherFilesLost=\(before.filter { $0.key != "clipboard.json" && after[$0.key] != $0.value }.count) setAsideIsTheIndex=\(after.filter { $0.key.hasPrefix("clipboard-quarantine-") }.map { $0.value == before["clipboard.json"] }) shown=\(history.entries.map(\.plainText))")
+        try lines.joined(separator: "\n").write(to: folder.deletingLastPathComponent().appendingPathComponent("old-app-result"), atomically: true, encoding: .utf8)
+    }
+}
