@@ -178,6 +178,23 @@ package enum ClipboardBindingResetStep: Sendable {
         return try await performRun(run, using: transport, generation: generation, isEnabled: isEnabled)
     }
 
+    /// Syncs, following the bound account to a new sync generation. `settingAside` runs first there
+    /// and must finish `resetAccountBinding()`, so history from the old generation never uploads
+    /// into the new one. It throws `CancellationError` when the caller's run ended meanwhile.
+    public func synchronize(
+        generation: String,
+        isEnabled: @escaping @MainActor @Sendable () -> Bool,
+        settingAside: @MainActor () async throws -> Void
+    ) async throws -> ClipboardHistoryState {
+        do {
+            return try await synchronize(generation: generation, isEnabled: isEnabled)
+        } catch ClipboardCloudError.syncGenerationChanged {
+            try await settingAside()
+            guard isEnabled() else { throw CancellationError() }
+            return try await synchronize(generation: generation, isEnabled: isEnabled)
+        }
+    }
+
     /// Holds an admission across the account check, so a `stop()` or unbinding during it ends this
     /// call with `CancellationError` before it binds. A busy service is left to `beginRun`.
     private func checkAccountBeforeRun(_ generation: String) async throws {

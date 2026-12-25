@@ -488,14 +488,11 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     )
   }
 
-  package nonisolated func makeCloudSyncHandler(
+  package nonisolated func makeAttachmentHandler(
     operationGate: AsyncOperationGate,
-    syncWhenPossible: SnipSnapCloudSyncHandler.SyncAction? = nil,
-    retrySyncWhenPossible: SnipSnapCloudSyncHandler.SyncAction? = nil,
-    scheduleSyncAfterLocalChange: SnipSnapCloudSyncHandler.SyncAction? = nil,
-    makeAttachmentCoordinator: SnipSnapCloudSyncHandler.AttachmentCoordinatorFactory? = nil
-  ) -> SnipSnapCloudSyncHandler {
-    SnipSnapCloudSyncHandler(
+    makeAttachmentCoordinator: SnipSnapCloudAttachmentHandler.AttachmentCoordinatorFactory? = nil
+  ) -> SnipSnapCloudAttachmentHandler {
+    SnipSnapCloudAttachmentHandler(
       persistence: { await self.persistence },
       controlTransport: controlTransport,
       accountStateSource: accountStateSource,
@@ -508,9 +505,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
           maximumCacheBytes: CloudAttachmentTransferCoordinator.standardMaximumCacheBytes
         )
       },
-      ownerName: ownerName, reservedZones: reservedZones, operationGate: operationGate,
-      syncWhenPossible: syncWhenPossible, retrySyncWhenPossible: retrySyncWhenPossible,
-      scheduleSyncAfterLocalChange: scheduleSyncAfterLocalChange
+      ownerName: ownerName, reservedZones: reservedZones, operationGate: operationGate
     )
   }
 

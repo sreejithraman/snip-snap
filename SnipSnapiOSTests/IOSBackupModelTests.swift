@@ -57,7 +57,7 @@ final class IOSBackupModelTests: IOSModelTestCase {
             let source = try JSONSnipLibrary(fileURL: root.appendingPathComponent("Source/source.json"))
             let model = IOSAppModel(
                 library: source,
-                cloudSyncHandler: cloudActivity.map { MutableIOSCloudSyncHandler(active: $0, states: [:]) }
+                attachmentHandler: cloudActivity.map { MutableIOSCloudSyncHandler(active: $0, states: [:]) }
             )
             await model.load()
             XCTAssertTrue(model.snips.isEmpty)
@@ -91,7 +91,7 @@ final class IOSBackupModelTests: IOSModelTestCase {
         try bytes.write(to: downloaded)
         let source = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Source/store.sqlite"))
         let handler = IOSCopyShareActionHandlerProbe(states: [:], results: [.success(downloaded)])
-        let model = IOSAppModel(library: source, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: source, attachmentHandler: handler)
         await model.load()
         XCTAssertTrue(model.snips.isEmpty)
         _ = try await source.perform(.add(
@@ -136,7 +136,7 @@ final class IOSBackupModelTests: IOSModelTestCase {
         let handler = IOSCopyShareActionHandlerProbe(
             states: [attachment.id: .waiting], results: [.success(download)]
         )
-        let model = IOSAppModel(library: source, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: source, attachmentHandler: handler)
         await model.load()
 
         let backup = root.appendingPathComponent("Backup", isDirectory: true)
@@ -165,7 +165,7 @@ final class IOSBackupModelTests: IOSModelTestCase {
         let handler = IOSCopyShareActionHandlerProbe(
             states: [attachment.id: .waiting], results: [.failure(SnipLibraryError.attachmentCopyFailed)]
         )
-        let model = IOSAppModel(library: source, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: source, attachmentHandler: handler)
         await model.load()
 
         do {

@@ -57,7 +57,7 @@ struct SnipSnapApp: App {
                     shortcutSettings: appDelegate.shortcutSettings,
                     syncedContentSettings: appDelegate.syncedContentSettings,
                     coordinator: appDelegate.coordinator,
-                    cloudSyncHandler: appDelegate.cloudSyncHandler,
+                    deviceSync: appDelegate.deviceSync,
                     updateChannelSettings: appDelegate.updateChannelSettings,
                     updaterController: appDelegate.updateSettingsVisible
                         ? appDelegate.updaterController
@@ -103,7 +103,7 @@ private struct AppSettingsContent: View {
     let shortcutSettings: ShortcutSettings
     let syncedContentSettings: SyncedContentSettingsModel
     let coordinator: AppCoordinator
-    let cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    let deviceSync: DeviceLibrarySync?
     let updateChannelSettings: UpdateChannelSettings
     let updaterController: SPUStandardUpdaterController?
     let diagnostics: AppDiagnosticSettingsModel
@@ -143,7 +143,7 @@ private struct AppSettingsContent: View {
                         if syncedContentSettings.mode == .localOnly {
                             await syncedContentSettings.enableICloudSync()
                         } else {
-                            await cloudSyncHandler?.retrySyncWhenPossible()
+                            await deviceSync?.retry()
                         }
                     }
                 )
@@ -181,10 +181,9 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     let updateChannelSettings: UpdateChannelSettings
     let updateChecksEnabled: Bool
     let updateSettingsVisible: Bool
-    let cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    let deviceSync: DeviceLibrarySync?
     private var cloudAccountObserver: NSObjectProtocol?
     private var cliRequestObserver: NSObjectProtocol?
-    private var automaticSyncTask: Task<Void, Never>?
     private var cliCleanupTask: Task<Void, Never>?
     private var mainPanel: SnipSnapPanel?
     private var isFlushingBeforeTermination = false
@@ -204,7 +203,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 checkForUpdates: { updater.checkForUpdates(nil) },
                 resetUpdateCycle: { updater.updater.resetUpdateCycleAfterShortDelay() }
             ),
-            cloudSyncHandler: model.cloudSyncHandler,
+            librarySync: model.librarySync,
+            attachmentHandler: model.attachmentHandler,
             activeScopeToken: activeCLIScopeToken(for: model),
             panel: { [weak self] in self?.mainPanel }
         )
@@ -345,103 +345,23 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
 #else
         updateSettingsVisible = updateChecksEnabled
 #endif
-        let reloadActiveLibrary: SyncedContentSettingsModel.CompletionAction = {
-            try await libraries.refreshDevice(using: cliLifecycle)
+        deviceSync = cloudServices.syncSession.map {
+            DeviceLibrarySync(session: $0, settings: cloudServices.syncedContentSettings)
         }
-        let performSync: @MainActor @Sendable (Bool) async -> Void = { retry in
-            guard let session = cloudServices.syncSession else { return }
-            let syncStart = cloudServices.syncedContentSettings.recordSyncStarted()
-            var stopIssue: SyncedContentSyncIssue?
-            do {
-                let result: SnipSnapCloudSyncResult
-                if retry {
-                    result = try await session.retrySynchronization()
-                } else {
-                    result = try await session.synchronize()
-                }
-                switch result {
-                case .noChange:
-                    break
-                case .contentUpdated:
-                    await model.reload()
-                case .syncCompleted:
-                    await model.reload()
-                    cloudServices.syncedContentSettings.recordOutstandingSyncRecovered()
-                case .syncScheduled:
-                    break
-                case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
-                    let issue = result.syncStopIssue ?? .iCloudAccountChanged
-                    stopIssue = issue
-                    await model.suspendCLIActiveScope(in: cliRequestStore)
-                    await model.clipboardHistory.resetCloudAccount()
-                    try await reloadActiveLibrary()
-                    cloudServices.syncedContentSettings.recordSyncStopped(issue)
-                case .syncIssue(let issue):
-                    cloudServices.syncedContentSettings.recordSyncFailure(issue)
-                    return
-                case .iCloudSyncSettingUp, .iCloudSyncEnabled:
-                    guard await result.applyEnableProgress(to: cloudServices.syncedContentSettings,
-                        started: syncStart, reload: reloadActiveLibrary) else { return }
-                }
-                cloudServices.syncedContentSettings.recordSyncCompleted()
-                await model.clipboardHistory.syncNow()
-            } catch {
-                cloudServices.syncedContentSettings.recordSyncFailure(
-                    SnipSnapCloudSyncIssueMapper.issue(for: error)
-                )
-                if let stopIssue { cloudServices.syncedContentSettings.recordSyncStopped(stopIssue) }
-            }
-        }
-        let syncAction: SnipSnapCloudLifecycleHooks.SyncAction = {
-            await performSync(false)
-        }
-        let retryAction: SnipSnapCloudSyncHandler.SyncAction = {
-            await cloudServices.syncedContentSettings.performExplicitSync {
-                await performSync(true)
-            }
-        }
-        let scheduleAction: SnipSnapCloudSyncHandler.SyncAction = {
-            await cloudServices.syncSession?.scheduleAutomaticSync()
-        }
-        let lifecycleScheduleAction: SnipSnapCloudLifecycleHooks.SyncAction = {
-            await scheduleAction()
+        cloudLifecycleHooks = SnipSnapCloudLifecycleHooks { [deviceSync] in
+            await deviceSync?.scheduleAfterLocalChange()
             model.clipboardHistory.requestSync()
         }
-        cloudLifecycleHooks = SnipSnapCloudLifecycleHooks(
-            syncWhenPossible: lifecycleScheduleAction
-        )
-        let productionCloudSyncHandler = cloudServices.makeCloudSyncHandler(
-            syncWhenPossible: syncAction,
-            retrySyncWhenPossible: retryAction,
-            scheduleSyncAfterLocalChange: scheduleAction
-        )
-#if DEBUG
-        let simulatedCloudSyncHandler: SimulatedCloudSyncHandler? =
-            usesSimulatedSyncSettings && productionCloudSyncHandler == nil
-            ? SimulatedCloudSyncHandler(
-                syncWhenPossible: syncAction,
-                retrySyncWhenPossible: retryAction,
-                scheduleSyncAfterLocalChange: scheduleAction
-            )
-            : nil
-        let appCloudSyncHandler: (any OptionalCloudSyncHandling)? =
-            simulatedCloudSyncHandler ?? productionCloudSyncHandler
-        cloudSyncHandler = appCloudSyncHandler
-        model.setCloudSyncHandler(appCloudSyncHandler)
-#else
-        cloudSyncHandler = productionCloudSyncHandler
-        model.setCloudSyncHandler(productionCloudSyncHandler)
-#endif
+        if let deviceSync {
+            model.connectSync(deviceSync, attachmentHandler: cloudServices.attachmentHandler)
+        }
         updaterController = SPUStandardUpdaterController(
             startingUpdater: updateChecksEnabled,
             updaterDelegate: updateChannelSettings,
             userDriverDelegate: nil
         )
-        if cloudSyncSession != nil {
-            syncedContentSettings.setEnableCompletionAction(reloadActiveLibrary)
-            syncedContentSettings.setDisableCompletionAction(reloadActiveLibrary)
-        }
         super.init()
+        deviceSync?.connect(self)
         libraries.connect(accounts, canSwitch: { [weak self] in
             guard let self else { return false }
             return !isFlushingBeforeTermination && coordinator.selectionCapturesInFlight == 0
@@ -535,15 +455,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
             }
         }
-        if let cloudSyncSession {
-            let results = cloudSyncSession.automaticSyncResults
-            automaticSyncTask = Task { @MainActor [weak self] in
-                for await result in results {
-                    guard let self, !Task.isCancelled else { return }
-                    await self.handleAutomaticSyncResult(result)
-                }
-            }
-        }
+        deviceSync?.startApplyingAutomaticResults()
         cloudAccountObserver = NotificationCenter.default.addObserver(
             forName: SnipSnapCloudNotifications.accountChanged,
             object: nil,
@@ -551,7 +463,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.cloudSyncHandler?.syncWhenPossible()
+                await self.deviceSync?.sync()
             }
         }
         cliRequestObserver = DistributedNotificationCenter.default().addObserver(
@@ -627,33 +539,6 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func handleAutomaticSyncResult(_ result: SnipSnapCloudSyncResult) async {
-        let model = deviceModel
-        switch result {
-        case .contentUpdated:
-            await model.reload()
-        case .syncCompleted:
-            await model.reload()
-            syncedContentSettings.recordOutstandingSyncRecovered()
-            model.clipboardHistory.requestSync()
-        case .syncScheduled:
-            break
-        case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
-            await model.suspendCLIActiveScope(in: cliRequests)
-            await model.clipboardHistory.resetCloudAccount()
-            await reloadActiveLibrary()
-            let issue = result.syncStopIssue ?? .iCloudAccountChanged
-            syncedContentSettings.recordSyncStopped(issue)
-        case .syncIssue(let issue):
-            syncedContentSettings.recordSyncFailure(issue)
-            return
-        default:
-            break
-        }
-    }
-
-
-
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -667,8 +552,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(cloudAccountObserver)
             self.cloudAccountObserver = nil
         }
-        automaticSyncTask?.cancel()
-        automaticSyncTask = nil
+        deviceSync?.stopApplyingAutomaticResults()
         cliCleanupTask?.cancel()
         cliCleanupTask = nil
         coordinator.savePanelWindowFrame(using: AppWindowDefaults.frameAutosaveName)
@@ -683,34 +567,32 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
 
 }
 
-#if DEBUG
-/// Stands in for the sync handler that simulated sync settings lack, so Settings and the CLI
-/// reach the app's sync actions.
-actor SimulatedCloudSyncHandler: OptionalCloudSyncHandling {
-    private let syncAction: SnipSnapCloudSyncHandler.SyncAction
-    private let retryAction: SnipSnapCloudSyncHandler.SyncAction
-    private let scheduleAction: SnipSnapCloudSyncHandler.SyncAction
+extension SnipSnapApplicationDelegate: DeviceLibrarySyncHost {
+    func reloadLibraryContents() async { await deviceModel.reload() }
 
-    init(
-        syncWhenPossible: @escaping SnipSnapCloudSyncHandler.SyncAction,
-        retrySyncWhenPossible: @escaping SnipSnapCloudSyncHandler.SyncAction,
-        scheduleSyncAfterLocalChange: @escaping SnipSnapCloudSyncHandler.SyncAction
-    ) {
-        syncAction = syncWhenPossible
-        retryAction = retrySyncWhenPossible
-        scheduleAction = scheduleSyncAfterLocalChange
+    func adoptActiveLibrary() async throws {
+        guard !isFlushingBeforeTermination else { throw CancellationError() }
+        try await coordinator.libraries.refreshDevice(using: cliLifecycle)
     }
 
-    func syncWhenPossible() async { await syncAction() }
-    func retrySyncWhenPossible() async { await retryAction() }
-    func scheduleSyncAfterLocalChange() async { await scheduleAction() }
-    func isCloudSyncActive() async throws -> Bool { true }
-    func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { [:] }
-    func prepareSyncedAttachment(_ id: UUID, for use: SyncedAttachmentUse) async throws -> URL {
-        throw SnipLibraryError.transferUnsupported
+    func prepareForSyncStop() async {
+        await deviceModel.suspendCLIActiveScope(in: cliRequests)
+        await deviceModel.clipboardHistory.resetCloudAccount()
+    }
+
+    func syncClipboard(at moment: DeviceLibrarySyncMoment) async {
+        switch moment {
+        case .requestedSyncEnded(succeeded: true): await deviceModel.clipboardHistory.syncNow()
+        case .requestedSyncEnded(succeeded: false): break
+        case .automaticSyncSettled: deviceModel.clipboardHistory.requestSync()
+        }
+    }
+
+    func automaticSyncStopCouldNotAdoptLibrary(_ error: any Error) {
+        guard !(error is CancellationError), !isFlushingBeforeTermination else { return }
+        coordinator.libraries.model.presentError(error, operation: "cli.readiness")
     }
 }
-#endif
 
 private struct UpdateCommands: Commands {
     let updaterController: SPUStandardUpdaterController

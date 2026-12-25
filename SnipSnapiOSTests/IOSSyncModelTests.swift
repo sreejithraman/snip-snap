@@ -26,7 +26,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
         let session = IOSAppSession(
             library: oldLibrary,
             syncedContentSettings: settings,
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
         await session.model.load()
 
@@ -51,7 +51,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
         let session = IOSAppSession(
             library: oldLibrary,
             syncedContentSettings: settings,
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
         await session.model.load()
 
@@ -78,7 +78,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
             let session = IOSAppSession(
                 library: ModelTestLibrary(),
                 syncedContentSettings: settings,
-                cloudSyncSession: IOSCloudSyncSessionProbe(result: result, activeLibrary: ModelTestLibrary())
+                cloudSyncSession: IOSCloudSyncSessionProbe(result: result, activeLibrary: ModelTestLibrary()).makeSession()
             )
 
             await session.syncWhenPossible()
@@ -98,7 +98,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
                 cloudSyncSession: IOSCloudSyncSessionProbe(
                     result: result,
                     activeLibrary: ModelTestLibrary(snips: [Snip(content: "Local copy", origin: .quickEntry)])
-                )
+                ).makeSession()
             )
             await manual.model.load()
             await manual.syncWhenPossible()
@@ -112,7 +112,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
                     result: .noChange,
                     activeLibrary: ModelTestLibrary(snips: [Snip(content: "Local copy", origin: .quickEntry)]),
                     automaticSyncResults: automatic.stream
-                )
+                ).makeSession()
             )
             await lifecycle.model.load()
             automatic.continuation.yield(result)
@@ -137,7 +137,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
                     result: result,
                     activeLibrary: ModelTestLibrary(),
                     activeLibraryError: .offline
-                )
+                ).makeSession()
             )
 
             await session.syncWhenPossible()
@@ -163,7 +163,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
             let session = IOSAppSession(
                 library: ModelTestLibrary(),
                 syncedContentSettings: settings,
-                cloudSyncSession: cloudSession
+                cloudSyncSession: cloudSession.makeSession()
             )
 
             await session.syncWhenPossible()
@@ -188,7 +188,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
         let session = IOSAppSession(
             library: ModelTestLibrary(),
             syncedContentSettings: settings,
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
 
         await session.syncWhenPossible()
@@ -206,7 +206,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
             cloudSyncSession: IOSCloudSyncSessionProbe(
                 result: .syncCompleted,
                 activeLibrary: ModelTestLibrary()
-            )
+            ).makeSession()
         )
         settings.recordSyncFailure(.retryingSoon)
 
@@ -223,7 +223,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
             cloudSyncSession: IOSCloudSyncSessionProbe(
                 result: .contentUpdated,
                 activeLibrary: ModelTestLibrary()
-            )
+            ).makeSession()
         )
         settings.recordSyncFailure(.retryingSoon)
 
@@ -241,7 +241,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
             activeLibrary: library,
             automaticSyncResults: automatic.stream
         )
-        let session = IOSAppSession(library: library, cloudSyncSession: cloudSession)
+        let session = IOSAppSession(library: library, cloudSyncSession: cloudSession.makeSession())
         await session.model.load()
 
         await library.replaceText("After", for: snip.id)
@@ -641,7 +641,7 @@ final class IOSSyncModelTests: IOSModelTestCase {
         let handler = MutableIOSCloudSyncHandler(active: false, states: [:])
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: localURL]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         XCTAssertEqual(model.attachmentURL(for: id), localURL)
@@ -722,7 +722,7 @@ private struct AutomaticSyncFixture {
                 snips: [Snip(content: Self.markerContent, origin: .quickEntry)]
             ),
             syncedContentSettings: settings,
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
         self.automatic = automatic.continuation
     }

@@ -13,7 +13,7 @@ import XCTest
 final class IOSAppModelTests: IOSModelTestCase {
     func testSyncASaveSchedulesStartsWithoutTheSavesCopyReporter() async throws {
         let handler = HeldAttachmentStatusHandler()
-        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(), librarySync: handler, attachmentHandler: handler)
         await model.load()
 
         let saved = await AttachmentCopyProgress.$report.withValue({ _ in }) {
@@ -34,7 +34,7 @@ final class IOSAppModelTests: IOSModelTestCase {
         let storeURL = root.appendingPathComponent("snips.json")
         let library = try JSONSnipLibrary(fileURL: storeURL)
         let handler = HeldAttachmentStatusHandler()
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, librarySync: handler, attachmentHandler: handler)
         await model.load()
         await handler.holdNextRead()
         var result: Bool?
@@ -63,7 +63,7 @@ final class IOSAppModelTests: IOSModelTestCase {
             let old = Snip(content: "Old collection", origin: .quickEntry)
             let current = Snip(content: "Current collection", origin: .quickEntry)
             let handler = HeldAttachmentStatusHandler(states: [id: .failed])
-            let model = IOSAppModel(library: ModelTestLibrary(snips: [old]), cloudSyncHandler: handler)
+            let model = IOSAppModel(library: ModelTestLibrary(snips: [old]), attachmentHandler: handler)
             await model.load()
             await handler.holdNextRead()
             let refresh = Task { await model.load() }

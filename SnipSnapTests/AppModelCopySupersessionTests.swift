@@ -140,7 +140,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [snip]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         let pasteboard = NSPasteboard(name: .init("SnipSnapTests-copy-cancel-\(UUID())"))
@@ -190,7 +190,7 @@ extension AppModelTests {
         let model = AppModel(
             library: repository,
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         let pasteboard = NSPasteboard(name: .init("SnipSnapTests-linked-copy-cancel-\(UUID())"))
@@ -418,7 +418,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [snip]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         let pasteboard = NSPasteboard(name: .init("SnipSnapTests-attachment-cancel-\(UUID())"))
         let copy = Task { @MainActor in
@@ -439,7 +439,7 @@ extension AppModelTests {
     }
 }
 
-private actor CancellableMacAttachmentHandler: OptionalCloudSyncHandling {
+private actor CancellableMacAttachmentHandler: SyncedAttachmentHandling {
     private let url: URL
     private let returnsNonCancellationError: Bool
     private var preparationStarted = false
@@ -450,7 +450,6 @@ private actor CancellableMacAttachmentHandler: OptionalCloudSyncHandling {
         self.returnsNonCancellationError = returnsNonCancellationError
     }
 
-    func syncWhenPossible() async {}
     func isCloudSyncActive() async throws -> Bool { true }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { [:] }
 

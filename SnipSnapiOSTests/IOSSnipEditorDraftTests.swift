@@ -640,7 +640,7 @@ final class IOSSnipEditorDraftTests: IOSModelTestCase {
         let attachment = try testAttachment(id: attachmentID, fileName: "existing.txt")
         let snip = Snip(content: "Files", origin: .quickEntry, attachments: [attachment])
         let handler = IOSCloudSyncHandlerProbe(states: [attachmentID: .waiting])
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         let draft = try beginEditing(snip, in: model)
         let existing = try XCTUnwrap(draft.attachments.first)

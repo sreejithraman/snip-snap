@@ -1,7 +1,7 @@
 import Observation
 import ImageIO
 import SnipSnapCore
-import SnipSnapCloud
+@testable import SnipSnapCloud
 import SnipSnapPersistence
 import SwiftUI
 import UIKit
@@ -15,7 +15,7 @@ enum IOSCachePreflightFailure: Error, AppDiagnosticErrorCodeProviding {
     var appDiagnosticCode: String { "storage.pathOutsideRoot" }
 }
 
-actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
+actor IOSCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
     private var states: [UUID: SyncedAttachmentTransferState]
     private let active: Bool
     private let activeReadFails: Bool
@@ -47,8 +47,8 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         self.onSchedule = onSchedule
     }
 
-    func syncWhenPossible() async { syncCalls += 1 }
-    func scheduleSyncAfterLocalChange() async {
+    func retry() async { syncCalls += 1 }
+    func scheduleAfterLocalChange() async {
         scheduleCalls += 1
         onSchedule?()
     }
@@ -99,7 +99,8 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
     }
 }
 
-actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
+/// Answers the transfers of a real sync session.
+actor IOSCloudSyncSessionProbe {
     enum Failure: LocalizedError {
         case offline
 
@@ -117,7 +118,7 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
     private var cloudWorkStarted = false
     private var cloudWorkStartWaiters: [CheckedContinuation<Void, Never>] = []
     private var cloudWorkRelease: CheckedContinuation<Void, Never>?
-    nonisolated let automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult>
+    private let automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult>
 
     init(
         result: SnipSnapCloudSyncResult,
@@ -135,30 +136,40 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
         self.automaticSyncResults = automaticSyncResults
     }
 
-    func synchronize() async throws -> SnipSnapCloudSyncResult {
+    nonisolated func makeSession() -> SnipSnapCloudSyncSession {
+        SnipSnapCloudSyncSession(
+            synchronize: { try await self.synchronize() },
+            retry: { try await self.retrySynchronization() },
+            scheduleAutomaticSync: { await self.scheduleAutomaticSync() },
+            enable: { .enabled },
+            activeLibrary: { try await self.activeLibrary() },
+            activeRecoveryScope: { nil },
+            automaticSyncResults: automaticSyncResults
+        )
+    }
+
+    private func synchronize() async throws -> SnipSnapCloudSyncResult {
         synchronizeCallCount += 1
         await pauseCloudWorkIfNeeded()
         if let syncError { throw syncError }
         return result
     }
 
-    func retrySynchronization() async throws -> SnipSnapCloudSyncResult {
+    private func retrySynchronization() async throws -> SnipSnapCloudSyncResult {
         retryCallCount += 1
         await pauseCloudWorkIfNeeded()
         if let syncError { throw syncError }
         return result
     }
 
-    func scheduleAutomaticSync() async {
+    private func scheduleAutomaticSync() async {
         scheduleCallCount += 1
         await pauseCloudWorkIfNeeded()
     }
 
-    func iosActiveLibrary() throws
-        -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
-    {
+    private func activeLibrary() throws -> SnipSnapCloudActiveLibrary {
         if let activeLibraryError { throw activeLibraryError }
-        return (library, nil)
+        return SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil)
     }
 
     func setResult(_ next: SnipSnapCloudSyncResult) { result = next }
@@ -185,7 +196,7 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
     }
 }
 
-actor MutableIOSCloudSyncHandler: OptionalCloudSyncHandling {
+actor MutableIOSCloudSyncHandler: SyncedAttachmentHandling {
     private var active: Bool
     private var states: [UUID: SyncedAttachmentTransferState]
 
@@ -199,7 +210,6 @@ actor MutableIOSCloudSyncHandler: OptionalCloudSyncHandling {
         self.states = states
     }
 
-    func syncWhenPossible() async {}
     func isCloudSyncActive() async throws -> Bool { active }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] {
         states
@@ -212,7 +222,7 @@ actor MutableIOSCloudSyncHandler: OptionalCloudSyncHandling {
     }
 }
 
-actor IOSCopyShareActionHandlerProbe: OptionalCloudSyncHandling {
+actor IOSCopyShareActionHandlerProbe: SyncedAttachmentHandling {
     struct PrepareCall: Equatable {
         let id: UUID
         let use: SyncedAttachmentUse
@@ -230,7 +240,6 @@ actor IOSCopyShareActionHandlerProbe: OptionalCloudSyncHandling {
         self.results = results
     }
 
-    func syncWhenPossible() async {}
     func isCloudSyncActive() async throws -> Bool { true }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { states }
 
@@ -244,7 +253,7 @@ actor IOSCopyShareActionHandlerProbe: OptionalCloudSyncHandling {
 }
 
 /// Holds only the next presentation read; attachment preparation remains usable.
-actor HeldAttachmentStatusHandler: OptionalCloudSyncHandling {
+actor HeldAttachmentStatusHandler: SyncedAttachmentHandling, LibrarySyncing {
     private var states: [UUID: SyncedAttachmentTransferState]
     private let urls: [UUID: URL]
     private var active = true
@@ -275,8 +284,8 @@ actor HeldAttachmentStatusHandler: OptionalCloudSyncHandling {
         queuedActiveReads.forEach { $0.resume() }
         queuedActiveReads.removeAll()
     }
-    func syncWhenPossible() async { explicitSyncs += 1 }
-    func scheduleSyncAfterLocalChange() async {
+    func retry() async { explicitSyncs += 1 }
+    func scheduleAfterLocalChange() async {
         schedules += 1
         if AttachmentCopyProgress.report != nil { schedulesWithCopyReporter += 1 }
     }

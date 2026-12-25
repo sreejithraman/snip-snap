@@ -181,7 +181,7 @@ final class CloudMutationAdmissionTests: XCTestCase {
     let completion = try await prepareAutomaticConsumer(fixture)
     let control = FakeCloudControlTransport(server: FakeCloudServer())
     await control.seedControl(fixture.descriptor)
-    let handler = SnipSnapCloudSyncHandler(
+    let handler = SnipSnapCloudAttachmentHandler(
       persistence: { fixture.persistence }, controlTransport: control,
       accountStateSource: FixedICloudAccountStateSource(state: .available(accountLineage: "account")),
       makeAttachmentCoordinator: { _, _, _ in AdmissionAttachment(pause: pause, root: fixture.root) },

@@ -50,7 +50,8 @@ final class IOSLibrarySessions {
             recoveryScope: account.recoveryScope,
             shareImports: account.shareImports,
             syncedContentSettings: account.settings,
-            cloudSyncHandler: account.syncHandler,
+            librarySync: account.librarySync,
+            attachmentHandler: account.attachmentHandler,
             composer: CompactComposerStorage(
                 defaults: account.defaults,
                 pendingDirectory: account.rootURL.appending(path: "PendingSnips", directoryHint: .isDirectory)

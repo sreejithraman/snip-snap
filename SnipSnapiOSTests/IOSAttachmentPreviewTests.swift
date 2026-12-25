@@ -15,7 +15,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         for change in 0..<3 {
             let id = UUID()
             let handler = IOSCloudSyncHandlerProbe(states: [id: .waiting])
-            let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+            let model = IOSAppModel(library: ModelTestLibrary(), attachmentHandler: handler)
             await model.load()
             let preparing = Task { await model.prepareAttachmentPreview(id) }
             await handler.waitUntilPrepareStarts()
@@ -40,7 +40,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
             let id = UUID()
             let handler = IOSCloudSyncHandlerProbe(states: [id: .waiting])
             let diagnostics = IOSDiagnosticRecorderProbe()
-            let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler,
+            let model = IOSAppModel(library: ModelTestLibrary(), attachmentHandler: handler,
                 diagnostics: diagnostics.recorder)
             await model.load()
             if change == 3 || change == 4 { model.isSearchPresented = true }
@@ -115,7 +115,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [attachmentID: .waiting])
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         XCTAssertEqual(model.attachmentTransferState(for: attachmentID), .waiting)
@@ -137,7 +137,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -164,7 +164,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -187,7 +187,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -217,7 +217,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -238,7 +238,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
             library: ModelTestLibrary(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -263,7 +263,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let url = root.appendingPathComponent("image.png")
         try Data([1, 2, 3]).write(to: url)
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
-        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(), attachmentHandler: handler)
         await model.load()
 
         let automatic = Task {
@@ -303,7 +303,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .waiting])
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(
-            library: ModelTestLibrary(), cloudSyncHandler: handler,
+            library: ModelTestLibrary(), attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -333,7 +333,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
     func testOverlappingCancelledPreparationsKeepTheStateARefreshReported() async {
         let id = UUID()
         let handler = IOSCloudSyncHandlerProbe(states: [id: .waiting])
-        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(), attachmentHandler: handler)
         await model.load()
 
         let first = Task {
@@ -384,7 +384,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         XCTAssertNil(model.attachmentURL(for: id))
@@ -412,7 +412,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [id: url]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
 
@@ -444,7 +444,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [id: url]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let preparing = Task { await model.prepareAttachment(id, for: .preview) }
@@ -477,7 +477,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [id: url]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let preparing = Task { await model.prepareAttachment(id, for: .preview) }
@@ -506,7 +506,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [id: url]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
 
@@ -537,7 +537,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         )
         let library = ModelTestLibrary(snips: [snip], attachmentURLs: [id: url])
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, attachmentHandler: handler)
         await model.load()
         let preparing = Task { await model.prepareAttachment(id, for: .preview) }
         await handler.waitUntilPrepareStarts()
@@ -569,7 +569,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         )
         let library = ModelTestLibrary(snips: [snip], attachmentURLs: [id: url])
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, attachmentHandler: handler)
         await model.load()
 
         let preparing = Task { await model.prepareAttachment(id, for: .preview) }
@@ -606,7 +606,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [id: .available])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [id: url]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let preparing = Task { await model.prepareAttachment(id, for: .preview) }
@@ -634,7 +634,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [:], isActive: false)
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -672,7 +672,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [:])
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -691,7 +691,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [:], stateReadFails: true)
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -713,7 +713,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [:], activeReadFails: true)
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -739,7 +739,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         )
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -761,7 +761,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [:], activeReadFailsAfterFirst: true)
         let model = IOSAppModel(
             library: ModelTestLibrary(attachmentURLs: [id: local]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
 
         await model.load()
@@ -807,7 +807,7 @@ final class IOSAttachmentPreviewTests: IOSModelTestCase {
         let session = IOSAppSession(
             library: library,
             syncedContentSettings: settings,
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
         settings.recordSyncFailure(.retryingSoon)
         let first = Task { await session.retrySyncWhenPossible() }

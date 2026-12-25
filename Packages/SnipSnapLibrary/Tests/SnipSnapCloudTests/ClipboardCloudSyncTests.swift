@@ -580,6 +580,47 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
         #expect(try Data(contentsOf: bindingURL) == JSONEncoder().encode(second))
     }
+    @Test func syncFollowsANewGenerationAfterItsCallerSetsHistoryAside() async throws {
+        let first = namespaceKey(account: "account-A", generation: UUID())
+        let second = namespaceKey(account: "account-A", generation: UUID())
+        let firstCloud = ClipboardTestCloud(); let secondCloud = ClipboardTestCloud()
+        let client = ClipboardClient(makeTransport: { $0 == first ? firstCloud : secondCloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let older = entry("first generation"); let newer = entry("second generation")
+        try await client.store.insert(older); try await client.run(scope: first)
+        var setAsides = 0
+
+        let synced = try await client.sync.synchronize(generation: second, isEnabled: { true }, settingAside: {
+            setAsides += 1
+            try await client.sync.resetAccountBinding()
+            try await client.store.insert(newer)
+        })
+
+        #expect(setAsides == 1)
+        #expect(synced.entries.map(\.id) == [newer.id])
+        #expect(try await setAsideEntryIDs(in: client.root) == [[older.id]])
+        #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
+    }
+    @Test func turningSyncOffWhileHistoryIsSetAsideEndsTheRunBeforeItUploads() async throws {
+        let first = namespaceKey(account: "account-A", generation: UUID())
+        let second = namespaceKey(account: "account-A", generation: UUID())
+        let firstCloud = ClipboardTestCloud(); let secondCloud = ClipboardTestCloud()
+        let client = ClipboardClient(makeTransport: { $0 == first ? firstCloud : secondCloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("first generation")); try await client.run(scope: first)
+        let optIn = ClipboardUnobservedOptIn()
+
+        await #expect(throws: CancellationError.self) {
+            try await client.sync.synchronize(generation: second, isEnabled: { optIn.isOn }, settingAside: {
+                try await client.sync.resetAccountBinding()
+                try await client.store.insert(entry("waiting copy"))
+                optIn.isOn = false
+            })
+        }
+
+        #expect(await secondCloud.fetchCount() == 0)
+        #expect(try await client.store.load().entries.count == 1)
+    }
     @Test func relaunchedServiceFollowsANewSyncGenerationAfterSettingHistoryAside() async throws {
         let first = namespaceKey(account: "account-A", generation: UUID())
         let second = namespaceKey(account: "account-A", generation: UUID())

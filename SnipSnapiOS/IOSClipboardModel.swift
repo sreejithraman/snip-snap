@@ -6,13 +6,6 @@ import SnipSnapPersistence
 import UIKit
 import UniformTypeIdentifiers
 
-/// Only the current run can change history or report an error.
-private enum ClipboardSyncPhase: Equatable {
-    case disabled
-    case idle
-    case syncing(id: UUID)
-}
-
 @MainActor @Observable
 final class IOSClipboardModel {
     private let store: ClipboardHistoryStore
@@ -29,9 +22,7 @@ final class IOSClipboardModel {
     private(set) var filePreviewRevision = 0
     private(set) var pendingUploadIDs: Set<UUID> = []
     private var syncPhase: ClipboardSyncPhase
-    var isSyncing: Bool {
-        if case .syncing = syncPhase { true } else { false }
-    }
+    var isSyncing: Bool { syncPhase.isSyncing }
     var syncEnabled: Bool { syncPhase != .disabled }
     private var operationErrorMessage: String?
     private var loadErrorMessage: String?
@@ -135,19 +126,15 @@ final class IOSClipboardModel {
         guard syncIsActive else { cloud.stop(); return }
         do {
             guard let generation = try await generation(), syncPhase == run else { return }
-            func synchronizeHistory() async throws -> ClipboardHistoryState {
+            let synced = try await cloud.synchronize(
+                generation: generation,
                 // The service checks this before the run and stops the run when it stops holding.
-                try await cloud.synchronize(generation: generation, isEnabled: { [self] in syncIsActive })
-            }
-            let synced: ClipboardHistoryState
-            do {
-                synced = try await synchronizeHistory()
-            } catch ClipboardCloudError.syncGenerationChanged {
-                // Set-aside history never uploads into the new sync generation.
-                try await setAsideHistory()
-                guard syncPhase == run, syncIsActive else { return }
-                synced = try await synchronizeHistory()
-            }
+                isEnabled: { [self] in syncIsActive },
+                settingAside: {
+                    try await setAsideHistory()
+                    guard syncPhase == run else { throw CancellationError() }
+                }
+            )
             guard syncPhase == run, syncIsActive else { return }
             entries = synced.entries
             syncErrorMessage = nil

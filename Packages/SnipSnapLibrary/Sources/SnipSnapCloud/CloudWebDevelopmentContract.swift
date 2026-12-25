@@ -52,7 +52,7 @@ struct CloudWebTestCollection: Codable, Sendable {
     guard original.snips.count == 1, let snip = original.snips.first, snip.content == text,
           snip.attachments.count == 1, let attachment = snip.attachments.first,
           attachment.fileName == "attachment.bin", attachment.byteCount == bytes.count,
-          let handler = library.syncHandler else { throw Failure("Text or attachment metadata mismatch") }
+          let handler = library.attachmentHandler else { throw Failure("Text or attachment metadata mismatch") }
     let file = try await handler.prepareSyncedAttachment(attachment.id, for: .export)
     guard try Data(contentsOf: file) == bytes else { throw Failure("Attachment bytes differ") }
     print("Cloud Dev web contract matched text, metadata and all \(bytes.count) bytes")
