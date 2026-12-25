@@ -670,8 +670,8 @@ struct IOSAppRootView: View {
             }
         )
         .frame(height: model.isSearchPresented ? 0 : nil)
-        // Glass draws its rim and shadow past the layout bounds, so only the collapsed bar clips tightly.
-        .clipShape(Rectangle().inset(by: model.isSearchPresented ? 0 : -40))
+        // Glass draws its rim and shadow past the layout bounds, so clipping would cut them off.
+        .opacity(model.isSearchPresented ? 0 : 1)
         .allowsHitTesting(!model.isSearchPresented)
         .accessibilityHidden(model.isSearchPresented)
     }
