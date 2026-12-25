@@ -246,12 +246,10 @@ final class PendingSnipSaves {
         guard !hasResumed else { return }
         hasResumed = true
         let saved = Set(model.snips.map(\.requestID))
-        let listIDs = Set(model.lists.map(\.id))
         // A snip sent before the library finished loading is already saving.
         let current = Set(snips.map(\.requestID))
         var resumed: [PendingSnip] = []
-        for var snip in storedSnips() where !current.contains(snip.requestID) {
-            if !listIDs.contains(snip.listID) { snip.listID = SnipList.inboxID }
+        for snip in storedSnips() where !current.contains(snip.requestID) {
             if saved.contains(snip.requestID) {
                 try? FileManager.default.removeItem(at: folder(for: snip.requestID))
             } else {
@@ -259,8 +257,19 @@ final class PendingSnipSaves {
             }
         }
         snips.insert(contentsOf: resumed, at: 0)
+        await moveToInboxIfListIsGone(resumed, using: model)
         for snip in resumed {
             await save(snip.requestID, using: model)
+        }
+    }
+
+    /// The model shows only Inbox when the library can't be read, so this checks with the library first.
+    private func moveToInboxIfListIsGone(_ resumed: [PendingSnip], using model: IOSAppModel) async {
+        let shown = Set(model.lists.map(\.id))
+        guard resumed.contains(where: { !shown.contains($0.listID) }),
+              let saved = await model.savedListIDs() else { return }
+        for snip in resumed where !saved.contains(snip.listID) {
+            if let index = index(of: snip.requestID) { snips[index].listID = SnipList.inboxID }
         }
     }
 

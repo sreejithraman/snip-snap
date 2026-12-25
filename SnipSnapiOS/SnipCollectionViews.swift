@@ -419,7 +419,8 @@ struct SnipCollectionView: View {
             onPreviewAttachment: previewAttachment,
             onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
             onToggleDone: {
-                await copyShare.toggleDone(snip: snip, model: model)
+                if inlineEditDraft?.original.id == snip.id { model.yieldUnchangedSnipEdit() }
+                return await copyShare.toggleDone(snip: snip, model: model)
             }
         )
         .contentShape(Rectangle())
@@ -533,7 +534,9 @@ struct SnipCollectionView: View {
             snips: [snip],
             model: model,
             coordinator: copyShare,
-            identifierSuffix: "snip"
+            identifierSuffix: "snip",
+            // Copying marks the snip Done, which would leave an open edit out of date.
+            beforeAction: { model.yieldUnchangedSnipEdit() }
         )
         Divider()
         Button("Edit", systemImage: "pencil") {
@@ -799,6 +802,7 @@ struct LibrarySearchView: View {
         SnipMarkdownContent(source: snip.content) { text in
             IOSItemRow {
                 SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
+                    model.yieldUnchangedSnipEdit()
                     Task { await copyShare.copy(snips: [snip], model: model) }
                 }
                 .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
@@ -831,6 +835,7 @@ struct LibrarySearchView: View {
                 Button("Edit", systemImage: "pencil") { beginEditing(snip) }
                     .accessibilityIdentifier("edit-snip")
                 Button("Copy", systemImage: "doc.on.doc") {
+                    model.yieldUnchangedSnipEdit()
                     Task { await copyShare.copy(snips: [snip], model: model) }
                 }
                 MoveSnipMenu(model: model, snip: snip)

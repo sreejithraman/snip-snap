@@ -180,6 +180,7 @@ actor ModelTestLibrary: SnipLibrary {
     private let failsListDeletion: Bool
     private var failsMoveOnce: Bool
     private var failsNextAdd = false
+    private var isUnreadable = false
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
     private var suspendsNextSnapshot = false
@@ -352,17 +353,25 @@ actor ModelTestLibrary: SnipLibrary {
             snapshotStartWaiters.removeAll()
             await withCheckedContinuation { snapshotContinuation = $0 }
         }
+        if isUnreadable { return SnipLibrarySnapshot(snips: [], lists: [.inbox]) }
         return makeSnapshot(sortMode: sortMode)
     }
 
-    func checkedSnapshot(sortedBy sortMode: SnipSortMode) -> SnipLibrarySnapshot {
-        makeSnapshot(sortMode: sortMode)
+    func checkedSnapshot(sortedBy sortMode: SnipSortMode) throws -> SnipLibrarySnapshot {
+        if isUnreadable { throw SnipLibraryError.storeUnavailable }
+        return makeSnapshot(sortMode: sortMode)
+    }
+
+    /// Like the managed library, an unreadable one still shows an empty Inbox.
+    func setUnreadable(_ unreadable: Bool) {
+        isUnreadable = unreadable
     }
 
     func perform(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate {
+        if isUnreadable { throw SnipLibraryError.storeUnavailable }
         activeCommandCount += 1
         maximumActiveCommandCount = max(maximumActiveCommandCount, activeCommandCount)
         defer { activeCommandCount -= 1 }

@@ -442,6 +442,27 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertNil(model.latestFailure)
     }
 
+    func testRelaunchKeepsTheSnipsListWhenTheLibraryCannotBeRead() async throws {
+        let library = ModelTestLibrary()
+        let directory = makePendingDirectory()
+        let (quitting, first) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        let trip = try await makeList("Trip", in: first)
+        _ = try quitting.pendingSnips.add(content: "Packing list", attachments: [], to: trip.id)
+
+        await library.setUnreadable(true)
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID])
+        await relaunched.resumePendingSnips(model: model)
+        let failed = try XCTUnwrap(relaunched.pendingSnips.snips.first)
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertEqual(failed.listID, trip.id)
+
+        await library.setUnreadable(false)
+        await model.load()
+        await relaunched.pendingSnips.retry(failed.requestID, using: model)
+        XCTAssertEqual(model.snips.map(\.listID), [trip.id])
+    }
+
     func testLaunchResumeLeavesASendFromBeforeTheLibraryLoadedToItsOwnSave() async throws {
         let library = ModelTestLibrary()
         let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
