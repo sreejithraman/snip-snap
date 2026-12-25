@@ -12,6 +12,8 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
   case commandInProgress(UUID)
   case resultPending(UUID)
   case outcomeUnknown(UUID)
+  case busyBeforeSending
+  case busyAfterSending(UUID)
   case requestNotFound
 
   var description: String {
@@ -28,6 +30,10 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
       "Snip Snap ran the command, but its result is in a library Snip Snap isn't showing yet. Once it is, check 'snipsnap status \(id)'."
     case .outcomeUnknown(let id):
       "The outcome of request \(id) is unknown. Inspect the snip or list before retrying."
+    case .busyBeforeSending:
+      "Snip Snap stayed busy, so this command did not run. It is safe to run the same command again."
+    case .busyAfterSending(let id):
+      "Snip Snap stayed busy, so the outcome of request \(id) is unknown. Check 'snipsnap status \(id)' before running the command again."
     case .requestNotFound: "No request with that UUID exists."
     }
   }
@@ -36,7 +42,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
     switch self {
     case .usage, .missingContent, .invalidRequestID: true
     case .importFailed, .appUnavailable, .commandInProgress, .resultPending, .outcomeUnknown,
-         .requestNotFound: false
+         .busyBeforeSending, .busyAfterSending, .requestNotFound: false
     }
   }
 }
@@ -112,11 +118,9 @@ struct SnipSnapCLI {
           try SnipCLIPrinter.printReceipt(receipt, json: options.json)
           return
         }
-        let store = SnipCLIRequestStore(rootURL: location.rootURL)
+        let store = SnipCLIService.store(rootURL: location.rootURL)
         do {
-          let readiness = try await location.launchIfNeeded(store: store)
-          let receipt = try await SnipCLIService.execute(request, store: store, readiness: readiness)
-          try await SnipCLIService.requireActiveScope(receipt.visibleScopeToken, store: store)
+          let receipt = try await SnipCLIService.run(request, at: location, store: store)
           try SnipCLIPrinter.printReceipt(receipt, json: options.json)
         } catch {
           if let cliError = error as? SnipSnapCLIError, case .importFailed = cliError {
@@ -127,11 +131,11 @@ struct SnipSnapCLI {
         try? await store.releaseReceipt(request.requestID)
       case .status(let id, let json):
         requestID = id
-        let store = SnipCLIRequestStore(rootURL: try applicationLocation().rootURL)
+        let store = SnipCLIService.store(rootURL: try applicationLocation().rootURL)
         let state = try await SnipCLIService.status(id, store: store)
         do {
           if case .completed(let receipt) = state {
-            try await SnipCLIService.requireActiveScope(receipt.visibleScopeToken, store: store)
+            try await SnipCLIService.requireActiveLibrary(for: receipt, store: store)
           }
           try SnipCLIPrinter.printState(state, requestID: id, json: json)
         } catch {

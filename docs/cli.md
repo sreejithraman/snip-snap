@@ -187,9 +187,12 @@ after the saved snip exists. CLI commands do not grant system permissions.
 Keep the exact arguments and `--request-id` for any write you may need to
 recover. Use `snipsnap status REQUEST_UUID --json` after a timeout. A processing
 or uncertain result is not a failed write; inspect its status and current data
-before starting another request. Retrying a completed request does not repeat
-its mutation. Payloads are compacted after display; created snip/list IDs remain
-available. Read again to obtain current revisions.
+before starting another request. If another process keeps the command queue
+locked for about 10 seconds, the command stops. Error code `app_unavailable`
+means it was not sent, so you can run the same command again. `outcome_unknown`
+means it may have run; check its status first. Retrying a completed request
+does not repeat its mutation. Payloads are compacted after display; created
+snip/list IDs remain available. Read again to obtain current revisions.
 
 Finish active editing or dialogs when a command asks you to. A command never
 silently discards an app edit or draft.

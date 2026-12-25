@@ -9,6 +9,8 @@ public actor SnipCLIRequestStore {
   private let paths: Paths
   private let now: @Sendable () -> Date
   private let readFile: @Sendable (URL) throws -> Data
+  /// Without one, a held request lock blocks the caller until it is released.
+  package nonisolated let lockWait: SnipStoreLockWait?
   private var processingPass = ProcessingPass.idle
   private var didExcludeRootFromBackup = false
   private var appSession = AppSession.none
@@ -21,15 +23,18 @@ public actor SnipCLIRequestStore {
     paths = Paths(rootURL: rootURL)
     now = Date.init
     readFile = { try Data(contentsOf: $0) }
+    lockWait = nil
   }
 
   package init(
     rootURL: URL, now: @escaping @Sendable () -> Date = Date.init,
-    readFile: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
+    readFile: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) },
+    lockWait: SnipStoreLockWait? = nil
   ) {
     paths = Paths(rootURL: rootURL)
     self.now = now
     self.readFile = readFile
+    self.lockWait = lockWait
   }
 
   public func publishActiveScopeToken(_ token: String) throws {
@@ -496,7 +501,7 @@ public actor SnipCLIRequestStore {
       try DurableFile.excludeFromBackup(paths.root)
       didExcludeRootFromBackup = true
     }
-    let lock = try SnipStoreFileLock(url: paths.lockURL)
+    let lock = try SnipStoreFileLock(url: paths.lockURL, wait: lockWait)
     defer { withExtendedLifetime(lock) {} }
     return try operation()
   }
