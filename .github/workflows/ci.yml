@@ -5,16 +5,42 @@ permissions:
   contents: read
 jobs:
   bench:
-    name: Library load benchmark (throwaway)
+    name: Sync event reads and red tests (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Fix, then base again on the same machine
+      - name: New tests on each fix and each mutation
         run: |
-          bash bench/run.sh ae17e513e3e6dff73a568f1beb2d095ebbad195b bench/OpenPanelFix.swift fix; fix=$?
-          bash bench/run.sh 60c9bff7 bench/OpenPanelBase.swift base
-          exit $fix
+          set +e
+          check() { # <label> <ref> <filter> <mutations...>
+            tree="$RUNNER_TEMP/$1"; ref=$2; filter=$3; label=$1; shift 3
+            git worktree add --detach "$tree" "$ref" > /dev/null 2>&1
+            for m in "$@"; do
+              git -C "$tree" checkout -q "$ref" -- .
+              python3 -I bench/mutate.py "$m" "$tree" || echo "RESULT mutation-not-applied $m"
+              swift test --package-path "$tree/Packages/SnipSnapLibrary" --filter "$filter" > "$RUNNER_TEMP/$m.log" 2>&1
+              echo "RESULT side=$label mutation=$m exit=$?"
+              grep -E "error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/$m.log" | cut -c1-300 | head -24
+            done
+          }
+          check events f24f75059e9fbeed300b714b2c3fd9a063809b94 'CloudSyncEventReadCountTests|CloudSyncPlanDecodeTests' fix separate-read reread-accepted stale-plan
+          check library ae17e513e3e6dff73a568f1beb2d095ebbad195b 'LibraryReadCountTests' fix eager-open no-swap-check cached-read
+          true
+      - name: Event time, the parent branch against this layer
+        run: |
+          set -o pipefail
+          flags="-c release -Xswiftc -enable-testing -Xswiftc -DDEBUG"
+          for side in parent:c4c9c85de1f894394534a038c563505b81fa89f8 layer:f24f75059e9fbeed300b714b2c3fd9a063809b94; do
+            tree="$RUNNER_TEMP/time-${side%%:*}"
+            git worktree add --detach "$tree" "${side#*:}" > /dev/null 2>&1
+            cp bench/CloudSyncPlanBenchTests.swift "$tree/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
+            swift build $flags --build-tests --package-path "$tree/Packages/SnipSnapLibrary" | tail -3
+          done
+          for round in 1 2; do for side in parent layer; do
+            swift test $flags --skip-build --package-path "$RUNNER_TEMP/time-$side/Packages/SnipSnapLibrary" \
+              --filter CloudSyncPlanBenchTests/testEventTime 2>&1 | grep -E "BENCH|error" | sed "s/^/side=$side round=$round /"
+          done; done
