@@ -157,6 +157,8 @@ package enum ClipboardBindingResetStep: Sendable {
     /// Cleared by `stop()`, since the caller drops the result of a run it stopped.
     private var settled: ClipboardSettledSync?
     private var refusedUpload: ClipboardRefusedUpload?
+    /// How often the user ended the delay, so an upload already running when they did starts none.
+    private var delaysEnded = 0
     private let now: @Sendable () -> ContinuousClock.Instant
     private var lifecycle = ClipboardCloudLifecycle.idle
     /// The started account reset that hasn't set history aside yet, so nothing may bind. The reset
@@ -214,7 +216,10 @@ package enum ClipboardBindingResetStep: Sendable {
 
     /// Lets a refused upload try again without waiting. Call it when the user asks to sync, even if
     /// a sync is running.
-    public func endUploadDelay() { refusedUpload = nil }
+    public func endUploadDelay() {
+        refusedUpload = nil
+        delaysEnded += 1
+    }
 
     /// Syncs while `isEnabled` holds. If it doesn't hold on entry or when the run is admitted, the
     /// service stops and returns local history. If it stops holding during the run, the service
@@ -348,16 +353,18 @@ package enum ClipboardBindingResetStep: Sendable {
                         try await performWithRetry(operationName: "clipboard save", owner: run.id) { @MainActor [runID = run.id, cancellation = run.cancellation] in
                             try await self.requireAccount(for: generation)
                             try self.checkCurrentRun(runID, isEnabled: isEnabled)
+                            let delaysEnded = self.delaysEnded
                             do {
                                 try await transport.save(snapshot, cancellation: cancellation)
-                            } catch where ClipboardRefusedUpload.covers(error) && !Task.isCancelled && self.isCurrentRun(runID) {
+                            } catch where ClipboardRefusedUpload.covers(error) && !Task.isCancelled && self.isCurrentRun(runID)
+                                && delaysEnded == self.delaysEnded {
                                 self.refusedUpload = ClipboardRefusedUpload(snapshot, error: error, after: self.refusedUpload, at: self.now())
                                 throw error
                             }
                         }
-                        refusedUpload = nil
                         uploaded = true
                     }
+                    refusedUpload = nil
                 }
                 catch ClipboardCloudError.conflict { continue }
                 try checkCurrentRun(run.id, isEnabled: isEnabled)

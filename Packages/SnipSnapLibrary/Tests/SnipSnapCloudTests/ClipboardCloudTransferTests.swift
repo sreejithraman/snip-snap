@@ -361,6 +361,33 @@ private final class ClipboardRecordDatabase: Sendable {
         await expectTries(5)
     }
 
+    @Test func aRefusalIsForgottenOnceNothingIsLeftToUpload() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["kept", "removed elsewhere"])
+        try await device.run(); try await other.run()
+        let removed = try #require(try await device.store.load().entries.first)
+        try await device.store.setPinned(true, id: removed.id)
+        database.refuseSaves(.quotaExceeded)
+        for _ in 0..<5 {
+            await #expect(throws: CKError.self) { try await device.run() }
+            device.clock.advance(.seconds(300))
+        }
+        database.acceptSaves()
+        try await other.store.delete(id: removed.id)
+        try await other.run()
+        try await device.run()
+
+        try await device.insert(["refused later"])
+        database.refuseSaves(.quotaExceeded)
+        await #expect(throws: CKError.self) { try await device.run() }
+        let tries = database.saveTries
+        device.clock.advance(.seconds(30))
+        await #expect(throws: CKError.self) { try await device.run() }
+        #expect(database.saveTries == tries + 1, "The first refusal waits 30 seconds, not five minutes")
+    }
+
     @Test func aRefusedUploadDoesNotHoldBackDownloads() async throws {
         let database = try ClipboardRecordDatabase()
         let full = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)

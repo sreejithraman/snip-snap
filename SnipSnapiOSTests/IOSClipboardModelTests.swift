@@ -217,12 +217,17 @@ final class IOSClipboardModelTests: IOSModelTestCase {
         preferences.set(true, forKey: "syncClipboardHistory")
         var madeStore: ClipboardHistoryStore?
         let start = ContinuousClock.now
+        let (heldGeneration, releaseGeneration) = AsyncStream<Void>.makeStream()
+        var holdsGeneration = false
         let model = IOSClipboardModel(
             rootURL: root,
             settings: SyncedContentSettingsModel(mode: .iCloudSync),
             containerIdentifier: "iCloud.org.example.snipsnap",
             preferences: preferences,
-            generation: { "account-generation-A" },
+            generation: {
+                if holdsGeneration { for await _ in heldGeneration {} }
+                return "account-generation-A"
+            },
             makeCloudService: { store, _, syncRootURL in
                 madeStore = store
                 return ClipboardCloudSyncService(store: store, syncRootURL: syncRootURL, makeTransport: { _ in cloud },
@@ -239,6 +244,16 @@ final class IOSClipboardModelTests: IOSModelTestCase {
         await model.synchronize()
         tries = await cloud.uploadTries
         XCTAssertEqual(tries, 2)
+
+        // Try Again joins a timer's sync that is already running.
+        holdsGeneration = true
+        let timer = Task.immediate { await model.synchronize(automatically: true) }
+        XCTAssertTrue(model.isSyncing)
+        await model.synchronize()
+        releaseGeneration.finish()
+        await timer.value
+        tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 3)
     }
 
     func testAccountResetSetsAsideUnboundClipboardHistoryWhileClipboardSyncIsOn() async throws {

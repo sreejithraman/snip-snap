@@ -951,6 +951,20 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         try await client.run()
         #expect(try await cloud.fetch().entries.count == 1)
     }
+    @Test func tryAgainDuringAnUploadThatIsRefusedLeavesNoDelay() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("refused"))
+        await cloud.pauseNextSave(thenThrow: CKError(.quotaExceeded))
+        let run = Task { try await client.run() }
+        try await requireSavePaused(cloud, during: run)
+        client.sync.endUploadDelay()
+        await cloud.resumeSave()
+        await #expect(throws: CKError.self) { try await run.value }
+        try await client.run()
+        #expect(try await cloud.fetch().entries.count == 1)
+    }
+
     @Test func anUploadItsCallerCancelledDoesNotDelayTheNextOne() async throws {
         let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: client.root) }
