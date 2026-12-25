@@ -39,9 +39,10 @@ final class LibraryLoadBench: StoreBackedTestCase {
         .perform(.restore(snips: snips), sortedBy: .manual)
     }
     let runs = count >= 5_000 ? 4 : 7
-    func measure(_ name: String, warm: Bool = true, _ body: () async throws -> Void) async throws {
+    func measure(_ name: String, prepare: () async throws -> Void = {}, _ body: () async throws -> Void) async throws {
       var cpu: [Double] = [], wall: [Double] = [], values = BenchCounters.Values()
       for index in 0..<runs {
+        try await prepare()
         _ = BenchCounters.take()
         let start = (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
         try await body()
@@ -114,9 +115,26 @@ final class LibraryLoadBench: StoreBackedTestCase {
       await model.setDoneNow(true, ids: [id], to: pasteboard)
       XCTAssertEqual(model.snips.first { $0.id == id }?.isDone, true)
     }
-    try await measure("undo-done") {
-      guard let toast = model.toast else { return }
+    var undoing = snips[0].id
+    try await measure("undo-done", prepare: {
+      undoing = snips[next].id
+      next += 1
+      await model.setDoneNow(true, ids: [undoing], to: pasteboard)
+      XCTAssertEqual(try XCTUnwrap(model.toast).action, .undoDone)
+    }) {
+      let toast = try XCTUnwrap(model.toast)
       await model.performToastActionNow(toast)
+      XCTAssertEqual(model.snips.first { $0.id == undoing }?.isDone, false)
+    }
+    try await measure("undo-delete", prepare: {
+      undoing = snips[next].id
+      next += 1
+      await model.deleteSelectionNow(ids: [undoing])
+      XCTAssertEqual(try XCTUnwrap(model.toast).action, .undoDelete)
+    }) {
+      let toast = try XCTUnwrap(model.toast)
+      await model.performToastActionNow(toast)
+      XCTAssertTrue(model.snips.contains { $0.id == undoing })
     }
     try await measure("delete") {
       let id = snips[next].id
