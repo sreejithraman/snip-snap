@@ -1716,6 +1716,46 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
     }
 
+    @Test func anIntactFileThatCannotBeWrittenHoldsBackNoUpload() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        let fresh = ClipboardClient(cloud)
+        defer { for client in [a, b, fresh] { try? FileManager.default.removeItem(at: client.root) } }
+        _ = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let copy = try b.files.url(for: try #require(try await b.store.load().entries.first?.ownedFiles.first))
+        let folder = copy.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+
+        let reopened = ClipboardClient(reopening: b, cloud)
+        let text = entry("new text")
+        try await reopened.store.insert(text)
+        try await reopened.run()
+        #expect(try await fresh.run().entries.contains { $0.id == text.id })
+    }
+
+    @Test func aSharedScriptStaysExecutable() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root) }
+        let script = a.root.appendingPathComponent("script.sh")
+        try FileManager.default.createDirectory(at: a.root, withIntermediateDirectories: true)
+        try Data("echo hi".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let clip = ClipboardEntry(items: [.init(representations: [
+            .init(type: "public.file-url", data: Data(script.absoluteString.utf8))
+        ])])
+        try await a.store.insert(clip); try await a.store.setPinned(true, id: clip.id)
+        let copy = try a.files.url(for: try #require(try await a.store.load().entries.first?.ownedFiles.first))
+        try await a.settle()
+        for contents in ["echo hi", "ECHO HI"] {
+            try Data(contents.utf8).write(to: copy)
+            try await ClipboardClient(reopening: a, cloud).run()
+            #expect(try Data(contentsOf: copy) == Data("echo hi".utf8))
+            let mode = try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int
+            #expect(mode == 0o755)
+        }
+    }
+
     @Test func aDamagedFileWhoseRestoreFailedIsRestoredByTheNextPass() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         let fresh = ClipboardClient(cloud)
