@@ -40,6 +40,13 @@ final class CloudBatchTable<Key: Hashable, Row: PersistentModel> {
 
   func first(_ key: Key) throws -> Row? { try all(key).first }
 
+  /// The one row for a key that the store does not keep unique, or `error` if there are more.
+  func only(_ key: Key, orThrow error: some Error) throws -> Row? {
+    let found = try all(key)
+    guard found.count < 2 else { throw error }
+    return found.first
+  }
+
   func insert(_ row: Row) {
     context.insert(row)
     rowsByKey[key(row)]?.append(row)
@@ -91,6 +98,7 @@ final class CloudFullBatchRows {
   let pins: CloudBatchTable<UUID, StoredSnipPinRecord>
   let doneDates: CloudBatchTable<UUID, StoredSnipDoneRecord>
   let conflicts: CloudBatchTable<String, StoredCloudFullConflict>
+  /// By event key, which is what the rest of sync matches an event on.
   let recoveryEvents: CloudBatchTable<String, StoredCloudRecoveryEvent>
   let quarantines: CloudBatchTable<String, StoredCloudMappingQuarantine>
   let publicationsBySnip: CloudBatchTable<UUID, StoredCloudAttachmentPublication>
@@ -121,8 +129,10 @@ final class CloudFullBatchRows {
     conflicts = CloudBatchTable(context, key: { $0.id }) { ids in
       FetchDescriptor(predicate: #Predicate<StoredCloudFullConflict> { ids.contains($0.id) })
     }
-    recoveryEvents = CloudBatchTable(context, key: { $0.id }) { ids in
-      FetchDescriptor(predicate: #Predicate<StoredCloudRecoveryEvent> { ids.contains($0.id) })
+    recoveryEvents = CloudBatchTable(context, key: { $0.eventKey }) { eventKeys in
+      FetchDescriptor(predicate: #Predicate<StoredCloudRecoveryEvent> {
+        $0.namespaceKey == namespaceKey && eventKeys.contains($0.eventKey)
+      })
     }
     quarantines = CloudBatchTable(context, key: { $0.id }) { ids in
       FetchDescriptor(predicate: #Predicate<StoredCloudMappingQuarantine> { ids.contains($0.id) })
@@ -171,10 +181,10 @@ final class CloudFullBatchRows {
     try conflicts.load(conflictInputs.map {
       StoredCloudFullConflict.key(namespaceKey: namespaceKey, conflictKey: $0.key)
     })
-    try recoveryEvents.load((conflictInputs.compactMap(\.recovery) + batch.recoveryReviews.map(\.recovery)).map {
-      Self.recoveryEventID(
-        namespaceKey: namespaceKey, eventKey: SwiftDataSnipLibrary.recoveryEventKey($0.id))
-    })
+    let reviewed = conflictInputs.compactMap(\.recovery) + batch.recoveryReviews.map(\.recovery)
+    let fetchIDs = batch.recoveryChanges.map(\.expected.batchID) + batch.recoveryInputs.map(\.batchID)
+    try recoveryEvents.load(reviewed.map { SwiftDataSnipLibrary.recoveryEventKey($0.id) }
+      + fetchIDs.map(SwiftDataSnipLibrary.fullRecoveryEventKey))
     try quarantines.load(batch.items.compactMap(\.quarantine).map {
       StoredCloudMappingQuarantine.key(namespaceKey: namespaceKey, key: $0.key)
     })
@@ -243,9 +253,5 @@ final class CloudFullBatchRows {
       namespaceKey: namespaceKey,
       reference: CloudEntityReference(kind: kind, domainID: row.domainID)
     )
-  }
-
-  static func recoveryEventID(namespaceKey: String, eventKey: String) -> String {
-    "\(namespaceKey)|\(eventKey)"
   }
 }

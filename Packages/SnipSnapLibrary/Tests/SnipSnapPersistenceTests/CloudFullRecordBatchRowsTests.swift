@@ -138,6 +138,44 @@ final class CloudFullRecordBatchRowsTests: XCTestCase {
     XCTAssertEqual(Set(after.snips.map(\.content)), ["edited", "added"])
   }
 
+  func testAReviewWhoseStoredIDIsDamagedIsNotStoredAgain() async throws {
+    let world = try World()
+    defer { world.remove() }
+    let snip = world.snip(UUID(), "one")
+    let conflict = world.conflict(snip, key: "review")
+    let replay = [world.item(snip, .none, .none, revision: 1, conflict: conflict)]
+    try await world.apply([world.item(snip, .requireMissing, .upsertSnip(snip), conflict: conflict)])
+    try StoreDump.execute(world.url, ["UPDATE ZSTOREDCLOUDRECOVERYEVENT SET ZID = 'damaged'"])
+    let events = try world.rows("ZSTOREDCLOUDRECOVERYEVENT")
+    XCTAssertEqual(events.count, 1)
+
+    try await world.apply(replay)
+    XCTAssertEqual(try world.rows("ZSTOREDCLOUDRECOVERYEVENT"), events)
+
+    // Two events under one event key leave no way to tell which one is meant.
+    try world.copyRecoveryEvents()
+    let before = try world.rows()
+    await world.assertFails(.invalidConflictReplay,
+      [world.item(snip, .none, .none, revision: 2, conflict: conflict)])
+    XCTAssertEqual(try world.rowsWithoutStagedBatches(), before)
+  }
+
+  func testTwoStoredEventsForOneFailedFetchStopTheBatchThatResolvesIt() async throws {
+    let world = try World()
+    defer { world.remove() }
+    let failed = CloudFullRecoveryInput(namespaceKey: world.namespace.rawValue, batchID: UUID(),
+      kind: .retryableFetch, outboundData: Data(), resultData: Data("failed".utf8))
+    try await world.store.recordCloudFullRecovery(failed)
+    try world.copyRecoveryEvents()
+    let before = try world.rows()
+    XCTAssertEqual(try world.rows("ZSTOREDCLOUDRECOVERYEVENT").count, 2)
+
+    let snip = world.snip(UUID(), "new")
+    await world.assertFails(.invalidBatchReplay, [world.item(snip, .requireMissing, .upsertSnip(snip))],
+      recoveryChanges: [CloudFullRecoveryChange(expected: failed, replacement: nil)])
+    XCTAssertEqual(try world.rowsWithoutStagedBatches(), before)
+  }
+
   func testTwoStoredRowsForOneListStillStopABatch() async throws {
     let world = try World()
     defer { world.remove() }
@@ -223,24 +261,36 @@ private struct World {
         conflictingFields: [.text])))
   }
 
-  func apply(_ items: [CloudFullBatchItem], transitions: [CloudAttachmentTransition] = []) async throws {
+  func apply(
+    _ items: [CloudFullBatchItem], recoveryChanges: [CloudFullRecoveryChange] = [],
+    transitions: [CloudAttachmentTransition] = []
+  ) async throws {
     let batch = CloudFullBatchCommit(
       namespaceKey: namespace.rawValue, batchID: UUID(), expectedEngineState: nil, nextEngineState: nil,
-      attachmentTransitions: transitions, items: items)
+      recoveryChanges: recoveryChanges, attachmentTransitions: transitions, items: items)
     try await store.stageCloudFullBatch(batch)
     let result = try await store.commitCloudFullBatch(batch)
     XCTAssertEqual(result, .applied)
   }
 
   func assertFails(
-    _ expected: CloudFullStorageError, _ items: [CloudFullBatchItem], line: UInt = #line
+    _ expected: CloudFullStorageError, _ items: [CloudFullBatchItem],
+    recoveryChanges: [CloudFullRecoveryChange] = [], line: UInt = #line
   ) async {
     do {
-      try await apply(items)
+      try await apply(items, recoveryChanges: recoveryChanges)
       XCTFail("Expected \(expected)", line: line)
     } catch {
       XCTAssertEqual(error as? CloudFullStorageError, expected, line: line)
     }
+  }
+
+  func copyRecoveryEvents() throws {
+    try StoreDump.execute(url, [
+      "CREATE TEMP TABLE copies AS SELECT * FROM ZSTOREDCLOUDRECOVERYEVENT",
+      "UPDATE copies SET Z_PK = Z_PK + 1000, ZID = ZID || ' copy'",
+      "INSERT INTO ZSTOREDCLOUDRECOVERYEVENT SELECT * FROM copies",
+    ])
   }
 
   func fetches(_ work: () async throws -> Void) async throws -> Int {

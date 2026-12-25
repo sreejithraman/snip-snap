@@ -163,19 +163,24 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     )
   }
 
+  static func fullRecoveryEventKey(_ batchID: UUID) -> String {
+    "full-recovery-\(batchID.uuidString.lowercased())"
+  }
+
   static func insertFullRecoveryIfNeeded(
     _ input: CloudFullRecoveryInput,
     rows: CloudFullBatchRows
   ) throws {
-    let eventKey = "full-recovery-\(input.batchID.uuidString.lowercased())"
+    guard input.namespaceKey == rows.namespaceKey else { throw CloudFullStorageError.invalidBatchReplay }
+    let eventKey = fullRecoveryEventKey(input.batchID)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let payload = try CloudWirePayloadEnvelope(
       format: .fullRecordV1,
       payload: encoder.encode(input)
     ).encoded()
-    if let current = try rows.recoveryEvents.first(
-      CloudFullBatchRows.recoveryEventID(namespaceKey: input.namespaceKey, eventKey: eventKey))
+    if let current = try rows.recoveryEvents.only(
+      eventKey, orThrow: CloudFullStorageError.invalidBatchReplay)
     {
       guard current.payload == payload else { throw CloudFullStorageError.invalidBatchReplay }
       return
@@ -204,9 +209,8 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         replacement.kind == .retryableFetch || replacement.kind == .terminalFetch
       else { throw CloudFullStorageError.invalidBatchReplay }
     }
-    let key = "full-recovery-\(expected.batchID.uuidString.lowercased())"
-    guard let current = try rows.recoveryEvents.first(
-      CloudFullBatchRows.recoveryEventID(namespaceKey: namespaceKey, eventKey: key)),
+    guard let current = try rows.recoveryEvents.only(
+      fullRecoveryEventKey(expected.batchID), orThrow: CloudFullStorageError.invalidBatchReplay),
       let envelope = CloudWirePayloadEnvelope.decode(current.payload),
       envelope.format == .fullRecordV1,
       try JSONDecoder().decode(CloudFullRecoveryInput.self, from: envelope.payload) == expected
