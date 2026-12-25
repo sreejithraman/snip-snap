@@ -14,5 +14,5 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
       - run: |
-          bash bench/repeat.sh base 648c4afdf5442d892a836fba7bca29e22c2f7879 400
-          bash bench/repeat.sh read origin/perf/10wh-accepted-row-read 400
+          bash bench/repeat.sh base 648c4afdf5442d892a836fba7bca29e22c2f7879 500
+          bash bench/repeat.sh read origin/perf/10wh-accepted-row-read 500
