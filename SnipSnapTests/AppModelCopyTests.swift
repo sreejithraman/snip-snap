@@ -360,6 +360,26 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testCleanupWaitsForAFileOfferedByAnotherAppWithoutAskingForIt() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        history.setPaused(true)
+        let provider = ClipboardPrivateDataProvider()
+        let item = NSPasteboardItem()
+        item.setDataProvider(provider, forTypes: [.fileURL])
+        history.pasteboard.clearContents()
+        XCTAssertTrue(history.pasteboard.writeObjects([item]))
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertFalse(provider.didRead)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        history.pasteboard.clearContents()
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
     func testUnreadableClipboardHistoryKeepsRemovedAttachmentFiles() async throws {
         let (model, snip, stored) = try await modelWithStoredAttachment(
             clipboardHistoryData: Data("not clipboard history".utf8)

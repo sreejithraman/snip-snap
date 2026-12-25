@@ -14,25 +14,15 @@ final class AttachmentFilesInUse {
         self.history = history
     }
 
-    /// Nil when clipboard history can't be read, so the files it uses are unknown.
+    /// Nil when that's unknown: clipboard history can't be read, or the clipboard offers a file.
+    /// The file isn't looked up, since asking another app for its data can stall.
     func attachmentIDs() async -> Set<UUID>? {
         await history.waitForInitialLoad()
-        guard history.hasReadStoredHistory else { return nil }
-        let offered = await Self.filesOffered(by: history.pasteboard.name)
-        let files = offered + Array(drafts.attachmentURLs)
-            + history.entries.flatMap(\.fileURLs) + filesInInlineEdit()
+        guard history.hasReadStoredHistory,
+              let offered = history.pasteboard.pasteboardItems,
+              !offered.contains(where: { $0.types.contains(.fileURL) }) else { return nil }
+        let files = Array(drafts.attachmentURLs) + history.entries.flatMap(\.fileURLs) + filesInInlineEdit()
         // A stored file's folder is named for its attachment.
         return Set(files.compactMap { UUID(uuidString: $0.deletingLastPathComponent().lastPathComponent) })
-    }
-
-    /// Reads the clipboard itself, since a snip, history or a restored selection can put a file there.
-    private nonisolated static func filesOffered(by name: NSPasteboard.Name) async -> [URL] {
-        await Task.detached {
-            let pasteboard = NSPasteboard(name: name)
-            guard pasteboard.types?.contains(.fileURL) == true else { return [] }
-            return (pasteboard.pasteboardItems ?? []).compactMap { item in
-                item.string(forType: .fileURL).flatMap(URL.init(string:))
-            }
-        }.value
     }
 }
