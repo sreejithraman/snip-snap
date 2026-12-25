@@ -810,6 +810,36 @@ extension SnipSnapiOSUITests {
         keepScreenshot(of: app, named: "Pointer over Work in the rail")
     }
 
+    func testRailArrowKeysKeepThePageBehindAnAttachmentPreview() throws {
+        continueAfterFailure = false
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("XCTest key events reach the rail only on iPad.")
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launchApp(withAttachments: true)
+        let clipboard = app.buttons["clipboard-sidebar"]
+        guard clipboard.waitForExistence(timeout: 5) else {
+            throw XCTSkip("This check needs the regular-width rail.")
+        }
+        let inbox = app.buttons["list-Inbox"]
+        inbox.tap()
+        waitForSelection(inbox, "Inbox starts selected")
+        app.buttons["compact-attachment-preview-sample.png"].tap()
+        let image = app.images["Image preview"]
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+
+        app.typeKey(.upArrow, modifierFlags: [])
+        app.buttons["dismiss-attachment-image"].tap()
+        XCTAssertTrue(image.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(inbox.isSelected, "An arrow key must not change the page behind a preview.")
+        // The preview counts as open until its closing animation ends.
+        let isSettled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: inbox)
+        XCTAssertEqual(XCTWaiter.wait(for: [isSettled], timeout: 3), .completed)
+        Thread.sleep(forTimeInterval: 1)
+        app.typeKey(.upArrow, modifierFlags: [])
+        waitForSelection(clipboard, "Arrow keys work again once the preview closes")
+    }
+
     private func waitForSelection(_ element: XCUIElement, _ description: String) {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 3), .completed, description)
