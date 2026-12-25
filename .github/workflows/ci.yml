@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   proof:
-    name: Tests and mutants of both fixes (throwaway)
+    name: Tests and mutants of the review fixes (throwaway)
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -13,8 +13,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
+      - name: Settlement and read counts
+        run: bash bench/proof/run.sh loads origin/bench/10wh-w14-next-loads "CloudSyncStatusTests|CloudSyncEventReadCountTests|CloudSyncPlanDecodeTests"
       - name: Decode fix
-        run: bash bench/proof/run.sh decode origin/perf/10wh-sync-pass "CloudSnipMatchProofTests|CloudSyncPlanDecodeTests"
-      - name: Read fix
         if: success() || failure()
-        run: bash bench/proof/run.sh read origin/perf/10wh-accepted-row-read "CloudAcceptedRowReadTests|StoredLibraryReaderTests"
+        run: bash bench/proof/run.sh decode origin/bench/10wh-w14-next-pass "CloudSnipMatchProofTests|CloudSyncPlanDecodeTests|CloudSyncEventReadCountTests|CloudSyncStatusTests"
