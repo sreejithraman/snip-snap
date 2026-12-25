@@ -41,6 +41,8 @@ final class StoredLibraryReaderTests: XCTestCase {
       ("no completion dates", ["DELETE FROM ZSTOREDSNIPDONERECORD"], true),
       ("unknown list color", ["UPDATE ZSTOREDLISTRECORD SET ZCOLORPRESETID = 'plaid'"], true),
       ("empty text", ["UPDATE \(snip) SET ZCONTENT = ''"], true),
+      ("missing text", ["UPDATE \(snip) SET ZCONTENT = NULL WHERE \(first) \(snip))"], true),
+      ("missing date", ["UPDATE \(snip) SET ZCREATEDAT = NULL WHERE \(first) \(snip))"], true),
       ("unknown origin", ["UPDATE \(snip) SET ZORIGIN = 'elsewhere' WHERE \(first) \(snip))"], false),
       ("invalid order key", ["UPDATE \(metadata) SET ZORDERKEYDATA = x'0100'"], false),
       ("missing attachment", ["DELETE FROM ZSTOREDATTACHMENTRECORD"], false),
