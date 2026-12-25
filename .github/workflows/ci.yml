@@ -5,29 +5,66 @@ permissions:
   contents: read
 env:
   BASE: 9cc81fca
-  FIX: 54fac38171a300d79be78568be87465fffb46061
+  PRIOR: 54fac38171a300d79be78568be87465fffb46061
+  FIX: 5d58b19f48871a37b5505a96b6203eaab00a94d4
 jobs:
-  corrupt:
-    name: Which duplicate row is updated (throwaway)
+  recheck:
+    name: Recheck the recovery lookup (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 50
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
+      - name: New tests on each version
+        run: |
+          set +e
+          pkg=Packages/SnipSnapLibrary; sources=$pkg/Sources
+          names='testAReviewWhoseStoredIDIsDamaged|testTwoStoredEventsForOneFailedFetch|testAGoodRefetchClears'
+          run() { # <side> <filter>
+            swift test --package-path "$tree/$pkg" --filter "$2" > "$RUNNER_TEMP/$1.log" 2>&1
+            echo "RESULT side=$1 exit=$?"
+            grep -E "error:|Fatal|Executed" "$RUNNER_TEMP/$1.log" | cut -c1-420 | sort -u | head -14
+          }
+          tree="$RUNNER_TEMP/tests"
+          git worktree add --detach "$tree" "$FIX"
+          run fix "$names"
+          rows="$tree/$sources/SnipSnapPersistence/SwiftDataCloudFullRecordBatchRows.swift"
+          grep -c 'guard found.count < 2 else' "$rows"
+          sed -i '' '/guard found.count < 2 else/d' "$rows"
+          run no-ambiguity-check "$names"
+          git -C "$tree" checkout -q "$PRIOR" -- "$sources"
+          run prior-lookup "$names"
+          tree="$RUNNER_TEMP/basetests"
+          git worktree add --detach "$tree" "$BASE"
+          git -C "$tree" checkout -q "$FIX" -- $pkg/Tests/SnipSnapCloudTests/CloudFullSyncFetchSafetyTests.swift
+          run base "testAGoodRefetchClears"
+          true
       - name: Build
         run: |
           set -eo pipefail
           bash bench/build.sh fix "$FIX"
           bash bench/build.sh base "$BASE"
-      - name: Detail
+      - name: Same batches, same stores
         run: |
-          export SWIFT_DETERMINISTIC_HASHING=1
-          for side in fix base; do
-            for launch in 1 2; do
-              swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build \
-                --package-path "$RUNNER_TEMP/$side/Packages/SnipSnapLibrary" --filter "CorruptCompare/testDetail" 2>&1 \
-                | grep -E "DETAIL|error|Executed" | sed "s/^/SIDE $side $launch /"
-            done
-          done
+          set +e
+          bash bench/compare.sh fix; a=$?
+          bash bench/compare.sh base; b=$?
+          diff "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/fix.txt" > "$RUNNER_TEMP/diff.txt"; d=$?
+          echo "COMPARE diff_lines=$(wc -l < "$RUNNER_TEMP/diff.txt") status=$d"
+          cut -c1-900 "$RUNNER_TEMP/diff.txt" | head -20
+          exit $((a + b + d))
+      - name: Read counts
+        if: success() || failure()
+        run: |
+          BENCH_PLAN=receive:100:0:1,receive:1000:0:2,confirm:1000:0:1,update:1000:100:1 bash bench/test.sh fix testPlan
+      - name: Two rows under one key
+        if: success() || failure()
+        run: |
+          set +e
+          bash bench/corrupt.sh fix; a=$?
+          bash bench/corrupt.sh base; b=$?
+          diff "$RUNNER_TEMP/base-corrupt.txt" "$RUNNER_TEMP/fix-corrupt.txt"
+          echo "CORRUPT diff status=$?"
+          exit $((a + b))
