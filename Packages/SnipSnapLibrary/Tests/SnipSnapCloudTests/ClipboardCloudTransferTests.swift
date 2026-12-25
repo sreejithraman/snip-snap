@@ -17,6 +17,10 @@ private final class ClipboardRecordDatabase: Sendable {
         var heldRead: CheckedContinuation<Void, Never>?
         var saveRefusal: CKError.Code?
         var saveTries = 0
+        /// Saves that succeed before `saveRefusal` applies.
+        var savesBeforeRefusal = 0
+        var payloadsStored = 0
+        var losesNextResponse = false
     }
     private let state = Mutex(State())
     private let directory = FileManager.default.temporaryDirectory
@@ -37,7 +41,15 @@ private final class ClipboardRecordDatabase: Sendable {
     func dropConnection(afterPayloadReads count: Int) { state.withLock { $0.readsBeforeDrop = count } }
     func restoreConnection() { state.withLock { $0.readsBeforeDrop = .max } }
     var saveTries: Int { state.withLock { $0.saveTries } }
-    func refuseSaves(_ code: CKError.Code) { state.withLock { $0.saveRefusal = code } }
+    func refuseSaves(_ code: CKError.Code, after count: Int = 0) {
+        state.withLock { $0.saveRefusal = code; $0.savesBeforeRefusal = count }
+    }
+    /// Stores the next record, but reports a dropped connection.
+    func loseNextSaveResponse() { state.withLock { $0.losesNextResponse = true } }
+    var payloadsStored: Int { state.withLock { $0.payloadsStored } }
+    var payloadRecordCount: Int { state.withLock { $0.assets.keys.filter { $0 != "manifest" }.count } }
+    /// Empties iCloud between two passes, as if another device made the zone again.
+    func removeAllRecords() { state.withLock { $0.assets = [:] } }
     func acceptSaves() { state.withLock { $0.saveRefusal = nil } }
     func holdNextPayloadRead() { state.withLock { $0.holdsNextPayloadRead = true } }
     func payloadReadHeld(within timeout: Duration = .seconds(5)) async -> Bool {
@@ -100,6 +112,10 @@ private final class ClipboardRecordDatabase: Sendable {
     private func write(_ saving: [CKRecord], deleting: [CKRecord.ID]) throws -> CloudKitDatabaseCalls.RecordResults {
         let refusal = state.withLock { state in
             state.saveTries += 1
+            if state.saveRefusal != nil, state.savesBeforeRefusal > 0 {
+                state.savesBeforeRefusal -= 1
+                return CKError.Code?.none
+            }
             return state.saveRefusal
         }
         if let refusal { throw CKError(refusal) }
@@ -108,13 +124,21 @@ private final class ClipboardRecordDatabase: Sendable {
             let source = try #require((record["payload"] as? CKAsset)?.fileURL)
             let asset = directory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.copyItem(at: source, to: asset)
-            state.withLock { $0.assets[record.recordID.recordName] = asset }
+            state.withLock { state in
+                state.assets[record.recordID.recordName] = asset
+                if record.recordID.recordName != "manifest" { state.payloadsStored += 1 }
+            }
             results.saveResults[record.recordID] = .success(record)
         }
         for id in deleting {
             state.withLock { $0.assets[id.recordName] = nil }
             results.deleteResults[id] = .success(())
         }
+        let losesResponse = state.withLock { state in
+            defer { state.losesNextResponse = false }
+            return state.losesNextResponse
+        }
+        if losesResponse { throw CKError(.serverResponseLost) }
         return results
     }
 }
@@ -349,6 +373,67 @@ private final class ClipboardRecordDatabase: Sendable {
         database.refuseSaves(.quotaExceeded)
         await #expect(throws: CKError.self) { try await full.run() }
         #expect(try await full.texts() == ["refused", "from another device"])
+    }
+
+    @Test func anUploadThatPartlyFailedResumesWithWhatItStored() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(texts)
+        database.refuseSaves(.quotaExceeded, after: 5)
+        for _ in 0..<3 {
+            await #expect(throws: CKError.self) { try await device.run() }
+            device.sync.endUploadDelay()
+        }
+        #expect(database.payloadsStored == 5)
+        database.acceptSaves()
+        try await device.run()
+        #expect(database.payloadsStored == texts.count)
+        #expect(database.payloadRecordCount == texts.count)
+        try await other.run()
+        #expect(try await other.texts() == Set(texts))
+    }
+
+    @Test func aPayloadStoredForAnEntryDeletedSinceIsRemoved() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        try await device.insert(texts)
+        database.refuseSaves(.quotaExceeded, after: texts.count)
+        await #expect(throws: CKError.self) { try await device.run() }
+        #expect(database.payloadRecordCount == texts.count, "Only the manifest was refused")
+        let deleted = try #require(try await device.store.load().entries.first)
+        try await device.store.delete(id: deleted.id)
+        database.acceptSaves()
+        try await device.run()
+        #expect(database.payloadsStored == texts.count)
+        #expect(database.payloadRecordCount == texts.count - 1)
+    }
+
+    @Test func aPayloadWhoseResponseWasLostIsNotStoredTwice() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        try await device.insert(texts)
+        database.loseNextSaveResponse()
+        try await device.run()
+        #expect(database.payloadRecordCount == texts.count)
+    }
+
+    /// A manifest that listed the vanished payloads would stop sync on every device.
+    @Test func storedPayloadsThatVanishedAreStoredAgain() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(texts)
+        database.refuseSaves(.quotaExceeded, after: 5)
+        await #expect(throws: CKError.self) { try await device.run() }
+        database.removeAllRecords()
+        database.acceptSaves()
+        device.sync.endUploadDelay()
+        try await device.run()
+        try await other.run()
+        #expect(try await other.texts() == Set(texts))
     }
 
     @Test func aDroppedUploadKeepsItsOwnShortRetries() async throws {
