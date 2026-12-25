@@ -115,15 +115,48 @@ final class LibraryReadReuseTests: XCTestCase {
 
   func testARemovedOrDamagedStoreIsNotAnsweredFromMemory() async throws {
     let cache = LibraryReadCache()
-    do { _ = try await makeLibrary("Gone", cache: cache) }
-    try await assertReads(try open(cache), ["Gone"], reused: false)
+    let held = try await makeLibrary("Gone", cache: cache)
+    try await assertReads(held, ["Gone"], reused: true)
     try removeStore()
     try await assertReads(try open(cache), [], reused: false)
+    withExtendedLifetime(held) {}
 
     try removeStore()
     try Data(repeating: 0x5A, count: 8_192).write(to: storeURL)
     XCTAssertThrowsError(try open(cache)) {
       XCTAssertEqual($0 as? SnipLibraryError, .invalidStore)
+    }
+  }
+
+  func testALogThatCannotBeCheckedIsNotTakenForAnEmptyOne() throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try Data("store".utf8).write(to: storeURL)
+    let log = URL(fileURLWithPath: storeURL.path + "-wal")
+    let noLog = try XCTUnwrap(StoreFileRevision(storeURL: storeURL))
+    XCTAssertNil(noLog.log)
+
+    // A link to itself makes the check fail without a missing file.
+    try FileManager.default.createSymbolicLink(at: log, withDestinationURL: log)
+    XCTAssertNil(StoreFileRevision(storeURL: storeURL))
+
+    try FileManager.default.removeItem(at: log)
+    try Data().write(to: log)
+    XCTAssertEqual(StoreFileRevision(storeURL: storeURL), noLog)
+  }
+
+  func testAFileWithCoarseTimesIsReadEveryTime() async throws {
+    let library = try await makeLibrary("Kept")
+    try await assertReads(library, ["Kept"], reused: true)
+    var times = [timespec(tv_sec: 1_700_000_000, tv_nsec: 0), timespec(tv_sec: 1_700_000_000, tv_nsec: 0)]
+    for suffix in ["", "-wal"] {
+      XCTAssertEqual(utimensat(AT_FDCWD, storeURL.path + suffix, &times, 0), 0)
+      try await assertReads(library, ["Kept"], reused: false)
+      try await assertReads(library, ["Kept"], reused: false)
+      times = [timespec(tv_sec: 1_700_000_000, tv_nsec: 1), timespec(tv_sec: 1_700_000_000, tv_nsec: 1)]
+      XCTAssertEqual(utimensat(AT_FDCWD, storeURL.path + suffix, &times, 0), 0)
+      try await assertReads(library, ["Kept"], reused: false)
+      try await assertReads(library, ["Kept"], reused: true)
+      times = [timespec(tv_sec: 1_700_000_000, tv_nsec: 0), timespec(tv_sec: 1_700_000_000, tv_nsec: 0)]
     }
   }
 

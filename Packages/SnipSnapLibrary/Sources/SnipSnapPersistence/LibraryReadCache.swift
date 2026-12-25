@@ -6,15 +6,26 @@ import Synchronization
 /// the same path gives a different revision.
 struct StoreFileRevision: Equatable, Sendable {
   struct File: Equatable, Sendable {
+    enum Status {
+      case found(File), missing, unknown
+
+      init(_ path: String) {
+        var info = stat()
+        if stat(path, &info) == 0 {
+          self = .found(File(info))
+        } else {
+          self = errno == ENOENT ? .missing : .unknown
+        }
+      }
+    }
+
     let device: Int32
     let inode: UInt64
     let size: Int64
     let modified: [Int]
     let changed: [Int]
 
-    init?(_ path: String) {
-      var info = stat()
-      guard stat(path, &info) == 0 else { return nil }
+    private init(_ info: stat) {
       device = info.st_dev
       inode = info.st_ino
       size = info.st_size
@@ -23,16 +34,25 @@ struct StoreFileRevision: Equatable, Sendable {
     }
 
     func isSameFile(as other: File) -> Bool { device == other.device && inode == other.inode }
+
+    /// Some disks keep times in whole seconds or milliseconds. Two saves can share such a time.
+    var hasFineTimes: Bool { modified[1] % 1_000_000 != 0 }
   }
 
   let main: File
   /// The write-ahead log, or nil while it is missing or empty. Opening a store makes an empty one.
   let log: File?
 
+  /// Nil when the files can't show which contents they hold, so a read must not be reused.
   init?(storeURL: URL) {
-    guard let main = File(storeURL.path) else { return nil }
+    guard case .found(let main) = File.Status(storeURL.path), main.hasFineTimes else { return nil }
     self.main = main
-    log = File(storeURL.path + "-wal").flatMap { $0.size > 0 ? $0 : nil }
+    switch File.Status(storeURL.path + "-wal") {
+    case .missing: log = nil
+    case .found(let file) where file.size == 0: log = nil
+    case .found(let file) where file.hasFineTimes: log = file
+    case .found, .unknown: return nil
+    }
   }
 }
 
@@ -75,7 +95,10 @@ struct LibraryReadReuse {
   init(cache: LibraryReadCache, storeURL: URL) {
     self.cache = cache
     self.storeURL = storeURL
-    openedFile = StoreFileRevision(storeURL: storeURL)?.main
+    switch StoreFileRevision.File.Status(storeURL.path) {
+    case .found(let file): openedFile = file
+    case .missing, .unknown: openedFile = nil
+    }
   }
 
   /// Take this under the store lock, before the read it describes.
