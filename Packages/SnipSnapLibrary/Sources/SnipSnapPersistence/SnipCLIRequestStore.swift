@@ -120,7 +120,7 @@ public actor SnipCLIRequestStore {
         }
       }
       switch try storedRequest(
-        request.requestID, readingReceipt: { try readReceipt($0) }, shows: { _ in true }
+        request.requestID, readingReceipt: { try currentReceipt($0) }, shows: { _ in true }
       ) {
       case .completed(let receipt):
         guard receipt.visibleScopeToken == request.scopeToken else {
@@ -198,7 +198,7 @@ public actor SnipCLIRequestStore {
     try withLock {
       let scopeToken = try readScopeToken()
       switch try storedRequest(
-        requestID, readingReceipt: { try readReceipt($0) },
+        requestID, readingReceipt: { try currentReceipt($0) },
         shows: { receipt in
           receipt.visibleScopeToken == scopeToken
             || (receipt.visibleScopeToken != receipt.scopeToken
@@ -329,13 +329,14 @@ public actor SnipCLIRequestStore {
           stored = receipt.status == .success
             && receipt.action.receiptPolicy != .compactWrite ? receipt : receipt.compacted()
         }
+        // The write can fail after the receipt has landed, so follow it either way.
+        if Self.expires(stored) {
+          expiringReceipts[requestID] = now().addingTimeInterval(Self.recoveryWindow)
+        }
         do {
           try DurableFile.write(try Self.encoder.encode(stored), to: paths.receiptURL(requestID))
         } catch {
           return .uncertain
-        }
-        if Self.expires(stored) {
-          expiringReceipts[requestID] = now().addingTimeInterval(Self.recoveryWindow)
         }
         do {
           try FileManager.default.removeItem(at: paths.processingURL(requestID))
@@ -456,25 +457,13 @@ public actor SnipCLIRequestStore {
     }
   }
 
+  /// Expires the receipt first if it is due, whether or not the app has cleaned up yet.
   private func currentReceipt(_ id: UUID) throws -> SnipCLIReceipt? {
-    guard let receipt = try readReceipt(id) else { return nil }
-    let url = paths.receiptURL(id)
-    guard let modified = try url.resourceValues(forKeys: [.contentModificationDateKey])
-      .contentModificationDate else { return receipt }
-    let age = now().timeIntervalSince(modified)
-    let isRead = receipt.action.receiptPolicy == .transientRead
-    if isRead && age > Self.recoveryWindow {
-      removeProcessingMarker(beside: receipt)
-      try FileManager.default.removeItem(at: url)
+    if try expireReceipt(at: paths.receiptURL(id)) == .removed {
       try DurableFile.syncDirectory(paths.receiptsRootURL)
       return nil
     }
-    if age > Self.recoveryWindow, receipt.hasListWritePayload {
-      let compact = receipt.compacted()
-      try DurableFile.write(try Self.encoder.encode(compact), to: url)
-      return compact
-    }
-    return receipt
+    return try readReceipt(id)
   }
 
   /// Finishing a request can leave its processing marker beside the durable receipt,
@@ -541,7 +530,7 @@ public actor SnipCLIRequestStore {
     case removed
     /// Kept for good, or already gone.
     case settled
-    /// Still in its recovery window, or a file operation failed and needs a retry.
+    /// Still in its recovery window.
     case waiting(until: Date)
   }
 
@@ -630,18 +619,26 @@ public actor SnipCLIRequestStore {
     if !found.isEmpty { try? withLock { expireTrackedReceipts() } }
   }
 
-  /// Returns nil when the folder can't be listed, so a later prune tries again.
+  /// Returns nil when the folder can't be read, so a later prune tries again.
   private static func expiringReceipts(
     in directory: URL, readFile: (URL) throws -> Data
   ) -> Set<UUID>? {
-    guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-    guard let files = try? FileManager.default.contentsOfDirectory(
-      at: directory, includingPropertiesForKeys: nil
-    ) else { return nil }
+    let files: [URL]
+    do {
+      guard try fileStatus(at: directory) != nil else { return [] }
+      files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    } catch {
+      return nil
+    }
     return Set(files.compactMap { file -> UUID? in
       guard file.pathExtension == "json",
         let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
       return autoreleasepool { () -> UUID? in
+        do {
+          guard let status = try fileStatus(at: file), status.isRegularFile else { return nil }
+        } catch {
+          return id
+        }
         guard let data = try? readFile(file) else { return id }
         guard let receipt = try? decoder.decode(SnipCLIReceipt.self, from: data) else { return nil }
         return expires(receipt) ? id : nil
@@ -652,12 +649,13 @@ public actor SnipCLIRequestStore {
   private func expireTrackedReceipts() {
     var removed = false
     for (id, checkDate) in expiringReceipts where checkDate <= now() {
-      switch expireReceipt(at: paths.receiptURL(id)) {
+      switch try? expireReceipt(at: paths.receiptURL(id)) {
       case .removed:
         removed = true
         expiringReceipts[id] = nil
       case .settled: expiringReceipts[id] = nil
       case .waiting(let date): expiringReceipts[id] = date
+      case nil: break  // Try again on the next prune.
       }
     }
     if removed { try? DurableFile.syncDirectory(paths.receiptsRootURL) }
@@ -670,35 +668,42 @@ public actor SnipCLIRequestStore {
     ) else { return }
     var removed = false
     for file in files where file.pathExtension == "json" {
-      if expireReceipt(at: file) == .removed { removed = true }
+      if (try? expireReceipt(at: file)) == .removed { removed = true }
     }
     if removed { try? DurableFile.syncDirectory(paths.receiptsRootURL) }
   }
 
   /// Write receipts and uncertain markers stay so an old request ID cannot
   /// silently run a mutation twice. Read results carry library data and expire.
-  private func expireReceipt(at file: URL) -> ReceiptExpiry {
-    guard FileManager.default.fileExists(atPath: file.path) else { return .settled }
-    let retry = ReceiptExpiry.waiting(until: .distantPast)
-    guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
-    else { return retry }
-    guard values.isRegularFile == true else { return .settled }
-    guard let modified = values.contentModificationDate else { return retry }
-    let expiry = modified.addingTimeInterval(Self.recoveryWindow)
+  private func expireReceipt(at file: URL) throws -> ReceiptExpiry {
+    guard let status = try Self.fileStatus(at: file), status.isRegularFile else { return .settled }
+    let expiry = status.modified.addingTimeInterval(Self.recoveryWindow)
     guard expiry < now() else { return .waiting(until: expiry) }
-    guard let data = try? readFile(file) else { return retry }
+    let data = try readFile(file)
     guard let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: data) else { return .settled }
     if receipt.action.receiptPolicy == .transientRead {
       removeProcessingMarker(beside: receipt)
-      return (try? FileManager.default.removeItem(at: file)) == nil ? retry : .removed
+      try FileManager.default.removeItem(at: file)
+      return .removed
     }
-    guard receipt.hasListWritePayload else { return .settled }
-    do {
+    if receipt.hasListWritePayload {
       try DurableFile.write(try Self.encoder.encode(receipt.compacted()), to: file)
-      return .settled
-    } catch {
-      return retry
     }
+    return .settled
+  }
+
+  /// Returns nil only when nothing is there. Throws when it can't tell.
+  private static func fileStatus(at url: URL) throws -> (isRegularFile: Bool, modified: Date)? {
+    var status = stat()
+    guard lstat(url.path, &status) == 0 else {
+      if errno == ENOENT { return nil }
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    let modified = status.st_mtimespec
+    return (
+      status.st_mode & S_IFMT == S_IFREG,
+      Date(timeIntervalSince1970: TimeInterval(modified.tv_sec) + TimeInterval(modified.tv_nsec) / 1e9)
+    )
   }
 
   private static let recoveryWindow: TimeInterval = 60 * 60
