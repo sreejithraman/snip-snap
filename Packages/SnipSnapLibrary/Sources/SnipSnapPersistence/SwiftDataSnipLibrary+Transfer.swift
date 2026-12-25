@@ -176,11 +176,12 @@ extension SwiftDataSnipLibrary {
       try Self.applyChanges(from: loaded, to: state, context: context)
       try Self.replaceDormantBases(with: plan.opaqueSyncStatePayload, context: context)
       if let reenable {
+        let rows = CloudFullBatchRows(context: context, namespaceKey: reenable.namespaceKey)
         for conflict in reenable.conflicts {
-          try Self.insertConflictIfNeeded(conflict, namespaceKey: reenable.namespaceKey, context: context)
+          try Self.insertConflictIfNeeded(conflict, rows: rows)
         }
         for recovery in reenable.recoveryInputs {
-          try Self.insertFullRecoveryIfNeeded(recovery, context: context)
+          try Self.insertFullRecoveryIfNeeded(recovery, rows: rows)
         }
       }
       try afterMutationBeforeSave()

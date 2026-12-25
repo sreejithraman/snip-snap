@@ -30,44 +30,28 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   static func insertConflictIfNeeded(
     _ value: CloudConflictInput,
-    namespaceKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    let id = StoredCloudFullConflict.key(namespaceKey: namespaceKey, conflictKey: value.key)
-    if let current = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
-      .first(where: { $0.id == id })
-    {
+    let id = StoredCloudFullConflict.key(namespaceKey: rows.namespaceKey, conflictKey: value.key)
+    if let current = try rows.conflicts.first(id) {
       guard current.kind == value.reference.kind.rawValue,
         current.domainID == value.reference.domainID,
         current.format == value.format.rawValue,
         current.payload == value.payload
       else { throw CloudFullStorageError.invalidConflictReplay }
-      if let recovery = value.recovery {
-        try insertRecoveryReviewIfNeeded(
-          recovery,
-          namespaceKey: namespaceKey,
-          conflictKey: value.key,
-          context: context
+    } else {
+      rows.insertConflict(
+        StoredCloudFullConflict(
+          namespaceKey: rows.namespaceKey,
+          key: value.key,
+          reference: value.reference,
+          format: value.format,
+          payload: value.payload
         )
-      }
-      return
+      )
     }
-    context.insert(
-      StoredCloudFullConflict(
-        namespaceKey: namespaceKey,
-        key: value.key,
-        reference: value.reference,
-        format: value.format,
-        payload: value.payload
-      )
-    )
     if let recovery = value.recovery {
-      try insertRecoveryReviewIfNeeded(
-        recovery,
-        namespaceKey: namespaceKey,
-        conflictKey: value.key,
-        context: context
-      )
+      try insertRecoveryReviewIfNeeded(recovery, conflictKey: value.key, rows: rows)
     }
   }
 
@@ -76,48 +60,26 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   /// settle, so the row goes in the same save.
   static func retireDeleteConflicts(
     for reference: CloudEntityReference,
-    namespaceKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    for row in try deleteConflicts(namespaceKey: namespaceKey, context: context)
-    where row.kind == reference.kind.rawValue && row.domainID == reference.domainID {
-      context.delete(row)
-    }
+    try rows.removeDeleteConflicts(domainKey: StoredCloudEntityRecord.domainKey(
+      namespaceKey: rows.namespaceKey, reference: reference
+    ))
   }
 
   /// A delete conflict whose record has neither an accepted shadow nor a local row records
   /// nothing left to restore or send: an older build already applied the server deletion.
   static func retireOrphanedDeleteConflicts(
-    namespaceKey: String,
     acceptedDomainKeys: Set<String>,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    let orphans = try deleteConflicts(namespaceKey: namespaceKey, context: context).filter { row in
-      guard let kind = CloudEntityKind(rawValue: row.kind) else { return false }
-      return !acceptedDomainKeys.contains(StoredCloudEntityRecord.domainKey(
-        namespaceKey: namespaceKey, reference: CloudEntityReference(kind: kind, domainID: row.domainID)
-      ))
-    }
-    guard !orphans.isEmpty else { return }
-    let snipIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
-    let listIDs = Set(try context.fetch(FetchDescriptor<StoredListRecord>()).map(\.id))
-    for row in orphans where !(row.kind == CloudEntityKind.snip.rawValue ? snipIDs : listIDs)
-      .contains(row.domainID)
-    {
-      context.delete(row)
-    }
-  }
-
-  private static func deleteConflicts(
-    namespaceKey: String,
-    context: ModelContext
-  ) throws -> [StoredCloudFullConflict] {
-    struct DeleteConflictMarker: Decodable { let localWasDeleted: Bool }
-    return try context.fetch(FetchDescriptor<StoredCloudFullConflict>()).filter { row in
-      let format = row.kind == CloudEntityKind.snip.rawValue
-        ? CloudConflictFormat.snipMergeV1 : .listMergeV1
-      return row.namespaceKey == namespaceKey && row.format == format.rawValue
-        && (try? JSONDecoder().decode(DeleteConflictMarker.self, from: row.payload))?.localWasDeleted == true
+    for (domainKey, conflicts) in try rows.deleteConflicts()
+    where !acceptedDomainKeys.contains(domainKey) {
+      guard let conflict = conflicts.first else { continue }
+      let hasLocalRow = try conflict.kind == CloudEntityKind.snip.rawValue
+        ? rows.snips.first(conflict.domainID) != nil
+        : rows.lists.first(conflict.domainID) != nil
+      if !hasLocalRow { try rows.removeDeleteConflicts(domainKey: domainKey) }
     }
   }
 
@@ -126,11 +88,10 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   /// withdraws their queued metadata deletes before any payload cleanup is owed.
   static func restoreRemovedCloudAttachments(
     ofSnip snipID: UUID,
-    namespaceKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    for row in try cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
-    where row.snipID == snipID && !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
+    for row in try rows.publicationsBySnip.all(snipID)
+    where !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
     {
       _ = row.lifecycle.restoreLocalPresence()
     }
@@ -166,13 +127,10 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   static func insertQuarantineIfNeeded(
     _ value: CloudQuarantineInput,
-    namespaceKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    let id = StoredCloudMappingQuarantine.key(namespaceKey: namespaceKey, key: value.key)
-    if let current = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
-      .first(where: { $0.id == id })
-    {
+    let id = StoredCloudMappingQuarantine.key(namespaceKey: rows.namespaceKey, key: value.key)
+    if let current = try rows.quarantines.first(id) {
       guard current.kind == value.reference.kind.rawValue,
         current.domainID == value.reference.domainID,
         current.zoneName == value.identity.zoneName,
@@ -183,7 +141,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       else { throw CloudFullStorageError.invalidConflictReplay }
       return
     }
-    context.insert(StoredCloudMappingQuarantine(namespaceKey: namespaceKey, value: value))
+    rows.quarantines.insert(StoredCloudMappingQuarantine(namespaceKey: rows.namespaceKey, value: value))
   }
 
   static func fullEnrollmentState(
@@ -207,7 +165,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   static func insertFullRecoveryIfNeeded(
     _ input: CloudFullRecoveryInput,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
     let eventKey = "full-recovery-\(input.batchID.uuidString.lowercased())"
     let encoder = JSONEncoder()
@@ -216,15 +174,13 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       format: .fullRecordV1,
       payload: encoder.encode(input)
     ).encoded()
-    if let current = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-      .first(where: {
-        $0.namespaceKey == input.namespaceKey && $0.eventKey == eventKey
-      })
+    if let current = try rows.recoveryEvents.first(
+      CloudFullBatchRows.recoveryEventID(namespaceKey: input.namespaceKey, eventKey: eventKey))
     {
       guard current.payload == payload else { throw CloudFullStorageError.invalidBatchReplay }
       return
     }
-    context.insert(
+    rows.recoveryEvents.insert(
       StoredCloudRecoveryEvent(
         namespaceKey: input.namespaceKey,
         eventKey: eventKey,
@@ -235,9 +191,9 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   static func applyFullRecoveryChange(
     _ change: CloudFullRecoveryChange,
-    namespaceKey: String,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
+    let namespaceKey = rows.namespaceKey
     let expected = change.expected
     guard expected.namespaceKey == namespaceKey, expected.storageVersion == 1,
       expected.kind == .retryableFetch || expected.kind == .terminalFetch
@@ -249,8 +205,8 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       else { throw CloudFullStorageError.invalidBatchReplay }
     }
     let key = "full-recovery-\(expected.batchID.uuidString.lowercased())"
-    guard let current = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-      .first(where: { $0.namespaceKey == namespaceKey && $0.eventKey == key }),
+    guard let current = try rows.recoveryEvents.first(
+      CloudFullBatchRows.recoveryEventID(namespaceKey: namespaceKey, eventKey: key)),
       let envelope = CloudWirePayloadEnvelope.decode(current.payload),
       envelope.format == .fullRecordV1,
       try JSONDecoder().decode(CloudFullRecoveryInput.self, from: envelope.payload) == expected
@@ -262,7 +218,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         format: .fullRecordV1, payload: encoder.encode(replacement)
       ).encoded()
     } else {
-      context.delete(current)
+      rows.recoveryEvents.delete(current)
     }
   }
 
@@ -284,7 +240,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     _ mutation: CloudFullLocalMutation,
     precondition: CloudLocalPrecondition,
     for accepted: CloudAcceptedEntityInput,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
     let reference = accepted.reference
     let mutationMatchesReference = switch mutation {
@@ -315,82 +271,82 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         && Set(snips.map(\.snipID)).count == snips.count
     }
     guard mutationMatchesReference else { throw CloudFullStorageError.invalidLocalMutation }
-    let snips = try context.fetch(FetchDescriptor<StoredSnipRecord>())
-    let lists = try context.fetch(FetchDescriptor<StoredListRecord>())
-    let metadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
     switch (mutation, precondition) {
     case (.none, .none):
       return
     case (.none, .requireMissing):
       let exists = switch reference.kind {
-      case .snip: snips.contains { $0.id == reference.domainID }
-      case .list: lists.contains { $0.id == reference.domainID }
+      case .snip: try rows.snips.first(reference.domainID) != nil
+      case .list: try rows.lists.first(reference.domainID) != nil
       }
       guard !exists else { throw CloudFullStorageError.staleLocalEntity }
     case (.none, .exactSnip(let expected)):
-      guard let record = snips.first(where: { $0.id == expected.snipID }),
-        try matches(record, expected: expected, metadata: metadata, context: context)
+      guard let record = try rows.snips.first(expected.snipID),
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.none, .exactList(let expected)):
-      guard let record = lists.first(where: { $0.id == expected.listID }),
-        try matches(record, expected: expected, metadata: metadata, context: context)
+      guard let record = try rows.lists.first(expected.listID),
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.upsertSnip(let value), .requireMissing):
-      guard !snips.contains(where: { $0.id == value.snipID }) else {
+      guard try rows.snips.first(value.snipID) == nil else {
         throw CloudFullStorageError.staleLocalEntity
       }
     case (.upsertSnip(let value), .exactSnip(let expected)):
       guard value.snipID == expected.snipID,
-        let record = snips.first(where: { $0.id == value.snipID }),
-        try matches(record, expected: expected, metadata: metadata, context: context)
+        let record = try rows.snips.first(value.snipID),
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.upsertList(let value), .requireMissing):
-      guard !lists.contains(where: { $0.id == value.id }) else {
+      guard try rows.lists.first(value.id) == nil else {
         throw CloudFullStorageError.staleLocalEntity
       }
     case (.upsertList(let value), .exactList(let expected)):
       guard value.id == expected.listID,
-        let record = lists.first(where: { $0.id == value.id }),
-        try matches(record, expected: expected, metadata: metadata, context: context)
+        let record = try rows.lists.first(value.id),
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.removeSnip(let id), .exactSnip(let expected)):
       // Attachment-only edits bump the timestamp without changing the synced snip fields.
       guard id == expected.snipID,
-        let record = snips.first(where: { $0.id == id }),
+        let record = try rows.snips.first(id),
         record.updatedAt == expected.updatedAt,
-        try matches(record, expected: expected, metadata: metadata, context: context)
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.removeList(let id), .exactList(let expected)):
       guard id == expected.listID,
-        let record = lists.first(where: { $0.id == id }),
-        try matches(record, expected: expected, metadata: metadata, context: context)
+        let record = try rows.lists.first(id),
+        try matches(record, expected: expected, rows: rows)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (
       .recoverDeletedSnip(let original, let recovered, let attachmentIDs),
       .exactSnip(let expected)
     ):
       let originalID = original.snipID
-      let references = try context.fetch(FetchDescriptor(
+      let references = try rows.context.fetch(FetchDescriptor(
         predicate: #Predicate<StoredSnipAttachmentReference> { $0.snipID == originalID }
       ))
       guard original == expected,
-        let record = snips.first(where: { $0.id == original.snipID }),
-        !snips.contains(where: { $0.id == recovered.snipID }),
-        try matches(record, expected: original, metadata: metadata, context: context),
+        let record = try rows.snips.first(original.snipID),
+        try rows.snips.first(recovered.snipID) == nil,
+        try matches(record, expected: original, rows: rows),
         Set(references.map(\.attachmentID)) == Set(attachmentIDs)
       else { throw CloudFullStorageError.staleLocalEntity }
     case (.removeListAndMoveSnips(let expected, let movedSnips), .exactList(let precondition)):
-      let listSnips = snips.filter { $0.listID == expected.listID }
+      let listID = expected.listID
+      let listSnips = try rows.context.fetch(FetchDescriptor(
+        predicate: #Predicate<StoredSnipRecord> { $0.listID == listID }
+      ))
       let listSnipsByID = Dictionary(uniqueKeysWithValues: listSnips.map { ($0.id, $0) })
       guard expected == precondition,
-        let record = lists.first(where: { $0.id == expected.listID }),
-        try matches(record, expected: expected, metadata: metadata, context: context),
+        let record = try rows.lists.first(expected.listID),
+        try matches(record, expected: expected, rows: rows),
         Set(listSnipsByID.keys) == Set(movedSnips.map(\.snipID)),
         try movedSnips.allSatisfy({ expectedSnip in
           guard let snip = listSnipsByID[expectedSnip.snipID] else {
             return false
           }
-          return try matches(snip, expected: expectedSnip, metadata: metadata, context: context)
+          return try matches(snip, expected: expectedSnip, rows: rows)
         })
       else { throw CloudFullStorageError.staleLocalEntity }
     default:
@@ -401,16 +357,15 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   static func matches(
     _ record: StoredSnipRecord,
     expected: CloudLocalSnipMutation,
-    metadata: [StoredLibraryMetadataRecord],
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws -> Bool {
     let metadataID = StoredLibraryMetadataRecord.identifier(kind: .snip, domainID: record.id)
-    guard let orderData = metadata.first(where: { $0.id == metadataID })?.orderKeyData else {
+    guard let orderData = try rows.metadata.first(metadataID)?.orderKeyData else {
       return false
     }
     let orderKey = try SnipOrderKey(data: orderData)
-    let pinnedAt = try context.snipPinnedAt(record.id)
-    let doneAt = try context.snipDoneAt(record.id)
+    let pinnedAt = try rows.pins.first(record.id)?.pinnedAt
+    let doneAt = try rows.doneDates.first(record.id)?.doneAt
     let source = StoredSnipRecord.persistedSource(
       origin: expected.origin,
       source: expected.source
@@ -433,11 +388,10 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   static func matches(
     _ record: StoredListRecord,
     expected: CloudLocalListMutation,
-    metadata: [StoredLibraryMetadataRecord],
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws -> Bool {
     let metadataID = StoredLibraryMetadataRecord.identifier(kind: .list, domainID: record.id)
-    guard let value = metadata.first(where: { $0.id == metadataID }) else { return false }
+    guard let value = try rows.metadata.first(metadataID) else { return false }
     let orderKey = try SnipOrderKey(data: value.orderKeyData)
     return record.id == expected.listID
       && (value.desiredName ?? record.name) == expected.desiredName
@@ -448,16 +402,15 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   static func applyLocalMutation(
     _ mutation: CloudFullLocalMutation,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
     switch mutation {
     case .none:
       return
     case .upsertSnip(let value):
-      try context.setSnipPinnedAt(value.pinnedAt, id: value.snipID)
-      try context.setSnipDoneAt(value.doneAt, id: value.snipID)
-      let records = try context.fetch(FetchDescriptor<StoredSnipRecord>())
-      if let record = records.first(where: { $0.id == value.snipID }) {
+      try rows.setPinnedAt(value.pinnedAt, snipID: value.snipID)
+      try rows.setDoneAt(value.doneAt, snipID: value.snipID)
+      if let record = try rows.snips.first(value.snipID) {
         record.requestID = value.requestID
         record.createdAt = value.createdAt
         record.updatedAt = value.updatedAt
@@ -470,7 +423,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         record.listID = value.listID
         record.isDone = value.pinnedAt == nil && value.isDone
       } else {
-        context.insert(
+        rows.snips.insert(
           StoredSnipRecord(
             Snip(
               id: value.snipID,
@@ -489,74 +442,62 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
           )
         )
       }
-      if !((try context.fetch(FetchDescriptor<StoredRequestRecord>())).contains {
-        $0.id == value.requestID
-      }) {
-        context.insert(StoredRequestRecord(id: value.requestID))
+      if try rows.requests.first(value.requestID) == nil {
+        rows.requests.insert(StoredRequestRecord(id: value.requestID))
       }
       try upsertMetadata(
         kind: .snip,
         domainID: value.snipID,
         orderKey: value.orderKey,
         desiredName: nil,
-        context: context
+        rows: rows
       )
     case .upsertList(let value):
-      let records = try context.fetch(FetchDescriptor<StoredListRecord>())
-      if let record = records.first(where: { $0.id == value.id }) {
+      if let record = try rows.lists.first(value.id) {
         record.name = value.resolvedName
         record.systemImage = value.systemImage
         record.color = value.color
       } else {
-        context.insert(StoredListRecord(value))
+        rows.lists.insert(StoredListRecord(value))
       }
       try upsertMetadata(
         kind: .list,
         domainID: value.id,
         orderKey: value.sortKey,
         desiredName: value.desiredName,
-        context: context
+        rows: rows
       )
     case .removeSnip(let id):
-      try context.setSnipPinnedAt(nil, id: id)
-      try context.setSnipDoneAt(nil, id: id)
-      let references = try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>())
-      // Attachment metadata can arrive in a later fetch than its parent tombstone.
-      let retainedIDs = Set(references.filter { $0.snipID != id }.map(\.attachmentID))
-      let removed = references.filter { $0.snipID == id }
+      try rows.setPinnedAt(nil, snipID: id)
+      try rows.setDoneAt(nil, snipID: id)
+      let removed = try rows.attachments.linksBySnip.all(id)
       for reference in removed {
-        context.delete(reference)
+        rows.attachments.linksByAttachment.forget(reference)
+        rows.attachments.linksBySnip.delete(reference)
       }
+      // Attachment metadata can arrive in a later fetch than its parent tombstone.
       // Keep detached durable records available for a later remote reparent.
-      let orphanedIDs = Set(removed.map(\.attachmentID)).subtracting(retainedIDs)
-      if !orphanedIDs.isEmpty {
-        for attachment in try context.fetch(FetchDescriptor<StoredAttachmentRecord>())
-          where orphanedIDs.contains(attachment.id) && attachment.relativePath.hasPrefix("CloudDownloads/")
+      for attachmentID in Set(removed.map(\.attachmentID)) {
+        guard try rows.attachments.linksByAttachment.first(attachmentID) == nil else { continue }
+        for attachment in try rows.attachments.records.all(attachmentID)
+          where attachment.relativePath.hasPrefix("CloudDownloads/")
         {
-          context.delete(attachment)
+          rows.attachments.records.delete(attachment)
         }
       }
-      for record in try context.fetch(FetchDescriptor<StoredSnipRecord>()) where record.id == id {
-        context.delete(record)
-      }
-      try removeMetadata(kind: .snip, domainID: id, context: context)
+      try rows.snips.deleteAll(id)
+      try removeMetadata(kind: .snip, domainID: id, rows: rows)
     case .removeList(let id):
-      for record in try context.fetch(FetchDescriptor<StoredListRecord>()) where record.id == id {
-        context.delete(record)
-      }
-      try removeMetadata(kind: .list, domainID: id, context: context)
+      try rows.lists.deleteAll(id)
+      try removeMetadata(kind: .list, domainID: id, rows: rows)
     case .recoverDeletedSnip(let original, let recovered, _):
       let originalID = original.snipID
-      for record in try context.fetch(FetchDescriptor(
-        predicate: #Predicate<StoredSnipRecord> { $0.id == originalID }
-      )) {
-        context.delete(record)
-      }
-      try context.setSnipPinnedAt(nil, id: original.snipID)
-      try context.setSnipPinnedAt(recovered.pinnedAt, id: recovered.snipID)
-      try context.setSnipDoneAt(nil, id: original.snipID)
-      try context.setSnipDoneAt(recovered.doneAt, id: recovered.snipID)
-      context.insert(StoredSnipRecord(Snip(
+      try rows.snips.deleteAll(originalID)
+      try rows.setPinnedAt(nil, snipID: original.snipID)
+      try rows.setPinnedAt(recovered.pinnedAt, snipID: recovered.snipID)
+      try rows.setDoneAt(nil, snipID: original.snipID)
+      try rows.setDoneAt(recovered.doneAt, snipID: recovered.snipID)
+      rows.snips.insert(StoredSnipRecord(Snip(
         id: recovered.snipID,
         requestID: recovered.requestID,
         createdAt: recovered.createdAt,
@@ -570,7 +511,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         pinnedAt: recovered.pinnedAt,
         manualSortKey: recovered.orderKey
       )))
-      for reference in try context.fetch(FetchDescriptor(
+      for reference in try rows.context.fetch(FetchDescriptor(
         predicate: #Predicate<StoredSnipAttachmentReference> { $0.snipID == originalID }
       )) {
         reference.snipID = recovered.snipID
@@ -579,34 +520,26 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
           attachmentID: reference.attachmentID
         )
       }
-      let recoveredRequestID = recovered.requestID
-      let request = try context.fetch(FetchDescriptor(
-        predicate: #Predicate<StoredRequestRecord> { $0.id == recoveredRequestID }
-      ))
-      if request.isEmpty {
-        context.insert(StoredRequestRecord(id: recovered.requestID))
+      if try rows.requests.first(recovered.requestID) == nil {
+        rows.requests.insert(StoredRequestRecord(id: recovered.requestID))
       }
-      try removeMetadata(kind: .snip, domainID: original.snipID, context: context)
+      try removeMetadata(kind: .snip, domainID: original.snipID, rows: rows)
       try upsertMetadata(
         kind: .snip,
         domainID: recovered.snipID,
         orderKey: recovered.orderKey,
         desiredName: nil,
-        context: context
+        rows: rows
       )
     case .removeListAndMoveSnips(let list, _):
       let listID = list.listID
-      for record in try context.fetch(FetchDescriptor(
+      for record in try rows.context.fetch(FetchDescriptor(
         predicate: #Predicate<StoredSnipRecord> { $0.listID == listID }
       )) {
         record.listID = SnipList.inbox.id
       }
-      for record in try context.fetch(FetchDescriptor(
-        predicate: #Predicate<StoredListRecord> { $0.id == listID }
-      )) {
-        context.delete(record)
-      }
-      try removeMetadata(kind: .list, domainID: list.listID, context: context)
+      try rows.lists.deleteAll(listID)
+      try removeMetadata(kind: .list, domainID: list.listID, rows: rows)
     }
   }
 
@@ -615,15 +548,13 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     domainID: UUID,
     orderKey: SnipOrderKey,
     desiredName: String?,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
     let id = StoredLibraryMetadataRecord.identifier(kind: kind, domainID: domainID)
-    if let current = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
-      .first(where: { $0.id == id })
-    {
+    if let current = try rows.metadata.first(id) {
       current.update(orderKey: orderKey, desiredName: desiredName)
     } else {
-      context.insert(
+      rows.metadata.insert(
         StoredLibraryMetadataRecord(
           kind: kind,
           domainID: domainID,
@@ -637,14 +568,9 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   static func removeMetadata(
     kind: StoredLibraryMetadataKind,
     domainID: UUID,
-    context: ModelContext
+    rows: CloudFullBatchRows
   ) throws {
-    let id = StoredLibraryMetadataRecord.identifier(kind: kind, domainID: domainID)
-    for record in try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
-      where record.id == id
-    {
-      context.delete(record)
-    }
+    try rows.metadata.deleteAll(StoredLibraryMetadataRecord.identifier(kind: kind, domainID: domainID))
   }
 
   static func resolveStoredListNames(context: ModelContext) throws {
