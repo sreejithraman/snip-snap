@@ -3,57 +3,18 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  MAIN: ca7b6b160193242805e90b01f7a4f04df50ebf36
-  MERGE: 20686b8735cf8741208c79bfc4dc9d3d55df0464
 jobs:
-  bench:
-    name: Main against every speed-up merged (throwaway)
+  proof:
+    name: Tests and mutants of both fixes (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 59
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Build
-        run: |
-          set -e
-          bash bench/build.sh merge "$MERGE"
-          bash bench/build.sh main "$MAIN"
-      - name: Sync passes
-        env:
-          BENCH_PLAN: 5000:update*2+idle*2+upload*1,1000:update*2+idle*2+upload*1+receive*1
-        run: |
-          round=0; failed=0
-          for side in main merge merge main; do
-            round=$((round + 1)); bash bench/test.sh $side $round testPlan || { echo "FAILED $side $round"; failed=1; }
-          done
-          exit $failed
-      - name: Where the merged pass spends its time
+      - name: Decode fix
+        run: bash bench/proof/run.sh decode origin/perf/10wh-sync-pass "CloudSnipMatchProofTests|CloudSyncPlanDecodeTests"
+      - name: Read fix
         if: success() || failure()
-        run: |
-          out="$RUNNER_TEMP/loop.log"
-          bash bench/test.sh merge loop testLoop > "$out" 2>&1 &
-          for _ in $(seq 120); do pid=$(sed -n 's/.*loop-ready pid=//p' "$out"); [[ -n $pid ]] && break; sleep 1; done
-          sample "$pid" 25 5 -mayDie -file "$RUNNER_TEMP/pass.sample" > /dev/null
-          wait; head -40 "$out"
-          sed -n '/Sort by top of stack/,/Binary Images/p' "$RUNNER_TEMP/pass.sample" | head -60
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: success() || failure()
-        with:
-          name: pass-sample
-          path: ${{ runner.temp }}/pass.sample
-          if-no-files-found: ignore
-      - name: Panel and edit in the app
-        if: success() || failure()
-        env:
-          SIZES: 5000,1000
-          SYNC: "true"
-        run: |
-          bash bench/app/run.sh build "$MAIN" bench/app/OpenPanelBase.swift main && bash bench/app/run.sh build "$MERGE" bench/app/OpenPanelFix.swift merge || exit 1
-          round=0; failed=0
-          for side in main merge merge main; do
-            round=$((round + 1)); bash bench/app/run.sh test - - $side $round || failed=1
-          done
-          exit $failed
+        run: bash bench/proof/run.sh read origin/perf/10wh-accepted-row-read "CloudAcceptedRowReadTests|StoredLibraryReaderTests"
