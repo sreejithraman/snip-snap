@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 273 — iOS
-
-- Create clipboard CloudKit zones only when saving

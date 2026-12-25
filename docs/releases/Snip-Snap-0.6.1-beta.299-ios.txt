@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 299 — iOS
-
-- Fix iPhone Duo toolbar placement and compact swipe layout stability

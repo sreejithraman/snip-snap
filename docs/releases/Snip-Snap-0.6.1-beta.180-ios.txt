@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 180 — iOS
-
-- Keep place and unsent work when the iPhone Duo folds

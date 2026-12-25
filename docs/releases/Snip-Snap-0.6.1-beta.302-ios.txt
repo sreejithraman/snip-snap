@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 302 — iOS
-
-- Keep list rows' accessibility frames in step with page swipes

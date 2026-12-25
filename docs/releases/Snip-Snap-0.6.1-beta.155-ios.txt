@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 155 — iOS
-
-- Reduce iOS list-swipe reconstruction work

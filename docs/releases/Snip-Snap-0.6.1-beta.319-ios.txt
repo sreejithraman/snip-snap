@@ -1,3 +1,0 @@
-Snip Snap 0.6.1 Beta 319 — iOS
-
-- Make iOS clipboard and UI test fixtures repeatable
