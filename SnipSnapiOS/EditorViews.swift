@@ -404,9 +404,12 @@ struct SnipEditComposer: View {
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
+    /// The least height that shows a whole line of text.
+    @ScaledMetric(relativeTo: .body) private var scaledLineLength: CGFloat = 28
     /// At the largest text sizes, a control can be taller than all the available height.
     private var addButtonLength: CGFloat {
-        min(controlLength, max(CompactControlMetrics.minimumInteractiveLength, availableHeight ?? .infinity))
+        let minimum = max(CompactControlMetrics.minimumInteractiveLength, scaledLineLength)
+        return min(controlLength, max(minimum, availableHeight ?? .infinity))
     }
     /// The card gets what a failure message above it leaves, but stays as tall as the Add button beside it.
     private var cardAvailableHeight: CGFloat? {

@@ -171,13 +171,17 @@ extension SnipSnapiOSUITests {
                 predicate: NSPredicate { [self] _, _ in card.frame.minY >= barBottom(in: app) }, object: nil)
             let result = XCTWaiter.wait(for: [keepsClear], timeout: 3)
             keepScreenshot(of: app, named: "Card With Keyboard \(size.rawValue)")
-            XCTAssertEqual(result, .completed, "The card's top is \(card.frame.minY)")
-            XCTAssertLessThanOrEqual(card.frame.maxY, app.keyboards.firstMatch.frame.minY)
-            XCTAssertTrue(app.buttons["edit-snip-save"].isHittable, "Save shows first")
+            XCTAssertEqual(result, .completed, "The card's top is \(card.frame.minY); the bar ends at \(barBottom(in: app))")
+            // The scroll view's own frame continues under the keyboard, so check what it shows.
+            let save = app.buttons["edit-snip-save"]
+            XCTAssertTrue(save.isHittable, "Save shows first")
+            XCTAssertLessThanOrEqual(save.frame.maxY, app.keyboards.firstMatch.frame.minY)
 
             let cancel = app.buttons["edit-snip-cancel"]
-            card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.2))
-                .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)))
+            // Save can be taller than the card, so start inside the card's visible top.
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: save.frame.midX, dy: card.frame.minY + 20))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 240)))
             keepScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
             XCTAssertTrue(cancel.isHittable, "Scrolling the card reaches Cancel")
             XCTAssertTrue(app.keyboards.firstMatch.exists, "Scrolling the card keeps the keyboard")
