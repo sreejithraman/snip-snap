@@ -589,7 +589,8 @@ package actor ClipboardPayloadWorker {
                         var file = file; file.byteCount = bytes.count; return file
                     }
                     guard payload.entry.id == id, (payload.entry.isSyncEligible || !payload.entry.ownedFiles.isEmpty) else { throw ClipboardCloudError.invalidPayload }
-                    decodedCache[id] = (data, payload)
+                    // Cached again below, once its files are in, so a failed import is tried again.
+                    decodedCache[id] = nil
                     changed.insert(id)
                     return payload
                 }
@@ -609,6 +610,9 @@ package actor ClipboardPayloadWorker {
                             try files.importOwnedFile(file, data: data)
                             importCount += 1
                         }
+                    }
+                    if changed.contains(payload.entry.id), let data = remote.entries[payload.entry.id] {
+                        decodedCache[payload.entry.id] = (data, payload)
                     }
                 }
                 // Local-only file references do not consume another device's synced history limit.
