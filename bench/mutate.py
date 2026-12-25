@@ -23,6 +23,7 @@ M = {
  "delay-kept-after-success": [(S, "                    refusedUpload = nil\n", "")],
  "541-1-revision-before-check": [(S, "                let startingRevision = await store.revision\n", ""), (S, "                var settledRevision: ClipboardHistoryRevision?\n", "                let startingRevision = await store.revision\n                var settledRevision: ClipboardHistoryRevision?\n")],
  "545-1-import-only-when-absent": [(S, "!hasUsableFile(file, byteCount: data.count)", "!FileManager.default.fileExists(atPath: files.url(for: file).path)")],
+ "545-1-keep-permissions": [("../SnipSnapPersistence/ClipboardFileStore.swift", "try FileManager.default.removeItem(at: target)\n        }\n        try data", "}\n        try data")],
  "545-1-ignore-readability": [(S, "values?.fileSize == byteCount\n            && FileManager.default.isReadableFile(atPath: url.path)", "values?.fileSize == byteCount")],
  "545-1-ignore-size": [(S, "values?.isRegularFile == true && values?.fileSize == byteCount", "values?.isRegularFile == true")],
  "546-1-cache-unchecked-local": [(S, "payloads[entry.id] = try? encode(entry)", "payloads[entry.id] = try? encodedPayload(for: entry)")],
