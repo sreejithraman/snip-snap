@@ -1,0 +1,202 @@
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
+index bccbfca7..09f764a3 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
+@@ -27,18 +27,9 @@ extension CloudFullSyncPersistence {
+   // Replanning must retain the accepted archive and comparison token verbatim.
+   // A freshly archived CKRecord can lose transport-specific change tags.
+   static func snapshot(_ entity: CloudAcceptedEntity) throws -> CloudRecordSnapshot {
+-    let shadow = try shadow(entity)
+-    let decoded = try CloudKitRecordMapper.snapshot(shadow.record())
+-    return CloudRecordSnapshot(
+-      id: decoded.id,
+-      recordType: decoded.recordType,
+-      schemaVersion: decoded.schemaVersion,
+-      routingFields: decoded.routingFields,
+-      encryptedFields: decoded.encryptedFields,
+-      assetFields: decoded.assetFields,
+-      shadow: shadow,
+-      completeness: decoded.completeness
+-    )
++    let (shadow, record) = try CloudRecordShadow.decode(
++      data: entity.shadowData, systemFields: entity.systemFields)
++    return CloudKitRecordMapper.snapshot(record, shadow: shadow)
+   }
+ 
+   static func shadow(_ entity: CloudAcceptedEntity) throws -> CloudRecordShadow {
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
+index 0d8e6e4b..f52fa148 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
+@@ -132,12 +132,14 @@ extension CloudFullSyncPersistence {
+       attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
+     }
+     let acceptedValues = stored.readyEntities + stored.deferredEntities
++    var acceptedSnips: [UUID: CloudTypedSnipRecord] = [:]
++    var acceptedLists: [UUID: CloudTypedListRecord] = [:]
+     var corruptAccepted: [CloudAcceptedEntity] = []
+     for value in acceptedValues {
+       do {
+         switch value.reference.kind {
+-        case .snip: _ = try Self.snipRecord(value)
+-        case .list: _ = try Self.listRecord(value)
++        case .snip: acceptedSnips[value.reference.domainID] = try Self.snipRecord(value)
++        case .list: acceptedLists[value.reference.domainID] = try Self.listRecord(value)
+         }
+       } catch {
+         corruptAccepted.append(value)
+@@ -234,8 +236,7 @@ extension CloudFullSyncPersistence {
+       switch reference.kind {
+       case .snip:
+         if let snip = snips[reference.domainID] {
+-          if let base {
+-            let typed = try Self.snipRecord(base)
++          if let typed = acceptedSnips[reference.domainID] {
+             if try Self.sameSnipFields(
+               Self.snipFields(typed),
+               Self.snipFields(snip, accepted: typed)
+@@ -249,8 +250,7 @@ extension CloudFullSyncPersistence {
+         }
+       case .list:
+         if let list = lists[reference.domainID] {
+-          if let base {
+-            let typed = try Self.listRecord(base)
++          if let typed = acceptedLists[reference.domainID] {
+             if try Self.sameListFields(
+               Self.listFields(typed),
+               Self.listFields(list, updatedAt: .distantPast)
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudKitRecordMapper.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudKitRecordMapper.swift
+index d807840b..23c7f067 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudKitRecordMapper.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudKitRecordMapper.swift
+@@ -55,6 +55,15 @@ package enum CloudKitRecordMapper {
+         _ record: CKRecord,
+         desiredFields: Set<String>? = nil
+     ) throws -> CloudRecordSnapshot {
++        snapshot(record, desiredFields: desiredFields, shadow: try CloudRecordShadow.archive(record))
++    }
++
++    /// Reads a record that already has a shadow, and keeps that shadow without archiving again.
++    static func snapshot(
++        _ record: CKRecord,
++        desiredFields: Set<String>? = nil,
++        shadow: CloudRecordShadow
++    ) -> CloudRecordSnapshot {
+         let version = record["schemaVersion"] as? Int64 ?? 0
+         let routingKeys = Set(record.allKeys()).filter { desiredFields?.contains($0) ?? true }
+         let encryptedKeys = Set(record.encryptedValues.allKeys()).filter {
+@@ -82,7 +91,7 @@ package enum CloudKitRecordMapper {
+             routingFields: routing,
+             encryptedFields: encrypted,
+             assetFields: assets,
+-            shadow: try CloudRecordShadow.archive(record),
++            shadow: shadow,
+             completeness: desiredFields == nil ? .full : .projected
+         )
+     }
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudRecordModel.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudRecordModel.swift
+index 4c092fa7..a832b1e9 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudRecordModel.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudRecordModel.swift
+@@ -58,6 +58,20 @@ package struct CloudRecordShadow: Codable, Equatable, Sendable {
+         self.systemFields = systemFields
+     }
+ 
++    private init(validatedData: Data, systemFields: Data) {
++        data = validatedData
++        self.systemFields = systemFields
++    }
++
++    /// Validates a stored shadow and returns the record that the check decoded.
++    static func decode(
++        data: Data,
++        systemFields: Data
++    ) throws -> (shadow: CloudRecordShadow, record: CKRecord) {
++        let record = try unarchive(data)
++        return (CloudRecordShadow(validatedData: data, systemFields: systemFields), record)
++    }
++
+     package init(from decoder: any Decoder) throws {
+         let container = try decoder.container(keyedBy: CodingKeys.self)
+         let data = try container.decode(Data.self, forKey: .data)
+diff --git a/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/CloudRecordArchiveCounter.swift b/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/CloudRecordArchiveCounter.swift
+new file mode 100644
+index 00000000..000fac9b
+--- /dev/null
++++ b/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/CloudRecordArchiveCounter.swift
+@@ -0,0 +1,75 @@
++import CloudKit
++import ObjectiveC
++import Synchronization
++
++/// Counts how often `CKRecord`s in one zone are archived and unarchived, by wrapping the
++/// coding methods that every keyed archive of a record calls.
++enum CloudRecordArchiveCounter {
++  struct Counts: Equatable, Sendable {
++    var decodes = 0
++    var encodes = 0
++    var systemFieldEncodes = 0
++  }
++
++  private typealias Decode =
++    @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer) -> UnsafeRawPointer?
++  private typealias Encode = @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer) -> Void
++
++  private static let countsByZone = Mutex<[String: Counts]>([:])
++  private static let installed: Void = {
++    wrapDecode()
++    wrapEncode("encodeWithCoder:", \.encodes)
++    wrapEncode("encodeSystemFieldsWithCoder:", \.systemFieldEncodes)
++  }()
++
++  /// Starts a new count for the zone. Use a zone name that no other test uses.
++  static func start(zoneName: String) {
++    _ = installed
++    countsByZone.withLock { $0[zoneName] = Counts() }
++  }
++
++  static func counts(zoneName: String) -> Counts {
++    countsByZone.withLock { $0[zoneName] ?? Counts() }
++  }
++
++  private static func wrapDecode() {
++    let selector = NSSelectorFromString("initWithCoder:")
++    guard let method = class_getInstanceMethod(CKRecord.self, selector) else {
++      preconditionFailure("CKRecord no longer decodes with initWithCoder:")
++    }
++    let original = unsafeBitCast(method_getImplementation(method), to: Decode.self)
++    // Raw pointers keep Swift from retaining or releasing the object that the initializer owns.
++    let block: @convention(block) (UnsafeRawPointer, UnsafeRawPointer) -> UnsafeRawPointer? = {
++      object, coder in
++      guard let record = original(object, selector, coder) else { return nil }
++      note(record) { $0.decodes += 1 }
++      return record
++    }
++    method_setImplementation(
++      method, imp_implementationWithBlock(unsafeBitCast(block, to: AnyObject.self)))
++  }
++
++  private static func wrapEncode(_ name: String, _ count: WritableKeyPath<Counts, Int> & Sendable) {
++    let selector = NSSelectorFromString(name)
++    guard let method = class_getInstanceMethod(CKRecord.self, selector) else {
++      preconditionFailure("CKRecord no longer encodes with \(name)")
++    }
++    let original = unsafeBitCast(method_getImplementation(method), to: Encode.self)
++    let block: @convention(block) (UnsafeRawPointer, UnsafeRawPointer) -> Void = { object, coder in
++      note(object) { $0[keyPath: count] += 1 }
++      original(object, selector, coder)
++    }
++    method_setImplementation(
++      method, imp_implementationWithBlock(unsafeBitCast(block, to: AnyObject.self)))
++  }
++
++  private static func note(_ record: UnsafeRawPointer, _ change: (inout Counts) -> Void) {
++    let zoneName = Unmanaged<CKRecord>.fromOpaque(record).takeUnretainedValue()
++      .recordID.zoneID.zoneName
++    countsByZone.withLock { counts in
++      guard var value = counts[zoneName] else { return }
++      change(&value)
++      counts[zoneName] = value
++    }
++  }
++}

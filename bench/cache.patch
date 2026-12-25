@@ -1,0 +1,102 @@
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
+index 09f764a3..04d6f1d8 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+MergeValues.swift
+@@ -2,6 +2,36 @@ import Foundation
+ import SnipSnapCore
+ import SnipSnapPersistence
+ 
++/// The typed form of each accepted record in one plan. A later plan reuses a value only while
++/// the stored archive and comparison token are the same bytes, so a changed or corrupt record
++/// is always decoded again.
++struct CloudAcceptedRecords: Sendable {
++  private(set) var snips: [UUID: CloudTypedSnipRecord] = [:]
++  private(set) var lists: [UUID: CloudTypedListRecord] = [:]
++
++  mutating func addSnip(_ entity: CloudAcceptedEntity, reusing known: CloudAcceptedRecords) throws {
++    let id = entity.reference.domainID
++    if let record = known.snips[id], Self.isSame(record.shadow, entity) {
++      snips[id] = record
++    } else {
++      snips[id] = try CloudFullSyncPersistence.snipRecord(entity)
++    }
++  }
++
++  mutating func addList(_ entity: CloudAcceptedEntity, reusing known: CloudAcceptedRecords) throws {
++    let id = entity.reference.domainID
++    if let record = known.lists[id], Self.isSame(record.shadow, entity) {
++      lists[id] = record
++    } else {
++      lists[id] = try CloudFullSyncPersistence.listRecord(entity)
++    }
++  }
++
++  private static func isSame(_ shadow: CloudRecordShadow, _ entity: CloudAcceptedEntity) -> Bool {
++    shadow.data == entity.shadowData && shadow.systemFields == entity.systemFields
++  }
++}
++
+ extension CloudFullSyncPersistence {
+   static func acceptedInput(_ entity: CloudAcceptedEntity) -> CloudAcceptedEntityInput {
+     CloudAcceptedEntityInput(
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
+index f52fa148..856da6b4 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence+OutboundSend.swift
+@@ -132,14 +132,14 @@ extension CloudFullSyncPersistence {
+       attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
+     }
+     let acceptedValues = stored.readyEntities + stored.deferredEntities
+-    var acceptedSnips: [UUID: CloudTypedSnipRecord] = [:]
+-    var acceptedLists: [UUID: CloudTypedListRecord] = [:]
++    let known = acceptedRecords
++    var records = CloudAcceptedRecords()
+     var corruptAccepted: [CloudAcceptedEntity] = []
+     for value in acceptedValues {
+       do {
+         switch value.reference.kind {
+-        case .snip: acceptedSnips[value.reference.domainID] = try Self.snipRecord(value)
+-        case .list: acceptedLists[value.reference.domainID] = try Self.listRecord(value)
++        case .snip: try records.addSnip(value, reusing: known)
++        case .list: try records.addList(value, reusing: known)
+         }
+       } catch {
+         corruptAccepted.append(value)
+@@ -152,6 +152,7 @@ extension CloudFullSyncPersistence {
+       )
+       throw CloudSyncIssueError(.appDataIssue)
+     }
++    acceptedRecords = records
+     let accepted = Dictionary(uniqueKeysWithValues:
+       acceptedValues.map { ($0.reference, $0) }
+     )
+@@ -236,7 +237,7 @@ extension CloudFullSyncPersistence {
+       switch reference.kind {
+       case .snip:
+         if let snip = snips[reference.domainID] {
+-          if let typed = acceptedSnips[reference.domainID] {
++          if let typed = records.snips[reference.domainID] {
+             if try Self.sameSnipFields(
+               Self.snipFields(typed),
+               Self.snipFields(snip, accepted: typed)
+@@ -250,7 +251,7 @@ extension CloudFullSyncPersistence {
+         }
+       case .list:
+         if let list = lists[reference.domainID] {
+-          if let typed = acceptedLists[reference.domainID] {
++          if let typed = records.lists[reference.domainID] {
+             if try Self.sameListFields(
+               Self.listFields(typed),
+               Self.listFields(list, updatedAt: .distantPast)
+diff --git a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence.swift b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence.swift
+index 6d042a32..b14982aa 100644
+--- a/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence.swift
++++ b/Packages/SnipSnapLibrary/Sources/SnipSnapCloud/CloudFullSyncPersistence.swift
+@@ -551,6 +551,7 @@ package actor CloudFullSyncPersistence: CloudFullSyncStore {
+   let afterCommitHook: ApplyHook
+   let diagnostics: AppDiagnosticRecorder
+   private var observedDestructiveReset: CloudZoneDeletionReason?
++  var acceptedRecords = CloudAcceptedRecords()
+   private let activeMutation: SyncModeActiveMutation?
+ 
+   package init(
