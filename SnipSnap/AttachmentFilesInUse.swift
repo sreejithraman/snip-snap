@@ -5,15 +5,8 @@ import SnipSnapCore
 /// keeps them. A later cleanup removes them once nothing here does.
 @MainActor
 final class AttachmentFilesInUse {
-    private struct Copy {
-        let files: [URL]
-        let pasteboard: NSPasteboard
-        let changeCount: Int
-    }
-
     private let drafts: ComposerDraftStore
     private let history: ClipboardHistory
-    private var lastCopy: Copy?
     var filesInInlineEdit: () -> [URL] = { [] }
 
     init(drafts: ComposerDraftStore, history: ClipboardHistory) {
@@ -21,16 +14,25 @@ final class AttachmentFilesInUse {
         self.history = history
     }
 
-    func recordCopy(of files: [URL], on pasteboard: NSPasteboard, changeCount: Int) {
-        lastCopy = Copy(files: files, pasteboard: pasteboard, changeCount: changeCount)
-    }
-
-    func attachmentIDs() async -> Set<UUID> {
+    /// Nil when clipboard history can't be read, so the files it uses are unknown.
+    func attachmentIDs() async -> Set<UUID>? {
         await history.waitForInitialLoad()
-        if let copy = lastCopy, copy.pasteboard.changeCount != copy.changeCount { lastCopy = nil }
-        let files = Array(drafts.attachmentURLs) + history.entries.flatMap(\.fileURLs)
-            + filesInInlineEdit() + (lastCopy?.files ?? [])
+        guard history.hasReadStoredHistory else { return nil }
+        let offered = await Self.filesOffered(by: history.pasteboard.name)
+        let files = offered + Array(drafts.attachmentURLs)
+            + history.entries.flatMap(\.fileURLs) + filesInInlineEdit()
         // A stored file's folder is named for its attachment.
         return Set(files.compactMap { UUID(uuidString: $0.deletingLastPathComponent().lastPathComponent) })
+    }
+
+    /// Reads the clipboard itself, since a snip, history or a restored selection can put a file there.
+    private nonisolated static func filesOffered(by name: NSPasteboard.Name) async -> [URL] {
+        await Task.detached {
+            let pasteboard = NSPasteboard(name: name)
+            guard pasteboard.types?.contains(.fileURL) == true else { return [] }
+            return (pasteboard.pasteboardItems ?? []).compactMap { item in
+                item.string(forType: .fileURL).flatMap(URL.init(string:))
+            }
+        }.value
     }
 }

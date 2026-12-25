@@ -366,7 +366,6 @@ final class AppModel: ObservableObject {
     private let defaults: UserDefaults
     let appearanceDefaults: UserDefaults
     let composerDrafts: ComposerDraftStore
-    let attachmentFilesInUse: AttachmentFilesInUse
 
     var composerRedirection = ComposerRedirection()
     let preparePasteboardExport: @Sendable (String, [URL]) async throws
@@ -519,7 +518,6 @@ final class AppModel: ObservableObject {
         let attachmentFilesInUse = AttachmentFilesInUse(
             drafts: composerDrafts, history: self.clipboardHistory
         )
-        self.attachmentFilesInUse = attachmentFilesInUse
         session = SavedSnipsSession(
             library: library,
             previewBackupImport: previewBackupImport,

@@ -274,9 +274,6 @@ extension AppModel {
         let objects = export.pasteboardWriters()
         let writeChangeCount = pasteboard.clearContents()
         let copied = pasteboard.writeObjects(objects)
-        attachmentFilesInUse.recordCopy(
-            of: Array(prepared.values), on: pasteboard, changeCount: writeChangeCount
-        )
         if additionalAccountID != nil {
             // Even a partially written pasteboard must stay out of device history.
             clipboardHistory.ignoreCopy(on: pasteboard, changeCount: writeChangeCount)

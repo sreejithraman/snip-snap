@@ -97,6 +97,57 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
   }
 
+  func testUndoKeepsTheFileOfAnAttachmentSyncGaveANewID() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let storeURL = root.appendingPathComponent("snips.store")
+    let library = ReopeningLibrary(storeURL: storeURL)
+    let folderID = UUID()
+    let file = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+      .appendingPathComponent("\(folderID.uuidString)/note.txt")
+    let snip = Snip(
+      content: "Attached", origin: .quickEntry,
+      attachments: [SnipAttachment(
+        id: UUID(), fileName: "note.txt", relativePath: "\(folderID.uuidString)/note.txt",
+        contentType: nil, byteCount: 4
+      )]
+    )
+    _ = try await library.perform(.restore(snips: [snip]), sortedBy: .manual)
+    try FileManager.default.createDirectory(
+      at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try Data("Note".utf8).write(to: file)
+    let session = SavedSnipsSession(library: library)
+    let token = UUID()
+
+    _ = try await session.deleteWithResult(ids: [snip.id], token: token, sortedBy: .manual)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
+    XCTAssertEqual(try Data(contentsOf: file), Data("Note".utf8))
+  }
+
+  func testUnknownAttachmentUseSkipsTheCleanup() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("snips.store"))
+    let input = root.appendingPathComponent("note.txt")
+    try Data("Note".utf8).write(to: input)
+    let added = try await add("Attached", attachmentURLs: [input], to: library)
+    let storedURL = try XCTUnwrap(added.attachmentURLs.first)
+    let session = SavedSnipsSession(library: library, attachmentsInUse: { nil })
+
+    _ = try await session.perform(
+      .update(
+        id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil,
+        now: Date()
+      ),
+      sortedBy: .manual
+    )
+
+    XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
+  }
+
   func testRemovingAnAttachmentInAnEditDeletesItsFile() async throws {
     let root = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -236,5 +287,24 @@ private actor RestoreFailingLibrary: SnipLibrary {
       throw SnipLibraryError.storeUnavailable
     }
     return try await base.perform(command, sortedBy: sortMode)
+  }
+}
+
+/// Opens the store again for each command, as the iCloud library does.
+private struct ReopeningLibrary: SnipLibrary {
+  let storeURL: URL
+
+  func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+    (try? await checkedSnapshot(sortedBy: sortMode)) ?? SnipLibrarySnapshot(snips: [], lists: [])
+  }
+
+  func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+    try await SwiftDataSnipLibrary(storeURL: storeURL).checkedSnapshot(sortedBy: sortMode)
+  }
+
+  func perform(
+    _ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode
+  ) async throws -> SnipLibraryUpdate {
+    try await SwiftDataSnipLibrary(storeURL: storeURL).perform(command, sortedBy: sortMode)
   }
 }

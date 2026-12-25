@@ -59,7 +59,8 @@ public struct SavedSnipsDoneChange: Sendable {
 
 /// Owns saved-snips changes and their short Undo windows. A change that alters the library ends the
 /// window and removes attachment files nothing refers to; a failed command or no-op keeps both.
-/// `attachmentsInUse` names attachments whose files something besides a snip still points at.
+/// `attachmentsInUse` names attachments whose files something besides a snip still points at. Nil
+/// means that's unknown, so nothing is removed.
 /// Callers that change snips hold `withExclusiveAccess` so changes can't interleave.
 public actor SavedSnipsSession {
     private struct PendingDeletion {
@@ -85,7 +86,7 @@ public actor SavedSnipsSession {
 
     private var library: any SnipLibrary
     private let previewBackupImport: SnipBackupImportPreviewer
-    private let attachmentsInUse: @Sendable () async -> Set<UUID>
+    private let attachmentsInUse: @Sendable () async -> Set<UUID>?
     private var recoveryScope: SnipRecoveryScope?
     private var importPreview: ImportPreviewPhase = .none
     private var pendingDeletion: PendingDeletion?
@@ -98,7 +99,7 @@ public actor SavedSnipsSession {
             throw SnipLibraryError.transferUnsupported
         },
         recoveryScope: SnipRecoveryScope? = nil,
-        attachmentsInUse: @escaping @Sendable () async -> Set<UUID> = { [] }
+        attachmentsInUse: @escaping @Sendable () async -> Set<UUID>? = { [] }
     ) {
         self.attachmentsInUse = attachmentsInUse
         self.library = library
@@ -277,7 +278,7 @@ public actor SavedSnipsSession {
             pendingDoneUndo = nil
             pendingDeletion = deleted.isEmpty ? nil : PendingDeletion(token: token, snips: deleted)
             await pruneAttachments(
-                retaining: Set(deleted.flatMap(\.attachments).map(\.id)),
+                retaining: Set(deleted.flatMap(\.attachments).flatMap { [$0.id, $0.folderID ?? $0.id] }),
                 sortedBy: sortMode
             )
         }
@@ -377,8 +378,10 @@ public actor SavedSnipsSession {
     }
 
     private func pruneAttachments(retaining ids: Set<UUID>, sortedBy sortMode: SnipSortMode) async {
-        let retained = ids.union(await attachmentsInUse())
-        _ = try? await library.perform(.pruneAttachments(retaining: retained), sortedBy: sortMode)
+        guard let inUse = await attachmentsInUse() else { return }
+        _ = try? await library.perform(
+            .pruneAttachments(retaining: ids.union(inUse)), sortedBy: sortMode
+        )
     }
 
     private func isPreviewing(_ id: UUID) -> Bool {

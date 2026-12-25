@@ -339,19 +339,36 @@ extension AppModelTests {
     }
 
     @MainActor
-    func testRemovingAnAttachmentKeepsItsFileWhileTheClipboardStillOffersIt() async throws {
+    func testRemovingAnAttachmentKeepsItsFileWhileACopyFromClearedHistoryOffersIt() async throws {
         let (model, snip, stored) = try await modelWithStoredAttachment()
-        let pasteboard = NSPasteboard(name: .init("SnipSnapTests-held-\(UUID())"))
-        let copied = await model.placeOnClipboardNow(.snips([snip]), feedback: .silent, to: pasteboard)
+        let history = model.clipboardHistory
+        let copied = await model.placeOnClipboardNow(
+            .snips([snip]), feedback: .silent, to: history.pasteboard
+        )
         XCTAssertTrue(copied)
-        XCTAssertTrue(model.clipboardHistory.entries.isEmpty)
+        XCTAssertTrue(history.restore(try XCTUnwrap(history.entries.first)))
+        history.clear()
+        let cleared = await waitUntil { history.entries.isEmpty }
+        XCTAssertTrue(cleared)
 
         try await removeAttachments(from: snip, in: model)
         XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
 
-        pasteboard.clearContents()
+        history.pasteboard.clearContents()
         try await addSnip(to: model)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testUnreadableClipboardHistoryKeepsRemovedAttachmentFiles() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment(
+            clipboardHistoryData: Data("not clipboard history".utf8)
+        )
+        XCTAssertFalse(model.clipboardHistory.hasReadStoredHistory)
+
+        try await removeAttachments(from: snip, in: model)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
     }
 
     @MainActor
@@ -368,7 +385,9 @@ extension AppModelTests {
     }
 
     @MainActor
-    private func modelWithStoredAttachment() async throws -> (AppModel, Snip, stored: URL) {
+    private func modelWithStoredAttachment(
+        clipboardHistoryData: Data? = nil
+    ) async throws -> (AppModel, Snip, stored: URL) {
         let root = try storeURL().deletingLastPathComponent()
         let source = root.appendingPathComponent("stored.txt")
         try Data("stored".utf8).write(to: source)
@@ -382,10 +401,12 @@ extension AppModelTests {
         )
         let snip = try XCTUnwrap(update.snapshot.snips.first)
         let stored = try XCTUnwrap(update.snapshot.attachmentURLs[snip.attachments[0].id])
+        let historyURL = root.appendingPathComponent("held-clipboard.json")
+        try clipboardHistoryData?.write(to: historyURL)
         let history = ClipboardHistory(
             pasteboard: NSPasteboard(name: .init("SnipSnapTests-stored-\(UUID())")),
             defaults: defaults(),
-            storeURL: root.appendingPathComponent("held-clipboard.json")
+            storeURL: historyURL
         )
         let model = AppModel(library: library, defaults: defaults(), clipboardHistory: history)
         await model.reload()
