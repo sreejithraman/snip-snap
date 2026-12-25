@@ -61,24 +61,27 @@ final class SnipStoreFileLock {
 /// What a snip store was asked to do. Tests count these for work their own task starts.
 enum SnipStoreUse {
   case open, fullRead
+  /// A full read answered by the last one, because the store has not changed.
+  case reusedRead
+  /// A full read that builds a SwiftData object for every row.
+  case objectRead
 
   @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
 }
 
 /// A durable local snip library backed by record-based SwiftData storage.
 public actor SwiftDataSnipLibrary: SnipLibrary {
-  struct LoadedStore {
-    let state: SnipLibraryState
-    let snips: [StoredSnipRecord]
-    let lists: [StoredListRecord]
-    let attachments: [StoredAttachmentRecord]
-    let references: [StoredSnipAttachmentReference]
-    let requests: [StoredRequestRecord]
-    let metadata: [StoredLibraryMetadataRecord]
+  struct LoadedStore: Sendable {
+    var state: SnipLibraryState
+    let rows: StoredLibraryRows
+    /// What the store's files held just before this read, or nil if this read can't be reused.
+    var revision: StoreFileRevision?
 
-    var isEmpty: Bool {
-      snips.isEmpty && lists.isEmpty && attachments.isEmpty && references.isEmpty
-        && requests.isEmpty && metadata.isEmpty
+    func adding(seenRequestIDs: Set<UUID>) -> LoadedStore {
+      guard !seenRequestIDs.isSubset(of: state.seenRequestIDs) else { return self }
+      var loaded = self
+      loaded.state.seenRequestIDs.formUnion(seenRequestIDs)
+      return loaded
     }
   }
 
@@ -92,6 +95,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let attachmentCacheRootURL: URL
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
+  private var reader: StoredLibraryReader?
+  private let reuse: LibraryReadReuse?
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
   let afterMutationBeforeSave: @Sendable () throws -> Void
@@ -104,7 +109,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private var isPrepared = false
 
   deinit {
-    SnipStoreContainerCleanup.release(&container)
+    SnipStoreContainerCleanup.release(&reader, then: &container)
   }
 
   public init(storeURL: URL = SwiftDataSnipLibrary.defaultStoreURL()) throws {
@@ -117,6 +122,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     attachmentCacheRootURL: URL? = nil,
     checksCloudEnrollment: Bool = true,
     readsOnOpen: Bool = true,
+    readCache: LibraryReadCache = LibraryReadCache(),
     afterMutationBeforeSave: @escaping @Sendable () throws -> Void = {},
     beforeImportCommit: @escaping @Sendable () async throws -> Void = {},
     resetRetiredTextNamespace: CloudSyncNamespaceKey? = nil,
@@ -143,6 +149,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     self.attachmentCacheRootURL = attachmentCacheRootURL ?? attachmentRootURL
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     self.container = container
+    let reuse = LibraryReadReuse(cache: readCache, storeURL: storeURL)
+    self.reuse = reuse
     isAvailable = true
     self.afterMutationBeforeSave = afterMutationBeforeSave
     self.beforeImportCommit = beforeImportCommit
@@ -151,11 +159,15 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     lastKnownState = SnipLibraryState(snips: [], lists: [.inbox], seenRequestIDs: [])
 
     guard readsOnOpen else { return }
-    let (context, loaded) = try Self.prepareStore(
-      container: container, lock: lock, metadataBackfillHook: metadataBackfillHook
+    var reader: StoredLibraryReader?
+    let loaded = try Self.prepareStore(
+      container: container, reader: &reader, reuse: reuse, lock: lock, diagnostics: diagnostics,
+      metadataBackfillHook: metadataBackfillHook
     )
+    self.reader = reader
     isPrepared = true
     if let resetRetiredTextNamespace {
+      let context = Self.makeContext(container: container)
       try Self.resetRetiredTextSync(namespaceKey: resetRetiredTextNamespace, context: context)
       try lock.check()
       try context.save()
@@ -163,7 +175,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     seenRequestIDs = loaded.state.seenRequestIDs
     lastKnownState = loaded.state
     knownAttachmentPaths = Dictionary(
-      loaded.attachments.map { ($0.id, $0.relativePath) },
+      loaded.rows.attachments.map { ($0.id, $0.relativePath) },
       uniquingKeysWith: { first, _ in first }
     )
     // A pending delete toast may be the only reference to an attachment.
@@ -172,43 +184,99 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
 
   private static func prepareStore(
     container: ModelContainer,
+    reader: inout StoredLibraryReader?,
+    reuse: LibraryReadReuse?,
     lock: SnipStoreFileLock,
+    diagnostics: AppDiagnosticRecorder,
     metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void = { _ in }
-  ) throws -> (context: ModelContext, loaded: LoadedStore) {
-    var context = makeContext(container: container)
-    var loaded = try load(context: context, seenRequestIDs: [])
-    if loaded.lists.isEmpty {
-      guard loaded.isEmpty else { throw SnipLibraryError.invalidStore }
+  ) throws -> LoadedStore {
+    if let kept = reuse?.cache.read(at: reuse?.revision(), preparedOnly: true) {
+      SnipStoreUse.observer?(.fullRead)
+      SnipStoreUse.observer?(.reusedRead)
+      return kept
+    }
+    func read() throws -> LoadedStore {
+      try Self.read(
+        container: container, reader: &reader, reuse: reuse, seenRequestIDs: [],
+        diagnostics: diagnostics
+      )
+    }
+    var loaded = try read()
+    if loaded.rows.lists.isEmpty {
+      guard loaded.rows.isEmpty else { throw SnipLibraryError.invalidStore }
+      let context = makeContext(container: container)
       context.insert(StoredListRecord(.inbox))
       try lock.check()
       try context.save()
-      context = makeContext(container: container)
-      loaded = try load(context: context, seenRequestIDs: [])
+      loaded = try read()
     }
+    let context = makeContext(container: container)
     if try backfillLibraryMetadata(loaded, context: context) {
       try metadataBackfillHook(.beforeSave)
       try lock.check()
       try context.save()
       try metadataBackfillHook(.afterSave)
-      context = makeContext(container: container)
-      loaded = try load(context: context, seenRequestIDs: [])
+      loaded = try read()
     }
     try validate(loaded.state)
-    return (context, loaded)
+    reuse?.cache.keep(loaded, isPrepared: true)
+    return loaded
   }
 
   /// Reads the whole store under the caller's lock.
   private func readStore(
     container: ModelContainer,
     lock: SnipStoreFileLock
-  ) throws -> (context: ModelContext, loaded: LoadedStore) {
-    if isPrepared {
-      let context = Self.makeContext(container: container)
-      return (context, try Self.load(context: context, seenRequestIDs: seenRequestIDs))
-    }
-    let prepared = try Self.prepareStore(container: container, lock: lock)
+  ) throws -> LoadedStore {
+    if isPrepared { return try readSaved(container: container) }
+    let loaded = try Self.prepareStore(
+      container: container, reader: &reader, reuse: reuse, lock: lock, diagnostics: diagnostics
+    )
     isPrepared = true
-    return prepared
+    return loaded
+  }
+
+  /// Reads the saved library as it is. The caller holds the store lock.
+  func readSaved(container: ModelContainer) throws -> LoadedStore {
+    try Self.read(
+      container: container, reader: &reader, reuse: reuse, seenRequestIDs: seenRequestIDs,
+      diagnostics: diagnostics
+    )
+  }
+
+  static func read(
+    container: ModelContainer,
+    reader: inout StoredLibraryReader?,
+    reuse: LibraryReadReuse? = nil,
+    seenRequestIDs: Set<UUID>,
+    diagnostics: AppDiagnosticRecorder
+  ) throws -> LoadedStore {
+    // Taken first: a change that lands during the read then makes the next revision differ.
+    let revision = reuse?.revision()
+    if let kept = reuse?.cache.read(at: revision, preparedOnly: false) {
+      SnipStoreUse.observer?(.fullRead)
+      SnipStoreUse.observer?(.reusedRead)
+      return kept.adding(seenRequestIDs: seenRequestIDs)
+    }
+    let rows: StoredLibraryRows
+    do {
+      let current = try reader ?? StoredLibraryReader(container: container)
+      reader = current
+      rows = try current.rows()
+      SnipStoreUse.observer?(.fullRead)
+    } catch {
+      // SwiftData decides whether the store is readable. The next read tries a new reader.
+      reader = nil
+      diagnostics.record(
+        .failure(operation: "library.fast_read", error: error, visibility: .background))
+      return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
+    }
+    let loaded = LoadedStore(
+      state: try rows.state(seenRequestIDs: []), rows: rows, revision: revision
+    )
+    // Request IDs this library only remembers are not in the store, so they are not kept.
+    reuse?.cache.keep(loaded, isPrepared: false)
+    return loaded.adding(seenRequestIDs: seenRequestIDs)
   }
 
   private init(unavailableAt storeURL: URL) {
@@ -219,6 +287,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     attachmentCacheRootURL = attachmentRootURL
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     container = nil
+    reuse = nil
     isAvailable = false
     checksCloudEnrollment = true
     afterMutationBeforeSave = {}
@@ -320,7 +389,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let state = try readStore(container: container, lock: lock).loaded.state
+    let state = try readStore(container: container, lock: lock).state
     remember(state)
     return makeSnapshot(state: state, sortedBy: sortMode)
   }
@@ -329,7 +398,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let state = try readStore(container: container, lock: lock).loaded.state
+    let state = try readStore(container: container, lock: lock).state
     try Self.validate(state)
     return SnipLibraryArchive(
       snips: state.snips,
@@ -389,7 +458,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let (context, loaded) = try readStore(container: container, lock: lock)
+    let loaded = try readStore(container: container, lock: lock)
     try Self.validate(loaded.state)
     guard let command = try decide(loaded.state) else {
       remember(loaded.state)
@@ -397,9 +466,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
       )
     }
+    let context = Self.makeContext(container: container)
     try requireContentWritesAllowed(context: context)
     knownAttachmentPaths.merge(
-      loaded.attachments.map { ($0.id, $0.relativePath) },
+      loaded.rows.attachments.map { ($0.id, $0.relativePath) },
       uniquingKeysWith: { _, latest in latest }
     )
     var state = loaded.state
@@ -422,8 +492,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         let snip = state.snips[index]
         state.snips[index].source = StoredSnipRecord.persistedSource(for: snip).decoded(origin: snip.origin)
       }
-      let storedRequestIDs = Set(loaded.requests.map(\.id))
-      let hasNewRequestIDs = !state.seenRequestIDs.subtracting(storedRequestIDs).isEmpty
+      let hasNewRequestIDs = !state.seenRequestIDs.isSubset(of: loaded.rows.requestIDs)
       if state.snips != loaded.state.snips || state.lists != loaded.state.lists
         || hasNewRequestIDs
       {
@@ -610,98 +679,25 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     }
   }
 
+  /// Reads through `context`, so changes it has not saved are included.
   static func load(
     context: ModelContext,
     seenRequestIDs: Set<UUID>
   ) throws -> LoadedStore {
     SnipStoreUse.observer?(.fullRead)
-    let storedSnips = try context.fetch(FetchDescriptor<StoredSnipRecord>())
-    let storedLists = try context.fetch(FetchDescriptor<StoredListRecord>())
-    let storedAttachments = try context.fetch(FetchDescriptor<StoredAttachmentRecord>())
-    let storedReferences = try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>())
-    let storedRequests = try context.fetch(FetchDescriptor<StoredRequestRecord>())
-    let storedMetadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
-    let pinsByID = Dictionary(uniqueKeysWithValues:
-      try context.fetch(FetchDescriptor<StoredSnipPinRecord>()).map { ($0.id, $0.pinnedAt) })
-    let doneDatesByID = Dictionary(uniqueKeysWithValues:
-      try context.fetch(FetchDescriptor<StoredSnipDoneRecord>()).map { ($0.id, $0.doneAt) })
-    let metadataByID = Dictionary(uniqueKeysWithValues: storedMetadata.map { ($0.id, $0) })
-    let attachmentsByID = Dictionary(uniqueKeysWithValues: storedAttachments.map { ($0.id, $0) })
-    let referencesBySnip = Dictionary(grouping: storedReferences, by: \.snipID)
-    let snips = try storedSnips.map { record -> Snip in
-      guard let origin = SnipOrigin(rawValue: record.origin) else {
-        throw SnipLibraryError.invalidStore
-      }
-      return Snip(
-        id: record.id,
-        requestID: record.requestID,
-        createdAt: record.createdAt,
-        updatedAt: record.updatedAt,
-        content: record.content,
-        origin: origin,
-        source: record.source(origin: origin),
-        listID: record.listID,
-        isDone: record.isDone,
-        doneAt: doneDatesByID[record.id],
-        pinnedAt: pinsByID[record.id],
-        manualPosition: record.manualPosition,
-        manualSortKey: try metadataByID[
-          StoredLibraryMetadataRecord.identifier(kind: .snip, domainID: record.id)
-        ].map { try SnipOrderKey(data: $0.orderKeyData) },
-        attachments: try (referencesBySnip[record.id] ?? []).sorted { $0.position < $1.position }
-          .map { reference in
-            guard let attachment = attachmentsByID[reference.attachmentID] else {
-              throw SnipLibraryError.invalidStore
-            }
-            return SnipAttachment(
-              id: attachment.id,
-              fileName: attachment.fileName,
-              relativePath: attachment.relativePath,
-              contentType: attachment.contentType,
-              byteCount: attachment.byteCount
-            )
-          }
-      )
-    }
-    let lists = try storedLists.map { record in
-      let metadata = metadataByID[
-        StoredLibraryMetadataRecord.identifier(kind: .list, domainID: record.id)
-      ]
-      return SnipList(
-        id: record.id,
-        desiredName: metadata?.desiredName ?? record.name,
-        resolvedName: record.name,
-        systemImage: record.systemImage,
-        color: record.color,
-        sortKey: try metadata.map { try SnipOrderKey(data: $0.orderKeyData) }
-          ?? .legacy(Int64(record.position))
-      )
-    }
-    return LoadedStore(
-      state: SnipLibraryState(
-        snips: snips,
-        lists: lists,
-        seenRequestIDs: seenRequestIDs
-          .union(storedRequests.map(\.id))
-          .union(snips.map(\.requestID))
-      ),
-      snips: storedSnips,
-      lists: storedLists,
-      attachments: storedAttachments,
-      references: storedReferences,
-      requests: storedRequests,
-      metadata: storedMetadata
-    )
+    SnipStoreUse.observer?(.objectRead)
+    let rows = try StoredLibraryRows(context: context)
+    return LoadedStore(state: try rows.state(seenRequestIDs: seenRequestIDs), rows: rows)
   }
 
   private static func backfillLibraryMetadata(
     _ loaded: LoadedStore,
     context: ModelContext
   ) throws -> Bool {
-    var known = Set(loaded.metadata.map(\.id))
+    var known = Set(loaded.rows.metadata.keys)
     var changed = false
-    let listByID = Dictionary(uniqueKeysWithValues: loaded.state.lists.map { ($0.id, $0) })
-    for record in loaded.lists {
+    let listByID = try Dictionary(uniqueStoredRows: loaded.state.lists.map { ($0.id, $0) })
+    for record in loaded.rows.lists {
       let id = StoredLibraryMetadataRecord.identifier(kind: .list, domainID: record.id)
       if known.insert(id).inserted {
         guard let list = listByID[record.id] else { throw SnipLibraryError.invalidStore }
@@ -716,8 +712,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         changed = true
       }
     }
-    let snipByID = Dictionary(uniqueKeysWithValues: loaded.state.snips.map { ($0.id, $0) })
-    for record in loaded.snips {
+    let snipByID = try Dictionary(uniqueStoredRows: loaded.state.snips.map { ($0.id, $0) })
+    for record in loaded.rows.snips {
       let id = StoredLibraryMetadataRecord.identifier(kind: .snip, domainID: record.id)
       if known.insert(id).inserted {
         guard let snip = snipByID[record.id] else { throw SnipLibraryError.invalidStore }
@@ -746,110 +742,149 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     else { throw SnipLibraryError.invalidStore }
   }
 
+  /// Saves only what differs between the stored rows and `state`. Every record is fetched before
+  /// anything changes, so later fetches never have to search unsaved records.
   static func applyChanges(
     from loaded: LoadedStore,
     to state: SnipLibraryState,
     context: ModelContext
   ) throws {
-    let storedRequestIDs = Set(loaded.requests.map(\.id))
-    for id in state.seenRequestIDs.subtracting(storedRequestIDs) {
+    let rows = loaded.rows
+
+    let oldSnips = try Dictionary(uniqueStoredRows: loaded.state.snips.map { ($0.id, $0) })
+    let newSnipIDs = Set(state.snips.map(\.id))
+    let removedSnipIDs = Set(oldSnips.keys).subtracting(newSnipIDs)
+    let changedSnips = state.snips.filter { oldSnips[$0.id] != $0 }
+    let changedPins = changedSnips.filter { rows.pinnedAt[$0.id] != $0.pinnedAt }
+    let changedDoneDates = changedSnips.filter { oldSnips[$0.id]?.doneAt != $0.doneAt }
+    let snipRecords = try context.records(
+      StoredSnipRecord.self,
+      removedSnipIDs.union(changedSnips.map(\.id)),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+    let pinRecords = try context.records(
+      StoredSnipPinRecord.self,
+      removedSnipIDs.filter { rows.pinnedAt[$0] != nil }.union(changedPins.map(\.id)),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+    let doneRecords = try context.records(
+      StoredSnipDoneRecord.self,
+      removedSnipIDs.filter { rows.doneAt[$0] != nil }.union(changedDoneDates.map(\.id)),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+
+    let oldLists = try Dictionary(uniqueStoredRows: loaded.state.lists.map { ($0.id, $0) })
+    let removedListIDs = Set(oldLists.keys).subtracting(state.lists.map(\.id))
+    let changedLists = state.lists.filter { oldLists[$0.id] != $0 }
+    let listRecords = try context.records(
+      StoredListRecord.self,
+      removedListIDs.union(changedLists.map(\.id)),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+
+    let metadata = MetadataChanges(from: rows.metadata, to: state)
+    let metadataRecords = try context.records(
+      StoredLibraryMetadataRecord.self,
+      metadata.removedIDs.union(metadata.updated.keys),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+
+    let oldAttachments = attachmentMap(loaded.state.snips)
+    let newAttachments = attachmentMap(state.snips)
+    let removedAttachmentIDs = Set(oldAttachments.keys).subtracting(newAttachments.keys)
+    let changedAttachments = newAttachments.values.filter { oldAttachments[$0.id] != $0 }
+    let attachmentRecords = try context.records(
+      StoredAttachmentRecord.self,
+      removedAttachmentIDs.union(changedAttachments.map(\.id)),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+
+    let oldReferences = try referenceMap(loaded.state.snips)
+    let newReferences = try referenceMap(state.snips)
+    let removedReferenceIDs = Set(oldReferences.keys).subtracting(newReferences.keys)
+    let changedReferences = newReferences.filter { oldReferences[$0.key] != $0.value }
+    let referenceRecords = try context.records(
+      StoredSnipAttachmentReference.self,
+      removedReferenceIDs.union(changedReferences.keys),
+      key: \.id
+    ) { ids in #Predicate { ids.contains($0.id) } }
+
+    for id in state.seenRequestIDs.subtracting(rows.requestIDs) {
       context.insert(StoredRequestRecord(id: id))
     }
 
-    let oldSnips = Dictionary(uniqueKeysWithValues: loaded.state.snips.map { ($0.id, $0) })
-    let newSnips = Dictionary(uniqueKeysWithValues: state.snips.map { ($0.id, $0) })
-    let snipRecords = Dictionary(uniqueKeysWithValues: loaded.snips.map { ($0.id, $0) })
-    for id in Set(oldSnips.keys).subtracting(newSnips.keys) {
+    for id in removedSnipIDs {
       if let record = snipRecords[id] { context.delete(record) }
-      try context.setSnipPinnedAt(nil, id: id)
-      try context.setSnipDoneAt(nil, id: id)
+      if let record = pinRecords[id] { context.delete(record) }
+      if let record = doneRecords[id] { context.delete(record) }
     }
-    for (id, snip) in newSnips where oldSnips[id] != snip {
-      try context.setSnipPinnedAt(snip.pinnedAt, id: id)
-      if oldSnips[id]?.doneAt != snip.doneAt { try context.setSnipDoneAt(snip.doneAt, id: id) }
-      if let record = snipRecords[id] {
+    for snip in changedSnips {
+      if let record = snipRecords[snip.id] {
         record.update(from: snip)
       } else {
         context.insert(StoredSnipRecord(snip))
       }
     }
+    for snip in changedPins {
+      switch (pinRecords[snip.id], snip.pinnedAt) {
+      case (let record?, let pinnedAt?): record.pinnedAt = pinnedAt
+      case (let record?, nil): context.delete(record)
+      case (nil, let pinnedAt?): context.insert(StoredSnipPinRecord(id: snip.id, pinnedAt: pinnedAt))
+      case (nil, nil): break
+      }
+    }
+    for snip in changedDoneDates {
+      switch (doneRecords[snip.id], snip.doneAt) {
+      case (let record?, let doneAt?): record.doneAt = doneAt
+      case (let record?, nil): context.delete(record)
+      case (nil, let doneAt?): context.insert(StoredSnipDoneRecord(id: snip.id, doneAt: doneAt))
+      case (nil, nil): break
+      }
+    }
 
-    let oldLists = Dictionary(uniqueKeysWithValues: loaded.state.lists.map { ($0.id, $0) })
-    let newLists = Dictionary(uniqueKeysWithValues: state.lists.map { ($0.id, $0) })
-    let listRecords = Dictionary(uniqueKeysWithValues: loaded.lists.map { ($0.id, $0) })
-    for id in Set(oldLists.keys).subtracting(newLists.keys) {
+    for id in removedListIDs {
       if let record = listRecords[id] { context.delete(record) }
     }
-    for (id, list) in newLists where oldLists[id] != list {
-      if let record = listRecords[id] {
+    for list in changedLists {
+      if let record = listRecords[list.id] {
         record.update(from: list)
       } else {
         context.insert(StoredListRecord(list))
       }
     }
 
-    let metadataRecords = Dictionary(uniqueKeysWithValues: loaded.metadata.map { ($0.id, $0) })
-    let liveMetadataIDs = Set(
-      state.snips.map {
-        StoredLibraryMetadataRecord.identifier(kind: .snip, domainID: $0.id)
-      } + state.lists.map {
-        StoredLibraryMetadataRecord.identifier(kind: .list, domainID: $0.id)
-      }
-    )
-    for record in loaded.metadata where !liveMetadataIDs.contains(record.id) {
-      context.delete(record)
+    for id in metadata.removedIDs {
+      if let record = metadataRecords[id] { context.delete(record) }
     }
-    for snip in state.snips {
-      let id = StoredLibraryMetadataRecord.identifier(kind: .snip, domainID: snip.id)
-      if let record = metadataRecords[id] {
-        record.update(orderKey: snip.manualSortKey)
-      } else {
-        context.insert(
-          StoredLibraryMetadataRecord(
-            kind: .snip,
-            domainID: snip.id,
-            orderKey: snip.manualSortKey
-          )
-        )
-      }
+    for (id, value) in metadata.updated {
+      metadataRecords[id]?.update(orderKey: value.orderKey, desiredName: value.desiredName)
     }
-    for list in state.lists {
-      let id = StoredLibraryMetadataRecord.identifier(kind: .list, domainID: list.id)
-      if let record = metadataRecords[id] {
-        record.update(orderKey: list.sortKey, desiredName: list.desiredName)
-      } else {
-        context.insert(
-          StoredLibraryMetadataRecord(
-            kind: .list,
-            domainID: list.id,
-            orderKey: list.sortKey,
-            desiredName: list.desiredName
-          )
+    for value in metadata.added {
+      context.insert(
+        StoredLibraryMetadataRecord(
+          kind: value.kind,
+          domainID: value.domainID,
+          orderKey: value.orderKey,
+          desiredName: value.desiredName
         )
-      }
+      )
     }
 
-    let oldAttachments = attachmentMap(loaded.state.snips)
-    let newAttachments = attachmentMap(state.snips)
-    let attachmentRecords = Dictionary(uniqueKeysWithValues: loaded.attachments.map { ($0.id, $0) })
-    for id in Set(oldAttachments.keys).subtracting(newAttachments.keys) {
+    for id in removedAttachmentIDs {
       if let record = attachmentRecords[id] { context.delete(record) }
     }
-    for (id, attachment) in newAttachments where oldAttachments[id] != attachment {
-      if let record = attachmentRecords[id] {
+    for attachment in changedAttachments {
+      if let record = attachmentRecords[attachment.id] {
         record.update(from: attachment)
       } else {
         context.insert(StoredAttachmentRecord(attachment))
       }
     }
 
-    let oldReferences = referenceMap(loaded.state.snips)
-    let newReferences = referenceMap(state.snips)
-    let referenceRecords = Dictionary(uniqueKeysWithValues: loaded.references.map { ($0.id, $0) })
-    for id in Set(oldReferences.keys).subtracting(newReferences.keys) {
+    for id in removedReferenceIDs {
       if let record = referenceRecords[id] { context.delete(record) }
     }
-    for (id, value) in newReferences where oldReferences[id] != value {
+    for (id, value) in changedReferences {
       if let record = referenceRecords[id] {
         record.update(position: value.position)
       } else {
@@ -859,6 +894,41 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
             attachmentID: value.attachmentID,
             position: value.position
           ))
+      }
+    }
+  }
+
+  /// Compares with the stored rows, not the earlier state: a list with one snip that has no order
+  /// record gets new keys for all its snips when it is read, before any command runs.
+  private struct MetadataChanges {
+    struct Value {
+      let kind: StoredLibraryMetadataKind
+      let domainID: UUID
+      let orderKey: SnipOrderKey
+      let desiredName: String?
+    }
+
+    private(set) var removedIDs: Set<String>
+    private(set) var updated: [String: Value] = [:]
+    private(set) var added: [Value] = []
+
+    init(from stored: [String: StoredLibraryRows.MetadataRow], to state: SnipLibraryState) {
+      removedIDs = Set(stored.keys)
+      let values: [Value] = state.snips.map {
+        Value(kind: .snip, domainID: $0.id, orderKey: $0.manualSortKey, desiredName: nil)
+      } + state.lists.map {
+        Value(kind: .list, domainID: $0.id, orderKey: $0.sortKey, desiredName: $0.desiredName)
+      }
+      for value in values {
+        let id = StoredLibraryMetadataRecord.identifier(kind: value.kind, domainID: value.domainID)
+        guard let current = stored[id] else {
+          added.append(value)
+          continue
+        }
+        removedIDs.remove(id)
+        if current.orderKeyData != value.orderKey.data || current.desiredName != value.desiredName {
+          updated[id] = value
+        }
       }
     }
   }
@@ -876,9 +946,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
-  private static func referenceMap(_ snips: [Snip]) -> [String: AttachmentReferenceValue] {
-    Dictionary(
-      uniqueKeysWithValues: snips.flatMap { snip in
+  private static func referenceMap(_ snips: [Snip]) throws -> [String: AttachmentReferenceValue] {
+    try Dictionary(
+      uniqueStoredRows: snips.flatMap { snip in
         snip.attachments.enumerated().map { position, attachment in
           let value = AttachmentReferenceValue(
             snipID: snip.id,

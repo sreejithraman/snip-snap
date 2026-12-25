@@ -26,7 +26,7 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
-    let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
+    let loaded = try readSaved(container: container)
     let existing = try Self.cloudAttachmentPublications(
       namespaceKey: namespaceKey,
       context: context
