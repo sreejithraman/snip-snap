@@ -231,15 +231,18 @@ import SnipSnapPersistence
         try await later.store().insert(text("second", time: 2))
         try await later.store().delete(id: first.id)
 
-        let reads = Mutex(0)
+        let reads = Mutex<Int?>(nil)
         let store = folder.store { step in
-            guard step == .indexRead, reads.withLock({ $0 += 1; return $0 }) == 1 else { return }
+            guard step == .indexRead, reads.withLock({ $0 = $0.map { $0 + 1 }; return $0 }) == 1 else { return }
             for file in try folder.contentFiles() { try FileManager.default.removeItem(at: file) }
             for file in try later.contentFiles() {
                 try FileManager.default.copyItem(at: file, to: folder.url.appendingPathComponent("clipboard-content/\(file.lastPathComponent)"))
             }
             try Data(contentsOf: later.history).write(to: folder.history, options: .atomic)
         }
+        _ = try await store.load()
+        try await folder.store().insert(text("gives the store something to read", time: 3))
+        reads.withLock { $0 = 0 }
         let (loaded, revision) = try await store.loadWithRevision()
         #expect(loaded.entries.map(\.plainText) == ["second"])
         #expect(revision != nil)
