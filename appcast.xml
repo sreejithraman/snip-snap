@@ -4,6 +4,21 @@
         <title>Snip Snap</title>
         <item>
             <title>0.7.0</title>
+            <pubDate>Fri, 25 Dec 2026 03:34:56 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.392</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.392-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>392</sparkle:version>
+            <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.7.0-beta.392/Snip-Snap-0.7.0.zip" length="18526012" type="application/octet-stream" sparkle:edSignature="9JJ/99h1JUf1l6n8juFIqiLQDlRZ1SqveoZvfaDUYh4gXitHR5CCFXUbtB/8/fHaYmxm9WqP1rSxvmma+dZoBg=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.7.0 Beta 392 — Mac
+
+- Fix Snip Snap hanging when you quit it while a command-line request holds its lock.
+</description>
+        </item>
+        <item>
+            <title>0.7.0</title>
             <pubDate>Thu, 17 Dec 2026 06:24:55 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.388</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.388-mac.txt</sparkle:fullReleaseNotesLink>
