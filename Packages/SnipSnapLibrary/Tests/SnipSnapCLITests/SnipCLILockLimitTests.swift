@@ -44,7 +44,8 @@ final class SnipCLILockLimitTests: XCTestCase {
       } catch {
         XCTAssertEqual(error as? SnipSnapCLIError, .busyBeforeSending)
         let report = SnipCLIErrorReport(
-          error: SnipCLIRequestFailure(requestID: request.requestID, cause: error))
+          error: SnipCLIRequestFailure(
+            requestID: request.requestID, mayHaveEarlierAttempt: false, cause: error))
         XCTAssertEqual(report.code, "app_unavailable")
         XCTAssertEqual(report.requestID, request.requestID)
         XCTAssertTrue(report.message.contains("did not run"))
@@ -75,7 +76,8 @@ final class SnipCLILockLimitTests: XCTestCase {
     } catch {
       XCTAssertEqual(error as? SnipSnapCLIError, .busyAfterSending(request.requestID))
       let report = SnipCLIErrorReport(
-        error: SnipCLIRequestFailure(requestID: request.requestID, cause: error))
+        error: SnipCLIRequestFailure(
+            requestID: request.requestID, mayHaveEarlierAttempt: false, cause: error))
       XCTAssertEqual(report.code, "outcome_unknown")
       XCTAssertEqual(report.requestID, request.requestID)
       XCTAssertTrue(report.message.contains("snipsnap status \(request.requestID)"))
@@ -111,6 +113,116 @@ final class SnipCLILockLimitTests: XCTestCase {
       XCTAssertEqual(error as? SnipSnapCLIError, .busyAfterSending(id))
       XCTAssertEqual(SnipCLIErrorReport(error: error, requestID: id).code, "outcome_unknown")
     }
+  }
+
+  func testHeldLockBeforeARetryNeverSaysTheEarlierAttemptDidNotRun() async throws {
+    let app = SnipCLIRequestStore(rootURL: root)
+    try await app.publishActiveScopeToken("test")
+    for earlierIsUncertain in [false, true] {
+      let request = addRequest()
+      let runs = Mutex(0)
+      let receive: @MainActor @Sendable (SnipCLIRequest) async throws -> SnipCLIReceipt = { received in
+        runs.withLock { $0 += 1 }
+        if earlierIsUncertain { throw SnipCLIOutcomeUncertain() }
+        return SnipCLIReceipt(request: received, status: .success)
+      }
+      _ = try await app.enqueue(request)
+      await app.processPending(using: receive)
+
+      let lock = try HeldRequestLock(root: root)
+      do {
+        _ = try await SnipCLIService.execute(
+          request, store: SnipCLIRequestStore(rootURL: root, lockWait: ImmediateExpiry().wait))
+        XCTFail("A held lock must stop the command")
+      } catch {
+        XCTAssertEqual(error as? SnipSnapCLIError, .busyBeforeSending)
+        let failure = SnipCLIRequestFailure(
+          requestID: request.requestID, mayHaveEarlierAttempt: true, cause: error)
+        let report = SnipCLIErrorReport(error: failure)
+        XCTAssertEqual(report.code, "app_unavailable")
+        XCTAssertEqual(report.requestID, request.requestID)
+        for output in [failure.localizedDescription, report.message] {
+          XCTAssertTrue(output.contains("nothing was sent this time"))
+          XCTAssertTrue(output.contains("snipsnap status \(request.requestID)"))
+          XCTAssertTrue(output.contains("Keep the same ID"))
+          XCTAssertFalse(output.contains("did not run"))
+          XCTAssertFalse(output.contains("safe to run"))
+        }
+      }
+      lock.release()
+
+      do {
+        let retried = try await SnipCLIService.execute(
+          request, store: SnipCLIRequestStore(rootURL: root))
+        XCTAssertFalse(earlierIsUncertain)
+        XCTAssertTrue(retried.matches(request))
+      } catch {
+        XCTAssertTrue(earlierIsUncertain)
+        XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+      }
+      await app.processPending(using: receive)
+      XCTAssertEqual(runs.withLock { $0 }, 1)
+    }
+  }
+
+  func testHeldLockBeforeStatusShowsAResultKeepsThatResult() async throws {
+    let app = SnipCLIRequestStore(rootURL: root)
+    try await app.publishActiveScopeToken("test")
+    let read = SnipCLIRequest(action: .listLists, scopeToken: "test")
+    let export = SnipCLIRequest(
+      action: .extended(.data(.exportBackup(path: "/Secret export.zip"))), scopeToken: "test")
+    for request in [read, export] { _ = try await app.enqueue(request) }
+    await app.processPending { received in
+      SnipCLIReceipt(
+        request: received, status: received.requestID == read.requestID ? .success : .failed,
+        message: "Secret details")
+    }
+
+    for request in [read, export] {
+      let id = request.requestID
+      let expiry = ImmediateExpiry()
+      let store = SnipCLIRequestStore(rootURL: root, lockWait: expiry.wait)
+      let found = try await SnipCLIService.status(id, store: store)
+      let lock = try HeldRequestLock(root: root)
+      do {
+        try await SnipCLIService.deliver(found, requestID: id, json: true, store: store)
+        XCTFail("A held lock must stop the status check")
+      } catch {
+        XCTAssertEqual(error as? SnipSnapCLIError, .busyAfterSending(id))
+      }
+      XCTAssertEqual(expiry.limits.count, 1, "Nothing was shown, so nothing may be released")
+      lock.release()
+      XCTAssertTrue(expiry.lateLockArrives())
+
+      let next = try await SnipCLIService.status(id, store: store)
+      XCTAssertEqual(next, found, "The next status check must find the whole result")
+      do {
+        try await SnipCLIService.deliver(next, requestID: id, json: true, store: store)
+        XCTAssertEqual(id, read.requestID)
+      } catch {
+        XCTAssertEqual(id, export.requestID)
+        XCTAssertEqual(error as? SnipSnapCLIError, .importFailed("Secret details"))
+      }
+      let released = try await app.state(for: id)
+      XCTAssertNotEqual(released, found, "A shown result must be released")
+    }
+  }
+
+  func testRealWaitStopsAtItsLimitWhileTheLockIsHeld() async throws {
+    try await SnipCLIRequestStore(rootURL: root).publishActiveScopeToken("test")
+    let limit = Duration.milliseconds(300)
+    let store = SnipCLIRequestStore(rootURL: root, lockWait: SnipStoreLockWait(limit: limit))
+    let lock = try HeldRequestLock(root: root, watchdog: 30)
+    defer { lock.release() }
+    let start = ContinuousClock.now
+    do {
+      _ = try await store.enqueue(addRequest())
+      XCTFail("A held lock must stop the command")
+    } catch {
+      XCTAssertTrue(error is SnipStoreLockTimeout)
+    }
+    XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, limit)
+    XCTAssertTrue(lock.isHeld, "The wait must end at its own limit")
   }
 
   func testLockReleasedJustBeforeTheLimitLetsTheCommandContinue() async throws {
@@ -157,18 +269,20 @@ private final class ImmediateExpiry: Sendable {
 }
 
 /// Holds the request lock as another process would. Without a wait limit the caller would hang,
-/// so the lock lets go by itself after five seconds and the test fails instead.
+/// so the lock lets go by itself after `watchdog` seconds and the test fails instead.
 private final class HeldRequestLock: Sendable {
   private let descriptor: Mutex<Int32?>
 
-  init(root: URL) throws {
+  var isHeld: Bool { descriptor.withLock { $0 != nil } }
+
+  init(root: URL, watchdog: TimeInterval = 5) throws {
     let path = root.appendingPathComponent("Agent/Commands/requests.lock").path
     let opened = open(path, O_RDWR)
     guard opened >= 0, flock(opened, LOCK_EX) == 0 else {
       throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
     descriptor = Mutex(opened)
-    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { self.release() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + watchdog) { self.release() }
   }
 
   func release() {
