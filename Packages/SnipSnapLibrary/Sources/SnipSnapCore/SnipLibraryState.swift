@@ -1,6 +1,6 @@
 import Foundation
 
-package struct SnipLibraryState {
+package struct SnipLibraryState: Sendable {
   package var snips: [Snip]
   package var lists: [SnipList]
   package var seenRequestIDs: Set<UUID>
