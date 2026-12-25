@@ -65,6 +65,28 @@ package struct ClipboardSettledSync: Sendable {
     let sharedFiles: [ClipboardOwnedFile]
 }
 
+/// An upload that failed for a reason time alone seldom fixes, such as full iCloud storage. The
+/// same upload waits longer after each failure; one with anything new in it goes out at once.
+private struct ClipboardRefusedUpload {
+    let snapshot: ClipboardCloudSnapshot
+    let error: any Error
+    let failures: Int
+    let retryAt: ContinuousClock.Instant
+
+    init(_ snapshot: ClipboardCloudSnapshot, error: any Error, after previous: ClipboardRefusedUpload?,
+         at now: ContinuousClock.Instant) {
+        self.snapshot = snapshot
+        self.error = error
+        failures = (previous?.failures ?? 0) + 1
+        // 30 s, then 1, 2, 4 and 5 minutes.
+        retryAt = now.advanced(by: .seconds(min(300, 15 << min(failures, 5))))
+    }
+
+    static func covers(_ error: any Error) -> Bool {
+        error as? ClipboardCloudError != .conflict && !CloudKitRetryPolicy.isTransient(error)
+    }
+}
+
 public enum ClipboardSyncResult: Sendable {
     case updated(ClipboardHistoryState)
     /// Neither the stored history nor iCloud changed since the last result, so nothing was read.
@@ -132,6 +154,8 @@ package enum ClipboardBindingResetStep: Sendable {
     private var binding: ClipboardCloudBinding?
     /// Cleared by `stop()`, since the caller drops the result of a run it stopped.
     private var settled: ClipboardSettledSync?
+    private var refusedUpload: ClipboardRefusedUpload?
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var lifecycle = ClipboardCloudLifecycle.idle
     /// The started account reset that hasn't set history aside yet, so nothing may bind. The reset
     /// marker keeps the block across a relaunch.
@@ -148,6 +172,7 @@ package enum ClipboardBindingResetStep: Sendable {
                  makeTransport: @escaping @Sendable (String) -> any ClipboardCloudTransport,
                  accountState: (any ICloudAccountStateSource)? = nil,
                  retry: CloudKitOperationRetry = CloudKitOperationRetry(),
+                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                  resetStep: @escaping @MainActor (ClipboardBindingResetStep) async throws -> Void = { _ in }) {
         self.store = store
         worker = ClipboardPayloadWorker(store: store, files: store.files)
@@ -155,6 +180,7 @@ package enum ClipboardBindingResetStep: Sendable {
         self.makeTransport = makeTransport
         self.accountState = accountState
         self.retry = retry
+        self.now = now
         self.resetStep = resetStep
     }
 
@@ -167,6 +193,7 @@ package enum ClipboardBindingResetStep: Sendable {
     public func stop() {
         pendingEntryIDs = []
         settled = nil
+        refusedUpload = nil
         switch lifecycle {
         case .idle, .unbinding:
             break
@@ -180,6 +207,10 @@ package enum ClipboardBindingResetStep: Sendable {
             lifecycle = .idle
         }
     }
+
+    /// Lets a refused upload try again without waiting. Call it when the user asks to sync, even if
+    /// a sync is running.
+    public func endUploadDelay() { refusedUpload = nil }
 
     /// Syncs while `isEnabled` holds. If it doesn't hold on entry or when the run is admitted, the
     /// service stops and returns local history. If it stops holding during the run, the service
@@ -303,11 +334,20 @@ package enum ClipboardBindingResetStep: Sendable {
                             entries: outgoing, tombstones: shared.tombstones, retentionTombstones: shared.retentionTombstones,
                             unpinnedThrough: shared.unpinnedThrough, version: remote.version
                         )
+                        if let refusedUpload, refusedUpload.retryAt > now(), refusedUpload.snapshot.hasSameHistory(as: snapshot) {
+                            throw refusedUpload.error
+                        }
                         try await performWithRetry(operationName: "clipboard save", owner: run.id) { @MainActor [runID = run.id, cancellation = run.cancellation] in
                             try await self.requireAccount(for: generation)
                             try self.checkCurrentRun(runID, isEnabled: isEnabled)
-                            try await transport.save(snapshot, cancellation: cancellation)
+                            do {
+                                try await transport.save(snapshot, cancellation: cancellation)
+                            } catch where ClipboardRefusedUpload.covers(error) && !Task.isCancelled && self.isCurrentRun(runID) {
+                                self.refusedUpload = ClipboardRefusedUpload(snapshot, error: error, after: self.refusedUpload, at: self.now())
+                                throw error
+                            }
                         }
+                        refusedUpload = nil
                         uploaded = true
                     }
                 }

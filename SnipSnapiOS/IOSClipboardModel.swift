@@ -116,7 +116,9 @@ final class IOSClipboardModel {
         }
     }
 
-    func synchronize() async {
+    /// An automatic sync leaves an upload iCloud refused to its growing delay.
+    func synchronize(automatically: Bool = false) async {
+        if !automatically { cloud?.endUploadDelay() }
         guard !isSyncing else { return }
         if settings.state == .disabling {
             cloud?.stop()
