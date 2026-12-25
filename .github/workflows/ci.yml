@@ -4,17 +4,15 @@ on:
 permissions:
   contents: read
 jobs:
-  proof:
-    name: Tests and mutants of both fixes (throwaway)
+  repeat:
+    name: One test, many times, on both sides (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Decode fix
-        run: bash bench/proof/run.sh decode origin/perf/10wh-sync-pass "CloudSnipMatchProofTests|CloudSyncPlanDecodeTests"
-      - name: Read fix
-        if: success() || failure()
-        run: bash bench/proof/run.sh read origin/perf/10wh-accepted-row-read "CloudAcceptedRowReadTests|StoredLibraryReaderTests"
+      - run: |
+          bash bench/repeat.sh base 648c4afdf5442d892a836fba7bca29e22c2f7879 400
+          bash bench/repeat.sh read origin/perf/10wh-accepted-row-read 400
