@@ -7,6 +7,10 @@ on:
         description: Ref to compare with the base
         default: ''
 
+      only_checks:
+        description: Skip the timing job
+        default: ''
+
 permissions:
   contents: read
 
@@ -14,6 +18,7 @@ env:
   BASE_REF: 93a4e324
 jobs:
   package:
+    if: inputs.only_checks != 'yes'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -51,7 +56,7 @@ jobs:
         env:
           FIX_REF: ${{ inputs.fix_ref }}
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           tree="$RUNNER_TEMP/fix"; git worktree add --detach "$tree" "$FIX_REF"
           for m in none never-skip ignore-file ignore-remote ignore-shared-files keep-after-stop; do
             git -C "$tree" checkout -q -- .
@@ -73,7 +78,7 @@ jobs:
         env:
           FIX_REF: ${{ inputs.fix_ref }}
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           side="$RUNNER_TEMP/base"; git worktree add --detach "$side" "$BASE_REF"
           git show "$FIX_REF:SnipSnapTests/ClipboardSyncTests.swift" > "$side/SnipSnapTests/ClipboardSyncTests.swift"
           stores="$RUNNER_TEMP/stores"; mkdir -p "$stores"
