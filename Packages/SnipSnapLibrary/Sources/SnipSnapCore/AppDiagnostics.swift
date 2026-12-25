@@ -30,7 +30,7 @@ enum AppDiagnosticCodePolicy {
     "snip.completion_after_copy", "snip.undo_done",
     "snip.replace_all", "snip.undo_delete", "list.create", "list.restore", "list.update",
     "list.delete", "list.move", "library.batch", "attachment.prune",
-    "recovery.resolve", "library.write_admission", "library.relocate",
+    "recovery.resolve", "library.write_admission", "library.relocate", "library.fast_read",
     "sync.account_refresh", "sync.account_resolve", "sync.account_status",
     "sync.cancel_setup", "sync.delete", "sync.disable", "sync.enable", "sync.run",
     "sync.setup", "sync.stop", "sync.snapshot", "sync.provider", "sync.fetch", "sync.send",
