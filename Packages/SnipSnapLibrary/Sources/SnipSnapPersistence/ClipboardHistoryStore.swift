@@ -12,15 +12,15 @@ public actor ClipboardHistoryStore {
     package var revision: ClipboardHistoryRevision? { (try? storage.current(waitingForWriters: true))?.revision }
 
     public init(url: URL, fileStore: ClipboardFileStore? = nil) {
-        self.init(url: url, fileStore: fileStore, onSaveStep: { _ in })
+        self.init(url: url, fileStore: fileStore, onStep: { _ in })
     }
 
     package init(url: URL, fileStore: ClipboardFileStore? = nil,
-                 onSaveStep: @escaping @Sendable (ClipboardHistorySaveStep) throws -> Void) {
+                 onStep: @escaping @Sendable (ClipboardHistoryStep) throws -> Void) {
         let files = fileStore ?? ClipboardFileStore(rootURL: url.deletingLastPathComponent().appendingPathComponent("ClipboardFiles", isDirectory: true))
         self.url = url
         self.files = files
-        storage = ClipboardHistoryFiles(url: url, ownedFiles: files, onStep: onSaveStep)
+        storage = ClipboardHistoryFiles(url: url, ownedFiles: files, onStep: onStep)
     }
 
     public func load() throws -> ClipboardHistoryState { try loadWithRevision().0 }

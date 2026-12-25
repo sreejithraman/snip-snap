@@ -27,7 +27,7 @@ final class ClipboardHistoryFiles {
     private let url: URL
     private let contentURL: URL
     private let ownedFiles: ClipboardFileStore
-    private let onStep: (ClipboardHistorySaveStep) throws -> Void
+    private let onStep: (ClipboardHistoryStep) throws -> Void
     /// The history as last read or written, which stands while its revision does.
     private var latest: Snapshot?
     private var setAsides: [String: (version: ClipboardFileVersion, names: Set<String>)] = [:]
@@ -35,7 +35,7 @@ final class ClipboardHistoryFiles {
     private(set) var loadCount = 0
     private(set) var traffic = ClipboardHistoryTraffic()
 
-    init(url: URL, ownedFiles: ClipboardFileStore, onStep: @escaping (ClipboardHistorySaveStep) throws -> Void) {
+    init(url: URL, ownedFiles: ClipboardFileStore, onStep: @escaping (ClipboardHistoryStep) throws -> Void) {
         self.url = url
         self.ownedFiles = ownedFiles
         self.onStep = onStep
@@ -78,6 +78,7 @@ final class ClipboardHistoryFiles {
         case .index(let stored):
             index = stored
         }
+        try onStep(.indexRead)
 
         let known = unchangedContent(in: index.folder)
         var versions: [String: ClipboardFileVersion] = [:]

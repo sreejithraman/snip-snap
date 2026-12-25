@@ -218,7 +218,7 @@ package struct ClipboardHistoryTraffic: Sendable {
     package var flushes = 0
 }
 
-/// A point in a save where a test can copy the folder, as a crash there would leave it, or fail.
-package enum ClipboardHistorySaveStep: Sendable {
-    case contentWritten, indexStaged, indexReplaced, unusedFileRemoved
+/// A point where a test can copy the folder as a crash there would leave it, change it, or fail.
+package enum ClipboardHistoryStep: Sendable {
+    case indexRead, contentWritten, indexStaged, indexReplaced, unusedFileRemoved
 }
