@@ -13,8 +13,8 @@ jobs:
       - uses: ./.github/actions/xcode
       - run: |
           set -o pipefail
-          swift test --package-path Packages/SnipSnapLibrary > out.log 2>&1; status=$?
-          grep -v "CoreData" out.log | grep -E "\.swift:[0-9]+: error|error: -|Fatal|failed|Executed" | cut -c1-900 | tail -80
+          status=0; swift test --package-path Packages/SnipSnapLibrary > out.log 2>&1 || status=$?
+          grep -v "CoreData" out.log | grep -E "\.swift:[0-9]+: error|error: -|Fatal|failed|Executed" | cut -c1-900 | tail -80 || true
           exit $status
   actions:
     name: Action timings on four versions (throwaway)
