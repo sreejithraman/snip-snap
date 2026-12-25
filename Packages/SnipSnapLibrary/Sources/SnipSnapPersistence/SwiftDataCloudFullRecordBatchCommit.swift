@@ -262,9 +262,9 @@ extension SwiftDataSnipLibrary {
     do {
       var newSnipIDs: Set<UUID> = []
       var snipDeletions: [CloudFullLocalMutation] = []
-      for change in batch.recoveryChanges {
+      for changes in Dictionary(grouping: batch.recoveryChanges, by: \.expected.batchID).values {
         try lock.check()
-        try Self.applyFullRecoveryChange(change, rows: rows)
+        try Self.applyFullRecoveryChanges(changes, rows: rows)
       }
       for recovery in batch.recoveryInputs {
         try lock.check()

@@ -2,11 +2,11 @@ import Foundation
 import SQLite3
 
 /// Every row the app stores, read straight from the store's SQLite file.
-enum StoreDump {
+package enum StoreDump {
   struct Failure: Error { let message: String }
 
   /// One sorted line per row. Core Data's own bookkeeping columns are left out.
-  static func lines(_ storeURL: URL, blob: (Data) -> String = { $0.base64EncodedString() }) throws -> [String] {
+  package static func lines(_ storeURL: URL, blob: (Data) -> String = { $0.base64EncodedString() }) throws -> [String] {
     try withDatabase(storeURL) { database in
       var tables: [String] = []
       try query(database, "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ZSTORED%'") {
@@ -29,13 +29,13 @@ enum StoreDump {
     }
   }
 
-  static func execute(_ storeURL: URL, _ statements: [String]) throws {
+  package static func execute(_ storeURL: URL, _ statements: [String]) throws {
     try withDatabase(storeURL) { database in
       for statement in statements { try query(database, statement) { _ in } }
     }
   }
 
-  static func strings(_ storeURL: URL, _ sql: String) throws -> [String] {
+  package static func strings(_ storeURL: URL, _ sql: String) throws -> [String] {
     try withDatabase(storeURL) { database in
       var values: [String] = []
       try query(database, sql) { values.append(String(cString: sqlite3_column_text($0, 0))) }

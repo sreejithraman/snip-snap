@@ -179,10 +179,9 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       format: .fullRecordV1,
       payload: encoder.encode(input)
     ).encoded()
-    if let current = try rows.recoveryEvents.only(
-      eventKey, orThrow: CloudFullStorageError.invalidBatchReplay)
-    {
-      guard current.payload == payload else { throw CloudFullStorageError.invalidBatchReplay }
+    let stored = try rows.recoveryEvents.all(eventKey)
+    guard stored.isEmpty else {
+      guard stored.allSatisfy({ $0.payload == payload }) else { throw CloudFullStorageError.invalidBatchReplay }
       return
     }
     rows.recoveryEvents.insert(
@@ -194,10 +193,15 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     )
   }
 
-  static func applyFullRecoveryChange(
-    _ change: CloudFullRecoveryChange,
+  /// Applies the changes to one failed fetch. A damaged store can hold several copies of its
+  /// event. Sync plans one change for each, so they must all agree and leave no copy out.
+  static func applyFullRecoveryChanges(
+    _ changes: [CloudFullRecoveryChange],
     rows: CloudFullBatchRows
   ) throws {
+    guard let change = changes.first, changes.allSatisfy({ $0 == change }) else {
+      throw CloudFullStorageError.invalidBatchReplay
+    }
     let namespaceKey = rows.namespaceKey
     let expected = change.expected
     guard expected.namespaceKey == namespaceKey, expected.storageVersion == 1,
@@ -209,21 +213,23 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         replacement.kind == .retryableFetch || replacement.kind == .terminalFetch
       else { throw CloudFullStorageError.invalidBatchReplay }
     }
-    guard let current = try rows.recoveryEvents.only(
-      fullRecoveryEventKey(expected.batchID), orThrow: CloudFullStorageError.invalidBatchReplay),
-      let envelope = CloudWirePayloadEnvelope.decode(current.payload),
-      envelope.format == .fullRecordV1,
-      try JSONDecoder().decode(CloudFullRecoveryInput.self, from: envelope.payload) == expected
-    else { throw CloudFullStorageError.invalidBatchReplay }
-    if let replacement = change.replacement {
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys]
-      current.payload = try CloudWirePayloadEnvelope(
-        format: .fullRecordV1, payload: encoder.encode(replacement)
-      ).encoded()
-    } else {
-      rows.recoveryEvents.delete(current)
+    let stored = try rows.recoveryEvents.all(fullRecoveryEventKey(expected.batchID))
+    guard stored.count == changes.count, try stored.allSatisfy({ event in
+      guard let envelope = CloudWirePayloadEnvelope.decode(event.payload),
+        envelope.format == .fullRecordV1
+      else { return false }
+      return try JSONDecoder().decode(CloudFullRecoveryInput.self, from: envelope.payload) == expected
+    }) else { throw CloudFullStorageError.invalidBatchReplay }
+    guard let replacement = change.replacement else {
+      for event in stored { rows.recoveryEvents.delete(event) }
+      return
     }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let payload = try CloudWirePayloadEnvelope(
+      format: .fullRecordV1, payload: encoder.encode(replacement)
+    ).encoded()
+    for event in stored { event.payload = payload }
   }
 
   static func fullBatchData(_ value: CloudFullBatchCommit) throws -> Data {

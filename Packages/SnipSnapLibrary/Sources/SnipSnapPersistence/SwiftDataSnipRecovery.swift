@@ -27,10 +27,9 @@ extension SwiftDataSnipLibrary {
     let payload = try recoveryReviewData(
       StoredSnipRecoveryReview(conflictKey: conflictKey, recovery: recovery)
     )
-    if let current = try rows.recoveryEvents.only(
-      eventKey, orThrow: CloudFullStorageError.invalidConflictReplay)
-    {
-      guard current.payload == payload else { throw CloudFullStorageError.invalidConflictReplay }
+    let stored = try rows.recoveryEvents.all(eventKey)
+    guard stored.isEmpty else {
+      guard stored.allSatisfy({ $0.payload == payload }) else { throw CloudFullStorageError.invalidConflictReplay }
       return
     }
     rows.recoveryEvents.insert(

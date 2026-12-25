@@ -40,13 +40,6 @@ final class CloudBatchTable<Key: Hashable, Row: PersistentModel> {
 
   func first(_ key: Key) throws -> Row? { try all(key).first }
 
-  /// The one row for a key that the store does not keep unique, or `error` if there are more.
-  func only(_ key: Key, orThrow error: some Error) throws -> Row? {
-    let found = try all(key)
-    guard found.count < 2 else { throw error }
-    return found.first
-  }
-
   func insert(_ row: Row) {
     context.insert(row)
     rowsByKey[key(row)]?.append(row)
