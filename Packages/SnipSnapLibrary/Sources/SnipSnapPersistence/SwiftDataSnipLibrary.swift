@@ -339,12 +339,15 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           return prepared.attachments
         },
         pruneAttachments: { retainedIDs, currentSnips in
+          guard let recoveryPaths = try? Self.pendingRecoveryAttachmentPaths(context: context)
+          else { return }
           let liveIDs = Set(currentSnips.flatMap(\.attachments).map(\.id)).union(retainedIDs)
           let retainedPaths = Set(liveIDs.compactMap { self.knownAttachmentPaths[$0] })
             .union(retainedIDs.map { "\($0.uuidString)/" })
           Self.removeUnreferencedAttachmentDirectories(
             at: self.attachmentRootURL,
-            keeping: retainedPaths.union(currentSnips.flatMap(\.attachments).map(\.relativePath))
+            keeping: retainedPaths.union(recoveryPaths)
+              .union(currentSnips.flatMap(\.attachments).map(\.relativePath))
           )
           self.knownAttachmentPaths = self.knownAttachmentPaths.filter {
             liveIDs.contains($0.key)

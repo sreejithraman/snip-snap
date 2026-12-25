@@ -253,6 +253,62 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
     XCTAssertEqual(afterDuplicate.snips.count, 2)
   }
 
+  func testPruneKeepsFilesOfAPendingRecoveryUntilItIsSettled() async throws {
+    for choice in [SnipRecoveryChoice.keepBoth, .keepCurrent] {
+      let location = temporaryStore()
+      defer { try? FileManager.default.removeItem(at: location.root) }
+      let source = location.root.appendingPathComponent("note.txt")
+      try FileManager.default.createDirectory(at: location.root, withIntermediateDirectories: true)
+      try Data("note".utf8).write(to: source)
+      let scope = SnipRecoveryScope("private|account-a|generation-a")
+      let store = try SwiftDataSnipLibrary(storeURL: location.store)
+      let added = try await store.perform(
+        .add(
+          content: "Current", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+          attachmentURLs: [source], requestID: UUID(), now: Date(timeIntervalSince1970: 1)
+        ),
+        sortedBy: .manual
+      )
+      let current = try XCTUnwrap(added.snapshot.snips.first)
+      let attachment = try XCTUnwrap(current.attachments.first)
+      let recoveredID = UUID()
+      try await store.testStoreCloudConflict(
+        namespaceKey: CloudSyncNamespaceKey(rawValue: scope.rawValue),
+        key: "attachment",
+        reference: CloudEntityReference(kind: .snip, domainID: current.id),
+        payload: Data("wire".utf8),
+        recovery: .snip(RecoveredSnip(
+          id: recoveredID,
+          currentSnipID: current.id,
+          recovered: Snip(
+            id: recoveredID, content: "Recovered", origin: .quickEntry,
+            attachments: current.attachments
+          ),
+          conflictingFields: [.text]
+        ))
+      )
+      let file = try await store.attachmentURL(relativePath: attachment.relativePath)
+
+      _ = try await store.perform(
+        .editAttachments(
+          snipID: current.id, content: "Current", edits: [], expectedUpdatedAt: nil,
+          now: Date(timeIntervalSince1970: 2)
+        ),
+        sortedBy: .manual
+      )
+      _ = try await store.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
+      XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+
+      _ = try await store.resolveRecovery(recoveredID, in: scope, choice: choice)
+      _ = try await store.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
+      XCTAssertEqual(FileManager.default.fileExists(atPath: file.path), choice == .keepBoth)
+
+      _ = try await store.perform(.delete(ids: [recoveredID]), sortedBy: .manual)
+      _ = try await store.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+  }
+
   func testResolutionReusesOrRemovesTheProvisionalRecoveredSnipFromReenable() async throws {
     let scope = SnipRecoveryScope("private|account-a|generation-a")
     let current = Snip(content: "Server", origin: .quickEntry)
