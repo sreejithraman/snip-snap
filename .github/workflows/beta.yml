@@ -244,6 +244,18 @@ jobs:
           SNIP_SNAP_CI_WEB_API_TOKEN: ${{ secrets.CLOUDKIT_WEB_API_TOKEN }}
         run: ./scripts/testflight.sh archive --build-number "${{ needs.prepare.outputs.build }}"
 
+      # Matches a dSYM to the shipped binaries without waiting for a crash report.
+      - name: Record iOS binary UUIDs
+        env:
+          ARCHIVE_PATH: artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive
+        run: |
+          app="$ARCHIVE_PATH/Products/Applications/Snip Snap iOS.app"
+          share="$app/PlugIns/SnipSnapShareExtension.appex"
+          xcrun dwarfdump --uuid \
+            "$app/$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" \
+            "$share/$(plutil -extract CFBundleExecutable raw "$share/Info.plist")" \
+            > "$ARCHIVE_PATH/BinaryUUIDs.txt"
+
       # Keep symbols before Apple receives the build, so a failed copy never strands an uploaded build.
       # The attempt in the name shows which retry's archive shipped.
       - name: Keep iOS beta symbols
@@ -253,6 +265,7 @@ jobs:
           path: |
             artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/dSYMs/
             artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/SnipSnapSource.plist
+            artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}/SnipSnap-iOS.xcarchive/BinaryUUIDs.txt
           if-no-files-found: error
           retention-days: 90
 
