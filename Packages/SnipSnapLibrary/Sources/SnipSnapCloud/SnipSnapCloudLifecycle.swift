@@ -479,13 +479,16 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     )
   }
 
+  /// The active library before anything has read it. See `SnipSnapCloudSyncSession`.
+  package func unreadActiveLibrary() async throws -> UnreadSnipLibrary {
+    persistence?.unreadActiveLibrary()
+      ?? UnreadSnipLibrary(library: sourceLibrary, recoveryScope: nil)
+  }
+
   /// The recovery scope of the active store's library, read without opening that library.
   package func activeRecoveryScope() async throws -> SnipRecoveryScope? {
     guard let persistence else { return nil }
-    let snapshot = try await persistence.snapshot()
-    return SnipRecoveryScopeFactory.scope(
-      forActiveCloudNamespace: snapshot.activeStore.namespace ?? snapshot.activeStore.quarantinedNamespace
-    )
+    return try await persistence.snapshot().activeStore.recoveryScope
   }
 
   package nonisolated func makeCloudSyncHandler(

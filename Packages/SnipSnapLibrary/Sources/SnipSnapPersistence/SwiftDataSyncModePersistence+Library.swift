@@ -1,9 +1,10 @@
 import Foundation
 import SnipSnapCore
+import Synchronization
 
 extension SwiftDataSyncModePersistence {
   package func activeLibrary() async throws -> any SnipLibrary {
-    let initial = try await managedSnapshot(sortedBy: .chronological)
+    let initial = try await managedSnapshot(sortedBy: .chronological).snapshot
     return ModeManagedSnipLibrary(persistence: self, lastKnown: initial)
   }
 
@@ -11,6 +12,12 @@ extension SwiftDataSyncModePersistence {
   /// library and records store-read attention; it never shows another store.
   nonisolated package func lazyActiveLibrary() -> any SnipLibrary {
     ModeManagedSnipLibrary(persistence: self, lastKnown: nil)
+  }
+
+  /// The active library for a caller that makes its own first read.
+  nonisolated package func unreadActiveLibrary() -> UnreadSnipLibrary {
+    let library = ModeManagedSnipLibrary(persistence: self, lastKnown: nil)
+    return UnreadSnipLibrary(library: library) { try await library.scopedRead(sortedBy: $0) }
   }
 
   package func activeCloudMutation(storeID: UUID) throws -> SyncModeActiveMutation {
@@ -49,37 +56,64 @@ extension SwiftDataSyncModePersistence {
     activeStoreActivity = nil
   }
 
-  fileprivate func managedSnapshot(sortedBy: SnipSortMode) async throws -> SnipLibrarySnapshot {
+  fileprivate func managedSnapshot(
+    sortedBy: SnipSortMode
+  ) async throws -> (snapshot: SnipLibrarySnapshot, store: SyncModeStore) {
     try await finishLegacyAccountCopy()
     try await readHook()
     try resolveActivationWrite()
-    return try await libraryForTransition(storeID: manifest.activeStoreID)
-      .checkedSnapshot(sortedBy: sortedBy)
+    while true {
+      let storeID = manifest.activeStoreID
+      let snapshot = try await libraryForOneOperation(storeID: storeID)
+        .checkedSnapshot(sortedBy: sortedBy)
+      // The active store can be replaced during the read, for example by an account change.
+      if storeID == manifest.activeStoreID {
+        guard let store = store(id: storeID) else { throw SyncModePersistenceError.missingStore }
+        return (snapshot, store)
+      }
+    }
   }
 
   fileprivate func managedArchive() async throws -> SnipLibraryArchive {
     try await finishLegacyAccountCopy()
     try await readHook()
     try resolveActivationWrite()
-    return try await libraryForTransition(storeID: manifest.activeStoreID).archive()
+    return try await libraryForOneOperation(storeID: manifest.activeStoreID).archive()
   }
 
+  /// Recovery rows don't show whether the library itself can be read. While a failed read is on
+  /// record, this read also checks the library, so it can prove the store recovered.
   fileprivate func managedRecoverySnapshot(
     in scope: SnipRecoveryScope
-  ) async throws -> SnipRecoverySnapshot {
+  ) async throws -> (recovery: SnipRecoverySnapshot, checkedLibrary: Bool) {
     try await finishLegacyAccountCopy()
     try await readHook()
     try resolveActivationWrite()
-    return try await libraryForTransition(storeID: manifest.activeStoreID)
-      .recoverySnapshot(in: scope)
+    let checksLibrary = manifest.attentionReason == .storeReadFailed
+    let library = try checksLibrary
+      ? libraryForTransition(storeID: manifest.activeStoreID)
+      : libraryForOneOperation(storeID: manifest.activeStoreID)
+    return (try await library.recoverySnapshot(in: scope), checksLibrary)
   }
 
   fileprivate func managedPerform(
     _ command: SnipLibraryCommand,
     sortedBy: SnipSortMode
   ) async throws -> SnipLibraryUpdate {
-    try await managedWrite { library in
+    try await managedWrite(readsOnOpen: false) { library in
       try await library.perform(command, sortedBy: sortedBy)
+    }
+  }
+
+  fileprivate func managedPerformWithResult(
+    sortedBy: SnipSortMode,
+    retainingAttachments: SnipAttachmentRetention?,
+    decision: TrackedDecision
+  ) async throws -> SnipLibraryCommandResult {
+    try await managedWrite(readsOnOpen: false, mayChangeStore: { decision.choseCommand }) { library in
+      try await library.performWithResult(
+        sortedBy: sortedBy, retainingAttachments: retainingAttachments, decide: { try decision.make($0) }
+      )
     }
   }
 
@@ -95,6 +129,8 @@ extension SwiftDataSyncModePersistence {
   }
 
   private func managedWrite<Value: Sendable>(
+    readsOnOpen: Bool = true,
+    mayChangeStore: @escaping @Sendable () -> Bool = { true },
     _ operation: @escaping @Sendable (SwiftDataSnipLibrary) async throws -> Value
   ) async throws -> Value {
     try await finishLegacyAccountCopy()
@@ -102,11 +138,15 @@ extension SwiftDataSyncModePersistence {
       diagnostics.record(.writeAdmission(.started, reason: .syncBusy))
     }
     return try await activeStoreTurns.withLease {
-      try await self.performManagedWrite(operation)
+      try await self.performManagedWrite(
+        readsOnOpen: readsOnOpen, mayChangeStore: mayChangeStore, operation
+      )
     }
   }
 
   private func performManagedWrite<Value: Sendable>(
+    readsOnOpen: Bool,
+    mayChangeStore: @Sendable () -> Bool,
     _ operation: @Sendable (SwiftDataSnipLibrary) async throws -> Value
   ) async throws -> Value {
     try resolveActivationWrite()
@@ -115,11 +155,17 @@ extension SwiftDataSyncModePersistence {
       throw SnipLibraryError.modeTransitionInProgress
     }
     activeStoreActivity = .libraryWrite
-    defer { activeStoreActivity = nil }
-    activeStoreRevision += 1
+    defer {
+      // A busy store can't be swapped or copied, so nothing can use the old revision before this.
+      if mayChangeStore() { activeStoreRevision += 1 }
+      activeStoreActivity = nil
+    }
     try await writeHook(.beforeLibraryWrite)
     try Task.checkCancellation()
-    return try await operation(libraryForTransition(storeID: manifest.activeStoreID))
+    let library = try readsOnOpen
+      ? libraryForTransition(storeID: manifest.activeStoreID)
+      : libraryForOneOperation(storeID: manifest.activeStoreID)
+    return try await operation(library)
   }
 
   fileprivate func managedPreviewImport(
@@ -173,6 +219,31 @@ extension SwiftDataSyncModePersistence {
   }
 }
 
+/// A decision that remembers how far it got, for the code around the library that runs it.
+private final class TrackedDecision: Sendable {
+  private struct Progress {
+    var wasAsked = false
+    var choseCommand = false
+  }
+
+  private let progress = Mutex(Progress())
+  private let decide: SnipLibraryDecision
+
+  init(_ decide: @escaping SnipLibraryDecision) { self.decide = decide }
+
+  /// The library was read and passed its checks.
+  var wasAsked: Bool { progress.withLock { $0.wasAsked } }
+  /// Until this is true, the library has nothing to change.
+  var choseCommand: Bool { progress.withLock { $0.choseCommand } }
+
+  func make(_ library: SnipLibrarySnapshot) throws -> SnipLibraryCommand? {
+    progress.withLock { $0.wasAsked = true }
+    let command = try decide(library)
+    if command != nil { progress.withLock { $0.choseCommand = true } }
+    return command
+  }
+}
+
 private actor ModeManagedSnipLibrary: SnipLibrary {
   let persistence: SwiftDataSyncModePersistence
   private var lastKnown: SnipLibrarySnapshot?
@@ -192,17 +263,21 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
   }
 
   func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+    try await scopedRead(sortedBy: sortMode).snapshot
+  }
+
+  func scopedRead(sortedBy sortMode: SnipSortMode) async throws -> ScopedSnipLibraryRead {
     let attempt = await persistence.beginManagedReadAttempt()
-    let snapshot: SnipLibrarySnapshot
+    let read: (snapshot: SnipLibrarySnapshot, store: SyncModeStore)
     do {
-      snapshot = try await persistence.managedSnapshot(sortedBy: sortMode)
+      read = try await persistence.managedSnapshot(sortedBy: sortMode)
     } catch {
       await persistence.recordStoreReadFailure(at: attempt)
       throw error
     }
-    lastKnown = snapshot
+    lastKnown = read.snapshot
     try await persistence.clearRecoveredStoreReadFailure(at: attempt)
-    return snapshot
+    return ScopedSnipLibraryRead(snapshot: read.snapshot, recoveryScope: read.store.recoveryScope)
   }
 
   func archive() async throws -> SnipLibraryArchive {
@@ -237,17 +312,46 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
     return update
   }
 
+  func performWithResult(
+    sortedBy sortMode: SnipSortMode,
+    retainingAttachments: SnipAttachmentRetention?,
+    decide: @escaping SnipLibraryDecision
+  ) async throws -> SnipLibraryCommandResult {
+    let attempt = await persistence.beginManagedReadAttempt()
+    let decision = TrackedDecision(decide)
+    let result: SnipLibraryCommandResult
+    do {
+      result = try await persistence.managedPerformWithResult(
+        sortedBy: sortMode, retainingAttachments: retainingAttachments, decision: decision
+      )
+    } catch {
+      if decision.wasAsked {
+        try? await persistence.clearRecoveredStoreReadFailure(at: attempt)
+      } else if !(error is CancellationError),
+        error as? SnipLibraryError != .modeTransitionInProgress
+      {
+        // The store may be unreadable. A read settles that and records it.
+        _ = try? await checkedSnapshot(sortedBy: sortMode)
+      }
+      throw error
+    }
+    lastKnown = result.update.snapshot
+    // The change is saved, so failing to update the read health can't fail the command.
+    try? await persistence.clearRecoveredStoreReadFailure(at: attempt)
+    return result
+  }
+
   func recoverySnapshot(in scope: SnipRecoveryScope) async throws -> SnipRecoverySnapshot {
     let attempt = await persistence.beginManagedReadAttempt()
-    let recovery: SnipRecoverySnapshot
+    let read: (recovery: SnipRecoverySnapshot, checkedLibrary: Bool)
     do {
-      recovery = try await persistence.managedRecoverySnapshot(in: scope)
+      read = try await persistence.managedRecoverySnapshot(in: scope)
     } catch {
       await persistence.recordStoreReadFailure(at: attempt)
       throw error
     }
-    try await persistence.clearRecoveredStoreReadFailure(at: attempt)
-    return recovery
+    if read.checkedLibrary { try await persistence.clearRecoveredStoreReadFailure(at: attempt) }
+    return read.recovery
   }
 
   func resolveRecovery(

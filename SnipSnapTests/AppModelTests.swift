@@ -92,10 +92,10 @@ actor GatedDiscardUserActions: SnipLibraryUserActions {
     }
 
     func performWithResult(
-        command: SnipLibraryCommand,
-        sortedBy sortMode: SnipSortMode
+        sortedBy sortMode: SnipSortMode,
+        decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {
-        try await base.performWithResult(command: command, sortedBy: sortMode)
+        try await base.performWithResult(sortedBy: sortMode, decide: decide)
     }
 
     func deleteWithResult(
