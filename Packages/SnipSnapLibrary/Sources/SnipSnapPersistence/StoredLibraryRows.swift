@@ -26,6 +26,7 @@ struct StoredLibraryRows {
   }
 
   struct ReferenceRow {
+    let id: String
     let snipID: UUID
     let attachmentID: UUID
     let position: Int
@@ -44,6 +45,41 @@ struct StoredLibraryRows {
   let metadata: [String: MetadataRow]
   let pinnedAt: [UUID: Date]
   let doneAt: [UUID: Date]
+
+  /// Every read makes its rows here, so a store that holds the same row twice is refused before
+  /// anything uses its contents, changes it or removes a file.
+  init(
+    snips: [SnipRow],
+    lists: [ListRow],
+    attachments: [SnipAttachment],
+    references: [ReferenceRow],
+    requestIDs: [UUID],
+    metadata: [(String, MetadataRow)],
+    pinnedAt: [(UUID, Date)],
+    doneAt: [(UUID, Date)]
+  ) throws {
+    try Self.requireUnique(snips.map(\.id))
+    try Self.requireUnique(lists.map(\.id))
+    try Self.requireUnique(attachments.map(\.id))
+    try Self.requireUnique(references.map(\.id))
+    // One attachment linked twice to a snip is the same link, whatever its stored ID says.
+    try Self.requireUnique(references.map { [$0.snipID, $0.attachmentID] })
+    self.snips = snips
+    self.lists = lists
+    self.attachments = attachments
+    self.references = references
+    self.requestIDs = try Self.requireUnique(requestIDs)
+    self.metadata = try Dictionary(uniqueStoredRows: metadata)
+    self.pinnedAt = try Dictionary(uniqueStoredRows: pinnedAt)
+    self.doneAt = try Dictionary(uniqueStoredRows: doneAt)
+  }
+
+  @discardableResult
+  private static func requireUnique<Key: Hashable>(_ keys: [Key]) throws -> Set<Key> {
+    let unique = Set(keys)
+    guard unique.count == keys.count else { throw SnipLibraryError.invalidStore }
+    return unique
+  }
 
   var isEmpty: Bool {
     snips.isEmpty && lists.isEmpty && attachments.isEmpty && references.isEmpty
@@ -107,7 +143,7 @@ struct StoredLibraryRows {
 extension StoredLibraryRows {
   /// Reads through `context`, so changes it has not saved are included.
   init(context: ModelContext) throws {
-    snips = try context.fetch(FetchDescriptor<StoredSnipRecord>()).map { record in
+    let snips = try context.fetch(FetchDescriptor<StoredSnipRecord>()).map { record in
       SnipRow(
         id: record.id,
         requestID: record.requestID,
@@ -121,7 +157,7 @@ extension StoredLibraryRows {
         manualPosition: record.manualPosition
       )
     }
-    lists = try context.fetch(FetchDescriptor<StoredListRecord>()).map { record in
+    let lists = try context.fetch(FetchDescriptor<StoredListRecord>()).map { record in
       ListRow(
         id: record.id,
         name: record.name,
@@ -130,7 +166,7 @@ extension StoredLibraryRows {
         position: record.position
       )
     }
-    attachments = try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { record in
+    let attachments = try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { record in
       SnipAttachment(
         id: record.id,
         fileName: record.fileName,
@@ -139,24 +175,22 @@ extension StoredLibraryRows {
         byteCount: record.byteCount
       )
     }
-    references = try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>()).map { record in
+    let references = try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>()).map {
       ReferenceRow(
-        snipID: record.snipID, attachmentID: record.attachmentID, position: record.position
+        id: $0.id, snipID: $0.snipID, attachmentID: $0.attachmentID, position: $0.position
       )
     }
-    requestIDs = Set(try context.fetch(FetchDescriptor<StoredRequestRecord>()).map(\.id))
-    metadata = try Dictionary(
-      uniqueStoredRows: context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>()).map { record in
-        (record.id, MetadataRow(orderKeyData: record.orderKeyData, desiredName: record.desiredName))
-      }
-    )
-    pinnedAt = try Dictionary(
-      uniqueStoredRows: context.fetch(FetchDescriptor<StoredSnipPinRecord>())
-        .map { ($0.id, $0.pinnedAt) }
-    )
-    doneAt = try Dictionary(
-      uniqueStoredRows: context.fetch(FetchDescriptor<StoredSnipDoneRecord>())
-        .map { ($0.id, $0.doneAt) }
+    let requestIDs = try context.fetch(FetchDescriptor<StoredRequestRecord>()).map(\.id)
+    let metadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>()).map {
+      ($0.id, MetadataRow(orderKeyData: $0.orderKeyData, desiredName: $0.desiredName))
+    }
+    let pinnedAt = try context.fetch(FetchDescriptor<StoredSnipPinRecord>())
+      .map { ($0.id, $0.pinnedAt) }
+    let doneAt = try context.fetch(FetchDescriptor<StoredSnipDoneRecord>())
+      .map { ($0.id, $0.doneAt) }
+    try self.init(
+      snips: snips, lists: lists, attachments: attachments, references: references,
+      requestIDs: requestIDs, metadata: metadata, pinnedAt: pinnedAt, doneAt: doneAt
     )
   }
 }
