@@ -4,25 +4,6 @@ import SnipSnapCore
 import SwiftData
 import UniformTypeIdentifiers
 
-/// Limits how long to wait for a lock that another process holds. The caller retries the lock
-/// itself, so nothing can acquire it after the wait has been given up.
-package struct SnipStoreLockWait: Sendable {
-  package let limit: Duration
-  let now: @Sendable () -> ContinuousClock.Instant
-  let pause: @Sendable () -> Void
-
-  package init(
-    limit: Duration, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-    pause: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.01) }
-  ) {
-    self.limit = limit
-    self.now = now
-    self.pause = pause
-  }
-}
-
-package struct SnipStoreLockTimeout: Error {}
-
 final class SnipStoreFileLock {
   private let descriptor: Int32
   private let backgroundActivity: SnipStoreBackgroundActivity?
@@ -39,20 +20,16 @@ final class SnipStoreFileLock {
       opened = Darwin.open(url.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
       guard opened >= 0 else { throw SnipLibraryError.storeUnavailable }
       trace.waitingForLock()
-      if activity != nil || wait != nil {
-        let deadline = wait.map { $0.now().advanced(by: $0.limit) }
+      if let activity {
         while flock(opened, LOCK_EX | LOCK_NB) != 0 {
           guard errno == EWOULDBLOCK || errno == EINTR else {
             throw SnipLibraryError.storeUnavailable
           }
-          try activity?.check()
-          if let wait, let deadline {
-            guard wait.now() < deadline else { throw SnipStoreLockTimeout() }
-            wait.pause()
-          } else {
-            Thread.sleep(forTimeInterval: 0.01)
-          }
+          try activity.check()
+          Thread.sleep(forTimeInterval: 0.01)
         }
+      } else if let wait {
+        try wait.lock(opened)
       } else {
         guard flock(opened, LOCK_EX) == 0 else { throw SnipLibraryError.storeUnavailable }
       }
