@@ -15,10 +15,10 @@ env:
   SMALL: 100:update*8+idle*8+upload*4+coldplan*8
   RECEIVE: 1000:receive*1,100:receive*2
 jobs:
-  alone:
-    name: Each fix against its base (throwaway)
+  readonly:
+    name: The read fix alone on the merge (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 59
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,26 +27,7 @@ jobs:
       - name: Build
         run: |
           set -e
-          bash bench/build.sh decode "$DECODE"
-          bash bench/build.sh decodebase "$DECODE_BASE"
-          bash bench/build.sh read "$READ"
-          bash bench/build.sh readbase "$READ_BASE"
-      - name: Measure
-        run: bash bench/rounds.sh decodebase decode decode decodebase readbase read read readbase
-  merged:
-    name: Both fixes on the merge (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 59
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/xcode
-      - name: Build
-        run: |
-          set -e
-          bash bench/build.sh both "$MERGE" "$DECODE" "$READ"
+          bash bench/build.sh mergeread "$MERGE" "$READ"
           bash bench/build.sh merge "$MERGE"
-          bash bench/build.sh main "$MAIN"
       - name: Measure
-        run: bash bench/rounds.sh merge both main both merge main
+        run: bash bench/rounds.sh merge mergeread mergeread merge merge mergeread mergeread merge
