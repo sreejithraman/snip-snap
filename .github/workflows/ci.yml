@@ -3,18 +3,50 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  MAIN: ca7b6b160193242805e90b01f7a4f04df50ebf36
+  MERGE: 20686b8735cf8741208c79bfc4dc9d3d55df0464
+  DECODE_BASE: f24f75059e9fbeed300b714b2c3fd9a063809b94
+  DECODE: origin/perf/10wh-sync-pass
+  READ_BASE: 648c4afdf5442d892a836fba7bca29e22c2f7879
+  READ: origin/perf/10wh-accepted-row-read
+  LARGE: 5000:update*2+idle*2+upload*1+coldplan*2
+  MIDDLE: 1000:update*3+idle*3+upload*2+coldplan*3
+  SMALL: 100:update*8+idle*8+upload*4+coldplan*8
+  RECEIVE: 1000:receive*1,100:receive*2
 jobs:
-  proof:
-    name: Tests and mutants of both fixes (throwaway)
+  alone:
+    name: Each fix against its base (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 59
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Decode fix
-        run: bash bench/proof/run.sh decode origin/perf/10wh-sync-pass "CloudSnipMatchProofTests|CloudSyncPlanDecodeTests"
-      - name: Read fix
-        if: success() || failure()
-        run: bash bench/proof/run.sh read origin/perf/10wh-accepted-row-read "CloudAcceptedRowReadTests|StoredLibraryReaderTests"
+      - name: Build
+        run: |
+          set -e
+          bash bench/build.sh decode "$DECODE"
+          bash bench/build.sh decodebase "$DECODE_BASE"
+          bash bench/build.sh read "$READ"
+          bash bench/build.sh readbase "$READ_BASE"
+      - name: Measure
+        run: bash bench/rounds.sh decodebase decode decode decodebase readbase read read readbase
+  merged:
+    name: Both fixes on the merge (throwaway)
+    runs-on: xcode-27
+    timeout-minutes: 59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/xcode
+      - name: Build
+        run: |
+          set -e
+          bash bench/build.sh both "$MERGE" "$DECODE" "$READ"
+          bash bench/build.sh merge "$MERGE"
+          bash bench/build.sh main "$MAIN"
+      - name: Measure
+        run: bash bench/rounds.sh merge both main both merge main

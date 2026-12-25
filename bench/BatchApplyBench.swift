@@ -26,13 +26,34 @@ final class BatchApplyBench: XCTestCase {
             let world = try await BenchWorld(kind: "receive", count: n)
             defer { world.remove() }
             try await measure("receive", world: world, n: n, run: run)
+          } else if pair[0] == "coldplan" {
+            if synced == nil { synced = try await BenchWorld(kind: "update", count: n) }
+            try await measureColdPlan(world: synced!, n: n, run: run)
           } else {
             if synced == nil { synced = try await BenchWorld(kind: "update", count: n) }
             try await measure(pair[0], world: synced!, n: n, run: run)
           }
         }
       }
+      if let synced {
+        report("BENCH memory n=\(n) \(await benchProofMemory(synced.persistence)) footprint_kb=\(footprint().now / 1024) peak_kb=\(footprint().peak / 1024)")
+      }
     }
+  }
+
+  /// One plan by a store that has just been made, as after a launch.
+  private func measureColdPlan(world: BenchWorld, n: Int, run: Int) async throws {
+    let fresh = CloudFullSyncPersistence(library: world.library, namespace: world.namespace,
+      dataZone: world.data, payloadZone: world.payload, diagnostics: .none)
+    _ = BenchCounters.take()
+    let start = Tick.now()
+    let batch = try await fresh.pendingChanges()
+    let total = Tick.now() - start
+    let counters = BenchCounters.take()
+    XCTAssertTrue(batch.operations.isEmpty)
+    let label = "BENCH scenario=coldplan n=\(n) run=\(run)"
+    report("\(label) total cpu_ms=\(f(total.cpu)) wall_ms=\(f(total.wall)) rows=\(counters.rows) fetches=\(counters.fetches)")
+    report("\(label) spans \(counters.spanText)")
   }
 
   /// Runs change passes until stopped, for `sample`.
@@ -120,6 +141,15 @@ private func report(_ line: String) {
   FileHandle.standardOutput.write(Data((line + "\n").utf8))
 }
 private func f(_ value: Double) -> String { String(format: "%.3f", value) }
+
+private func footprint() -> (now: UInt64, peak: UInt64) {
+  var info = rusage_info_v4()
+  let status = withUnsafeMutablePointer(to: &info) {
+    $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+  }
+  precondition(status == 0)
+  return (info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint)
+}
 
 private struct Tick {
   var cpu: Double
@@ -234,6 +264,7 @@ private final class BenchEngine: CloudKitRecordEngine, @unchecked Sendable {
 private struct BenchWorld {
   let root: URL
   let data: CloudZoneID
+  let payload: CloudZoneID
   let namespace: CloudSyncNamespace
   let library: SwiftDataSnipLibrary
   let persistence: CloudFullSyncPersistence
@@ -262,6 +293,7 @@ private struct BenchWorld {
       diagnostics: .none, readRecords: { _, _ in [:] }, makeEngine: { _, _, _ in engine })
     coordinator = CloudFullSyncCoordinator(store: store, transport: transport, diagnostics: .none)
     self.data = data
+    self.payload = payload
     self.namespace = namespace
 
     _ = try await coordinator.prepareAutomaticSync()

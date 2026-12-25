@@ -98,12 +98,13 @@ extension ModelContext {
 
 # Inclusive CPU spans. Those marked `both` exist on main too.
 P, C = root / "SnipSnapPersistence", root / "SnipSnapCloud"
-merged = sys.argv[2] == "merge"
 def edit(path, old, new, both=False):
-    if not merged and not both: return
+    """Returns whether the tree has the anchor. An anchor every tree must have is asserted."""
     text = path.read_text()
-    assert text.count(old) == 1, (path.name, old, text.count(old))
+    assert text.count(old) < 2 and (text.count(old) == 1 or not both), (path.name, old, text.count(old))
+    if old not in text: print("no anchor:", path.name, old.strip().splitlines()[0]); return False
     path.write_text(text.replace(old, new))
+    return True
 def whole(path, signature, name, both=True):
     edit(path, signature, signature + '    let benchWhole = BenchCounters.Span()\n    defer { benchWhole.end("%s") }\n' % name, both)
 S = P / "SwiftDataCloudFullRecordStorage.swift"
@@ -111,7 +112,10 @@ whole(S, """  package func cloudFullStorageSnapshot(
     namespaceKey: CloudSyncNamespaceKey
   ) throws -> CloudFullStorageSnapshot {
 """, "rows")
-edit(S, """    let records = try context.benchFetch(FetchDescriptor<StoredCloudEntityRecord>())
+fast = "try acceptedEntities(namespaceKey:" in S.read_text()
+if fast: edit(S, "    let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)\n",
+  '    let benchAccepted = BenchCounters.Span()\n    let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)\n    benchAccepted.end("rows.accepted")\n', True)
+if not fast: edit(S, """    let records = try context.benchFetch(FetchDescriptor<StoredCloudEntityRecord>())
       .filter { $0.namespaceKey == namespaceKey }
     let entities = try records.map(Self.entity(from:)).sorted {
 """, """    let benchFetch = BenchCounters.Span()
@@ -124,14 +128,15 @@ edit(S, """    let records = try context.benchFetch(FetchDescriptor<StoredCloudE
     let benchSort = BenchCounters.Span()
     let entities = benchMapped.sorted {
 """, True)
-edit(S, "    let conflicts = try context.benchFetch(FetchDescriptor<StoredCloudFullConflict>())\n",
+if not fast: edit(S, "    let conflicts = try context.benchFetch(FetchDescriptor<StoredCloudFullConflict>())\n",
   '    benchSort.end("rows.sort")\n    let conflicts = try context.benchFetch(FetchDescriptor<StoredCloudFullConflict>())\n', True)
 edit(S, "    let fullEnrollment = try Self.fullEnrollmentState(from: enrollment?.referencesData)\n",
   '    let benchEnrollment = BenchCounters.Span()\n    let fullEnrollment = try Self.fullEnrollmentState(from: enrollment?.referencesData)\n    benchEnrollment.end("rows.enrollment")\n', True)
 L = P / "SwiftDataSnipLibrary.swift"
 whole(L, "    seenRequestIDs: Set<UUID>\n  ) throws -> LoadedStore {\n", "library.load")
-whole(P / "SwiftDataCloudAttachmentStorage.swift",
-  "    digestFile: @Sendable (URL) throws -> Data = AttachmentFileIO.digest(at:)\n  ) throws" + (" -> SnipLibrarySnapshot" if merged else "") + " {\n", "plan.reconcile")
+for result in ("", " -> SnipLibrarySnapshot"):
+    whole(P / "SwiftDataCloudAttachmentStorage.swift",
+      "    digestFile: @Sendable (URL) throws -> Data = AttachmentFileIO.digest(at:)\n  ) throws" + result + " {\n", "plan.reconcile", False)
 O = C / "CloudFullSyncPersistence+OutboundSend.swift"
 edit(O, "    let acceptedValues = stored.readyEntities + stored.deferredEntities\n",
   "    let benchDecode = BenchCounters.Span()\n    let acceptedValues = stored.readyEntities + stored.deferredEntities\n")
@@ -165,4 +170,13 @@ edit(K, "      let enrollment = batch.nextEnrollment ?? currentEnrollment.refere
 """)
 edit(K, "      context.delete(staged)\n", '      benchEnrollment.end("commit.enrollment")\n      context.delete(staged)\n')
 edit(K, "      try context.save()\n      afterSave()\n", '      let benchSave = BenchCounters.Span()\n      try context.save()\n      benchSave.end("commit.save")\n      afterSave()\n')
-print("injected", changed, sys.argv[2])
+tests = pathlib.Path(sys.argv[1]) / "Packages/SnipSnapLibrary/Tests"
+for folder in tests.iterdir():  # Only the benchmark is built, so a tree builds sooner.
+    if folder.name == "SnipSnapTestSupport": continue
+    for path in folder.rglob("*.swift"): path.unlink()
+    (folder / "Empty.swift").write_text("import XCTest\n")
+bench, cloud = pathlib.Path(__file__).parent, tests / "SnipSnapCloudTests"
+kept = (C / "CloudSnipMatchProof.swift").exists()
+(cloud / "BatchApplyBench.swift").write_text((bench / "BatchApplyBench.swift").read_text())
+(cloud / "ProofMemory.swift").write_text((bench / ("ProofMemory.swift" if kept else "NoProofMemory.swift")).read_text())
+print("injected", changed, sys.argv[2], "proofs" if kept else "no proofs", "row read" if fast else "object read")
