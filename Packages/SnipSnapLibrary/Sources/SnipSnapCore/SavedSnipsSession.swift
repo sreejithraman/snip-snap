@@ -101,10 +101,12 @@ public actor SavedSnipsSession {
         )
     }
 
+    /// `snapshot` is what a caller holding exclusive access just read from `library`.
     public func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?,
-        sortedBy sortMode: SnipSortMode
+        sortedBy sortMode: SnipSortMode,
+        snapshot: SnipLibrarySnapshot? = nil
     ) async -> SavedSnipsSessionState {
         await discardPendingDeletion(sortedBy: sortMode)
         pendingDoneUndo = nil
@@ -112,7 +114,8 @@ public actor SavedSnipsSession {
         userActions = userActionsFactory(library)
         self.recoveryScope = recoveryScope
         importPreview = .none
-        return await state(sortedBy: sortMode)
+        guard let snapshot else { return await state(sortedBy: sortMode) }
+        return SavedSnipsSessionState(library: snapshot, recovery: await refreshRecovery())
     }
 
     public func archive() async throws -> SnipLibraryArchive {
@@ -130,18 +133,32 @@ public actor SavedSnipsSession {
         try await performLibraryCommandWithResult(command, sortedBy: sortMode).update
     }
 
+    public func performLibraryCommand(
+        sortedBy sortMode: SnipSortMode,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryUpdate {
+        try await performLibraryCommandWithResult(sortedBy: sortMode, decide: decide).update
+    }
+
     public func performLibraryCommandWithResult(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryCommandResult {
-        let before = try await library.checkedSnapshot(sortedBy: sortMode)
-        let update = try await library.perform(command, sortedBy: sortMode)
-        let didChange = before != update.snapshot
-        if didChange {
+        try await performLibraryCommandWithResult(sortedBy: sortMode) { _ in command }
+    }
+
+    private func performLibraryCommandWithResult(
+        sortedBy sortMode: SnipSortMode,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult {
+        let result = try await library.performWithResult(
+            sortedBy: sortMode, retainingAttachments: nil, decide: decide
+        )
+        if result.didChange {
             pendingDoneUndo = nil
             await discardPendingDeletion(sortedBy: sortMode)
         }
-        return SnipLibraryCommandResult(update: update, didChange: didChange)
+        return result
     }
 
     public func performUserCommand(
@@ -155,7 +172,14 @@ public actor SavedSnipsSession {
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryCommandResult {
-        let result = try await userActions.performWithResult(command: command, sortedBy: sortMode)
+        try await performUserCommandWithResult(sortedBy: sortMode) { _ in command }
+    }
+
+    private func performUserCommandWithResult(
+        sortedBy sortMode: SnipSortMode,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult {
+        let result = try await userActions.performWithResult(sortedBy: sortMode, decide: decide)
         if result.didChange {
             pendingDeletionToken = nil
             pendingDoneUndo = nil
@@ -169,38 +193,24 @@ public actor SavedSnipsSession {
         expectation: SnipLibraryExpectation? = nil,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SavedSnipsDoneChange {
-        let before = try await library.checkedSnapshot(sortedBy: sortMode)
-        let changing = before.snips.filter {
-            ids.contains($0.id) && !$0.isPinned && $0.isDone != done
+        let snipsToChange: @Sendable (SnipLibrarySnapshot) -> [Snip] = { before in
+            before.snips.filter { ids.contains($0.id) && !$0.isPinned && $0.isDone != done }
         }
-        guard !changing.isEmpty else {
-            let update: SnipLibraryUpdate
-            if let expectation {
-                update = try await library.perform(
-                    .guarded(expectation: expectation, command: .batch([])),
-                    sortedBy: sortMode
-                )
-            } else {
-                update = SnipLibraryUpdate(snapshot: before, outcome: .none)
-            }
-            return SavedSnipsDoneChange(
-                update: update,
-                undo: nil,
-                didChange: false
+        let result = try await performUserCommandWithResult(sortedBy: sortMode) { before in
+            let changing = snipsToChange(before)
+            let change: SnipLibraryCommand? = changing.isEmpty ? nil : .guarded(
+                expectation: SnipLibraryExpectation(expectedCompletionSnips: changing),
+                command: .setDone(ids: Set(changing.map(\.id)), done: done)
             )
+            // The caller's expectation must hold even when nothing changes.
+            guard let expectation else { return change }
+            return .guarded(expectation: expectation, command: change ?? .batch([]))
         }
-        let changedIDs = Set(changing.map(\.id))
-        let guardedChange = SnipLibraryCommand.guarded(
-            expectation: SnipLibraryExpectation(expectedCompletionSnips: changing),
-            command: .setDone(ids: changedIDs, done: done)
-        )
-        let command = expectation.map {
-            SnipLibraryCommand.guarded(expectation: $0, command: guardedChange)
-        } ?? guardedChange
-        let update = try await performUserCommand(
-            command,
-            sortedBy: sortMode
-        )
+        let update = result.update
+        let changedIDs = Set(snipsToChange(result.before).map(\.id))
+        guard !changedIDs.isEmpty else {
+            return SavedSnipsDoneChange(update: update, undo: nil, didChange: false)
+        }
         guard done else { return SavedSnipsDoneChange(update: update, undo: nil, didChange: true) }
         let newlyDone = update.snapshot.snips.filter { changedIDs.contains($0.id) && $0.isDone }
         let token = UUID()

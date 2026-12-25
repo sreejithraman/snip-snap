@@ -515,8 +515,10 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }, reconcile: { [self] in
             let token = try await coordinator.libraries.reconcileCLI {
                 if let cloudSyncSession {
-                    let active = try await cloudSyncSession.activeLibrary()
-                    await deviceModel.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+                    let active = try await cloudSyncSession.unreadActiveLibrary()
+                    try await deviceModel.replaceLibraryIfReadable(
+                        active.library, recoveryScope: active.recoveryScope
+                    )
                 } else {
                     await deviceModel.reload()
                 }

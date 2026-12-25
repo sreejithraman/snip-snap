@@ -69,13 +69,13 @@ extension AppModel {
             guard !paths.isEmpty else { throw SnipLibraryError.invalidCommand }
             let now = Date()
             return try await performCLIMutation(scopeToken: request.scopeToken) {
-                let snapshot = try await self.session.checkedSnapshot(sortedBy: self.sortMode)
-                let listID = try selector.map { try self.cliList($0, in: snapshot.lists).id } ?? SnipList.inboxID
-                let update = try await self.session.performLibraryCommand(
-                    .add(content: content, origin: .agent, source: nil, listID: listID,
-                         attachmentURLs: paths.map { URL(fileURLWithPath: $0) },
-                         requestID: request.requestID, now: now), sortedBy: self.sortMode
-                )
+                let update = try await self.session.performLibraryCommand(sortedBy: self.sortMode) { library in
+                    let listID = try selector.map { try self.cliList($0, in: library.lists).id }
+                        ?? SnipList.inboxID
+                    return .add(content: content, origin: .agent, source: nil, listID: listID,
+                                attachmentURLs: paths.map { URL(fileURLWithPath: $0) },
+                                requestID: request.requestID, now: now)
+                }
                 guard case .add(.added) = update.outcome else {
                     throw SnipCLIRequestError.conflictingRequestID
                 }
@@ -83,7 +83,7 @@ extension AppModel {
                     throw SnipCLIOutcomeUncertain()
                 }
                 return (update, SnipCLIReceipt(request: request, status: .success, snips: [snip],
-                    lists: update.snapshot.lists.filter { $0.id == listID }))
+                    lists: update.snapshot.lists.filter { $0.id == snip.listID }))
             }
 
         default:

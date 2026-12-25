@@ -587,31 +587,64 @@ final class AppModel: ObservableObject {
         recoveryScope: SnipRecoveryScope?
     ) async {
         await withCommandLock {
-            clearPendingUndoToast()
-            selection = []
-            // An additional account retains its own drafts during the first
-            // merge of its local library into iCloud.
-            let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
-            let scopeChanged = composerDrafts.scope != newDraftScope
-            if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
-                closeInlineEditor()
+            let snapshot = try? await library.checkedSnapshot(sortedBy: sortMode)
+            await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+        }
+    }
+
+    /// Keeps the current library and throws when `library` can't be read.
+    func replaceLibraryIfReadable(
+        _ library: any SnipLibrary,
+        recoveryScope: SnipRecoveryScope?
+    ) async throws {
+        let result: Result<Void, Error> = await withCommandLock {
+            do {
+                let snapshot = try await library.checkedSnapshot(sortedBy: sortMode)
+                await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+                return .success(())
+            } catch {
+                return .failure(error)
             }
-            let previousListIDs = Set(lists.map(\.id))
-            let state = await session.replaceLibrary(
-                library,
-                recoveryScope: recoveryScope,
-                sortedBy: sortMode
-            )
-            self.recoveryScope = recoveryScope
-            if scopeChanged {
-                composerDrafts.switchScope(to: newDraftScope)
-            }
-            apply(state)
-            libraryRevision = UUID()
-            let currentListIDs = Set(lists.map(\.id))
-            if scopeChanged {
-                composerRedirection.switchScope(retiring: previousListIDs.subtracting(currentListIDs))
-            }
+        }
+        try result.get()
+    }
+
+    /// The command lock orders this read before any later reload, so it can't replace newer content.
+    private func replaceLibraryUnlocked(
+        _ library: any SnipLibrary,
+        reading snapshot: SnipLibrarySnapshot?,
+        recoveryScope: SnipRecoveryScope?
+    ) async {
+        clearPendingUndoToast()
+        selection = []
+        // An additional account retains its own drafts during the first
+        // merge of its local library into iCloud.
+        let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
+        let scopeChanged = composerDrafts.scope != newDraftScope
+        if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
+            closeInlineEditor()
+        }
+        let previousListIDs = Set(lists.map(\.id))
+        let state = await session.replaceLibrary(
+            library,
+            recoveryScope: recoveryScope,
+            sortedBy: sortMode,
+            snapshot: snapshot
+        )
+        self.recoveryScope = recoveryScope
+        if scopeChanged {
+            composerDrafts.switchScope(to: newDraftScope)
+        }
+        apply(state)
+        libraryRevision = UUID()
+        let currentListIDs = Set(lists.map(\.id))
+        if scopeChanged {
+            composerRedirection.switchScope(retiring: previousListIDs.subtracting(currentListIDs))
+        }
+        // Only a checked read may move drafts out of lists that are gone.
+        if let snapshot {
+            apply(snapshot)
+        } else {
             await reloadUnlocked()
         }
     }

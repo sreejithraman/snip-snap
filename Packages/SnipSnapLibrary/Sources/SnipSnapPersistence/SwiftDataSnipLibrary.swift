@@ -58,6 +58,13 @@ final class SnipStoreFileLock {
   }
 }
 
+/// What a snip store was asked to do. Tests count these for work their own task starts.
+enum SnipStoreUse {
+  case open, fullRead
+
+  @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
+}
+
 /// A durable local snip library backed by record-based SwiftData storage.
 public actor SwiftDataSnipLibrary: SnipLibrary {
   struct LoadedStore {
@@ -93,6 +100,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   var seenRequestIDs: Set<UUID>
   var knownAttachmentPaths: [UUID: String]
   var lastKnownState: SnipLibraryState
+  /// Whether a full read has checked the store and added what a new or older store lacks.
+  private var isPrepared = false
 
   deinit {
     SnipStoreContainerCleanup.release(&container)
@@ -102,10 +111,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     try self.init(storeURL: storeURL, afterMutationBeforeSave: {})
   }
 
+  /// With `readsOnOpen` false, the first snapshot, archive or command does the opening read.
   package init(
     storeURL: URL,
     attachmentCacheRootURL: URL? = nil,
     checksCloudEnrollment: Bool = true,
+    readsOnOpen: Bool = true,
     afterMutationBeforeSave: @escaping @Sendable () throws -> Void = {},
     beforeImportCommit: @escaping @Sendable () async throws -> Void = {},
     resetRetiredTextNamespace: CloudSyncNamespaceKey? = nil,
@@ -139,23 +150,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     knownAttachmentPaths = [:]
     lastKnownState = SnipLibraryState(snips: [], lists: [.inbox], seenRequestIDs: [])
 
-    let context = Self.makeContext(container: container)
-    var loaded = try Self.load(context: context, seenRequestIDs: [])
-    if loaded.lists.isEmpty {
-      guard loaded.isEmpty else { throw SnipLibraryError.invalidStore }
-      context.insert(StoredListRecord(.inbox))
-      try lock.check()
-      try context.save()
-      loaded = try Self.load(context: Self.makeContext(container: container), seenRequestIDs: [])
-    }
-    if try Self.backfillLibraryMetadata(loaded, context: context) {
-      try metadataBackfillHook(.beforeSave)
-      try lock.check()
-      try context.save()
-      try metadataBackfillHook(.afterSave)
-      loaded = try Self.load(context: Self.makeContext(container: container), seenRequestIDs: [])
-    }
-    try Self.validate(loaded.state)
+    guard readsOnOpen else { return }
+    let (context, loaded) = try Self.prepareStore(
+      container: container, lock: lock, metadataBackfillHook: metadataBackfillHook
+    )
+    isPrepared = true
     if let resetRetiredTextNamespace {
       try Self.resetRetiredTextSync(namespaceKey: resetRetiredTextNamespace, context: context)
       try lock.check()
@@ -169,6 +168,47 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
     // A pending delete toast may be the only reference to an attachment.
     // SnipLibraryUserActions prunes after that brief recovery window ends.
+  }
+
+  private static func prepareStore(
+    container: ModelContainer,
+    lock: SnipStoreFileLock,
+    metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void = { _ in }
+  ) throws -> (context: ModelContext, loaded: LoadedStore) {
+    var context = makeContext(container: container)
+    var loaded = try load(context: context, seenRequestIDs: [])
+    if loaded.lists.isEmpty {
+      guard loaded.isEmpty else { throw SnipLibraryError.invalidStore }
+      context.insert(StoredListRecord(.inbox))
+      try lock.check()
+      try context.save()
+      context = makeContext(container: container)
+      loaded = try load(context: context, seenRequestIDs: [])
+    }
+    if try backfillLibraryMetadata(loaded, context: context) {
+      try metadataBackfillHook(.beforeSave)
+      try lock.check()
+      try context.save()
+      try metadataBackfillHook(.afterSave)
+      context = makeContext(container: container)
+      loaded = try load(context: context, seenRequestIDs: [])
+    }
+    try validate(loaded.state)
+    return (context, loaded)
+  }
+
+  /// Reads the whole store under the caller's lock.
+  private func readStore(
+    container: ModelContainer,
+    lock: SnipStoreFileLock
+  ) throws -> (context: ModelContext, loaded: LoadedStore) {
+    if isPrepared {
+      let context = Self.makeContext(container: container)
+      return (context, try Self.load(context: context, seenRequestIDs: seenRequestIDs))
+    }
+    let prepared = try Self.prepareStore(container: container, lock: lock)
+    isPrepared = true
+    return prepared
   }
 
   private init(unavailableAt storeURL: URL) {
@@ -280,31 +320,23 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let loaded = try Self.load(
-      context: Self.makeContext(container: container),
-      seenRequestIDs: seenRequestIDs
-    )
-    lastKnownState = loaded.state
-    seenRequestIDs = loaded.state.seenRequestIDs
-    rememberAttachments(in: loaded.state)
-    return makeSnapshot(state: loaded.state, sortedBy: sortMode)
+    let state = try readStore(container: container, lock: lock).loaded.state
+    remember(state)
+    return makeSnapshot(state: state, sortedBy: sortMode)
   }
 
   public func archive() async throws -> SnipLibraryArchive {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let loaded = try Self.load(
-      context: Self.makeContext(container: container),
-      seenRequestIDs: seenRequestIDs
-    )
-    try Self.validate(loaded.state)
+    let state = try readStore(container: container, lock: lock).loaded.state
+    try Self.validate(state)
     return SnipLibraryArchive(
-      snips: loaded.state.snips,
-      lists: loaded.state.allLists(),
-      seenRequestIDs: loaded.state.seenRequestIDs,
+      snips: state.snips,
+      lists: state.allLists(),
+      seenRequestIDs: state.seenRequestIDs,
       attachmentURLs: try Dictionary(
-        loaded.state.snips.flatMap(\.attachments).map {
+        state.snips.flatMap(\.attachments).map {
           ($0.id, try attachmentURL(relativePath: $0.relativePath))
         },
         uniquingKeysWith: { first, _ in first }
@@ -316,22 +348,64 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     _ command: SnipLibraryCommand,
     sortedBy sortMode: SnipSortMode
   ) throws -> SnipLibraryUpdate {
+    try change(sortedBy: sortMode, decide: { _ in command })
+  }
+
+  public func performWithResult(
+    sortedBy sortMode: SnipSortMode,
+    retainingAttachments: SnipAttachmentRetention?,
+    decide: @escaping SnipLibraryDecision
+  ) throws -> SnipLibraryCommandResult {
+    var result: SnipLibraryCommandResult?
+    var before: SnipLibrarySnapshot?
+    let update = try change(
+      sortedBy: sortMode,
+      decide: { state in
+        let current = makeSnapshot(state: state, sortedBy: sortMode)
+        before = current
+        return try decide(current)
+      },
+      afterSave: { update, lock in
+        guard let before else { return }
+        let change = SnipLibraryCommandResult(before: before, update: update)
+        result = change
+        // No other writer can hold a new file here: the store lock covers the save and this sweep.
+        guard change.didChange, let retainingAttachments, (try? lock.check()) != nil else { return }
+        pruneAttachmentFiles(retaining: retainingAttachments(before), snips: update.snapshot.snips)
+      }
+    )
+    return result ?? SnipLibraryCommandResult(before: update.snapshot)
+  }
+
+  /// Reads the store, applies the command `decide` picks, and saves, all under one store lock.
+  /// `afterSave` runs before the lock is released, and only when a command ran.
+  private func change(
+    sortedBy sortMode: SnipSortMode,
+    decide: (SnipLibraryState) throws -> SnipLibraryCommand?,
+    afterSave: (SnipLibraryUpdate, SnipStoreFileLock) -> Void = { _, _ in }
+  ) throws -> SnipLibraryUpdate {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
-    try requireContentWritesAllowed(context: context)
-    let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
+    let (context, loaded) = try readStore(container: container, lock: lock)
     try Self.validate(loaded.state)
+    guard let command = try decide(loaded.state) else {
+      remember(loaded.state)
+      return SnipLibraryUpdate(
+        snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
+      )
+    }
+    try requireContentWritesAllowed(context: context)
     knownAttachmentPaths.merge(
       loaded.attachments.map { ($0.id, $0.relativePath) },
       uniquingKeysWith: { _, latest in latest }
     )
     var state = loaded.state
     var createdDirectories: [URL] = []
+    let outcome: SnipLibraryOutcome
 
     do {
-      let outcome = try state.perform(
+      outcome = try state.perform(
         command,
         prepareAttachments: { sourceURLs, currentSnips in
           let prepared = try self.prepareAttachments(sourceURLs, currentSnips: currentSnips)
@@ -339,16 +413,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           return prepared.attachments
         },
         pruneAttachments: { retainedIDs, currentSnips in
-          let liveIDs = Set(currentSnips.flatMap(\.attachments).map(\.id)).union(retainedIDs)
-          let retainedPaths = Set(liveIDs.compactMap { self.knownAttachmentPaths[$0] })
-            .union(retainedIDs.map { "\($0.uuidString)/" })
-          Self.removeUnreferencedAttachmentDirectories(
-            at: self.attachmentRootURL,
-            keeping: retainedPaths.union(currentSnips.flatMap(\.attachments).map(\.relativePath))
-          )
-          self.knownAttachmentPaths = self.knownAttachmentPaths.filter {
-            liveIDs.contains($0.key)
-          }
+          self.pruneAttachmentFiles(retaining: retainedIDs, snips: currentSnips)
         }
       )
       for index in state.snips.indices where state.snips[index].origin == .agent {
@@ -365,18 +430,36 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         try lock.check()
         try context.save()
       }
-      seenRequestIDs = state.seenRequestIDs
-      lastKnownState = state
-      rememberAttachments(in: state)
-      let snapshot = makeSnapshot(state: state, sortedBy: sortMode)
-      return SnipLibraryUpdate(snapshot: snapshot, outcome: outcome)
     } catch {
       context.rollback()
       removeAttachmentDirectories(createdDirectories)
       throw error
     }
+    remember(state)
+    let update = SnipLibraryUpdate(
+      snapshot: makeSnapshot(state: state, sortedBy: sortMode), outcome: outcome
+    )
+    afterSave(update, lock)
+    return update
   }
 
+  private func remember(_ state: SnipLibraryState) {
+    seenRequestIDs = state.seenRequestIDs
+    lastKnownState = state
+    rememberAttachments(in: state)
+  }
+
+  private func pruneAttachmentFiles(retaining retainedIDs: Set<UUID>, snips: [Snip]) {
+    let attachments = snips.flatMap(\.attachments)
+    let liveIDs = Set(attachments.map(\.id)).union(retainedIDs)
+    let retainedPaths = Set(liveIDs.compactMap { knownAttachmentPaths[$0] })
+      .union(retainedIDs.map { "\($0.uuidString)/" })
+    Self.removeUnreferencedAttachmentDirectories(
+      at: attachmentRootURL,
+      keeping: retainedPaths.union(attachments.map(\.relativePath))
+    )
+    knownAttachmentPaths = knownAttachmentPaths.filter { liveIDs.contains($0.key) }
+  }
 
   static func makeContext(container: ModelContainer) -> ModelContext {
     let context = ModelContext(container)
@@ -385,6 +468,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   }
 
   private static func makeContainer(storeURL: URL) throws -> ModelContainer {
+    SnipStoreUse.observer?(.open)
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
       "SnipSnapLocal",
@@ -528,6 +612,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     context: ModelContext,
     seenRequestIDs: Set<UUID>
   ) throws -> LoadedStore {
+    SnipStoreUse.observer?(.fullRead)
     let storedSnips = try context.fetch(FetchDescriptor<StoredSnipRecord>())
     let storedLists = try context.fetch(FetchDescriptor<StoredListRecord>())
     let storedAttachments = try context.fetch(FetchDescriptor<StoredAttachmentRecord>())
