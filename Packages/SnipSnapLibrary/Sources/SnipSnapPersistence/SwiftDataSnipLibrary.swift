@@ -538,7 +538,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     return context
   }
 
-  private static func makeContainer(storeURL: URL) throws -> ModelContainer {
+  static func makeContainer(storeURL: URL) throws -> ModelContainer {
     SnipStoreUse.observer?(.open)
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
