@@ -25,6 +25,6 @@ M = {
  "replace-unreadable-history": [(S, "            let previous = try storage.current()\n", "            let previous = try? storage.current()\n")],
 }
 if name == "list": print(" ".join(M)); sys.exit()
-if name == "survivors": print("no-reread-when-replaced trust-damaged-content rewrite-all-content accept-unknown-format"); sys.exit()
+if name == "survivors": print("no-reread-when-replaced"); sys.exit()
 for file, old, new in M[name]:
     f = base/file; s = f.read_text(); assert s.count(old) == 1, (name, s.count(old)); f.write_text(s.replace(old, new))

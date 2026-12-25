@@ -163,12 +163,15 @@ private func text(_ value: String, _ time: Double) -> ClipboardEntry {
         let url = root.appendingPathComponent("clipboard.json")
         func fill(leaving bytes: Int) throws {
             try? FileManager.default.removeItem(at: filler); sync()
-            FileManager.default.createFile(atPath: filler.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: filler)
-            var size = 0
-            while (try? handle.write(contentsOf: Data((0..<262_144).map { _ in UInt8.random(in: 0...255) }))) != nil { size += 262_144 }
-            try handle.truncate(atOffset: UInt64(max(0, size - bytes)))
-            try handle.close(); sync()
+            try FileManager.default.createDirectory(at: filler, withIntermediateDirectories: true)
+            var files: [URL] = []
+            while true {
+                let file = filler.appendingPathComponent("\(files.count)")
+                do { try Data((0..<262_144).map { _ in UInt8.random(in: 0...255) }).write(to: file) } catch { try? FileManager.default.removeItem(at: file); break }
+                files.append(file)
+            }
+            for file in files.suffix(bytes / 262_144) { try FileManager.default.removeItem(at: file) }
+            sync()
         }
         func attempt(_ name: String, _ store: ClipboardHistoryStore, _ clip: ClipboardEntry) async throws {
             let old = try await store.load(), bytes = try Data(contentsOf: url)
