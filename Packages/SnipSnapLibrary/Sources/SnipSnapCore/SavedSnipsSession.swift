@@ -316,7 +316,7 @@ public actor SavedSnipsSession {
                                               expectation: expectation)
         pendingDoneUndo = nil
         await discardPendingDeletion(sortedBy: sortMode)
-        return await state(sortedBy: sortMode)
+        return try await state(sortedBy: sortMode)
     }
 
     /// Throws `CancellationError` when the library is replaced or a newer preview starts first.
