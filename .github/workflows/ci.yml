@@ -4,28 +4,42 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Ref to measure
-        default: 73ddd7695c0c31e98ab67c6425119e86cf8d00e4
-      label:
-        default: base
-      flags:
-        default: ''
+        description: Ref under test
+        default: perf/10wh-clipboard-history-storage
+      steps:
+        description: Any of base, tests, counts, versions
+        default: base tests counts versions
 
 permissions:
   contents: read
 
+env:
+  BASE: 73ddd7695c0c31e98ab67c6425119e86cf8d00e4
+  REF: ${{ inputs.ref }}
+
 jobs:
   bench:
     runs-on: xcode-27
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Count reads and writes
-        env:
-          REF: ${{ inputs.ref }}
-          LABEL: ${{ inputs.label }}
-          FLAGS: ${{ inputs.flags }}
-        run: bench/measure.sh "$LABEL" "$REF" $FLAGS
+      - name: Baseline counts
+        if: contains(inputs.steps, 'base')
+        run: bench/measure.sh base "$BASE"
+      - name: Clipboard tests on the change
+        if: contains(inputs.steps, 'tests') && !cancelled()
+        run: |
+          set -o pipefail
+          git worktree add --detach "$RUNNER_TEMP/fix" "origin/$REF"
+          cp bench/W8Bench.swift "$RUNNER_TEMP/fix/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
+          swift test --package-path "$RUNNER_TEMP/fix/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'Clipboard' > "$RUNNER_TEMP/tests.log" 2>&1; status=$?
+          grep -E "error:|recorded an issue|failed|Executed|Test run with" "$RUNNER_TEMP/tests.log" | sort -u | cut -c1-600 | head -60; exit $status
+      - name: Counts on the change
+        if: contains(inputs.steps, 'counts') && !cancelled()
+        run: bench/measure.sh fix "origin/$REF" -Xswiftc -DW8_FIX
+      - name: Older builds, crashes and full disks
+        if: contains(inputs.steps, 'versions') && !cancelled()
+        run: bench/versions.sh "origin/$REF"

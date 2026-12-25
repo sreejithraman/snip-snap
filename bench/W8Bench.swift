@@ -115,11 +115,11 @@ private actor BenchCloud: ClipboardCloudTransport {
         func measure(_ name: String, on store: ClipboardHistoryStore, _ steps: [() async throws -> Void]) async throws {
             var kept = 0, keptFiles = 0, readBytes = 0, readFiles = 0
             #if W8_FIX
-            let started = await store.io
+            let started = await store.traffic
             #else
             var loads = await store.loadCount
             #endif
-            let before = usage()
+            let before = usage(), clock = ContinuousClock.now
             for step in steps {
                 let old = files(below: root)
                 #if !W8_FIX
@@ -133,14 +133,14 @@ private actor BenchCloud: ClipboardCloudTransport {
                 readBytes += (after - loads) * size; readFiles += after - loads; loads = after
                 #endif
             }
-            let after = usage()
+            let after = usage(), wall = clock.duration(to: .now) / .milliseconds(1)
             var counted = ""
             #if W8_FIX
-            let ended = await store.io
+            let ended = await store.traffic
             readBytes = ended.bytesRead - started.bytesRead; readFiles = ended.filesRead - started.filesRead
-            counted = " storeWroteBytes=\(ended.bytesWritten - started.bytesWritten) storeWroteFiles=\(ended.filesWritten - started.filesWritten)"
+            counted = " storeWroteBytes=\(ended.bytesWritten - started.bytesWritten) storeWroteFiles=\(ended.filesWritten - started.filesWritten) flushes=\(ended.flushes - started.flushes)"
             #endif
-            print("RESULT \(label) size=\(size) action=\(name) newFileBytes=\(kept) newFiles=\(keptFiles) kernelLogicalWrites=\(after.ri_logical_writes - before.ri_logical_writes) readBytes=\(readBytes) readFiles=\(readFiles)\(counted)")
+            print("RESULT \(label) size=\(size) action=\(name) newFileBytes=\(kept) newFiles=\(keptFiles) kernelLogicalWrites=\(after.ri_logical_writes - before.ri_logical_writes) readBytes=\(readBytes) readFiles=\(readFiles) wallMs=\(String(format: "%.1f", wall))\(counted)")
         }
 
         // As the Mac app works: it keeps the whole history and merges it into the store.
