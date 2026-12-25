@@ -1,7 +1,7 @@
 #!/bin/bash
 # versions.sh <new ref>: histories written by older builds, those builds against the new layout, crashes, full disks.
 set -uo pipefail
-new_ref=$1
+new_ref=$1 only=${2:-}
 prepare() { # label ref flags
   local label=$1 ref=$2; shift 2
   local tree="$RUNNER_TEMP/$label"; [[ -d "$tree" ]] || git worktree add --detach "$tree" "$ref" >/dev/null
@@ -15,6 +15,7 @@ run() { # label test
   W8_LABEL=$1 swift test --skip-build --package-path "$RUNNER_TEMP/$1/Packages/SnipSnapLibrary" ${flags[@]+"${flags[@]}"} --filter "W8Versions/$2" 2>&1 | grep -E "^RESULT|rror:|recorded an issue|Fatal" | cut -c1-700
 }
 prepare fix "$new_ref" -Xswiftc -DW8_FIX -Xswiftc -DW8_NEW
+if [[ -z $only ]]; then
 prepare b50 v0.5.0-beta.50; prepare v061 v0.6.1; [[ -d "$RUNNER_TEMP/base" ]] || true
 for old in b50 v061 base; do
   [[ $old != base ]] || prepare base 73ddd7695c0c31e98ab67c6425119e86cf8d00e4
@@ -28,6 +29,7 @@ W8_WRITER=a run fix writer & W8_WRITER=b run fix writer & wait
 W8_CHECK_WRITERS=1 run fix checkWriters
 export W8_FOLDER="$RUNNER_TEMP/killed"; mkdir -p "$W8_FOLDER"
 for round in $(seq 1 20); do W8_KILL=$round run fix killed >/dev/null; W8_CHECK_KILL=$round run fix checkKilled; done
+fi
 hdiutil create -size 60m -fs APFS -volname w8 "$RUNNER_TEMP/w8.dmg" >/dev/null; mkdir -p "$RUNNER_TEMP/disk"
 hdiutil attach "$RUNNER_TEMP/w8.dmg" -mountpoint "$RUNNER_TEMP/disk" -nobrowse >/dev/null
 W8_DISK="$RUNNER_TEMP/disk" run fix fullDisk
