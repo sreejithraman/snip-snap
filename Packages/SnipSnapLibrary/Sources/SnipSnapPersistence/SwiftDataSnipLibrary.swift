@@ -61,6 +61,8 @@ final class SnipStoreFileLock {
 /// What a snip store was asked to do. Tests count these for work their own task starts.
 enum SnipStoreUse {
   case open, fullRead
+  /// A read of every record iCloud has accepted.
+  case acceptedRead
 
   @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
 }

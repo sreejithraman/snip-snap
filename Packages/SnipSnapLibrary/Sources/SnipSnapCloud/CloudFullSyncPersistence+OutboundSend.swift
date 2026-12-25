@@ -2,11 +2,6 @@ import Foundation
 import SnipSnapCore
 import SnipSnapPersistence
 
-/// Tests count the plan and status reads of every accepted row that their own task starts.
-enum CloudAcceptedRowRead {
-  @TaskLocal static var observer: (@Sendable () -> Void)?
-}
-
 extension CloudFullSyncPersistence {
   package func outboundAdmission() async throws -> CloudRecordOutboundAdmission {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
@@ -34,18 +29,14 @@ extension CloudFullSyncPersistence {
     let plan = try await mutate { try await self.planWithinMutation() }
     guard plan.batch.operations.isEmpty, plan.batch.zonesToSave.isEmpty else { return false }
     // A plan with no work left the accepted rows as it read them, and only the coordinator, which
-    // is waiting for this check, commits new ones.
+    // is waiting for this check, commits new ones. The user can still settle a review meanwhile.
     guard plan.stored.namespaceState.phase == .active else { return false }
     return try await unresolvedSyncIssue(in: plan.stored) == nil
   }
 
   package func unresolvedSyncIssue() async throws -> SyncedContentSyncIssue? {
-    try await unresolvedSyncIssue(in: acceptedRows())
-  }
-
-  private func acceptedRows() async throws -> CloudFullStorageSnapshot {
-    CloudAcceptedRowRead.observer?()
-    return try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
+    try await unresolvedSyncIssue(
+      in: library.cloudFullStorageSnapshot(namespaceKey: namespaceKey))
   }
 
   private func unresolvedSyncIssue(
@@ -56,9 +47,9 @@ extension CloudFullSyncPersistence {
     var issues = recovery.compactMap(Self.storedSyncIssue(for:))
     // A conflict with a recovery review waits for the user in Needs Attention (ADR 0014).
     // Only a conflict the user cannot review is a sync issue.
-    let reviewed = try await library.recoveryReviewConflictKeys(namespaceKey: namespaceKey)
+    let hasUnreviewableConflict = try await library.hasConflictWithoutReview(namespaceKey: namespaceKey)
     if stored.namespaceState.phase == .blocked
-      || stored.conflicts.contains(where: { !reviewed.contains($0.key) })
+      || hasUnreviewableConflict
       || corruptShadowRecovery(in: stored).needsAttention
     {
       issues.append(.appDataIssue)
@@ -121,7 +112,7 @@ extension CloudFullSyncPersistence {
     // The durable local rows and request ledger, compared with the durable accepted shadows,
     // are the change-history seam. Share imports use this same path; keep one sync driver and
     // do not add a second Share-only queue or cursor.
-    let stored = try await acceptedRows()
+    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     guard stored.namespaceState.phase != .blocked else {
       snipMatches = [:]
       diagnostics.record(.syncSnapshot(scope: .records, environment: CloudSyncDiagnostics.environment,

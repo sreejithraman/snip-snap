@@ -118,14 +118,17 @@ extension SwiftDataSnipLibrary {
     try context.save()
   }
 
-  /// Conflict keys that the user can settle through a recovery review.
-  package func recoveryReviewConflictKeys(namespaceKey: CloudSyncNamespaceKey) throws -> Set<String> {
+  /// Whether a conflict has no recovery review for the user to settle it with. Settling removes both
+  /// in one save, so they are read together.
+  package func hasConflictWithoutReview(namespaceKey: CloudSyncNamespaceKey) throws -> Bool {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
-    return Set(try Self.recoveryReviews(namespaceKey: namespaceKey.rawValue, context: context)
-      .map(\.conflictKey))
+    let reviewed = Set(try Self.recoveryReviews(namespaceKey: namespaceKey.rawValue, context: context)
+      .map { StoredCloudFullConflict.key(namespaceKey: namespaceKey.rawValue, conflictKey: $0.conflictKey) })
+    return try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
+      .contains { $0.namespaceKey == namespaceKey.rawValue && !reviewed.contains($0.id) }
   }
 
   public func recoverySnapshot(in scope: SnipRecoveryScope) async throws -> SnipRecoverySnapshot {
