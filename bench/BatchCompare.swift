@@ -27,6 +27,191 @@ final class BatchCompare: XCTestCase {
   }
 }
 
+/// Stores two rows under one key, applies a batch, and writes what happened. A case that stops
+/// the process leaves its line without a result, so the next launch marks it and goes on.
+final class CorruptCompare: XCTestCase {
+  private static let tables: [(name: String, change: String?)] = [
+    ("none", nil),
+    ("ZSTOREDSNIPRECORD", "ZCONTENT = 'copy'"),
+    ("ZSTOREDSNIPRECORD", nil),
+    ("ZSTOREDLISTRECORD", "ZNAME = 'copy'"),
+    ("ZSTOREDLISTRECORD", nil),
+    ("ZSTOREDLIBRARYMETADATARECORD", nil),
+    ("ZSTOREDREQUESTRECORD", nil),
+    ("ZSTOREDSNIPPINRECORD", "ZPINNEDAT = ZPINNEDAT + 1"),
+    ("ZSTOREDSNIPDONERECORD", "ZDONEAT = ZDONEAT + 1"),
+    ("ZSTOREDSNIPDONERECORD", nil),
+    ("ZSTOREDCLOUDFULLCONFLICT", "ZPAYLOAD = x'00'"),
+    ("ZSTOREDCLOUDFULLCONFLICT", nil),
+    ("ZSTOREDCLOUDRECOVERYEVENT", "ZPAYLOAD = x'00'"),
+    ("ZSTOREDCLOUDMAPPINGQUARANTINE", nil),
+    ("ZSTOREDCLOUDATTACHMENTPUBLICATION", nil),
+    ("ZSTOREDATTACHMENTRECORD", nil),
+    ("ZSTOREDSNIPATTACHMENTREFERENCE", nil),
+  ]
+  private static let actions = ["new", "acknowledge", "update", "replay", "remove", "recover", "restore",
+    "list", "list-remove"]
+
+  func testCorrupt() async throws {
+    let out = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["BENCH_OUT"]))
+    var text = (try? String(contentsOf: out, encoding: .utf8)) ?? ""
+    if !text.isEmpty, !text.hasSuffix("\n") { text += "stopped the process\n" }
+    let done = text.split(separator: "\n").count
+    try Data(text.utf8).write(to: out)
+    let file = try FileHandle(forWritingTo: out)
+    try file.seekToEnd()
+    var index = 0
+    for table in Self.tables {
+      for action in Self.actions {
+        defer { index += 1 }
+        guard index >= done else { continue }
+        file.write(Data("table=\(table.name) change=\(table.change ?? "same") action=\(action) ".utf8))
+        let result = try await outcome(table.name, table.change, action)
+        file.write(Data((result + "\n").utf8))
+      }
+    }
+    file.write(Data("FINISHED cases=\(index)\n".utf8))
+  }
+
+  private func id(_ value: UInt8) -> UUID {
+    UUID(uuid: (value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+  }
+
+  private func outcome(_ table: String, _ change: String?, _ action: String) async throws -> String {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("Corrupt-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("snips.store")
+    let store = try SwiftDataSnipLibrary(storeURL: url)
+    let namespace = "private|account|corrupt"
+    func date(_ value: Double) -> Date { Date(timeIntervalSinceReferenceDate: 700_000_000 + value) }
+    func snip(_ key: UInt8, _ text: String, list: UUID = SnipList.inboxID, pinned: Bool = false, done: Bool = false)
+      -> CloudLocalSnipMutation
+    {
+      CloudLocalSnipMutation(snipID: id(key), requestID: id(key), createdAt: date(1), updatedAt: date(2),
+        content: text, origin: .quickEntry, source: nil, listID: list, isDone: done, doneAt: done ? date(3) : nil,
+        pinnedAt: pinned ? date(4) : nil, orderKey: .legacy(Int64(key)))
+    }
+    func item(_ kind: CloudEntityKind, _ key: UUID, list: UUID?, _ action: CloudAcceptedAction,
+      _ precondition: CloudLocalPrecondition, _ mutation: CloudFullLocalMutation, revision: UInt64?,
+      conflict: CloudConflictInput? = nil, quarantine: CloudQuarantineInput? = nil) -> CloudFullBatchItem
+    {
+      CloudFullBatchItem(accepted: CloudAcceptedEntityInput(
+        reference: CloudEntityReference(kind: kind, domainID: key),
+        identity: CloudTextStorageIdentity(zoneName: "data", ownerName: "owner", recordName: key.uuidString),
+        schemaVersion: 2, acceptedData: Data("a".utf8), presenceData: Data("p".utf8), shadowData: Data("s".utf8),
+        systemFields: Data("f".utf8), dependencyListID: list), acceptedAction: action,
+        expectedLocalRevision: revision, expectedSystemFields: revision == nil ? nil : Data("f".utf8),
+        localPrecondition: precondition, localMutation: mutation, conflict: conflict, quarantine: quarantine)
+    }
+    func apply(_ batchID: UInt8, _ items: [CloudFullBatchItem], reviews: [CloudRecoveryReviewInput] = []) async throws {
+      let batch = CloudFullBatchCommit(namespaceKey: namespace, batchID: id(batchID), expectedEngineState: nil,
+        nextEngineState: nil, recoveryReviews: reviews, items: items)
+      try await store.stageCloudFullBatch(batch)
+      _ = try await store.commitCloudFullBatch(batch)
+    }
+    let work = SnipList(id: id(50), name: "Work", systemImage: "tray", position: 1, sortKey: .legacy(1))
+    let a = snip(1, "a", pinned: true), d = snip(2, "d", done: true), c = snip(3, "c", list: work.id)
+    let gone = snip(4, "gone"), stray = id(5)
+    let copy = Snip(id: id(60), requestID: id(60), createdAt: date(1), content: "kept", origin: .quickEntry)
+    let conflict = CloudConflictInput(key: "k", reference: CloudEntityReference(kind: .snip, domainID: a.snipID),
+      format: .snipMergeV1, payload: Data("{\"v\":1}".utf8), recovery: .snip(RecoveredSnip(id: copy.id,
+        currentSnipID: a.snipID, recovered: copy, conflictingFields: [.text])))
+    let quarantined = item(.snip, stray, list: nil, .quarantine, .none, .none, revision: nil,
+      quarantine: CloudQuarantineInput(key: "q", reference: CloudEntityReference(kind: .snip, domainID: stray),
+        identity: CloudTextStorageIdentity(zoneName: "data", ownerName: "owner", recordName: stray.uuidString),
+        payload: Data("q".utf8)))
+    func add(_ value: CloudLocalSnipMutation, conflict: CloudConflictInput? = nil) -> CloudFullBatchItem {
+      item(.snip, value.snipID, list: value.listID, .upsert, .requireMissing, .upsertSnip(value), revision: nil,
+        conflict: conflict)
+    }
+    try await apply(200, [
+      item(.list, work.id, list: nil, .upsert, .requireMissing, .upsertList(work), revision: nil),
+      add(a, conflict: conflict), add(d), add(c), add(gone), quarantined,
+    ])
+    let owners = [(id(70), a.snipID), (id(71), gone.snipID)]
+    try await store.benchEdit { context in
+      for (attachmentID, snipID) in owners {
+        context.insert(StoredAttachmentRecord(SnipAttachment(id: attachmentID, fileName: "file",
+          relativePath: "CloudDownloads/\(attachmentID.uuidString)/file", contentType: nil, byteCount: 4)))
+        if snipID == owners[0].1 {
+          context.insert(StoredSnipAttachmentReference(snipID: snipID, attachmentID: attachmentID, position: 0))
+        }
+        let payload = CloudTextStorageIdentity(zoneName: "payload", ownerName: "owner", recordName: "p-\(attachmentID)")
+        let row = StoredCloudAttachmentPublication(namespaceKey: namespace, attachmentID: attachmentID, snipID: snipID,
+          position: 0, fileName: "file", contentType: nil, byteCount: 4, sha256: Data("hash".utf8),
+          sourceRelativePath: nil, metadataIdentity: CloudTextStorageIdentity(zoneName: "data", ownerName: "owner",
+            recordName: "a-\(attachmentID)"), payloadIdentity: payload)
+        row.lifecycle = .remoteAttachment(payloadIdentity: payload,
+          metadataRecord: CloudAttachmentAcceptedRecord(shadowData: Data("m".utf8), systemFields: Data("s".utf8)))
+        if snipID == owners[1].1 { _ = row.lifecycle.removeLocally() }
+        context.insert(row)
+      }
+      let goneID = owners[1].1
+      for row in try context.fetch(FetchDescriptor<StoredSnipRecord>()) where row.id == goneID { context.delete(row) }
+      for row in try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
+      where row.domainID == goneID { context.delete(row) }
+    }
+    if table != "none" {
+      let indexes = try StoreDump.strings(url,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '\(table)' AND sql IS NOT NULL")
+      let before = try CompareRun(seed: 0).dump(url).filter { $0.hasPrefix(table + " ") }.count
+      try StoreDump.execute(url, indexes.map { "DROP INDEX \"\($0)\"" } + [
+        "CREATE TEMP TABLE copies AS SELECT * FROM \(table)",
+        "UPDATE copies SET Z_PK = Z_PK + 1000" + (change.map { ", " + $0 } ?? ""),
+        "INSERT INTO \(table) SELECT * FROM copies",
+      ])
+      let after = try CompareRun(seed: 0).dump(url).filter { $0.hasPrefix(table + " ") }.count
+      XCTAssertGreaterThan(before, 0, table)
+      XCTAssertEqual(after, before * 2, table)
+    }
+
+    func update(_ old: CloudLocalSnipMutation, _ text: String, conflict: CloudConflictInput? = nil) -> CloudFullBatchItem {
+      let new = CloudLocalSnipMutation(snipID: old.snipID, requestID: old.requestID, createdAt: old.createdAt,
+        updatedAt: date(9), content: text, origin: old.origin, source: nil, listID: old.listID, isDone: old.isDone,
+        doneAt: old.doneAt, pinnedAt: old.pinnedAt, orderKey: old.orderKey)
+      return item(.snip, old.snipID, list: old.listID, .upsert, .exactSnip(old), .upsertSnip(new), revision: 1,
+        conflict: conflict)
+    }
+    func remove(_ value: CloudLocalSnipMutation) -> CloudFullBatchItem {
+      item(.snip, value.snipID, list: value.listID, .remove, .exactSnip(value), .removeSnip(value.snipID), revision: 1)
+    }
+    let ending: String
+    do {
+      switch action {
+      case "new": try await apply(201, [add(snip(9, "new"))])
+      case "acknowledge":
+        try await apply(201, [a, d].map { item(.snip, $0.snipID, list: $0.listID, .upsert, .exactSnip($0), .none, revision: 1) })
+      case "update": try await apply(201, [update(a, "a2"), update(d, "d2")])
+      case "replay": try await apply(201, [update(a, "a2", conflict: conflict), quarantined])
+      case "remove": try await apply(201, [remove(a), remove(d)])
+      case "recover":
+        let recovered = Snip(id: id(61), requestID: id(61), createdAt: a.createdAt, updatedAt: a.updatedAt,
+          content: a.content, origin: a.origin, pinnedAt: a.pinnedAt, manualSortKey: a.orderKey)
+        try await apply(201, [item(.snip, a.snipID, list: a.listID, .remove, .exactSnip(a), .recoverDeletedSnip(
+          original: a, recovered: CloudLocalSnipMutation(recovered), attachmentIDs: [owners[0].0]), revision: 1)],
+          reviews: [CloudRecoveryReviewInput(conflictKey: "r", recovery: .snip(RecoveredSnip(id: recovered.id,
+            currentSnipID: a.snipID, recovered: recovered, conflictingFields: [.text], state: .promoted)))])
+      case "restore":
+        try await apply(201, [item(.snip, gone.snipID, list: gone.listID, .upsert, .requireMissing, .upsertSnip(gone), revision: 1)])
+      case "list":
+        let renamed = SnipList(id: work.id, name: "Home", systemImage: "tray", position: 1, sortKey: .legacy(1))
+        try await apply(201, [item(.list, work.id, list: nil, .upsert, .exactList(CloudLocalListMutation(work)),
+          .upsertList(renamed), revision: 1)])
+      default:
+        try await apply(201, [item(.list, work.id, list: nil, .remove, .exactList(CloudLocalListMutation(work)),
+          .removeListAndMoveSnips(list: CloudLocalListMutation(work), snips: [c]), revision: 1)])
+      }
+      ending = "applied"
+    } catch {
+      ending = "error \(error)"
+    }
+    let rows = try CompareRun(seed: 0).dump(url)
+    let digest = SHA256.hash(data: Data(rows.joined(separator: "\n").utf8)).prefix(8)
+      .map { String(format: "%02x", $0) }.joined()
+    return "\(ending) rows=\(rows.count) sha=\(digest)"
+  }
+}
+
 private struct Random: RandomNumberGenerator {
   var state: UInt64
   mutating func next() -> UInt64 {
@@ -122,7 +307,7 @@ private struct CompareRun {
     return lines
   }
 
-  private func dump(_ url: URL) throws -> [String] {
+  func dump(_ url: URL) throws -> [String] {
     try StoreDump.lines(url, blob: { data in
       guard let value = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed),
         let sorted = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])
