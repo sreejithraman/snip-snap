@@ -15,6 +15,6 @@ jobs:
       - uses: ./.github/actions/xcode
       - name: Fix, then base again on the same machine
         run: |
-          bash bench/run.sh ae17e513e3e6dff73a568f1beb2d095ebbad195b bench/OpenPanelFix.swift fix; fix=$?
+          bash bench/run.sh 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift fix; fix=$?
           bash bench/run.sh 60c9bff7 bench/OpenPanelBase.swift base
           exit $fix
