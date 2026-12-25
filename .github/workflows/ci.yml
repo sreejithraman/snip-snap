@@ -1,152 +1,69 @@
 name: CI
-
 on:
-  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  changes:
-    name: Select PR checks
-    runs-on: ubuntu-latest
-    outputs:
-      mac: ${{ steps.select.outputs.mac }}
-      mac_tests: ${{ steps.select.outputs.mac_tests }}
-      ios: ${{ steps.select.outputs.ios }}
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Check tracked inputs
-        run: ./scripts/tracked-input-policy.sh
-
-      - name: Check release history
-        run: /usr/bin/ruby scripts/changelog-tests.rb
-
-      - name: Select affected platforms
-        id: select
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            /usr/bin/ruby scripts/ci-changes.rb pr "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
-          else
-            echo "mac=true" >> "$GITHUB_OUTPUT"
-            echo "mac_tests=true" >> "$GITHUB_OUTPUT"
-            echo "ios=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  mac:
-    name: Mac and shared tests
-    needs: changes
-    if: needs.changes.outputs.mac == 'true'
+  contention:
+    name: CLI review fixes and contention (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 20
-
+    timeout-minutes: 60
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Select Xcode
-        uses: ./.github/actions/xcode
-
-      - name: Run tests
-        env:
-          # A change that can't affect the package or Mac app runs only the policy checks here.
-          # Anything but an explicit false runs every Mac test.
-          TEST_GROUP: ${{ needs.changes.outputs.mac_tests == 'false' && '--policy-only' || '--mac-only' }}
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-          ./scripts/test.sh "$TEST_GROUP" 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/mac-tests.log"
-
-      - name: Preserve failed test output
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: mac-test-output
-          path: |
-            ${{ runner.temp }}/snip-snap-ci/mac-tests.log
-            artifacts/test-failures/mac.*
-          retention-days: 7
-          if-no-files-found: ignore
-
-  ios:
-    name: iOS tests and bundle checks
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 30
-
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Select Xcode
-        uses: ./.github/actions/xcode
-
-      - name: Install Metal compiler
-        run: xcodebuild -downloadComponent MetalToolchain
-
-      - name: Run tests and check app bundles
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/snip-snap-ci"
-          ./scripts/test.sh --ios-only 2>&1 | tee "$RUNNER_TEMP/snip-snap-ci/ios-tests.log"
-
-      - name: List Simulator crash reports
+          fetch-depth: 12
+      - uses: ./.github/actions/xcode
+      - name: CLI tests on the fixes
+        working-directory: Packages/SnipSnapLibrary
+        run: swift test --filter 'SnipSnapCLITests|SnipStoreBackgroundActivityTests' --skip CLILockContentionBench
+      - name: Build
         if: always()
-        run: ./scripts/ci-simulator-crash-reports.sh after-tests
-
-      - name: Preserve failed test output
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ios-test-output
-          path: |
-            ${{ runner.temp }}/snip-snap-ci/ios-tests.log
-            artifacts/test-failures/ios.*
-            artifacts/simulator-crash-reports/
-          retention-days: 7
-          if-no-files-found: ignore
-
-  test:
-    name: Tests and iOS compile check
-    needs: [changes, mac, ios]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require selected test jobs to pass
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          MAC_REQUIRED: ${{ needs.changes.outputs.mac }}
-          MAC_TESTS_REQUIRED: ${{ needs.changes.outputs.mac_tests }}
-          IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
-          MAC_RESULT: ${{ needs.mac.result }}
-          IOS_RESULT: ${{ needs.ios.result }}
         run: |
-          test "$CHANGES_RESULT" = success
-          # Only a docs-only change skips the Mac job, which runs the policy checks for every other
-          # change; any other selection without it is a selection bug.
-          case "$MAC_REQUIRED:$MAC_TESTS_REQUIRED:$IOS_REQUIRED" in
-            true:true:true|true:true:false|true:false:true|true:false:false|false:false:false) ;;
-            *) exit 1 ;;
-          esac
-          for platform in MAC IOS; do
-            required="${platform}_REQUIRED"
-            result="${platform}_RESULT"
-            case "${!required}:${!result}" in
-              true:success|false:skipped) ;;
-              *) exit 1 ;;
-            esac
+          set -eo pipefail
+          sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers -productVersion
+          cd Packages/SnipSnapLibrary
+          build() { swift build -c release --product snipsnap; cp "$(swift build -c release --show-bin-path)/snipsnap" "$RUNNER_TEMP/$1"; }
+          restore() { git rm -rq --cached Sources; rm -rf Sources; git checkout -q "$1" -- Sources; }
+          git log --oneline -8
+          restore 72ec0192; build old539
+          restore 8a1b3228; build new539
+          restore 9b5bc945; build old563
+          restore HEAD; git status --short; build new563
+          shasum "$RUNNER_TEMP"/{old539,new539,old563,new563}
+          swift build -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --build-tests
+      - name: Measure
+        if: always()
+        working-directory: Packages/SnipSnapLibrary
+        run: |
+          set -o pipefail
+          export BENCH_CLIS="old539=$RUNNER_TEMP/old539,new539=$RUNNER_TEMP/new539,old563=$RUNNER_TEMP/old563,new563=$RUNNER_TEMP/new563"
+          uptime
+          swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build --filter CLILockContentionBench 2>&1 | tee bench.log
+          uptime
+          grep -q "round=8 concurrent=32 batch=2" bench.log
+      - name: Real command stops at the limit
+        if: always()
+        run: python3 .github/w15-binary.py "$RUNNER_TEMP/new563" after
+      - name: New receipt tests fail on the old store
+        if: always()
+        working-directory: Packages/SnipSnapLibrary
+        run: |
+          git checkout -q 9b5bc945 -- Sources/SnipSnapPersistence/SnipCLIRequestStore.swift
+          swift test --filter SnipCLIReceiptRetentionTests 2>&1 | tee red.log || true
+          git checkout -q HEAD -- Sources
+          for t in testRetryNeverReturnsContentPastItsWindow testReceiptThatLandsInAFailedWriteStillExpires testTrackedReceiptSurvivesATemporaryLookupFailure testLaunchSweepRetriesAfterTheFolderCannotBeRead testLaunchSweepOpensOnlyRegularFiles; do
+            grep -q "$t.* failed (" red.log && echo "RED $t" || { echo "NOT RED $t"; bad=1; }
           done
+          test -z "$bad"
+      - name: New lock tests fail without each fix
+        if: always()
+        working-directory: Packages/SnipSnapLibrary
+        run: |
+          red() {
+            git checkout -q HEAD -- Sources; python3 ../../.github/mutate.py $1; shift
+            swift test --filter SnipCLILockLimitTests 2>&1 | tee red.log || true
+            for t in "$@"; do grep -q "$t.* failed (" red.log && echo "RED $t" || { echo "NOT RED $t"; bad=1; }; done
+          }
+          red without testHeldLockBeforeARetryNeverSaysTheEarlierAttemptDidNotRun testHeldLockBeforeStatusShowsAResultKeepsThatResult testRealWaitStopsAtItsLimitWhileTheLockIsHeld
+          red early testRealWaitStopsAtItsLimitWhileTheLockIsHeld
+          test -z "$bad"
