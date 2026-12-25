@@ -17,6 +17,7 @@ public actor SnipSnapCloudSyncSession {
   private let cancelEnableAction: SyncedContentSettingsModel.CancelEnableAction
   private let disableAction: SyncedContentSettingsModel.DisableAction
   private let libraryAction: LibraryAction
+  private let unreadLibraryAction: LibraryAction
   private let recoveryScopeAction: RecoveryScopeAction
   private let automaticErrorHandler: @Sendable (any Error) async -> Void
   private enum RequestKind: Int {
@@ -131,6 +132,7 @@ public actor SnipSnapCloudSyncSession {
       throw CloudCollectionError.noActiveCollection
     },
     activeLibrary: @escaping LibraryAction,
+    unreadActiveLibrary: LibraryAction? = nil,
     activeRecoveryScope: @escaping RecoveryScopeAction,
     operationGate: AsyncOperationGate = AsyncOperationGate(),
     automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> = AsyncStream { $0.finish() },
@@ -146,6 +148,7 @@ public actor SnipSnapCloudSyncSession {
     cancelEnableAction = cancelEnable
     disableAction = disable
     libraryAction = activeLibrary
+    unreadLibraryAction = unreadActiveLibrary ?? activeLibrary
     recoveryScopeAction = activeRecoveryScope
     self.automaticErrorHandler = automaticErrorHandler
   }
@@ -183,6 +186,12 @@ public actor SnipSnapCloudSyncSession {
 
   public func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
     try await operationGate.withLease(libraryAction)
+  }
+
+  /// The library `activeLibrary()` would return, without its check that the store can be read.
+  /// For a caller that makes its own checked read before it shows the library.
+  public func unreadActiveLibrary() async throws -> SnipSnapCloudActiveLibrary {
+    try await operationGate.withLease(unreadLibraryAction)
   }
 
   /// The recovery scope `activeLibrary()` would report, without opening the library.

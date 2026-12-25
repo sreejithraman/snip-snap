@@ -1,7 +1,8 @@
 import XCTest
 import AppKit
-import SnipSnapCloud
+@testable import SnipSnapCloud
 import SnipSnapCore
+import Synchronization
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -106,6 +107,185 @@ extension AppModelTests {
         XCTAssertTrue(accounts.canSignOut(id))
         await accounts.signOut(id)
         XCTAssertTrue(libraries.model === device)
+    }
+
+    @MainActor
+    func testOpeningThePanelReadsTheSyncedLibraryOnceAndShowsAnotherWritersSnip() async throws {
+        let (model, lifecycle, _, store) = try await syncedModel()
+        await model.waitForInitialLoad()
+        let outside = try SwiftDataSnipLibrary(storeURL: store)
+        _ = try await outside.perform(.add(
+            content: "From sync", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+
+        let reads = try await fullLibraryReads {
+            let active = try await lifecycle.unreadActiveLibrary()
+            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+        }
+
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(model.snips.map(\.content), ["From sync"])
+        XCTAssertNotNil(model.recoveryScope)
+        let reloading = try await fullLibraryReads { await model.reload() }
+        XCTAssertEqual(reloading, 1)
+    }
+
+    @MainActor
+    func testCommandLineAddReadsTheSyncedLibraryOnce() async throws {
+        let (model, _, _, _) = try await syncedModel()
+        await model.waitForInitialLoad()
+        for list in [nil, "Inbox"] {
+            let reads = try await fullLibraryReads {
+                let receipt = try await model.handleCLIRequest(SnipCLIRequest(
+                    action: .add(content: "Added", list: list, agentContext: nil)
+                ))
+                XCTAssertEqual(receipt.snips.map(\.content), ["Added"])
+            }
+            XCTAssertEqual(reads, 1)
+        }
+        do {
+            _ = try await model.handleCLIRequest(SnipCLIRequest(
+                action: .add(content: "Nowhere", list: "Missing", agentContext: nil)
+            ))
+            XCTFail("An unknown list must be refused")
+        } catch SnipLibraryError.invalidList {}
+        XCTAssertEqual(model.snips.map(\.content), ["Added", "Added"])
+    }
+
+    @MainActor
+    func testChangesFromSyncAndTheCommandLineWhileThePanelOpensAreShown() async throws {
+        let (model, lifecycle, _, store) = try await syncedModel()
+        await model.waitForInitialLoad()
+        let outside = try SwiftDataSnipLibrary(storeURL: store)
+        let changes = Mutex<Task<Void, any Error>?>(nil)
+
+        try await duringTheFirstRead({
+            changes.withLock {
+                $0 = Task.detached {
+                    _ = try await outside.perform(.add(
+                        content: "From sync", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                        attachmentURLs: [], requestID: UUID(), now: Date()
+                    ), sortedBy: .manual)
+                    // Sync reports a change the way the app handles it.
+                    await model.reload()
+                    _ = try await model.handleCLIRequest(SnipCLIRequest(
+                        action: .add(content: "From the command line", list: nil, agentContext: nil)
+                    ))
+                }
+            }
+        }) {
+            let active = try await lifecycle.unreadActiveLibrary()
+            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+        }
+        let task = try XCTUnwrap(changes.withLock { $0 })
+        try await task.value
+
+        XCTAssertEqual(Set(model.snips.map(\.content)), ["From sync", "From the command line"])
+    }
+
+    @MainActor
+    func testAnAccountSwitchWhileThePanelOpensNeverShowsTheOldLibrary() async throws {
+        let (model, lifecycle, persistence, _) = try await syncedModel()
+        await model.waitForInitialLoad()
+        let added = await model.add(content: "First account", origin: .quickEntry)
+        XCTAssertTrue(added)
+        let next = CloudCollectionDescriptor.fresh(ownerName: "next")
+            .namespace(cloudScope: "private", accountLineage: "next").binding
+
+        try await duringTheFirstRead({
+            let switched = DispatchSemaphore(value: 0)
+            Task.detached {
+                try? await persistence.seedEmptyActiveStore(namespace: next)
+                switched.signal()
+            }
+            XCTAssertEqual(switched.wait(timeout: .now() + 60), .success)
+        }) {
+            let active = try await lifecycle.unreadActiveLibrary()
+            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+        }
+
+        let current = try await persistence.snapshot().activeStore.namespace
+        XCTAssertEqual(current, next)
+        XCTAssertEqual(model.snips, [])
+    }
+
+    @MainActor
+    func testOpeningThePanelKeepsTheCurrentLibraryWhenTheReplacementCannotBeRead() async throws {
+        let snip = Snip(content: "Still here", origin: .quickEntry)
+        let model = AppModel(library: InMemorySnipLibrary(snips: [snip]), defaults: defaults())
+        await model.waitForInitialLoad()
+        model.selection = [snip.id]
+        let revision = model.libraryRevision
+        let unreadable = InMemorySnipLibrary(snips: [])
+        await unreadable.failNextCheckedRead()
+
+        do {
+            try await model.replaceLibraryIfReadable(unreadable, recoveryScope: nil)
+            XCTFail("A library that can't be read must not replace the current one")
+        } catch SnipLibraryError.storeUnavailable {}
+
+        XCTAssertEqual(model.snips, [snip])
+        XCTAssertEqual(model.selection, [snip.id])
+        XCTAssertEqual(model.libraryRevision, revision)
+        await model.reload()
+        XCTAssertEqual(model.snips, [snip])
+    }
+
+    @MainActor
+    private func syncedModel() async throws -> (
+        AppModel, SnipSnapICloudSyncLifecycle, SwiftDataSyncModePersistence, store: URL
+    ) {
+        let root = try storeURL().deletingLastPathComponent()
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
+        let seeded = try SwiftDataSyncModePersistence(rootURL: modeRoot)
+        try await seeded.seedEmptyActiveStore(
+            namespace: descriptor.namespace(cloudScope: "private", accountLineage: "account").binding
+        )
+        let source = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store"))
+        let assembly = SnipLibraryAssembly(library: source, syncModeRootURL: modeRoot)
+        let persistence = try XCTUnwrap(assembly.syncModeStore).persistence
+        let store = try await persistence.storeFileURL(persistence.snapshot().activeStore)
+        let server = FakeCloudServer()
+        let lifecycle = SnipSnapICloudSyncLifecycle(
+            rootURL: modeRoot, sourceLibrary: source, syncModeStore: assembly.syncModeStore,
+            cloudScope: "private", accountLineage: "account", ownerName: "owner",
+            controlTransport: FakeCloudControlTransport(server: server),
+            makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
+            makeDescriptor: { descriptor }
+        )
+        let model = AppModel(
+            library: assembly.library, defaults: defaults(), recoveryScope: assembly.recoveryScope,
+            userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory
+        )
+        return (model, lifecycle, persistence, store)
+    }
+
+    /// Runs `interruption` once, while the library is being read and its store is locked.
+    @MainActor
+    private func duringTheFirstRead(
+        _ interruption: @escaping @Sendable () -> Void, _ operation: () async throws -> Void
+    ) async throws {
+        let isFirst = Mutex(true)
+        try await SnipStoreUse.$observer.withValue({ use in
+            guard use == .fullRead, isFirst.withLock({ first in
+                defer { first = false }
+                return first
+            }) else { return }
+            interruption()
+        }) { try await operation() }
+        let neverRead = isFirst.withLock { $0 }
+        XCTAssertFalse(neverRead)
+    }
+
+    @MainActor
+    private func fullLibraryReads(_ operation: () async throws -> Void) async throws -> Int {
+        let count = Mutex(0)
+        try await SnipStoreUse.$observer.withValue({ use in
+            if use == .fullRead { count.withLock { $0 += 1 } }
+        }) { try await operation() }
+        return count.withLock { $0 }
     }
 #endif
 

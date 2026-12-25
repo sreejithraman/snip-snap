@@ -41,7 +41,7 @@ extension SwiftDataSyncModePersistence {
     guard manifest.activeStoreID == storeID, store(id: storeID)?.namespace == namespace
     else { return false }
     if manifest.attentionReason != .namespaceChanged {
-      let library = try libraryForTransition(storeID: storeID)
+      let library = try libraryForOneOperation(storeID: storeID)
       guard try await library.hasPendingCloudReset() else { return false }
     }
     // Only a recorded reset needs to wait for active writes before changing the store.

@@ -451,6 +451,15 @@ public protocol SnipLibrary: Sendable {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate
 
+    /// Applies the command `decide` picks for the current library and reports what it changed.
+    /// Deciding nil changes nothing. After a change, attachment files that no snip uses are
+    /// removed, except the ones `retainingAttachments` names; nil removes none.
+    func performWithResult(
+        sortedBy sortMode: SnipSortMode,
+        retainingAttachments: SnipAttachmentRetention?,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult
+
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
 
     func previewTransferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
@@ -488,7 +497,32 @@ public protocol SnipLibrary: Sendable {
     func archive() async throws -> SnipLibraryArchive
 }
 
+/// Picks a command from the library it will change.
+public typealias SnipLibraryDecision = @Sendable (SnipLibrarySnapshot) throws -> SnipLibraryCommand?
+
+/// Names the attachments to keep, given the library before the change.
+public typealias SnipAttachmentRetention = @Sendable (SnipLibrarySnapshot) -> Set<UUID>
+
 public extension SnipLibrary {
+    func performWithResult(
+        sortedBy sortMode: SnipSortMode,
+        retainingAttachments: SnipAttachmentRetention?,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult {
+        let before = try await checkedSnapshot(sortedBy: sortMode)
+        guard let command = try decide(before) else {
+            return SnipLibraryCommandResult(before: before)
+        }
+        let update = try await perform(command, sortedBy: sortMode)
+        let result = SnipLibraryCommandResult(before: before, update: update)
+        if result.didChange, let retainingAttachments {
+            _ = try? await perform(
+                .pruneAttachments(retaining: retainingAttachments(before)), sortedBy: sortMode
+            )
+        }
+        return result
+    }
+
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot {
         throw SnipLibraryError.transferUnsupported
     }
