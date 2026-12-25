@@ -1,23 +1,23 @@
 #!/bin/bash
-# bench/run.sh <ref> <panel file> <label>
+# bench/run.sh build|test <ref> <panel file> <label> [round]
 set -uo pipefail
-tree="$RUNNER_TEMP/$3"
-git worktree add --detach "$tree" "$1"
-python3 -I bench/inject.py "$tree" || exit 1
-cat bench/LibraryLoadBench.swift "$2" > "$tree/SnipSnapTests/AppModelOrderingTests.swift"
-log="$RUNNER_TEMP/$3.log"
-cd "$tree"
-out="$RUNNER_TEMP/$3.out"; : > "$out"
-store="$RUNNER_TEMP/$3-store"; mkdir -p "$store"
+step=$1; tree="$RUNNER_TEMP/$4"; log="$RUNNER_TEMP/$4-$step${5:-}.log"; out="$RUNNER_TEMP/$4.out"; store="$RUNNER_TEMP/$4-store"
+if [[ $step == build ]]; then
+  git worktree add --detach "$tree" "$2" > /dev/null 2>&1
+  python3 -I bench/inject.py "$tree" || exit 1
+  cat bench/LibraryLoadBench.swift "$3" > "$tree/SnipSnapTests/AppModelOrderingTests.swift"
+fi
+cd "$tree"; : > "$out"; mkdir -p "$store"
+[[ $step == build ]] && action=build-for-testing || action=test-without-building
 SNIP_SNAP_STORE_PATH="$store/snips.json" TEST_RUNNER_CI=true \
   TEST_RUNNER_SNIP_SNAP_DIAGNOSTICS_DIRECTORY="$store/diagnostics" \
   TEST_RUNNER_SNIP_SNAP_STORE_PATH="$store/snips.json" \
-  TEST_RUNNER_BENCH_OUT="$out" TEST_RUNNER_BENCH_SIZES="${SIZES:-100,1000,5000}" \
+  TEST_RUNNER_BENCH_OUT="$out" TEST_RUNNER_BENCH_SIZES="$SIZES" \
   xcodebuild -project SnipSnap.xcodeproj -scheme SnipSnap -configuration Debug -destination 'platform=macOS' \
-  -derivedDataPath "$RUNNER_TEMP/$3-dd" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
+  -derivedDataPath "$RUNNER_TEMP/$4-dd" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= \
   'SNIP_SNAP_PRODUCT_BUNDLE_IDENTIFIER=$(inherited).testhost' SWIFT_OPTIMIZATION_LEVEL=-O \
-  -only-testing:SnipSnapTests/LibraryLoadBench test > "$log" 2>&1
+  -only-testing:SnipSnapTests/LibraryLoadBench $action > "$log" 2>&1
 status=$?
-sed "s/^BENCH/BENCH side=$3/" "$out"
-grep -E "error:|Executed|TEST (SUCC|FAIL|BUILD)" "$log" | cut -c1-300 | awk '!seen[$0]++' | head -60
+sed "s/^BENCH/BENCH side=$4 round=${5:-}/" "$out"
+grep -E "error:|TEST .*(SUCC|FAIL)" "$log" | cut -c1-300 | awk '!seen[$0]++' | head -30
 exit $status

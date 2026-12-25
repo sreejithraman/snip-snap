@@ -13,8 +13,11 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Fix, then base again on the same machine
+      - name: Alternating rounds on one machine
+        env:
+          SIZES: 100,1000
         run: |
-          bash bench/run.sh 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift fix; fix=$?
-          bash bench/run.sh 60c9bff7 bench/OpenPanelBase.swift base
-          exit $fix
+          bash bench/run.sh build 60c9bff7 bench/OpenPanelBase.swift base && bash bench/run.sh build 04fc43d9aeacc7731a4aab436cebedfd64db8319 bench/OpenPanelFix.swift fix || exit 1
+          for round in 1 2 3; do
+            bash bench/run.sh test - - base $round; bash bench/run.sh test - - fix $round
+          done
