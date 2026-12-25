@@ -1,5 +1,6 @@
 import Foundation
 import SnipSnapCore
+import SnipSnapTestSupport
 import XCTest
 
 @testable import SnipSnapPersistence

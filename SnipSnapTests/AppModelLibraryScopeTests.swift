@@ -5,9 +5,150 @@ import SnipSnapCore
 import Synchronization
 @testable import SnipSnap
 @testable import SnipSnapPersistence
+import SnipSnapTestSupport
 
 extension AppModelTests {
 #if DEBUG
+    @MainActor
+    func testADamagedLibraryShowsAnErrorAndKeepsItsContentAndShareListsWithoutICloud() async throws {
+        for accountID in [nil, UUID()] {
+            let root = try storeURL().deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            let fixture = try await ManagedLibraryFixture(modeRootURL: root.appendingPathComponent("SyncMode"))
+            let modelDefaults = defaults()
+            let published = Mutex<[[SnipList]]>([])
+            func launch() throws -> AppModel {
+                let assembly = SnipLibraryAssembly(
+                    library: try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store")),
+                    syncModeRootURL: fixture.modeRootURL
+                )
+                XCTAssertFalse(assembly.libraryUnavailable)
+                return AppModel(
+                    library: assembly.library, defaults: modelDefaults, additionalAccountID: accountID,
+                    userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory,
+                    publishShareDestinations: { lists in published.withLock { $0.append(lists) } }
+                )
+            }
+            let damaged = SnipLibraryError.invalidStore.localizedDescription
+
+            let open = try launch()
+            await open.waitForInitialLoad()
+            XCTAssertEqual(open.snips.map(\.content), [ManagedLibraryFixture.snip])
+            let trip = try XCTUnwrap(open.lists.first { $0.name == ManagedLibraryFixture.list })
+            open.selectList(trip)
+            let publishedCount = published.withLock { $0.count }
+
+            try fixture.damage()
+            let rows = try StoreSQL.rows(on: fixture.storeURL)
+            await open.reload()
+            XCTAssertEqual(open.presentedError, damaged)
+            XCTAssertEqual(open.snips.map(\.content), [ManagedLibraryFixture.snip])
+            XCTAssertEqual(open.activeListID, trip.id)
+
+            let relaunched = try launch()
+            await relaunched.waitForInitialLoad()
+            XCTAssertEqual(relaunched.presentedError, damaged)
+            XCTAssertEqual(relaunched.snips, [])
+            XCTAssertEqual(relaunched.activeListID, trip.id)
+            let libraries = MacLibrarySelection(device: relaunched)
+            do {
+                _ = try await libraries.reconcileCLI { try await relaunched.reloadIfReadable() }
+                XCTFail("The command line must not start on a library that can't be read")
+            } catch SnipLibraryError.invalidStore {}
+            XCTAssertEqual(published.withLock { $0.count }, publishedCount)
+            XCTAssertEqual(try StoreSQL.rows(on: fixture.storeURL), rows)
+
+            try fixture.repair()
+            _ = try await libraries.reconcileCLI { try await relaunched.reloadIfReadable() }
+            XCTAssertNil(relaunched.presentedError)
+            XCTAssertEqual(relaunched.snips.map(\.content), [ManagedLibraryFixture.snip])
+            XCTAssertEqual(relaunched.activeListID, trip.id)
+            XCTAssertEqual(published.withLock { $0.last?.map(\.id) }, relaunched.lists.map(\.id))
+        }
+    }
+
+    @MainActor
+    func testReplacingWithAnUnreadableLibraryHidesOnlyAnotherAccountsSnips() async throws {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let cases: [(accountID: UUID?, scope: String, keeps: Bool)] = [
+            (nil, "account-a", true), (nil, "account-b", false), (UUID(), "account-b", true)
+        ]
+        for (accountID, scope, keeps) in cases {
+            let published = Mutex(0)
+            let model = AppModel(
+                library: InMemorySnipLibrary(snips: [snip]), defaults: defaults(), additionalAccountID: accountID,
+                recoveryScope: SnipRecoveryScope("account-a"),
+                publishShareDestinations: { _ in published.withLock { $0 += 1 } }
+            )
+            await model.waitForInitialLoad()
+            let before = published.withLock { $0 }
+
+            await model.replaceLibrary(
+                SwiftDataSnipLibrary.unavailable(storeURL: try storeURL()), recoveryScope: SnipRecoveryScope(scope))
+
+            XCTAssertEqual(model.snips, keeps ? [snip] : [])
+            XCTAssertEqual(model.presentedError, SnipLibraryError.storeUnavailable.localizedDescription)
+            XCTAssertEqual(published.withLock { $0 }, before)
+        }
+    }
+
+    @MainActor
+    func testTheOldCopyIsNotOpenedWhenSyncModesLibraryCannot() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let oldURL = root.appendingPathComponent("Local/snips.store")
+        let old = try SwiftDataSnipLibrary(storeURL: oldURL)
+        _ = try await old.perform(.add(
+            content: "Old copy", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        func lifecycle(_ assembly: SnipLibraryAssembly) -> SnipSnapICloudSyncLifecycle {
+            let server = FakeCloudServer()
+            return SnipSnapICloudSyncLifecycle(
+                rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+                cloudScope: "private", accountLineage: "account", ownerName: "owner",
+                controlTransport: FakeCloudControlTransport(server: server),
+                makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
+                makeDescriptor: { CloudCollectionDescriptor.fresh(ownerName: "owner") }
+            )
+        }
+        let fixture = try await ManagedLibraryFixture(modeRootURL: modeRoot, synced: true)
+        try fixture.damage()
+        try fixture.requireUpgrade()
+        let rows = try [oldURL, fixture.storeURL].map { try StoreSQL.rows(on: $0) }
+
+        let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let failed = lifecycle(assembly)
+        let model = AppModel(
+            library: assembly.library, defaults: defaults(), initialError: "The library is unavailable.",
+            recoveryScope: assembly.recoveryScope,
+            userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory
+        )
+        await model.waitForInitialLoad()
+        do {
+            _ = try await MacLibrarySelection(device: model).reconcileCLI {
+                try await model.replaceLibraryIfReadable(try await failed.unreadActiveLibrary())
+            }
+            XCTFail("The command line must not start on the old copy")
+        } catch SnipLibraryError.storeUnavailable {}
+        do {
+            _ = try await failed.activeLibrary()
+            XCTFail("The old copy must not become the active library")
+        } catch SnipLibraryError.storeUnavailable {}
+        let added = await model.add(content: "New", origin: .quickEntry)
+        XCTAssertFalse(added)
+        XCTAssertEqual(model.snips, [])
+        XCTAssertEqual(try [oldURL, fixture.storeURL].map { try StoreSQL.rows(on: $0) }, rows)
+
+        // Before sync mode owns a library, the original one is still the only copy.
+        try FileManager.default.removeItem(at: modeRoot)
+        let local = lifecycle(SnipLibraryAssembly(library: InMemorySnipLibrary(snips: []), syncModeRootURL: modeRoot))
+        let read = try await local.unreadActiveLibrary().read(.manual)
+        XCTAssertEqual(read.snapshot.snips.map(\.content), ["Old copy"])
+        let active = try await local.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(active.snips.map(\.content), ["Old copy"])
+    }
+
     @MainActor
     func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())

@@ -60,6 +60,9 @@ final class IOSAppModel {
     let cloudSyncHandler: (any OptionalCloudSyncHandling)?
     let diagnostics: AppDiagnosticRecorder
     private let publishShareDestinations: (([SnipList]) -> Void)?
+    private static let libraryLoad: StaticString = "library.load"
+    /// False until the library is read, and after a read fails. The lists may then not be its own.
+    @ObservationIgnored private(set) var showsReadLibrary = false
 
     private(set) var snips: [Snip]
     private(set) var lists: [SnipList]
@@ -635,7 +638,8 @@ final class IOSAppModel {
     }
 
     func load() async {
-        await session.withExclusiveAccess { _ in await loadUnlocked() }
+        let wasRead = await session.withExclusiveAccess { _ in await loadUnlocked() }
+        guard wasRead else { return }
         await refreshAttachmentTransferStates()
     }
 
@@ -645,7 +649,9 @@ final class IOSAppModel {
         sameAccount: Bool = false
     ) async {
         haptics.invalidatePendingFeedback()
-        await withSerializedMutation {
+        let wasRead = await withSerializedMutation {
+            let previousScope = await session.recoveryScope
+            let keepsContent = sameAccount || previousScope == recoveryScope
             attachmentSourceRevision = nil
             cloudAttachmentKnowledge = .unknown(lastKnown: nil, refresh: nil)
             replaceAttachmentTransferStates(with: [:])
@@ -656,14 +662,14 @@ final class IOSAppModel {
             // The original edit revision still guards the save in that account.
             if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
             selectedSnipID = nil
-            apply(await session.replaceLibrary(
-                library,
-                recoveryScope: recoveryScope,
-                sortedBy: sortMode
-            ))
+            await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+            let wasRead = await loadUnlocked()
+            if !wasRead, !keepsContent { showNoSnips() }
             libraryRevision = UUID()
             attachmentSourceRevision = UUID()
+            return wasRead
         }
+        guard wasRead else { return }
         await refreshAttachmentTransferStates()
     }
 
@@ -1041,8 +1047,31 @@ final class IOSAppModel {
         }
     }
 
-    private func loadUnlocked() async {
-        apply(await session.state(sortedBy: sortMode))
+    /// Keeps what is shown when the library can't be read, and says so.
+    @discardableResult
+    private func loadUnlocked() async -> Bool {
+        do {
+            apply(try await session.state(sortedBy: sortMode))
+            clearFailure(for: Self.libraryLoad)
+            return true
+        } catch {
+            showsReadLibrary = false
+            // The startup failure already says this in more detail.
+            let shown = failure?.operation
+            if !(error is CancellationError), shown != "app.startup", shown != "\(Self.libraryLoad)" {
+                presentError(error, operation: Self.libraryLoad)
+            }
+            return false
+        }
+    }
+
+    /// Hides another account's content without telling the share sheet that its lists are gone.
+    private func showNoSnips() {
+        snips = []
+        lists = [.inbox]
+        attachmentURLs = [:]
+        recoverySnapshot = .empty
+        reconcileDoneLimitSelection()
     }
 
     private func createSnipUnlocked(
@@ -1119,9 +1148,15 @@ final class IOSAppModel {
         let moving = Set(ids)
         let currentSnips: [Snip]
         if moveSortMode == .manual {
-            let destinationSnips = (await session.state(sortedBy: .manual)).library.snips
-                .filter { $0.listID == listID }
-            currentSnips = Snip.sorted(destinationSnips, by: .manual)
+            do {
+                let destinationSnips = try await session.checkedSnapshot(sortedBy: .manual).snips
+                    .filter { $0.listID == listID }
+                currentSnips = Snip.sorted(destinationSnips, by: .manual)
+            } catch {
+                presentError(error, operation: "snip.move")
+                haptics.emit(.error, for: feedbackInteraction)
+                return false
+            }
         } else {
             currentSnips = []
         }
@@ -1267,6 +1302,7 @@ final class IOSAppModel {
     }
 
     func apply(_ snapshot: SnipLibrarySnapshot) {
+        showsReadLibrary = true
         attachmentCaptures.removeAll { $0.value == nil }
         for capture in attachmentCaptures { capture.value?.validate(in: snapshot.snips) }
         let removedAttachments = Set(snips.flatMap(\.attachments).map(\.id))
