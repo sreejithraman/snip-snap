@@ -234,6 +234,7 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(draft.attachments, [])
         XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
         XCTAssertEqual(try pendingFolders(storage), [])
+        XCTAssertEqual(model.inlineFailure?.message, "Couldn’t restore gone.txt. Add it again.")
     }
 
     func testPuttingASnipBackTwiceAddsItOnce() async throws {

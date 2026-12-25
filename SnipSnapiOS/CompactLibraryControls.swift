@@ -974,7 +974,7 @@ final class CompactComposerStorage {
     func restore(_ snip: PendingSnip, model: IOSAppModel) {
         guard canRestore(snip, model: model) else { return }
         let listID = restoreListID(for: snip, model: model)
-        let taken: (content: String, attachments: [URL])?
+        let taken: (content: String, attachments: [URL], missing: [String])?
         do {
             taken = try pendingSnips.takeBack(snip.requestID, into: stagingDirectory)
         } catch {
@@ -989,6 +989,15 @@ final class CompactComposerStorage {
         draftStore.flushText()
         addStagedAttachments(taken.attachments, to: listID)
         pendingSnips.discard(snip.requestID)
+        if !taken.missing.isEmpty {
+            let names = taken.missing.formatted(.list(type: .and))
+            model.presentError(
+                taken.missing.count == 1
+                    ? String(localized: "Couldn’t restore \(names). Add it again.")
+                    : String(localized: "Couldn’t restore \(names). Add them again."),
+                operation: "composer.restore_snip", diagnosticCode: "snip.attachmentMissing"
+            )
+        }
     }
 
     private func restoreListID(for snip: PendingSnip, model: IOSAppModel) -> UUID {

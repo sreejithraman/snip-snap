@@ -78,7 +78,9 @@ struct ComposerTextInput: UIViewRepresentable {
             let available = floor(availableHeight)
             height = max(ceil(lineHeight), fillsAvailableHeight ? available : min(height, available))
         }
-        uiView.isScrollEnabled = fullHeight > height
+        // A field that fills its space scrolls even when its text fits, so a drag can hide the keyboard.
+        uiView.isScrollEnabled = fillsAvailableHeight || fullHeight > height
+        uiView.alwaysBounceVertical = fillsAvailableHeight
         return CGSize(width: width, height: height)
     }
 
