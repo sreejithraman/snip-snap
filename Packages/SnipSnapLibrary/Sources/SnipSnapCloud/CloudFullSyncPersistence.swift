@@ -552,6 +552,9 @@ package actor CloudFullSyncPersistence: CloudFullSyncStore {
   let diagnostics: AppDiagnosticRecorder
   private var observedDestructiveReset: CloudZoneDeletionReason?
   private let activeMutation: SyncModeActiveMutation?
+  /// The accepted snips the last plan found unchanged. One store serves one library and account, and
+  /// each plan replaces these, so they hold at most one proof per accepted snip.
+  var snipMatches: [UUID: CloudSnipMatchProof] = [:]
 
   package init(
     library: SwiftDataSnipLibrary,
@@ -628,6 +631,7 @@ extension CloudFullSyncPersistence {
   }
 
   private func clearEngineStateWithinMutation() async throws {
+    snipMatches = [:]
     try await library.clearCloudEngineState(namespaceKey: namespaceKey, resetsFullRecordInitialFetch: true)
   }
 

@@ -114,6 +114,7 @@ extension CloudFullSyncPersistence {
     // do not add a second Share-only queue or cursor.
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     guard stored.namespaceState.phase != .blocked else {
+      snipMatches = [:]
       diagnostics.record(.syncSnapshot(scope: .records, environment: CloudSyncDiagnostics.environment,
         phase: .blocked, reason: .namespaceBlocked))
       return (CloudOutboundBatch(operations: [], zonesToSave: []), stored)
@@ -144,13 +145,29 @@ extension CloudFullSyncPersistence {
       attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
     }
     let acceptedValues = stored.readyEntities + stored.deferredEntities
+    let snips = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0) })
+    let lists = Dictionary(uniqueKeysWithValues: local.lists.map { ($0.id, $0) })
+    let priorMatches = snipMatches
+    var proofs: [UUID: CloudSnipMatchProof] = [:]
+    var matches: [UUID: CloudSnipMatchProof] = [:]
     var acceptedSnips: [UUID: CloudTypedSnipRecord] = [:]
     var acceptedLists: [UUID: CloudTypedListRecord] = [:]
     var corruptAccepted: [CloudAcceptedEntity] = []
     for value in acceptedValues {
       do {
         switch value.reference.kind {
-        case .snip: acceptedSnips[value.reference.domainID] = try Self.snipRecord(value)
+        case .snip:
+          let id = value.reference.domainID
+          if let snip = snips[id] {
+            let proof = CloudSnipMatchProof(
+              accepted: value, local: Self.snipFields(snip, accepted: nil))
+            if priorMatches[id] == proof {
+              matches[id] = proof
+              continue
+            }
+            proofs[id] = proof
+          }
+          acceptedSnips[id] = try Self.snipRecord(value)
         case .list: acceptedLists[value.reference.domainID] = try Self.listRecord(value)
         }
       } catch {
@@ -167,8 +184,6 @@ extension CloudFullSyncPersistence {
     let accepted = Dictionary(uniqueKeysWithValues:
       acceptedValues.map { ($0.reference, $0) }
     )
-    let snips = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0) })
-    let lists = Dictionary(uniqueKeysWithValues: local.lists.map { ($0.id, $0) })
     let conflicted = Set(stored.conflicts.map(\.reference))
     let archivedReferences = corruptShadowRecovery(in: stored).blockedReferences
     var eligible = stored.enrolledEntities
@@ -248,11 +263,15 @@ extension CloudFullSyncPersistence {
       switch reference.kind {
       case .snip:
         if let snip = snips[reference.domainID] {
+          if matches[reference.domainID] != nil { continue }
           if let typed = acceptedSnips[reference.domainID] {
             if try Self.sameSnipFields(
               Self.snipFields(typed),
               Self.snipFields(snip, accepted: typed)
-            ) { continue }
+            ) {
+              matches[reference.domainID] = proofs[reference.domainID]
+              continue
+            }
             operations.append(.save(try CloudFullRecordCodec.snipDraft(snip, accepted: typed)))
           } else {
             operations.append(.save(try CloudFullRecordCodec.snipDraft(snip, in: dataZone)))
@@ -282,6 +301,7 @@ extension CloudFullSyncPersistence {
         }
       }
     }
+    snipMatches = matches
     if let payloadZone {
       let attachmentPlan = Self.attachmentOperations(
         attachments,
