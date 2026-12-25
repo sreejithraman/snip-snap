@@ -58,7 +58,7 @@ build() {
     local build_marker="$derived_data/.snip-snap-build-start"
     shift 3
     /bin/mkdir -p "$derived_data"
-    [[ -e "$build_marker" ]] || /usr/bin/touch "$build_marker"
+    /usr/bin/touch "$build_marker"
     "$xcodebuild_tool" \
         -project "$repo_dir/SnipSnap.xcodeproj" \
         -scheme "$scheme" \
@@ -87,7 +87,9 @@ build SnipSnapiOS "$iphone_destination" "$derived_data_root/ios" \
 assert_embedded_share_extension "$derived_data_root/ios"
 
 print "Build matrix: iPad Simulator and Share extension"
-# The device family changes no compiler input, so this reuses the iPhone build's compiled code.
+# The device family changes no Swift or C compiler input, so the iPhone build's compiled code is reused.
+# Its bundles are removed, so the check below can only pass on what this build links and embeds.
+/bin/rm -rf "$derived_data_root/ios/Build/Products/Debug-iphonesimulator"/*.(app|appex)(N)
 build SnipSnapiOS "$ipad_destination" "$derived_data_root/ios" \
     TARGETED_DEVICE_FAMILY=2
 assert_embedded_share_extension "$derived_data_root/ios"
