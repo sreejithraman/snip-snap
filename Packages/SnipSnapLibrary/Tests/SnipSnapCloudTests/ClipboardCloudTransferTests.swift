@@ -181,38 +181,42 @@ private final class ClipboardRecordDatabase: Sendable {
             return state.saveRefusal
         }
         if let refusal { throw CKError(refusal) }
-        var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
-        let manifest = saving.first { $0.recordID.recordName == "manifest" }
-        if manifest != nil {
-            #expect(policy == .ifServerRecordUnchanged, "Another device's manifest must never be replaced unseen")
-            #expect(atomically, "Payloads may only go away together with the manifest that lists them")
-        }
-        let rejection: CKError.Code? = state.withLock { state in
-            if !state.zoneExists { return .zoneNotFound }
-            if let manifest, manifest["revision"] as? Int != state.manifestRevision { return .serverRecordChanged }
-            if deleting.contains(where: { state.assets[$0.recordName] == nil }) { return .unknownItem }
-            return nil
-        }
-        if let rejection {
-            for record in saving { results.saveResults[record.recordID] = .failure(CKError(rejection)) }
-            return results
-        }
-        for record in saving {
-            let source = try #require((record["payload"] as? CKAsset)?.fileURL)
+        guard saving.count + deleting.count <= 400 else { throw CKError(.limitExceeded) }
+        let assets = try saving.map { record in
             let asset = directory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.copyItem(at: source, to: asset)
-            state.withLock { state in
+            try FileManager.default.copyItem(at: try #require((record["payload"] as? CKAsset)?.fileURL), to: asset)
+            return asset
+        }
+        let manifest = saving.first { $0.recordID.recordName == "manifest" }
+        let results: CloudKitDatabaseCalls.RecordResults = state.withLock { state in
+            var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
+            var rejection: CKError.Code?
+            if !state.zoneExists {
+                rejection = .zoneNotFound
+            } else if let manifest, policy == .ifServerRecordUnchanged,
+                      manifest["revision"] as? Int != state.manifestRevision {
+                rejection = .serverRecordChanged
+            } else if atomically, deleting.contains(where: { state.assets[$0.recordName] == nil }) {
+                rejection = .unknownItem
+            }
+            for (record, asset) in zip(saving, assets) {
+                if let rejection {
+                    results.saveResults[record.recordID] = .failure(CKError(rejection))
+                    continue
+                }
                 state.assets[record.recordID.recordName] = asset
                 if record.recordID.recordName != "manifest" { state.payloadsStored += 1 } else {
                     state.revisions += 1
                     state.manifestRevision = state.revisions
                 }
+                results.saveResults[record.recordID] = .success(record)
             }
-            results.saveResults[record.recordID] = .success(record)
-        }
-        for id in deleting {
-            state.withLock { $0.assets[id.recordName] = nil }
-            results.deleteResults[id] = .success(())
+            // A refused save takes its deletes with it only when the request is atomic.
+            for id in deleting where rejection == nil || !atomically {
+                state.assets[id.recordName] = nil
+                results.deleteResults[id] = .success(())
+            }
+            return results
         }
         if manifest == nil, state.withLock({ state in
             defer { state.remakesZoneAfterNextStore = false }
@@ -618,7 +622,7 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.texts() == Set(clips))
     }
 
-    @Test func aCheckOfManyStoredPayloadsStaysWithinTheRequestLimit() async throws {
+    @Test func manyStoredPayloadsStayWithinTheRequestLimit() async throws {
         let database = try ClipboardRecordDatabase()
         defer { database.removeFiles() }
         let transport = CloudKitClipboardTransport(generation: "limit-test", bound: .standard, calls: database.calls)
@@ -632,6 +636,13 @@ private final class RetryWaitHook: Sendable {
         try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
         #expect(database.payloadsStored == snapshot.entries.count)
         try database.expectOnlyWhatTheManifestLists()
+
+        for leftovers in [250, 50, 0] {
+            var emptied = try await transport.fetch()
+            emptied.entries = [:]
+            try await transport.save(emptied, cancellation: ClipboardCloudCancellation())
+            try database.expectOnlyWhatTheManifestLists(leftovers: leftovers)
+        }
     }
 
     @Test func aMissingZoneIsFoundInsideAPartialFailure() {
@@ -690,18 +701,54 @@ private final class RetryWaitHook: Sendable {
             try await other.store.setPinned(true, id: replaced.id)
             try await other.run()
         }
-        let history = try await device.run()
-        #expect(history.entries.first { $0.id == replaced.id }?.isPinned == true)
-        // The payload the other device deleted was stored again before the manifest was refused.
-        try database.expectOnlyWhatTheManifestLists(leftovers: 1)
-        try await other.run()
-        try database.expectOnlyWhatTheManifestLists(leftovers: 1)
-        try await device.insert(["later"])
-        try await device.run()
-        try database.expectOnlyWhatTheManifestLists()
-        try await other.run()
+        for current in [device, other] {
+            let history = try await current.run()
+            #expect(history.entries.first { $0.id == replaced.id }?.isPinned == true)
+            try database.expectOnlyWhatTheManifestLists()
+        }
+        #expect(database.payloadsStored == 3, "The replaced payload is not stored again")
         try await fresh.run()
-        #expect(try await fresh.texts() == ["kept", "replaced", "later"])
+        #expect(try await fresh.texts() == ["kept", "replaced"])
+    }
+
+    @Test func aClipDeletedAfterALostManifestResponseIsNotStoredAgain() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["kept", "deleted"])
+        let deleted = try #require(try await device.store.load().entries.first { $0.plainText == "deleted" })
+        database.loseNextManifestResponse()
+        device.retryWait.set {
+            try await other.run()
+            try await other.store.delete(id: deleted.id)
+            try await other.run()
+        }
+        try await device.run()
+        #expect(database.payloadsStored == 2)
+        try database.expectOnlyWhatTheManifestLists()
+        let relaunched = device.relaunched()
+        try await relaunched.run()
+        #expect(try await relaunched.texts() == ["kept"])
+        try database.expectOnlyWhatTheManifestLists()
+    }
+
+    @Test func aRefusedManifestDeletesNoPublishedClip() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        func transport() -> CloudKitClipboardTransport {
+            CloudKitClipboardTransport(generation: "swap-test", bound: .standard, calls: database.calls)
+        }
+        let first = transport(), second = transport(), cancellation = ClipboardCloudCancellation()
+        let x = UUID(), y = UUID(), both = [x: Data("x".utf8), y: Data("y".utf8)]
+        try await first.save(ClipboardCloudSnapshot(entries: [x: Data("x".utf8)]), cancellation: cancellation)
+        var dropping = try await first.fetch(), adding = try await second.fetch()
+        adding.entries = both
+        try await second.save(adding, cancellation: cancellation)
+        dropping.entries = [:]
+        await #expect(throws: ClipboardCloudError.conflict) {
+            try await first.save(dropping, cancellation: cancellation)
+        }
+        #expect(try await transport().fetch().entries == both)
     }
 
     @Test func theSameClipsStoredByTwoDevicesLeaveOneCopy() async throws {

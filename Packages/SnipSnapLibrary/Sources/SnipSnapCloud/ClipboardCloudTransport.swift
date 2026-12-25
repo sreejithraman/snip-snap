@@ -107,6 +107,10 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     private var uploaded: Set<String> = []
     private var zoneReady = false
     private var fetchedReferences: Set<String> = []
+    /// Whether iCloud may have taken a manifest this device got no answer for.
+    private var manifestOutcomeUnknown = false
+    /// CloudKit refuses a request for more than 400 records.
+    private static let recordsPerRequest = 200
     package init(database: CKDatabase, generation: String, bound: CloudKitCallBound = .standard) {
         self.init(generation: generation, bound: bound, calls: .live(database: database, bound: bound))
     }
@@ -135,7 +139,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
             return ClipboardCloudSnapshot()
         } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
             // The zone is gone, so the next save creates it again.
-            cache = [:]; uploaded = []; fetchedReferences = []; zoneReady = false
+            cache = [:]; uploaded = []; fetchedReferences = []; zoneReady = false; manifestOutcomeUnknown = false
             return ClipboardCloudSnapshot()
         }
         guard let asset = record["payload"] as? CKAsset, let url = asset.fileURL else { throw ClipboardCloudError.invalidPayload }
@@ -176,6 +180,9 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
 
     private func publish(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
         try cancellation.check()
+        // The snapshot may be out of date: if that manifest was taken, another device may have
+        // replaced it since. Storing payloads again before a fetch could bring back deleted ones.
+        if manifestOutcomeUnknown { throw ClipboardCloudError.conflict }
         try await prepare()
         try cancellation.check()
         try await forgetMissingUploads()
@@ -208,15 +215,18 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         // Includes payloads an earlier try stored for entries that have changed since.
         let published = Set(references.values.map(\.recordName))
         let obsolete = fetchedReferences.union(uploaded).subtracting(published)
+        let deleted = obsolete.prefix(Self.recordsPerRequest)
         do {
             try await saveAsset(data, record: record, policy: .ifServerRecordUnchanged,
-                                deleting: obsolete.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
+                                deleting: deleted.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
         } catch let error as CKError {
             if Self.isConflict(error, recordID: record.recordID) { throw ClipboardCloudError.conflict }
+            manifestOutcomeUnknown = CloudKitRetryPolicy.isTransient(error)
             throw error
         }
         cache = cache.filter { published.contains($0.key) }
-        uploaded = published
+        // A later save deletes the rest.
+        uploaded = published.union(obsolete.subtracting(deleted))
         fetchedReferences = published
     }
 
@@ -227,6 +237,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         cache = cache.filter { references.contains($0.key) || !fetchedReferences.contains($0.key) }
         uploaded.formUnion(references)
         fetchedReferences = references
+        manifestOutcomeUnknown = false
     }
 
     /// Forgets payloads an earlier try stored that iCloud no longer has, so this one stores them
@@ -235,9 +246,8 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     /// records about to be deleted: deleting a missing one could fail the whole manifest save.
     private func forgetMissingUploads() async throws {
         let unpublished = uploaded.subtracting(fetchedReferences).map { CKRecord.ID(recordName: $0, zoneID: zone) }
-        // CloudKit refuses a request for more than 400 records.
-        for start in stride(from: 0, to: unpublished.count, by: 200) {
-            let ids = Array(unpublished[start..<min(start + 200, unpublished.count)])
+        for start in stride(from: 0, to: unpublished.count, by: Self.recordsPerRequest) {
+            let ids = Array(unpublished[start..<min(start + Self.recordsPerRequest, unpublished.count)])
             let results = try await bound.read(.small) { [calls] in try await calls.recordMetadata(ids, .small) }
             for id in ids {
                 switch results[id] {
