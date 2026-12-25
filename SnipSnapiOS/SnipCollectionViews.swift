@@ -541,19 +541,19 @@ struct SnipCollectionView: View {
         }
         .accessibilityIdentifier("edit-snip")
         Button(snip.isPinned ? "Unpin" : "Pin", systemImage: snip.isPinned ? "pin.slash" : "pin") {
-            Task { await model.togglePinned(id: snip.id) }
+            performMenuAction { await model.togglePinned(id: snip.id) }
         }
         if !snip.isPinned {
         Button(
             SnipCompletionLanguage.menuActionTitle(isDone: snip.isDone),
             systemImage: snip.isDone ? "arrow.uturn.backward" : "checkmark"
         ) {
-            Task { await copyShare.toggleDone(snip: snip, model: model) }
+            performMenuAction { await copyShare.toggleDone(snip: snip, model: model) }
         }
         }
         Divider()
         Button("Select", systemImage: "square.stack") {
-            guard inlineEditDraft == nil else { return }
+            guard model.yieldUnchangedSnipEdit() else { return }
             let sourceIsSelecting = isSelecting
             dismissComposerKeyboard()
             editMode = .active
@@ -563,7 +563,7 @@ struct SnipCollectionView: View {
         MoveSnipMenu(model: model, snip: snip)
         Divider()
         Button(role: .destructive) {
-            Task { await model.deleteSnip(id: snip.id) }
+            performMenuAction { await model.deleteSnip(id: snip.id) }
         } label: {
             Label {
                 Text("Delete")
@@ -575,6 +575,12 @@ struct SnipCollectionView: View {
         }
         .tint(.red)
         .accessibilityIdentifier("delete-context-snip")
+    }
+
+    /// The menu shows only over an unchanged edit, which closes so it can't go stale.
+    private func performMenuAction(_ action: @escaping @MainActor () async -> Bool) {
+        guard model.yieldUnchangedSnipEdit() else { return }
+        Task { _ = await action() }
     }
 
     @ViewBuilder
@@ -615,7 +621,7 @@ struct SnipCollectionView: View {
         .tag(snip.id)
         .listRowSeparator(.hidden)
         .contextMenu {
-            if inlineEditDraft == nil { itemContextActions(for: snip) }
+            if !model.holdsSnipEdit { itemContextActions(for: snip) }
         }
         .moveDisabled(reorderLocked || snip.isPinned)
     }
@@ -821,7 +827,7 @@ struct LibrarySearchView: View {
         }
         .listRowSeparator(.hidden)
         .contextMenu {
-            if inlineEditDraft == nil {
+            if !model.holdsSnipEdit {
                 Button("Edit", systemImage: "pencil") { beginEditing(snip) }
                     .accessibilityIdentifier("edit-snip")
                 Button("Copy", systemImage: "doc.on.doc") {

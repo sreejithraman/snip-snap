@@ -423,6 +423,25 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertGreaterThan(saved.createdAt, failed.createdAt)
     }
 
+    func testRelaunchSavesToInboxWhenTheSnipsListIsGone() async throws {
+        let library = ModelTestLibrary()
+        let directory = makePendingDirectory()
+        let (quitting, _) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        let requestID = try quitting.pendingSnips.add(content: "Packing list", attachments: [], to: UUID())
+
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        await library.suspendNextCommand()
+        let resuming = Task { await relaunched.resumePendingSnips(model: model) }
+        await library.waitUntilFirstCommandStarts()
+        XCTAssertEqual(relaunched.pendingSnips.snips.map(\.listID), [SnipList.inboxID])
+        await library.resumeFirstCommand()
+        await resuming.value
+
+        XCTAssertEqual(model.snips.map(\.requestID), [requestID])
+        XCTAssertEqual(model.snips.map(\.listID), [SnipList.inboxID])
+        XCTAssertNil(model.latestFailure)
+    }
+
     func testLaunchResumeLeavesASendFromBeforeTheLibraryLoadedToItsOwnSave() async throws {
         let library = ModelTestLibrary()
         let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }

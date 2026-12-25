@@ -240,15 +240,18 @@ final class PendingSnipSaves {
         try? FileManager.default.removeItem(at: folder(for: requestID))
     }
 
-    /// Saves the snips an earlier launch handed off. One the library already has only loses its folder.
+    /// Saves the snips an earlier launch handed off. One the library already has only loses its folder,
+    /// and one whose list is gone saves to Inbox.
     func resume(using model: IOSAppModel) async {
         guard !hasResumed else { return }
         hasResumed = true
         let saved = Set(model.snips.map(\.requestID))
+        let listIDs = Set(model.lists.map(\.id))
         // A snip sent before the library finished loading is already saving.
         let current = Set(snips.map(\.requestID))
         var resumed: [PendingSnip] = []
-        for snip in storedSnips() where !current.contains(snip.requestID) {
+        for var snip in storedSnips() where !current.contains(snip.requestID) {
+            if !listIDs.contains(snip.listID) { snip.listID = SnipList.inboxID }
             if saved.contains(snip.requestID) {
                 try? FileManager.default.removeItem(at: folder(for: snip.requestID))
             } else {

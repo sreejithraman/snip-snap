@@ -272,6 +272,32 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(app.buttons["compact-attachment-preview-sample.png"].exists)
     }
 
+    func testRowMenuClosesAnUnchangedEditAndWaitsForAChangedOne() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        createSnip("Stays here", in: app)
+        createSnip("Goes away", in: app)
+        let editor = app.descendants(matching: .any)["edit-snip-text"]
+        let leaving = row(named: "Goes away", in: app)
+        let staying = row(named: "Stays here", in: app)
+
+        try visibleTouchCenter(of: leaving, in: app).tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        try visibleTouchCenter(of: leaving, in: app).press(forDuration: 1)
+        XCTAssertTrue(app.buttons["delete-context-snip"].waitForExistence(timeout: 3))
+        app.buttons["delete-context-snip"].tap()
+        XCTAssertTrue(leaving.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 3), "Deleting the open snip closes its unchanged edit")
+
+        try visibleTouchCenter(of: staying, in: app).tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        try visibleTouchCenter(of: editor, in: app).tap()
+        editor.typeText(" edited")
+        try visibleTouchCenter(of: staying, in: app).press(forDuration: 1)
+        XCTAssertFalse(app.buttons["delete-context-snip"].waitForExistence(timeout: 1))
+        XCTAssertTrue((editor.value as? String)?.contains("edited") == true, "The changed edit stays open")
+    }
+
     func testCreatesAndEditsTextSnip() throws {
         continueAfterFailure = false
         let app = launchApp()
