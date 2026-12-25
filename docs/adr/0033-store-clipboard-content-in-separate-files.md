@@ -78,9 +78,12 @@ left alone, as before.
 
 Builds from 0.5.0 beta 50 through 0.6.1 can't decode the index. They report that
 history couldn't be loaded, keep new copies only until they quit, and leave the
-files alone. After an update the history is back, without those copies.
+files alone. Their sync stops before it saves or uploads anything. After an
+update the history is back, without those copies.
 
-Their account reset is the exception. It copies `clipboard.json` to a
+The exception is when such a build sets history aside: on an account reset,
+when synced history is deleted (beta 50), or when its next sync finds that
+iCloud sync was started over (0.6.1). It copies `clipboard.json` to a
 `clipboard-quarantine` file and writes an empty history in the old format. A
 later update starts from that history. The set-aside copy is then an index, so
 cleanup keeps every file that a set-aside history names, and removes nothing
