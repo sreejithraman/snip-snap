@@ -258,6 +258,26 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertEqual(try setAsideCopies(in: emptyDirectory), [])
     }
 
+    func testAFailedImportKeepsTheUnreadableFileItWouldReplace() throws {
+        struct Interrupted: Error {}
+        let directory = try root()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = ClipboardFileStore(rootURL: directory)
+        let file = ClipboardOwnedFile(name: "note.txt", relativePath: "dir/note.txt")
+        try files.importOwnedFile(file, data: Data("old".utf8))
+        let url = try files.url(for: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+
+        XCTAssertThrowsError(try files.importOwnedFile(file, data: Data("new".utf8), beforeReplacing: { throw Interrupted() }))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        XCTAssertEqual(try Data(contentsOf: url), Data("old".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["dir"])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        try files.importOwnedFile(file, data: Data("new".utf8))
+        XCTAssertEqual(try Data(contentsOf: url), Data("new".utf8))
+    }
+
     func testRemovedFilesArePrunedAfterUnreadableHistoryIsSetAside() async throws {
         let directory = try root()
         defer { try? FileManager.default.removeItem(at: directory) }

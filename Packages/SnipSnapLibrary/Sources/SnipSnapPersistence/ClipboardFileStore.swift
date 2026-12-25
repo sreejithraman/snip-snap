@@ -104,14 +104,24 @@ public struct ClipboardFileStore: Sendable {
 
     /// Store downloaded bytes using validated app-relative metadata.
     public func importOwnedFile(_ file: ClipboardOwnedFile, data: Data) throws {
+        try importOwnedFile(file, data: data, beforeReplacing: {})
+    }
+
+    /// Puts a new file over any old one, which stays until then. `Data`'s atomic write would keep the
+    /// old file's permissions, so an unreadable one would stay unreadable.
+    package func importOwnedFile(_ file: ClipboardOwnedFile, data: Data, beforeReplacing: () throws -> Void) throws {
         guard data.count <= ClipboardHistoryState.entryByteLimit else { throw Failure.tooLarge }
         let target = try url(for: file)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // An atomic write keeps the old file's permissions, so an unreadable one has to go first.
-        if FileManager.default.fileExists(atPath: target.path), !FileManager.default.isReadableFile(atPath: target.path) {
-            try FileManager.default.removeItem(at: target)
+        let staged = rootURL.appendingPathComponent(".staging-" + UUID().uuidString)
+        do {
+            try data.write(to: staged)
+            try beforeReplacing()
+            guard rename(staged.path, target.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            throw error
         }
-        try data.write(to: target, options: .atomic)
     }
 
 }

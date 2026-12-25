@@ -1689,6 +1689,30 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
     }
 
+    @Test func aDamagedFileWhoseRestoreFailedIsRestoredByTheNextPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        let fresh = ClipboardClient(cloud)
+        defer { for client in [a, b, fresh] { try? FileManager.default.removeItem(at: client.root) } }
+        let clip = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let copy = try b.files.url(for: try #require(try await b.store.load().entries.first?.ownedFiles.first))
+        let folder = copy.deletingLastPathComponent().path
+        try Data("SHARED BYTES".utf8).write(to: copy)
+
+        let reopened = ClipboardClient(reopening: b, cloud)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        await #expect(throws: (any Error).self) { try await reopened.run() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        try await reopened.run()
+        try await reopened.store.setPinned(false, id: clip.id)
+        try await reopened.run()
+
+        let received = try #require(try await fresh.run().entries.first)
+        #expect(!received.isPinned)
+        let file = try fresh.files.url(for: try #require(received.ownedFiles.first))
+        #expect(try Data(contentsOf: file) == Data("shared bytes".utf8))
+    }
+
     @Test func localFileReferencesDoNotEvictSharedHistory() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
