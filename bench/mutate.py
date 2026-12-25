@@ -1,5 +1,5 @@
 import sys, pathlib
-name, root = sys.argv[1], pathlib.Path(sys.argv[2])
+name, root = sys.argv[1], pathlib.Path(sys.argv[-1])
 base = root/"Packages/SnipSnapLibrary/Sources/SnipSnapCloud"
 S, T = "ClipboardCloudSyncService.swift", "ClipboardCloudTransport.swift"
 same = "decodedCache[entry.id]?.1.entry == Self.uploadEntry(for: entry) {"
