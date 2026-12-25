@@ -4,11 +4,15 @@ import SnipSnapCore
 /// Add request identity without discarding the error's machine-readable cause.
 struct SnipCLIRequestFailure: Error, LocalizedError {
   let requestID: UUID
+  /// The caller chose the request ID, so an earlier command may have used it too.
+  let mayHaveEarlierAttempt: Bool
   let cause: any Error
 
   var errorDescription: String? {
     let message = (cause as? SnipSnapCLIError)?.description ?? cause.localizedDescription
     switch cause {
+    case SnipSnapCLIError.busyBeforeSending where mayHaveEarlierAttempt:
+      return "Request \(requestID.uuidString): Snip Snap stayed busy, so nothing was sent this time. If you used this request ID before, check 'snipsnap status \(requestID.uuidString)' for that attempt. Keep the same ID if you run the command again."
     case SnipSnapCLIError.busyBeforeSending, SnipSnapCLIError.busyAfterSending:
       return "Request \(requestID.uuidString): \(message)"
     default: break

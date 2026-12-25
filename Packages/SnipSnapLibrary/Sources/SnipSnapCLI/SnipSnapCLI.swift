@@ -126,23 +126,15 @@ struct SnipSnapCLI {
           if let cliError = error as? SnipSnapCLIError, case .importFailed = cliError {
             try? await store.releaseReceipt(request.requestID)
           }
-          throw SnipCLIRequestFailure(requestID: request.requestID, cause: error)
+          throw SnipCLIRequestFailure(
+            requestID: request.requestID, mayHaveEarlierAttempt: options.requestID != nil, cause: error)
         }
         try? await store.releaseReceipt(request.requestID)
       case .status(let id, let json):
         requestID = id
         let store = SnipCLIService.store(rootURL: try applicationLocation().rootURL)
         let state = try await SnipCLIService.status(id, store: store)
-        do {
-          if case .completed(let receipt) = state {
-            try await SnipCLIService.requireActiveLibrary(for: receipt, store: store)
-          }
-          try SnipCLIPrinter.printState(state, requestID: id, json: json)
-        } catch {
-          if case .completed = state { try? await store.releaseReceipt(id) }
-          throw error
-        }
-        if case .completed = state { try? await store.releaseReceipt(id) }
+        try await SnipCLIService.deliver(state, requestID: id, json: json, store: store)
       }
     } catch let error as SnipSnapCLIError {
       if wantsJSON, let data = try? SnipCLIErrorReport(error: error, requestID: requestID).data() {

@@ -331,6 +331,22 @@ enum SnipCLIService {
     }
   }
 
+  /// Shows what `status` found. A result that could not be shown stays for the next check.
+  static func deliver(
+    _ state: SnipCLIRequestState, requestID: UUID, json: Bool, store: SnipCLIRequestStore
+  ) async throws {
+    if case .completed(let receipt) = state {
+      try await requireActiveLibrary(for: receipt, store: store)
+    }
+    do {
+      try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
+    } catch {
+      if case SnipSnapCLIError.importFailed = error { try? await store.releaseReceipt(requestID) }
+      throw error
+    }
+    if case .completed = state { try? await store.releaseReceipt(requestID) }
+  }
+
   static func requireActiveScope(
     _ expectedScope: String?, store: SnipCLIRequestStore
   ) async throws {
