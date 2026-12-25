@@ -9,6 +9,9 @@ on:
       fix:
         description: Set when the ref has the new service API
         default: ''
+      checks:
+        description: Also run the mutations and the mixed-build exchange
+        default: ''
 
 permissions:
   contents: read
@@ -16,7 +19,9 @@ permissions:
 jobs:
   bench:
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 58
+    env:
+      REF: ${{ inputs.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,17 +29,45 @@ jobs:
       - uses: ./.github/actions/xcode
       - name: Count transfers
         env:
-          REF: ${{ inputs.ref }}
           FIX: ${{ inputs.fix }}
         run: |
           set -uo pipefail
           tree="$RUNNER_TEMP/tree"; git worktree add --detach "$tree" "$REF"
-          cp bench/W9Bench.swift "$tree/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
+          cp bench/W9Bench.swift bench/W9Mixed.swift "$tree/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
           flags=(); [[ -z "$FIX" ]] || flags=(-Xswiftc -DW9_FIX)
           log="$RUNNER_TEMP/bench.log"
           swift build --build-tests --package-path "$tree/Packages/SnipSnapLibrary" ${flags[@]+"${flags[@]}"} > "$log" 2>&1 \
-            || { grep -E "error:" "$log" | head -40; tail -20 "$log"; exit 1; }
+            || { grep -E "error:" "$log" | sort -u | head -40; tail -20 "$log"; exit 1; }
           for lead in lead3 lead2 lead5; do
             swift test --skip-build --package-path "$tree/Packages/SnipSnapLibrary" ${flags[@]+"${flags[@]}"} --filter "W9Bench/$lead" 2>&1 \
               | grep -E "^RESULT|error|issue|failed|passed" | cut -c1-400
+          done
+      - name: Each safeguard has a test
+        if: inputs.checks != ''
+        run: |
+          set +e; set -uo pipefail
+          tree="$RUNNER_TEMP/tree"; suite='ClipboardCloud|ClipboardHistoryTests|CloudKitTransportCallBound'
+          for m in none $(python3 -I bench/mutate.py list); do
+            git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
+            [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
+            swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW9_FIX --filter "$suite" > "$RUNNER_TEMP/$m.log" 2>&1
+            echo "RESULT mutation=$m exit=$?"
+            grep -E "error:|recorded an issue|failed after|Test run with|Executed" "$RUNNER_TEMP/$m.log" | grep -v "W9" | cut -c1-260 | sort -u | head -14
+          done
+          git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
+      - name: Exchange with 0.6.1
+        if: inputs.checks != '' && !cancelled()
+        run: |
+          set +e; set -uo pipefail
+          new="$RUNNER_TEMP/tree"; old="$RUNNER_TEMP/old"; git worktree add --detach "$old" v0.6.1
+          find "$old/Packages/SnipSnapLibrary/Tests" -name '*.swift' -path '*SnipSnapCloudTests*' -delete
+          cp bench/W9Mixed.swift "$old/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
+          swift build --build-tests --package-path "$new/Packages/SnipSnapLibrary" -Xswiftc -DW9_FIX > "$RUNNER_TEMP/new.log" 2>&1 || tail -30 "$RUNNER_TEMP/new.log"
+          swift build --build-tests --package-path "$old/Packages/SnipSnapLibrary" -Xswiftc -DW9_OLD > "$RUNNER_TEMP/old.log" 2>&1 || grep error: "$RUNNER_TEMP/old.log" | sort -u | head
+          for seed in files edit; do
+            export W9_SEED=$seed W9_FOLDER="$RUNNER_TEMP/mixed-$seed"; mkdir -p "$W9_FOLDER"
+            W9_ROLE=first W9_BUILD=new swift test --skip-build --package-path "$new/Packages/SnipSnapLibrary" -Xswiftc -DW9_FIX --filter W9Mixed > "$RUNNER_TEMP/first.log" 2>&1 &
+            W9_ROLE=second W9_BUILD=0.6.1 swift test --skip-build --package-path "$old/Packages/SnipSnapLibrary" -Xswiftc -DW9_OLD --filter W9Mixed > "$RUNNER_TEMP/second.log" 2>&1
+            wait
+            grep -hE "^RESULT|error|recorded" "$RUNNER_TEMP/first.log" "$RUNNER_TEMP/second.log" | cut -c1-500
           done
