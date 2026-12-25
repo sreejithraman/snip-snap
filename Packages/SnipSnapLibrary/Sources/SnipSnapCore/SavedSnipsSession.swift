@@ -227,23 +227,22 @@ public actor SavedSnipsSession {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDoneUndo, pendingDoneUndo.token == token else { return nil }
-        let current = try await library.checkedSnapshot(sortedBy: sortMode)
-        guard self.pendingDoneUndo?.token == token else { return nil }
-        let currentByID = Dictionary(uniqueKeysWithValues: current.snips.map { ($0.id, $0) })
-        let unchanged = pendingDoneUndo.snips.filter {
-            $0.isDone && !$0.isPinned && currentByID[$0.id] == $0
-        }
-        guard !unchanged.isEmpty else {
-            self.pendingDoneUndo = nil
-            return nil
-        }
-        return try await performUserCommand(
-            .guarded(
+        // Snips changed since they were marked Done stay as they are.
+        let result = try await performUserCommandWithResult(sortedBy: sortMode) { current in
+            let currentByID = Dictionary(uniqueKeysWithValues: current.snips.map { ($0.id, $0) })
+            let unchanged = pendingDoneUndo.snips.filter {
+                $0.isDone && !$0.isPinned && currentByID[$0.id] == $0
+            }
+            return unchanged.isEmpty ? nil : .guarded(
                 expectation: SnipLibraryExpectation(expectedSnips: unchanged),
                 command: .setDone(ids: Set(unchanged.map(\.id)), done: false)
-            ),
-            sortedBy: sortMode
-        )
+            )
+        }
+        guard result.didChange else {
+            if self.pendingDoneUndo?.token == token { self.pendingDoneUndo = nil }
+            return nil
+        }
+        return result.update
     }
 
     public func discardDone(token: UUID) {

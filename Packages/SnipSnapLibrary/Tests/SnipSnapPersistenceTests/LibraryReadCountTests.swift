@@ -41,6 +41,14 @@ final class LibraryReadCountTests: XCTestCase {
         XCTAssertEqual(marking, 1, "Setting Done to \(done), changes \(changes), sync \(sync)")
       }
 
+      let marked = try await session.setDone(ids: [snips[3].id], done: true, sortedBy: .manual)
+      let undo = try XCTUnwrap(marked.undo)
+      let undoing = try await fullReads {
+        let undone = try await session.restoreDone(token: undo.id, sortedBy: .manual)
+        XCTAssertEqual(undone?.snapshot.snips.first { $0.id == snips[3].id }?.isDone, false)
+      }
+      XCTAssertEqual(undoing, 1, "Undoing Done, sync \(sync)")
+
       let token = UUID()
       let deleting = try await fullReads {
         _ = try await session.delete(ids: [snips[2].id], token: token, sortedBy: .manual)
