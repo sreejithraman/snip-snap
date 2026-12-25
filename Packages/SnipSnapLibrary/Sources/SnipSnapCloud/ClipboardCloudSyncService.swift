@@ -7,6 +7,20 @@ import SnipSnapPersistence
 package struct ClipboardCloudPayload: Codable, Sendable {
     var entry: ClipboardEntry
     var files: [UUID: Data]
+
+    private enum CodingKeys: String, CodingKey { case entry, files }
+
+    /// Writes the format the dictionary's own encoding has, but in ID order. A dictionary's order
+    /// differs from one copy to the next, so two devices would encode the same files differently.
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(entry, forKey: .entry)
+        var orderedFiles = container.nestedUnkeyedContainer(forKey: .files)
+        for (id, data) in files.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            try orderedFiles.encode(id)
+            try orderedFiles.encode(data)
+        }
+    }
 }
 
 /// Owns the clipboard cloud binding and history store: one run or unbinding at a time.
@@ -552,14 +566,19 @@ package actor ClipboardPayloadWorker {
                 var outgoing: [UUID: Data] = [:]
                 let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
                 for entry in shared.entries {
+                    let upload = Self.uploadEntry(for: entry)
+                    // iCloud already holds this entry, and the import above took its files from
+                    // there. The bytes can still differ, since older builds write files in any order
+                    // and newer ones may add fields, so two devices could replace them forever.
+                    if let remoteData = remote.entries[entry.id], decodedCache[entry.id]?.1.entry == upload {
+                        outgoing[entry.id] = remoteData
+                        continue
+                    }
                     if let cached = encodedCache[entry.id], cached.0 == entry,
                        try entry.ownedFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: try files.url(for: $0).path) }) {
                         outgoing[entry.id] = cached.1
                         continue
                     }
-                    let original = entry
-                    var entry = entry
-                    entry.hasBeenShared = true
                     var contents: [UUID: Data] = [:]
                     var total = entry.byteCount
                     guard total <= ClipboardHistoryState.entryByteLimit else { throw ClipboardCloudError.payloadTooLarge }
@@ -570,23 +589,29 @@ package actor ClipboardPayloadWorker {
                         total += size
                         contents[file.id] = try Data(contentsOf: url)
                     }
-                    if !entry.ownedFiles.isEmpty {
-                        entry.payloadFingerprint = entry.fingerprint
-                        entry.items = entry.items.map { item in
-                            ClipboardPayloadItem(representations: item.representations.map { representation in
-                                guard representation.type == "public.file-url", let source = String(data: representation.data, encoding: .utf8), let url = URL(string: source) else { return representation }
-                                return ClipboardRepresentation(type: representation.type, data: Data(URL(fileURLWithPath: "/" + url.lastPathComponent).absoluteString.utf8))
-                            })
-                        }
-                    }
                     try cancellation.check()
-                    let data = try encoder.encode(ClipboardCloudPayload(entry: entry, files: contents))
+                    let data = try encoder.encode(ClipboardCloudPayload(entry: upload, files: contents))
                     encodeCount += 1
                     outgoing[entry.id] = data
-                    encodedCache[entry.id] = (original, data)
+                    encodedCache[entry.id] = (entry, data)
                 }
 
         encodedCache = encodedCache.filter { outgoing[$0.key] != nil }
         return (local, shared, outgoing, Set(outgoing.filter { remote.entries[$0.key] != $0.value }.map(\.key)))
+    }
+
+    /// The entry as other devices get it: marked as shared, with no path from this device.
+    private static func uploadEntry(for entry: ClipboardEntry) -> ClipboardEntry {
+        var entry = entry
+        entry.hasBeenShared = true
+        guard !entry.ownedFiles.isEmpty else { return entry }
+        entry.payloadFingerprint = entry.fingerprint
+        entry.items = entry.items.map { item in
+            ClipboardPayloadItem(representations: item.representations.map { representation in
+                guard representation.type == "public.file-url", let source = String(data: representation.data, encoding: .utf8), let url = URL(string: source) else { return representation }
+                return ClipboardRepresentation(type: representation.type, data: Data(URL(fileURLWithPath: "/" + url.lastPathComponent).absoluteString.utf8))
+            })
+        }
+        return entry
     }
 }
