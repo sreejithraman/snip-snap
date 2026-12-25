@@ -685,13 +685,44 @@ class CIChangesTest < Minitest::Test
                  settings.fetch('name')
     archive_path = 'artifacts/testflight-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.build }}' \
                    '/SnipSnap-iOS.xcarchive'
-    assert_equal ["#{archive_path}/dSYMs/", "#{archive_path}/SnipSnapSource.plist"], settings.fetch('path').lines.map(&:strip)
+    assert_equal ["#{archive_path}/dSYMs/", "#{archive_path}/SnipSnapSource.plist", "#{archive_path}/BinaryUUIDs.txt"],
+                 settings.fetch('path').lines.map(&:strip)
+    uuids = steps.index { |step| step['name'] == 'Record iOS binary UUIDs' }
+    assert_operator archive, :<, uuids
+    assert_operator uuids, :<, symbols
+    assert_equal archive_path, steps.fetch(uuids).fetch('env').fetch('ARCHIVE_PATH')
     assert_equal 'error', settings.fetch('if-no-files-found')
     assert_equal 90, settings.fetch('retention-days')
     testflight = File.read(File.expand_path('testflight.sh', __dir__))
     assert_includes testflight, 'release_root="${SNIP_SNAP_TESTFLIGHT_DIR:-$repo_dir/artifacts/testflight-$version-$build_number}"'
     assert_includes testflight, 'archive_path="${archive_path:-$release_root/SnipSnap-iOS.xcarchive}"'
     refute_includes steps.find { |step| step['name'] == 'Set release paths' }.fetch('run'), 'SNIP_SNAP_TESTFLIGHT_DIR'
+  end
+
+  def test_ios_delivery_records_the_app_and_extension_binary_uuids
+    step = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__))
+               .fetch('jobs').fetch('ios-upload').fetch('steps')
+               .find { |candidate| candidate['name'] == 'Record iOS binary UUIDs' }
+    Dir.mktmpdir do |archive|
+      app = File.join(archive, 'Products/Applications/Snip Snap iOS.app')
+      share = File.join(app, 'PlugIns/SnipSnapShareExtension.appex')
+      FileUtils.mkdir_p(share)
+      { app => 'Snip Snap iOS', share => 'SnipSnapShareExtension' }.each do |bundle, executable|
+        File.write(File.join(bundle, 'Info.plist'), <<~PLIST)
+          <plist version="1.0"><dict><key>CFBundleExecutable</key><string>#{executable}</string></dict></plist>
+        PLIST
+      end
+      FileUtils.cp('/bin/ls', File.join(app, 'Snip Snap iOS'))
+      _, status = run_step(step, { 'ARCHIVE_PATH' => archive })
+      refute status.success?, 'A missing extension binary must stop delivery'
+
+      FileUtils.cp('/bin/cat', File.join(share, 'SnipSnapShareExtension'))
+      output, status = run_step(step, { 'ARCHIVE_PATH' => archive })
+      assert status.success?, output
+      record = File.read(File.join(archive, 'BinaryUUIDs.txt'))
+      assert_match(/^UUID: [0-9A-F-]{36} .*Snip Snap iOS$/, record)
+      assert_match(/^UUID: [0-9A-F-]{36} .*SnipSnapShareExtension$/, record)
+    end
   end
 
   def test_docs_only_pr_keeps_the_repository_wide_policy

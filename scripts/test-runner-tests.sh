@@ -120,6 +120,7 @@ while (( $# )); do
         *) shift ;;
     esac
 done
+[[ "$scheme" != SnipSnap ]] || print -r -- "test-runner-ci:${TEST_RUNNER_CI:-}" >> "$SNIP_SNAP_TEST_CALLS"
 if [[ "$scheme" == SnipSnap && -n "${SNIP_SNAP_TEST_HOST_IDENTIFIER:-}" ]]; then
     host="$derived_data/Build/Products/Debug/Stub Host.app/Contents"
     /bin/mkdir -p "$host"
@@ -234,6 +235,8 @@ CI=false run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:--include-untracked' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 CI=true run_tests --mac-only
 /usr/bin/grep -Fx 'policyargs:tracked-input-policy.sh:' "$SNIP_SNAP_TEST_CALLS" >/dev/null
+# Without this, the Mac tests that need a key window would skip on CI and still pass.
+/usr/bin/grep -Fx 'test-runner-ci:true' "$SNIP_SNAP_TEST_CALLS" >/dev/null
 
 # A change that can't affect the package or Mac app runs only the policy checks, and still fails with them.
 run_tests --policy-only
