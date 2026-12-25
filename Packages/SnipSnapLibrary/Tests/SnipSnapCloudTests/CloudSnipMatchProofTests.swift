@@ -61,13 +61,23 @@ final class CloudSnipMatchProofTests: XCTestCase {
     let fixture = try await MatchFixture(snipCount: 3)
     defer { fixture.remove() }
     for snip in fixture.snips.prefix(2) {
-      let before = try await fixture.store.pendingChanges()
-      XCTAssertEqual(before.operations.count, 0)
+      _ = try await fixture.store.pendingChanges()
+      let matched = await fixture.store.snipMatches[snip.id]
+      XCTAssertNotNil(matched)
       try await fixture.changeAcceptedRow(snip.id) { $0.shadowData = Data("damaged".utf8) }
       await XCTAssertThrowsErrorAsync { _ = try await fixture.store.pendingChanges() }
       let stored = try await fixture.stored()
       XCTAssertFalse(stored.readyEntities.contains { $0.reference.domainID == snip.id })
       XCTAssertTrue(stored.quarantines.contains { $0.reference.domainID == snip.id })
+      for _ in 1...2 {
+        let kept = try await fixture.store.pendingChanges()
+        let fresh = try await fixture.makeStore().pendingChanges()
+        XCTAssertEqual(kept, fresh)
+        let proof = await fixture.store.snipMatches[snip.id]
+        XCTAssertNil(proof)
+      }
+      let later = try await fixture.stored()
+      XCTAssertEqual(later.quarantines, stored.quarantines)
     }
   }
 
@@ -151,13 +161,15 @@ final class CloudSnipMatchProofTests: XCTestCase {
 
   /// A field missing from the proof would hide its edits. Extend the proof when this list changes.
   func testTheProofCoversEveryFieldAPlanCompares() throws {
-    let base = CloudSnipMergeFields(
+    var base = CloudSnipMergeFields(
       id: UUID(), requestID: UUID(), createdAt: Date(timeIntervalSince1970: 1), originRaw: "agent",
       text: "text", source: SnipSource(applicationName: "app", windowTitle: "window", url: "url",
         agentContext: SnipAgentContext(sessionTitle: "session", branchName: "branch")),
-      isDone: false, doneAt: Date(timeIntervalSince1970: 2), pinnedAt: Date(timeIntervalSince1970: 3),
+      isDone: false, pinnedAt: Date(timeIntervalSince1970: 3),
       placement: CloudSnipPlacement(listID: UUID(), orderKey: .legacy(4)),
       updatedAt: Date(timeIntervalSince1970: 5))
+    // The initializer never keeps this beside a pin, but every field needs a value to lose.
+    base.doneAt = Date(timeIntervalSince1970: 2)
     let source = try XCTUnwrap(base.source), context = try XCTUnwrap(source.agentContext)
     XCTAssertEqual(labels(base), ["id", "requestID", "createdAt", "originRaw", "text", "source",
       "isDone", "doneAt", "pinnedAt", "placement", "updatedAt"])
