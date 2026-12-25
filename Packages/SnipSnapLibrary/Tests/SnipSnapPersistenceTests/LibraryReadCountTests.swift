@@ -74,11 +74,11 @@ final class LibraryReadCountTests: XCTestCase {
       _ = await world.session.state(sortedBy: .manual)
 
       let outside = try SwiftDataSnipLibrary(storeURL: world.storeURL)
-      let read = try await add("Read later", to: outside)
+      let read = try await write("Read later", to: outside)
       let afterFirst = try await world.session.checkedSnapshot(sortedBy: .manual)
       XCTAssertTrue(afterFirst.snips.contains(read))
 
-      let marked = try await add("Marked later", to: outside)
+      let marked = try await write("Marked later", to: outside)
       let change = try await world.session.setDone(ids: [marked.id], done: true, sortedBy: .manual)
       XCTAssertTrue(change.didChange)
       XCTAssertEqual(Set(change.update.snapshot.snips.map(\.content)), ["Mine", "Read later", "Marked later"])
@@ -218,7 +218,7 @@ private func update(_ id: UUID, _ content: String) -> SnipLibraryCommand {
   .update(id: id, content: content, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date())
 }
 
-private func add(_ content: String, to library: SwiftDataSnipLibrary) async throws -> Snip {
+private func write(_ content: String, to library: SwiftDataSnipLibrary) async throws -> Snip {
   let update = try await library.perform(addCommand(content), sortedBy: .manual)
   return try XCTUnwrap(update.snapshot.snips.first { $0.content == content })
 }
