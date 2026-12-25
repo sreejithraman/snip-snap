@@ -141,6 +141,56 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(cancel.isHittable)
     }
 
+    func testEditingCardScrollsBelowTheBarWithLargeTextAndTheKeyboardInLandscape() throws {
+        continueAfterFailure = false
+        for size in [UIContentSizeCategory.accessibilityLarge, .accessibilityExtraExtraExtraLarge] {
+            XCUIDevice.shared.orientation = .portrait
+            let app = launchApp(contentSizeCategory: size)
+            try requireCompactSelector(in: app)
+            let composer = app.descendants(matching: .any)["composer-text"].firstMatch
+            XCTAssertTrue(composer.waitForExistence(timeout: 3))
+            composer.tap()
+            composer.typeText("Line 1")
+            app.buttons["composer-send"].tap()
+            let savedRow = row(named: "Line 1", in: app)
+            XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
+            try visibleTouchCenter(of: savedRow, in: app).tap()
+            let editor = app.descendants(matching: .any)["edit-snip-text"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 3))
+
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let window = app.windows.firstMatch
+            let landscape = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 3), .completed)
+            if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { editor.tap() }
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+
+            let card = app.scrollViews["edit-snip-card"]
+            let keepsClear = XCTNSPredicateExpectation(
+                predicate: NSPredicate { [self] _, _ in card.frame.minY >= barBottom(in: app) }, object: nil)
+            let result = XCTWaiter.wait(for: [keepsClear], timeout: 3)
+            keepScreenshot(of: app, named: "Card With Keyboard \(size.rawValue)")
+            XCTAssertEqual(result, .completed, "The card's top is \(card.frame.minY); the bar ends at \(barBottom(in: app))")
+            // The scroll view's own frame continues under the keyboard, so check what it shows.
+            let save = app.buttons["edit-snip-save"]
+            XCTAssertTrue(save.isHittable, "Save shows first")
+            XCTAssertLessThanOrEqual(save.frame.maxY, app.keyboards.firstMatch.frame.minY)
+
+            let cancel = app.buttons["edit-snip-cancel"]
+            // Save can be taller than the card, so start inside the card's visible top.
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: save.frame.midX, dy: card.frame.minY + 20))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 240)))
+            keepScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
+            XCTAssertTrue(cancel.isHittable, "Scrolling the card reaches Cancel")
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Scrolling the card keeps the keyboard")
+            cancel.tap()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
+            app.terminate()
+        }
+    }
+
     func testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying() throws {
         continueAfterFailure = false
         let storeName = "markdown-\(UUID().uuidString)"
