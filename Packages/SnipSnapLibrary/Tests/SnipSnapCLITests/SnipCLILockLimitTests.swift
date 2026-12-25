@@ -30,8 +30,8 @@ final class SnipCLILockLimitTests: XCTestCase {
 
     // The lock is first needed to find the app, or to queue the request once the app is known.
     for findsApp in [true, false] {
-      let time = ManualLockTime()
-      let store = SnipCLIRequestStore(rootURL: root, lockWait: time.wait)
+      let expiry = ImmediateExpiry()
+      let store = SnipCLIRequestStore(rootURL: root, lockWait: expiry.wait)
       let request = addRequest()
       let lock = try HeldRequestLock(root: root)
       do {
@@ -50,8 +50,9 @@ final class SnipCLILockLimitTests: XCTestCase {
         XCTAssertTrue(report.message.contains("did not run"))
         XCTAssertTrue(report.message.contains("safe to run the same command again"))
       }
-      XCTAssertEqual(time.elapsed, .seconds(10))
+      XCTAssertEqual(expiry.limits, [.seconds(10)])
       lock.release()
+      XCTAssertTrue(expiry.lateLockArrives(), "The abandoned wait must still get the lock")
       let state = try await app.state(for: request.requestID)
       XCTAssertEqual(state, .missing)
     }
@@ -60,8 +61,8 @@ final class SnipCLILockLimitTests: XCTestCase {
   func testHeldLockAfterSendingReportsAnUnknownOutcomeAndRetryRunsOnce() async throws {
     let app = SnipCLIRequestStore(rootURL: root)
     try await app.publishActiveScopeToken("test")
-    let time = ManualLockTime()
-    let store = SnipCLIRequestStore(rootURL: root, lockWait: time.wait)
+    let expiry = ImmediateExpiry()
+    let store = SnipCLIRequestStore(rootURL: root, lockWait: expiry.wait)
     let request = addRequest()
     let lock = Mutex<HeldRequestLock?>(nil)
     let storeRoot = root
@@ -80,7 +81,7 @@ final class SnipCLILockLimitTests: XCTestCase {
       XCTAssertTrue(report.message.contains("snipsnap status \(request.requestID)"))
       XCTAssertFalse(report.message.contains("safe to run"))
     }
-    XCTAssertEqual(time.elapsed, .seconds(10))
+    XCTAssertEqual(expiry.limits, [.seconds(10)])
     lock.withLock { $0?.release() }
 
     let runs = Mutex(0)
@@ -99,7 +100,7 @@ final class SnipCLILockLimitTests: XCTestCase {
 
   func testStatusBehindAHeldLockNeverSaysTheRequestDidNotRun() async throws {
     try await SnipCLIRequestStore(rootURL: root).publishActiveScopeToken("test")
-    let store = SnipCLIRequestStore(rootURL: root, lockWait: ManualLockTime().wait)
+    let store = SnipCLIRequestStore(rootURL: root, lockWait: ImmediateExpiry().wait)
     let lock = try HeldRequestLock(root: root)
     defer { lock.release() }
     let id = UUID()
@@ -116,13 +117,19 @@ final class SnipCLILockLimitTests: XCTestCase {
     let app = SnipCLIRequestStore(rootURL: root)
     try await app.publishActiveScopeToken("test")
     let lock = try HeldRequestLock(root: root)
-    let time = ManualLockTime { if $0 == .seconds(9) { lock.release() } }
-    let store = SnipCLIRequestStore(rootURL: root, lockWait: time.wait)
+    let store = SnipCLIRequestStore(
+      rootURL: root,
+      lockWait: SnipStoreLockWait(limit: .seconds(10), waitUntilFinished: { finished, _ in
+        lock.release()
+        return finished.wait(timeout: .now() + 5) == .success
+      }))
 
-    let state = try await store.enqueue(addRequest())
+    let request = addRequest()
+    let state = try await store.enqueue(request)
 
     XCTAssertEqual(state, .pending)
-    XCTAssertEqual(time.elapsed, .seconds(9))
+    let stored = try await app.state(for: request.requestID)
+    XCTAssertEqual(stored, .pending)
   }
 
   private func addRequest() -> SnipCLIRequest {
@@ -130,22 +137,22 @@ final class SnipCLILockLimitTests: XCTestCase {
   }
 }
 
-/// Advances one second per lock retry, so a ten-second limit passes without waiting.
-private final class ManualLockTime: Sendable {
-  private let start = ContinuousClock.now
-  private let time = Mutex<Duration>(.zero)
-  private let onPause: @Sendable (Duration) -> Void
+/// Reaches the limit as soon as a wait starts, and can then watch for the lock arriving late.
+private final class ImmediateExpiry: Sendable {
+  private let waits = Mutex<[(limit: Duration, finished: DispatchSemaphore)]>([])
 
-  init(onPause: @escaping @Sendable (Duration) -> Void = { _ in }) {
-    self.onPause = onPause
-  }
-
-  var elapsed: Duration { time.withLock { $0 } }
+  var limits: [Duration] { waits.withLock { $0.map { $0.limit } } }
 
   var wait: SnipStoreLockWait {
-    SnipStoreLockWait(limit: .seconds(10), now: { self.start.advanced(by: self.elapsed) }, pause: {
-      self.onPause(self.time.withLock { $0 += .seconds(1); return $0 })
+    SnipStoreLockWait(limit: .seconds(10), waitUntilFinished: { finished, limit in
+      self.waits.withLock { $0.append((limit, finished)) }
+      return false
     })
+  }
+
+  func lateLockArrives() -> Bool {
+    let finished = waits.withLock { $0.last?.finished }
+    return finished?.wait(timeout: .now() + 5) == .success
   }
 }
 
