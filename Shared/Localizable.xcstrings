@@ -287,6 +287,8 @@
     "Couldn’t get the latest iCloud changes. Turning off sync uses this Mac’s copy, which may be out of date. Your iCloud data stays." : {},
     "Couldn’t get the latest iCloud changes. Turning off sync uses this device’s copy, which may be out of date. Your iCloud data stays." : {},
     "Couldn’t save an attachment" : {},
+    "Couldn’t restore %@. Add it again." : {},
+    "Couldn’t restore %@. Add them again." : {},
     "Couldn’t prepare the diagnostic log. Try again." : {},
     "Couldn’t set up sync" : {},
     "Couldn’t sync" : {},

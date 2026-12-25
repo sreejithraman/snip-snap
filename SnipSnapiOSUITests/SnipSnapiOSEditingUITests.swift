@@ -180,6 +180,7 @@ extension SnipSnapiOSUITests {
                 .press(forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)))
             attachScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
             XCTAssertTrue(cancel.isHittable, "Scrolling the card reaches Cancel")
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Scrolling the card keeps the keyboard")
             cancel.tap()
             XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
             app.terminate()

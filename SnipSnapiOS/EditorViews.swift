@@ -404,9 +404,13 @@ struct SnipEditComposer: View {
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
-    /// The card gets what a failure message above it leaves.
+    /// At the largest text sizes, a control can be taller than all the available height.
+    private var addButtonLength: CGFloat {
+        min(controlLength, max(CompactControlMetrics.minimumInteractiveLength, availableHeight ?? .infinity))
+    }
+    /// The card gets what a failure message above it leaves, but stays as tall as the Add button beside it.
     private var cardAvailableHeight: CGFloat? {
-        availableHeight.map { max(controlLength, $0 - (height - cardHeight)) }
+        availableHeight.map { max(addButtonLength, $0 - (height - cardHeight)) }
     }
     /// The field gets what the card's other parts leave. At its one-line minimum, the card scrolls instead.
     private var fieldAvailableHeight: CGFloat? {
@@ -415,7 +419,7 @@ struct SnipEditComposer: View {
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
-            IOSInlineFailureView(model: model, operations: ["snip.update", "snip.edit_attachments", "attachment.", "composer."])
+            IOSInlineFailureView(model: model, operations: ["snip.update", "snip.edit_attachments", "attachment.", "composer.paste_stage"])
 
             HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
                 addAttachmentButton
@@ -485,6 +489,8 @@ struct SnipEditComposer: View {
                         }
                         .accessibilityIdentifier("edit-snip-card")
                         .scrollBounceBehavior(.basedOnSize)
+                        // Reaching the header keeps the keyboard. Dragging the text hides it.
+                        .scrollDismissesKeyboard(.never)
                         // Text and Save show first; the header scrolls into view.
                         .defaultScrollAnchor(.bottom)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -555,7 +561,7 @@ struct SnipEditComposer: View {
         }) {
             Image(systemName: "plus")
                 .appFont(.title3, weight: .medium)
-                .frame(width: controlLength, height: controlLength)
+                .frame(width: addButtonLength, height: addButtonLength)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
