@@ -13,12 +13,6 @@ final class StoredSnipPinRecord {
 }
 
 extension ModelContext {
-  func snipPinnedAt(_ id: UUID) throws -> Date? {
-    try fetch(FetchDescriptor<StoredSnipPinRecord>(
-      predicate: #Predicate { $0.id == id }
-    )).first?.pinnedAt
-  }
-
   func setSnipPinnedAt(_ pinnedAt: Date?, id: UUID) throws {
     let records = try fetch(FetchDescriptor<StoredSnipPinRecord>(
       predicate: #Predicate { $0.id == id }
