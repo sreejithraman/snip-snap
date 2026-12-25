@@ -116,6 +116,125 @@ final class SnipCLIReceiptRetentionTests: XCTestCase {
     XCTAssertFalse(try String(contentsOf: receiptURL(rename), encoding: .utf8).contains("Private"))
   }
 
+  func testRetryNeverReturnsContentPastItsWindow() async throws {
+    let clock = AdvancingClock()
+    let app = try await launchApp(now: { clock.now })
+    await app.waitForReceiptSweep()
+    let reads = (0..<2).map { _ in
+      SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
+    }
+    let writes = (0..<2).map { _ in
+      SnipCLIRequest(action: .createList(name: "Private list"), scopeToken: "test")
+    }
+    for request in reads + writes { _ = try await app.enqueue(request) }
+    await app.processPending { Self.privateReceipt($0) }
+    clock.advance(by: 2 * 60 * 60)
+
+    // The app has not cleaned up yet, and the command leaves that to it.
+    let cli = SnipCLIRequestStore(rootURL: root, now: { clock.now })
+    let retriedRead = try await cli.enqueue(reads[0])
+    let cancelledRead = try await cli.cancelPending(reads[1].requestID)
+    XCTAssertEqual(retriedRead, .pending, "An expired read must run again")
+    XCTAssertEqual(cancelledRead, .missing)
+    for request in reads {
+      XCTAssertFalse(FileManager.default.fileExists(atPath: receiptURL(request).path))
+    }
+    for (request, state) in [
+      (writes[0], try await cli.enqueue(writes[0])),
+      (writes[1], try await cli.cancelPending(writes[1].requestID))
+    ] {
+      guard case .completed(let receipt) = state else {
+        return XCTFail("An old write must keep its request ID")
+      }
+      XCTAssertTrue(receipt.matches(request))
+      XCTAssertFalse(receipt.hasListWritePayload)
+      XCTAssertFalse(try String(contentsOf: receiptURL(request), encoding: .utf8).contains("Private"))
+    }
+  }
+
+  func testReceiptThatLandsInAFailedWriteStillExpires() async throws {
+    let clock = AdvancingClock()
+    let app = try await launchApp(now: { clock.now })
+    await app.waitForReceiptSweep()
+    let read = SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
+    _ = try await app.enqueue(read)
+    try FileManager.default.createDirectory(at: receiptsURL, withIntermediateDirectories: true)
+
+    // Files can be added, but the folder can't be opened to sync it.
+    try setPermissions(0o300, on: receiptsURL)
+    await app.processPending { Self.privateReceipt($0) }
+    try setPermissions(0o700, on: receiptsURL)
+    XCTAssertTrue(try String(contentsOf: receiptURL(read), encoding: .utf8).contains("Private"))
+    let marker = root.appendingPathComponent(
+      "Agent/Commands/Processing/\(read.requestID.uuidString).json")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "The write must have failed")
+
+    clock.advance(by: 2 * 60 * 60)
+    try await app.pruneAbandoned()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: receiptURL(read).path))
+  }
+
+  func testTrackedReceiptSurvivesATemporaryLookupFailure() async throws {
+    let clock = AdvancingClock()
+    let app = try await launchApp(now: { clock.now })
+    await app.waitForReceiptSweep()
+    let read = SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
+    _ = try await app.enqueue(read)
+    await app.processPending { Self.privateReceipt($0) }
+    clock.advance(by: 2 * 60 * 60)
+
+    // The folder can be listed, but nothing in it can be looked up.
+    try setPermissions(0o600, on: receiptsURL)
+    try await app.pruneAbandoned()
+    let retry = try? await app.enqueue(read)
+    try setPermissions(0o700, on: receiptsURL)
+    XCTAssertNil(retry, "A retry can't run while its earlier receipt can't be checked")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: receiptURL(read).path))
+
+    try await app.pruneAbandoned()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: receiptURL(read).path))
+  }
+
+  func testLaunchSweepRetriesAfterTheFolderCannotBeRead() async throws {
+    let read = SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
+    try await deliver([read])
+    try age(read)
+    let aside = root.appendingPathComponent("Receipts-aside")
+    try FileManager.default.moveItem(at: receiptsURL, to: aside)
+    try FileManager.default.createSymbolicLink(
+      at: receiptsURL, withDestinationURL: root.appendingPathComponent("Unavailable"))
+    let app = try await launchApp()
+    await app.waitForReceiptSweep()
+    try FileManager.default.removeItem(at: receiptsURL)
+    try FileManager.default.moveItem(at: aside, to: receiptsURL)
+
+    try await app.pruneAbandoned()
+    await app.waitForReceiptSweep()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: receiptURL(read).path))
+  }
+
+  func testLaunchSweepOpensOnlyRegularFiles() async throws {
+    let read = SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
+    try await deliver([read])
+    try age(read)
+    let outside = root.appendingPathComponent("outside.json")
+    try FileManager.default.copyItem(at: receiptURL(read), to: outside)
+    let folder = SnipCLIRequest(action: .listLists, scopeToken: "test")
+    let link = SnipCLIRequest(action: .listLists, scopeToken: "test")
+    try FileManager.default.createDirectory(
+      at: receiptURL(folder), withIntermediateDirectories: false)
+    try FileManager.default.createSymbolicLink(
+      at: receiptURL(link), withDestinationURL: outside)
+
+    let reads = ReceiptReads()
+    let app = try await launchApp(readFile: { try reads.read($0) })
+    await app.waitForReceiptSweep()
+
+    XCTAssertEqual(Set(reads.take()), [read.requestID])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: receiptURL(read).path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path))
+  }
+
   func testStatusExpiresReadsWhenNoAppIsRunning() async throws {
     let read = SnipCLIRequest(action: .showSnip(id: UUID()), scopeToken: "test")
     try await deliver([read])
@@ -175,8 +294,14 @@ final class SnipCLIReceiptRetentionTests: XCTestCase {
       ofItemAtPath: receiptURL(request).path)
   }
 
+  private func setPermissions(_ mode: Int, on url: URL) throws {
+    try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+  }
+
+  private var receiptsURL: URL { root.appendingPathComponent("Agent/Commands/Receipts") }
+
   private func receiptURL(_ request: SnipCLIRequest) -> URL {
-    root.appendingPathComponent("Agent/Commands/Receipts/\(request.requestID.uuidString).json")
+    receiptsURL.appendingPathComponent("\(request.requestID.uuidString).json")
   }
 }
 
