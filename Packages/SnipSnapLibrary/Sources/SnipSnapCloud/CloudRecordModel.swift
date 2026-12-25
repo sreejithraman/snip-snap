@@ -58,6 +58,20 @@ package struct CloudRecordShadow: Codable, Equatable, Sendable {
         self.systemFields = systemFields
     }
 
+    private init(validatedData: Data, systemFields: Data) {
+        data = validatedData
+        self.systemFields = systemFields
+    }
+
+    /// Validates a stored shadow and returns the record that the check decoded.
+    static func decode(
+        data: Data,
+        systemFields: Data
+    ) throws -> (shadow: CloudRecordShadow, record: CKRecord) {
+        let record = try unarchive(data)
+        return (CloudRecordShadow(validatedData: data, systemFields: systemFields), record)
+    }
+
     package init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let data = try container.decode(Data.self, forKey: .data)
