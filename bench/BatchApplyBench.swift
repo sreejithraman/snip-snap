@@ -1,7 +1,5 @@
 import CloudKit
-import CoreData
 import Foundation
-import ObjectiveC
 import SnipSnapCore
 import SwiftData
 import Synchronization
@@ -109,31 +107,6 @@ final class BatchApplyBench: XCTestCase {
     report("\(label) commit_tables \(commit.tables)")
     report("\(label) total cpu_ms=\(f(total.cpu)) wall_ms=\(f(total.wall)) first_plan_ms=\(f(planned.cpu)) delivery_ms=\(f(delivered.cpu - planned.cpu)) \(phases)")
     return (total.cpu, commit.cpu)
-  }
-
-  /// Can a test see the fetches without a hook in the sources?
-  func testFetchProbe() async throws {
-    FetchProbe.install()
-    for n in [20, 40] {
-      let world = try await BenchWorld(kind: "update", count: n)
-      defer { world.remove() }
-      let snips = try await world.library.checkedSnapshot(sortedBy: .manual).snips
-      let records = try snips.map { snip in
-        var snip = snip
-        snip.content += " changed elsewhere"
-        return try CloudKitRecordMapper.record(for: CloudFullRecordCodec.snipDraft(snip, in: world.data))
-      }
-      _ = await world.fetch(records)
-      guard case .batch(let pending)? = await world.transport.pendingEvent() else {
-        return XCTFail("Expected a batch")
-      }
-      try await world.persistence.stage(pending.batch, outbound: nil)
-      _ = BenchCounters.take()
-      FetchProbe.reset()
-      try await world.persistence.applyStaged(pending.batch.id)
-      let commit = BenchCounters.take()
-      report("BENCH probe n=\(n) counter_fetches=\(commit.fetches) counter_rows=\(commit.rows) swizzle=\(FetchProbe.text)")
-    }
   }
 }
 
@@ -372,51 +345,5 @@ private struct BenchWorld {
       }
       try context.save()
     }
-  }
-}
-
-/// Counts what Core Data's own entry points see under SwiftData.
-private enum FetchProbe {
-  private typealias Fetch =
-    @convention(c) (UnsafeRawPointer, Selector, UnsafeRawPointer, UnsafeMutableRawPointer?) -> UnsafeRawPointer?
-  private typealias Execute = @convention(c) (
-    UnsafeRawPointer, Selector, UnsafeRawPointer, UnsafeRawPointer?, UnsafeMutableRawPointer?
-  ) -> UnsafeRawPointer?
-  private static let counts = Mutex<[String: Int]>([:])
-
-  static func reset() { counts.withLock { $0 = [:] } }
-  static var text: String {
-    counts.withLock { $0.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ") }
-  }
-  private static func add(_ name: String, _ value: Int) {
-    counts.withLock { $0[name, default: 0] += value }
-  }
-
-  static func install() {
-    let fetch = NSSelectorFromString("executeFetchRequest:error:")
-    if let method = class_getInstanceMethod(NSManagedObjectContext.self, fetch) {
-      let original = unsafeBitCast(method_getImplementation(method), to: Fetch.self)
-      let block: @convention(block) (UnsafeRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer?)
-        -> UnsafeRawPointer? = { object, request, error in
-        let result = original(object, fetch, request, error)
-        add("context_fetches", 1)
-        if let result {
-          add("context_rows", Unmanaged<NSArray>.fromOpaque(result).takeUnretainedValue().count)
-        }
-        return result
-      }
-      method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(block, to: AnyObject.self)))
-    } else { report("BENCH probe no context selector") }
-    let execute = NSSelectorFromString("executeRequest:withContext:error:")
-    if let method = class_getInstanceMethod(NSPersistentStoreCoordinator.self, execute) {
-      let original = unsafeBitCast(method_getImplementation(method), to: Execute.self)
-      let block: @convention(block) (
-        UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer?, UnsafeMutableRawPointer?
-      ) -> UnsafeRawPointer? = { object, request, context, error in
-        add("coordinator_requests", 1)
-        return original(object, execute, request, context, error)
-      }
-      method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(block, to: AnyObject.self)))
-    } else { report("BENCH probe no coordinator selector") }
   }
 }

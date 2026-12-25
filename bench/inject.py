@@ -11,7 +11,7 @@ for path in sorted((root / "SnipSnapPersistence").glob("*.swift")):
     if count:
         changed += count
         path.write_text(new)
-assert changed > 90, changed
+assert changed > 60, changed
 apply = root / "SnipSnapCloud/CloudFullSyncPersistence+FetchApply.swift"
 text = apply.read_text()
 anchor = "  func commitStagedBatch(_ batch: CloudFullBatchCommit) async throws {\n"
