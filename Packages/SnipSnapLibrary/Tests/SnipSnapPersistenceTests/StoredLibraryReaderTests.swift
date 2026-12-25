@@ -63,6 +63,19 @@ final class StoredLibraryReaderTests: XCTestCase {
     }
   }
 
+  func testTheReaderRefusesARowWithoutAnID() async throws {
+    for column in ["ZID", "ZLISTID", "ZREQUESTID"] {
+      let container = try await openContainer(of: try await makeLibrary())
+      try StoreSQL.run(
+        ["UPDATE ZSTOREDSNIPRECORD SET \(column) = NULL WHERE Z_PK = 1"], on: storeURL)
+      let reader = try StoredLibraryReader(container: container)
+      XCTAssertThrowsError(try reader.rows(), column) {
+        XCTAssertTrue($0 is StoredLibraryReader.UnreadableRow, column)
+      }
+      try FileManager.default.removeItem(at: root)
+    }
+  }
+
   func testAStoreWithTheSameRowTwiceIsRefused() async throws {
     for table in ["LIST", "ATTACHMENT", "SNIPPIN", "SNIPDONE", "LIBRARYMETADATA"] {
       _ = try await makeLibrary()
