@@ -56,7 +56,8 @@ private final class ClipboardRecordDatabase: Sendable {
     /// Stores the next record, but reports a dropped connection.
     func loseNextSaveResponse() { state.withLock { $0.losesNextResponse = true } }
     var payloadsStored: Int { state.withLock { $0.payloadsStored } }
-    var payloadRecordCount: Int { state.withLock { $0.assets.keys.filter { $0 != "manifest" }.count } }
+    var payloadNames: Set<String> { state.withLock { Set($0.assets.keys).subtracting(["manifest"]) } }
+    var payloadRecordCount: Int { payloadNames.count }
     /// Empties iCloud between two passes, as if another device made the zone again.
     func removeAllRecords() { state.withLock { $0.assets = [:]; $0.manifestRevision = nil } }
     /// Publishes the next manifest, but reports a dropped connection.
@@ -637,12 +638,31 @@ private final class RetryWaitHook: Sendable {
         #expect(database.payloadsStored == snapshot.entries.count)
         try database.expectOnlyWhatTheManifestLists()
 
-        for leftovers in [250, 50, 0] {
+        for leftovers in [51, 0] {
             var emptied = try await transport.fetch()
             emptied.entries = [:]
             try await transport.save(emptied, cancellation: ClipboardCloudCancellation())
             try database.expectOnlyWhatTheManifestLists(leftovers: leftovers)
         }
+    }
+
+    @Test func deletedClipsLeaveICloudBeforeLeftoversOfFailedUploads() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let transport = CloudKitClipboardTransport(generation: "order-test", bound: .standard, calls: database.calls)
+        func save(_ range: Range<Int>) async throws {
+            var snapshot = try await transport.fetch()
+            snapshot.entries = Dictionary(uniqueKeysWithValues: range.map { (UUID(), Data("payload \($0)".utf8)) })
+            try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+        }
+        try await save(0..<300)
+        let published = try database.expectOnlyWhatTheManifestLists()
+        database.refuseSaves(.quotaExceeded, after: 200)
+        await #expect(throws: CKError.self) { try await save(300..<500) }
+        database.acceptSaves()
+        try await save(0..<0)
+        #expect(database.payloadNames.isDisjoint(with: published))
+        #expect(database.payloadRecordCount == 101)
     }
 
     @Test func aMissingZoneIsFoundInsideAPartialFailure() {
@@ -730,6 +750,41 @@ private final class RetryWaitHook: Sendable {
         try await relaunched.run()
         #expect(try await relaunched.texts() == ["kept"])
         try database.expectOnlyWhatTheManifestLists()
+    }
+
+    @Test func aManifestThatKeepsFailingShowsTheRealErrorAfterTheUsualWaits() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        try await device.insert(["clip"])
+        database.refuseSaves(.networkFailure, after: 1)
+        do {
+            try await device.run()
+            Issue.record("The manifest was refused")
+        } catch { #expect((error as? CKError)?.code == .networkFailure) }
+        #expect(database.saveTries == 1 + 3)
+        #expect(device.clock.elapsed == .seconds(1 + 2))
+    }
+
+    @Test(arguments: [false, true])
+    func manyPinsDeletedAtOnceLeaveNothingInICloud(losesResponse: Bool) async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        let pins = (0..<201).map { index in
+            ClipboardEntry(items: [.init(representations: [
+                .init(type: "public.utf8-plain-text", data: Data("pin \(index)".utf8))
+            ])], pinnedAt: Date())
+        }
+        try await device.store.save(ClipboardHistoryState(entries: pins))
+        try await device.run()
+        #expect(try database.expectOnlyWhatTheManifestLists().count == pins.count)
+
+        for pin in pins { try await device.store.delete(id: pin.id) }
+        if losesResponse { database.loseNextManifestResponse() }
+        try await device.run(); try await device.run()
+        try await device.relaunched().run()
+        #expect(try database.expectOnlyWhatTheManifestLists().isEmpty)
     }
 
     @Test func aRefusedManifestDeletesNoPublishedClip() async throws {

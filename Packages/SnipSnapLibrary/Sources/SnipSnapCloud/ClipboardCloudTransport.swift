@@ -110,7 +110,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     /// Whether iCloud may have taken a manifest this device got no answer for.
     private var manifestOutcomeUnknown = false
     /// CloudKit refuses a request for more than 400 records.
-    private static let recordsPerRequest = 200
+    private static let recordsPerRequest = 400
     package init(database: CKDatabase, generation: String, bound: CloudKitCallBound = .standard) {
         self.init(generation: generation, bound: bound, calls: .live(database: database, bound: bound))
     }
@@ -180,12 +180,11 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
 
     private func publish(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
         try cancellation.check()
-        // The snapshot may be out of date: if that manifest was taken, another device may have
-        // replaced it since. Storing payloads again before a fetch could bring back deleted ones.
-        if manifestOutcomeUnknown { throw ClipboardCloudError.conflict }
         try await prepare()
         try cancellation.check()
-        try await forgetMissingUploads()
+        // If iCloud took that manifest, another device may have deleted some of its payloads since.
+        // Storing them again would leave them unused, and the save below conflicts anyway.
+        if !manifestOutcomeUnknown { try await forgetMissingUploads() }
         // An entry that changed since an earlier try no longer needs its old payload's bytes here.
         let payloads = Set(snapshot.entries.values)
         cache = cache.filter { fetchedReferences.contains($0.key) || payloads.contains($0.value) }
@@ -214,8 +213,10 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         ))
         // Includes payloads an earlier try stored for entries that have changed since.
         let published = Set(references.values.map(\.recordName))
-        let obsolete = fetchedReferences.union(uploaded).subtracting(published)
-        let deleted = obsolete.prefix(Self.recordsPerRequest)
+        // Clips just deleted go first; leftovers of failed uploads can wait. The manifest takes one place.
+        let unpublished = uploaded.subtracting(fetchedReferences).subtracting(published)
+        let obsolete = Array(fetchedReferences.subtracting(published)) + unpublished
+        let deleted = obsolete.prefix(Self.recordsPerRequest - 1)
         do {
             try await saveAsset(data, record: record, policy: .ifServerRecordUnchanged,
                                 deleting: deleted.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
@@ -226,7 +227,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         }
         cache = cache.filter { published.contains($0.key) }
         // A later save deletes the rest.
-        uploaded = published.union(obsolete.subtracting(deleted))
+        uploaded = published.union(obsolete.dropFirst(deleted.count))
         fetchedReferences = published
     }
 
