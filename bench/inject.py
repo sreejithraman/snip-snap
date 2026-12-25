@@ -3,6 +3,7 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1]) / "Packages/SnipSnapLibrary/Sources"
 changed = 0
 for path in sorted((root / "SnipSnapPersistence").glob("*.swift")):
+    if path.name == "StoredLibraryReader.swift": continue  # Core Data, not a ModelContext.
     text = path.read_text()
     new, count = re.subn(r"\bcontext\.fetch\(", "context.benchFetch(", text)
     if path.name in ("StoredSnipPinRecord.swift", "StoredSnipDoneRecord.swift"):
@@ -146,4 +147,22 @@ edit(O, "    if let payloadZone {\n      let attachmentPlan = Self.attachmentOpe
   '    benchCompare.end("plan.compare")\n    if let payloadZone {\n      let attachmentPlan = Self.attachmentOperations(\n')
 B = C / "CloudFullBatchPlanner.swift"
 whole(B, "    outbound: CloudOutboundBatch?,\n    rawBatchData: Data\n  ) throws -> CloudFullBatchCommit {\n", "stage.planner")
+edit(L, "  ) throws -> LoadedStore {\n    // Taken first", """  ) throws -> LoadedStore {
+    let benchWhole = BenchCounters.Span()
+    defer { benchWhole.end("library.read") }
+    // Taken first""")
+edit(L, "      rows = try current.rows()\n", """      let benchRows = BenchCounters.Span()
+      rows = try current.rows()
+      benchRows.end("library.read.rows")
+""")
+K = P / "SwiftDataCloudFullRecordBatchCommit.swift"
+edit(K, "    let existing = try context.benchFetch(FetchDescriptor(\n", '    let benchAccepted = BenchCounters.Span()\n    let existing = try context.benchFetch(FetchDescriptor(\n')
+edit(K, "    var batchDomains: Set<String> = []\n", '    benchAccepted.end("commit.accepted")\n    var batchDomains: Set<String> = []\n')
+edit(K, "      try Self.resolveStoredListNames(context: context)\n", '      let benchFinal = BenchCounters.Span()\n      try Self.resolveStoredListNames(context: context)\n')
+edit(K, "      let enrollment = batch.nextEnrollment ?? currentEnrollment.references\n", """      benchFinal.end("commit.final_load")
+      let benchEnrollment = BenchCounters.Span()
+      let enrollment = batch.nextEnrollment ?? currentEnrollment.references
+""")
+edit(K, "      context.delete(staged)\n", '      benchEnrollment.end("commit.enrollment")\n      context.delete(staged)\n')
+edit(K, "      try context.save()\n      afterSave()\n", '      let benchSave = BenchCounters.Span()\n      try context.save()\n      benchSave.end("commit.save")\n      afterSave()\n')
 print("injected", changed, sys.argv[2])

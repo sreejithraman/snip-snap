@@ -39,8 +39,7 @@ final class LibraryLoadBench: StoreBackedTestCase {
       _ = try await persistence.libraryForTransition(storeID: id)
         .perform(.restore(snips: snips), sortedBy: .manual)
     }
-    let readsOnly = ProcessInfo.processInfo.environment["BENCH_READS"] != nil
-    let runs = readsOnly ? 41 : count >= 5_000 ? 4 : 7
+    let runs = 6
     func measure(_ name: String, prepare: () async throws -> Void = {}, _ body: () async throws -> Void) async throws {
       var cpu: [Double] = [], wall: [Double] = [], work: [Double] = [], values = BenchCounters.Values()
       for index in 0..<runs {
@@ -56,7 +55,7 @@ final class LibraryLoadBench: StoreBackedTestCase {
         if index > 0 { cpu.append(used.0); wall.append(used.1); work.append(done) }
       }
       func median(_ list: [Double]) -> String { String(format: "%.1f", list.sorted()[list.count / 2]) }
-      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) cpu_min=\(String(format: "%.1f", cpu.min()!)) minstr=\(median(work)) runs=\(cpu.count)"
+      let line = "BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) cpu_min=\(String(format: "%.1f", cpu.min()!)) minstr=\(median(work)) each=\(cpu.map { String(format: "%.1f", $0) }.joined(separator: "/"))"
       print(line)
       if let path = ProcessInfo.processInfo.environment["BENCH_OUT"], let file = FileHandle(forWritingAtPath: path) {
         file.seekToEndOfFile()
@@ -90,28 +89,25 @@ final class LibraryLoadBench: StoreBackedTestCase {
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
 
-    if readsOnly {
-      let session = SavedSnipsSession(library: assembly.library, userActions: assembly.userActions,
-        userActionsFactory: assembly.userActionsFactory, recoveryScope: assembly.recoveryScope)
-      for phase in ["before-writes", "after-writes"] {
-        if phase == "after-writes" {
-          for snip in snips.prefix(30) {
-            _ = try await session.setDone(ids: [snip.id], done: true, sortedBy: .manual)
-          }
-        }
-        for pass in 1...2 {
-          try await measure("\(phase)-\(pass)-session") { _ = await session.state(sortedBy: .manual) }
-          try await measure("\(phase)-\(pass)-model") { await model.reload() }
-        }
-      }
-      return
+    try await measure("panel-open-unchanged") {
+      try await benchOpenPanel(model, lifecycle)
+      XCTAssertEqual(model.snips.count, count)
     }
-
-    try await measure("reload") { await model.reload() }
-    try await measure("panel-open") { try await benchOpenPanel(model, lifecycle) }
-    try await measure("edit") {
-      let edited = await model.update(id: snips[0].id, content: "Edited \(UUID())")
+    var text = ""
+    func edit() async {
+      text = "Edited \(UUID())"
+      let edited = await model.update(id: snips[0].id, content: text)
       XCTAssertTrue(edited)
+    }
+    func check() { XCTAssertEqual(model.snips.first { $0.id == snips[0].id }?.content, text) }
+    try await measure("panel-open-after-edit", prepare: { await edit() }) {
+      try await benchOpenPanel(model, lifecycle)
+      check()
+    }
+    try await measure("edit-after-edit") { await edit(); check() }
+    try await measure("edit-after-panel-open", prepare: { try await benchOpenPanel(model, lifecycle) }) {
+      await edit()
+      check()
     }
   }
 }

@@ -6,6 +6,7 @@ def after(anchor, text):
     assert s.count(anchor) == 1, anchor
     s = s.replace(anchor, anchor + text)
 after("    seenRequestIDs: Set<UUID>\n  ) throws -> LoadedStore {\n", "    BenchCounters.load()\n")
+if "rows = try current.rows()" in s: after("      rows = try current.rows()\n", "      BenchCounters.load()\n")
 after("func makeContainer(storeURL: URL) throws -> ModelContainer {\n", "    BenchCounters.open()\n")
 after("import SwiftData\n", "import Synchronization\n")
 s += '''
