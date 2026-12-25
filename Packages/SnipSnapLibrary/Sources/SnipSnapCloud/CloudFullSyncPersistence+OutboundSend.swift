@@ -132,12 +132,14 @@ extension CloudFullSyncPersistence {
       attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
     }
     let acceptedValues = stored.readyEntities + stored.deferredEntities
+    var acceptedSnips: [UUID: CloudTypedSnipRecord] = [:]
+    var acceptedLists: [UUID: CloudTypedListRecord] = [:]
     var corruptAccepted: [CloudAcceptedEntity] = []
     for value in acceptedValues {
       do {
         switch value.reference.kind {
-        case .snip: _ = try Self.snipRecord(value)
-        case .list: _ = try Self.listRecord(value)
+        case .snip: acceptedSnips[value.reference.domainID] = try Self.snipRecord(value)
+        case .list: acceptedLists[value.reference.domainID] = try Self.listRecord(value)
         }
       } catch {
         corruptAccepted.append(value)
@@ -234,8 +236,7 @@ extension CloudFullSyncPersistence {
       switch reference.kind {
       case .snip:
         if let snip = snips[reference.domainID] {
-          if let base {
-            let typed = try Self.snipRecord(base)
+          if let typed = acceptedSnips[reference.domainID] {
             if try Self.sameSnipFields(
               Self.snipFields(typed),
               Self.snipFields(snip, accepted: typed)
@@ -249,8 +250,7 @@ extension CloudFullSyncPersistence {
         }
       case .list:
         if let list = lists[reference.domainID] {
-          if let base {
-            let typed = try Self.listRecord(base)
+          if let typed = acceptedLists[reference.domainID] {
             if try Self.sameListFields(
               Self.listFields(typed),
               Self.listFields(list, updatedAt: .distantPast)
