@@ -13,5 +13,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Base
-        run: bash bench/run.sh 60c9bff7 bench/OpenPanelBase.swift base
+      - name: Fix, then base again on the same machine
+        run: |
+          bash bench/run.sh c46972e9570a614b684bd76d21fb16f98e4a7fd2 bench/OpenPanelFix.swift fix; fix=$?
+          SIZES=1000,5000 bash bench/run.sh 60c9bff7 bench/OpenPanelBase.swift base
+          exit $fix
