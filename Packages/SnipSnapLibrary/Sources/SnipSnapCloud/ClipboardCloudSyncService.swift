@@ -129,6 +129,8 @@ package enum ClipboardBindingResetStep: Sendable {
     private let accountState: (any ICloudAccountStateSource)?
     private let retry: CloudKitOperationRetry
     private let resetStep: @MainActor (ClipboardBindingResetStep) async throws -> Void
+    /// Runs before a pass checks the settled history's files, so a test can change the store then.
+    private let settledCheck: @MainActor () async throws -> Void
     private var binding: ClipboardCloudBinding?
     /// Cleared by `stop()`, since the caller drops the result of a run it stopped.
     private var settled: ClipboardSettledSync?
@@ -148,7 +150,8 @@ package enum ClipboardBindingResetStep: Sendable {
                  makeTransport: @escaping @Sendable (String) -> any ClipboardCloudTransport,
                  accountState: (any ICloudAccountStateSource)? = nil,
                  retry: CloudKitOperationRetry = CloudKitOperationRetry(),
-                 resetStep: @escaping @MainActor (ClipboardBindingResetStep) async throws -> Void = { _ in }) {
+                 resetStep: @escaping @MainActor (ClipboardBindingResetStep) async throws -> Void = { _ in },
+                 settledCheck: @escaping @MainActor () async throws -> Void = {}) {
         self.store = store
         worker = ClipboardPayloadWorker(store: store, files: store.files)
         bindingURL = syncRootURL.appendingPathComponent("clipboard-account-binding.json")
@@ -156,6 +159,7 @@ package enum ClipboardBindingResetStep: Sendable {
         self.accountState = accountState
         self.retry = retry
         self.resetStep = resetStep
+        self.settledCheck = settledCheck
     }
 
     /// Whether this service checks the iCloud account before it binds or uploads. Exposed so app
@@ -285,11 +289,15 @@ package enum ClipboardBindingResetStep: Sendable {
                     return try await transport.fetch()
                 }
                 try checkCurrentRun(run.id, isEnabled: isEnabled)
-                let startingRevision = await store.revision
-                if let settled, settled.revision == startingRevision, await worker.isSettled(settled, for: remote) {
-                    try checkCurrentRun(run.id, isEnabled: isEnabled)
-                    return .unchanged
+                var settledRevision: ClipboardHistoryRevision?
+                if let settled {
+                    try await settledCheck()
+                    if await worker.isSettled(settled, for: remote) { settledRevision = settled.revision }
                 }
+                // Read after that check, so a change made during it gets a full pass.
+                let startingRevision = await store.revision
+                try checkCurrentRun(run.id, isEnabled: isEnabled)
+                if let settledRevision, settledRevision == startingRevision { return .unchanged }
                 settled = nil
                 var uploaded = false
                 let (local, shared, outgoing, pending) = try await worker.prepare(remote, cancellation: run.cancellation)
