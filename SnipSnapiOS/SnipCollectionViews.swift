@@ -58,20 +58,6 @@ struct SnipCollectionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(CompactComposerStorage.self) private var composerStorage
 
-    /// A pending snip's row, and its saved snip's row, share the request ID, so the saved snip
-    /// replaces the pending row in place.
-    private enum OpenRow: Identifiable {
-        case snip(Snip, id: UUID)
-        case pending(PendingSnip)
-
-        var id: UUID {
-            switch self {
-            case .snip(_, let id): id
-            case .pending(let pending): pending.requestID
-            }
-        }
-    }
-
     /// Selecting snips is the list's edit mode.
     private var editMode: EditMode {
         get { model.collectionEditMode }
@@ -330,7 +316,10 @@ struct SnipCollectionView: View {
             let openSnips = doneSection == nil ? remainingSnips : remainingSnips.filter { !$0.isDone }
             // Each group moves within itself; Done snips follow the open ones in `displayedSnips`.
             // Pending snips lock reordering, so moves see only snips.
-            ForEach(openRows(openSnips, pending: pending)) { row in
+            ForEach(OpenSnipRow.rows(
+                openSnips, pending: pending,
+                handedOff: composerStorage.pendingSnips.handedOffRequestIDs, sortMode: model.sortMode
+            )) { row in
                 switch row {
                 case .snip(let snip, _):
                     snipListRow(snip, reorderLocked: reorderLocked)
@@ -379,8 +368,7 @@ struct SnipCollectionView: View {
         }
     }
 
-    /// Pending snips show where their saved snips will: newest first after the pinned ones, or last when
-    /// the list shows oldest first. Filters show or hide them as they will the saved snip.
+    /// Filters show or hide pending snips as they will the saved snip.
     private func pendingSnips() -> [PendingSnip] {
         let pending = composerStorage.pendingSnips.snips(in: displayedListID, model: model)
         guard !pending.isEmpty else { return [] }
@@ -396,16 +384,7 @@ struct SnipCollectionView: View {
             originFilter: model.originFilter,
             sourceLabel: { $0.displaySourceLabel }
         ).map(\.id))
-        let oldestFirst = pending.filter { shown.contains($0.requestID) }.sorted { $0.createdAt < $1.createdAt }
-        return model.sortMode == .oldestFirst ? oldestFirst : oldestFirst.reversed()
-    }
-
-    private func openRows(_ snips: [Snip], pending: [PendingSnip]) -> [OpenRow] {
-        let handedOff = composerStorage.pendingSnips.handedOffRequestIDs
-        var rows = snips.map { OpenRow.snip($0, id: handedOff.contains($0.requestID) ? $0.requestID : $0.id) }
-        let index = model.sortMode == .oldestFirst ? rows.count : snips.prefix(while: \.isPinned).count
-        rows.insert(contentsOf: pending.map(OpenRow.pending), at: index)
-        return rows
+        return pending.filter { shown.contains($0.requestID) }
     }
 
     private func rowID(for snip: Snip) -> UUID {

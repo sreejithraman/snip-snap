@@ -349,6 +349,80 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(try pendingFolders(relaunched), [])
     }
 
+    func testRetriedSnipKeepsItsSendDateAndRowInEverySortOrder() async throws {
+        for sortMode in SnipSortMode.allCases {
+            let library = ModelTestLibrary(snips: snipsAroundALateOne())
+            let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+            model.sortMode = sortMode
+
+            await library.failNextAdd()
+            storage.draftStore.setText("Late", for: SnipList.inboxID)
+            await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+            let late = try XCTUnwrap(storage.pendingSnips.snips.first)
+            XCTAssertEqual(late.phase, .failed)
+            storage.draftStore.setText("Between", for: SnipList.inboxID)
+            await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+
+            try await assertLateSnipKeepsItsPlace(late, in: storage, model: model, library: library) {
+                await storage.pendingSnips.retry(late.requestID, using: model)
+            }
+        }
+    }
+
+    func testResumedSnipKeepsItsSendDateAndRowInEverySortOrder() async throws {
+        for sortMode in SnipSortMode.allCases {
+            let library = ModelTestLibrary(snips: snipsAroundALateOne())
+            let directory = makePendingDirectory()
+            let (quitting, _) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+            _ = try quitting.pendingSnips.add(content: "Late", attachments: [], to: SnipList.inboxID)
+            let late = try XCTUnwrap(quitting.pendingSnips.snips.first)
+
+            let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+            model.sortMode = sortMode
+            let created = await model.createSnip(content: "Between", in: SnipList.inboxID)
+            XCTAssertTrue(created)
+
+            try await assertLateSnipKeepsItsPlace(late, in: relaunched, model: model, library: library) {
+                await relaunched.resumePendingSnips(model: model)
+            }
+        }
+    }
+
+    func testPendingSnipsShareAGapInSortOrder() {
+        func pending(_ content: String, at seconds: TimeInterval) -> PendingSnip {
+            PendingSnip(
+                requestID: UUID(), listID: SnipList.inboxID, content: content, attachments: [],
+                createdAt: Date(timeIntervalSince1970: seconds), phase: .failed
+            )
+        }
+        let waiting = [pending("P2", at: 2), pending("P3", at: 3), pending("P5", at: 5)]
+        let saved = [1, 4].map {
+            Snip(createdAt: Date(timeIntervalSince1970: $0), content: "S\(Int($0))", origin: .quickEntry)
+        }
+        func contents(_ snips: [Snip], _ sortMode: SnipSortMode) -> [String] {
+            OpenSnipRow.rows(snips, pending: waiting, handedOff: [], sortMode: sortMode).map(content(of:))
+        }
+        XCTAssertEqual(contents(saved.reversed(), .chronological), ["P5", "S4", "P3", "P2", "S1"])
+        XCTAssertEqual(contents(saved, .oldestFirst), ["S1", "P2", "P3", "S4", "P5"])
+        XCTAssertEqual(contents(saved, .manual), ["P5", "P3", "P2", "S1", "S4"])
+    }
+
+    func testMoveToComposerThenSendCountsAsANewTap() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        storage.draftStore.setText("Again", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        storage.restore(failed, model: model)
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+
+        let saved = try XCTUnwrap(model.snips.first)
+        XCTAssertEqual(saved.content, "Again")
+        XCTAssertGreaterThan(saved.createdAt, failed.createdAt)
+    }
+
     func testLaunchResumeLeavesASendFromBeforeTheLibraryLoadedToItsOwnSave() async throws {
         let library = ModelTestLibrary()
         let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
@@ -520,6 +594,63 @@ final class IOSComposerTests: IOSModelTestCase {
         let held = HeldMediaStaging()
         let (storage, model) = try await makeComposer(mediaStager: held.stage(_:in:reportingTo:))
         return (storage, model, held)
+    }
+
+    /// Pinned, earlier and Done snips, so a late snip has a wrong place to land in every sort order.
+    private func snipsAroundALateOne() -> [Snip] {
+        [
+            Snip(
+                createdAt: Date(timeIntervalSince1970: 100), content: "Pinned", origin: .quickEntry,
+                pinnedAt: Date(timeIntervalSince1970: 150), manualPosition: 0
+            ),
+            Snip(createdAt: Date(timeIntervalSince1970: 200), content: "Earlier", origin: .quickEntry, manualPosition: 1),
+            Snip(
+                createdAt: Date(timeIntervalSince1970: 300), content: "Done", origin: .quickEntry,
+                isDone: true, manualPosition: 2
+            )
+        ]
+    }
+
+    /// Holds `save` open to compare the pending row with the saved row that replaces it.
+    private func assertLateSnipKeepsItsPlace(
+        _ late: PendingSnip, in storage: CompactComposerStorage, model: IOSAppModel, library: ModelTestLibrary,
+        save: @escaping @MainActor () async -> Void
+    ) async throws {
+        let expected = switch model.sortMode {
+        case .chronological: ["Pinned", "Between", "Late", "Earlier", "Done"]
+        case .oldestFirst: ["Pinned", "Earlier", "Late", "Between", "Done"]
+        case .manual: ["Pinned", "Late", "Between", "Earlier", "Done"]
+        }
+        func rows() -> [OpenSnipRow] {
+            OpenSnipRow.rows(
+                model.visibleSnips(in: SnipList.inboxID, matching: ""),
+                pending: storage.pendingSnips.snips(in: SnipList.inboxID, model: model),
+                handedOff: storage.pendingSnips.handedOffRequestIDs, sortMode: model.sortMode
+            )
+        }
+        await library.suspendNextCommand()
+        let saving = Task { await save() }
+        await library.waitUntilFirstCommandStarts()
+        let waiting = rows()
+        XCTAssertEqual(waiting.map(content(of:)), expected, "Pending, \(model.sortMode)")
+
+        await library.resumeFirstCommand()
+        await saving.value
+        XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
+        let saved = try XCTUnwrap(model.snips.first { $0.requestID == late.requestID })
+        XCTAssertEqual(
+            saved.createdAt.timeIntervalSince1970, late.createdAt.timeIntervalSince1970, accuracy: 0.001,
+            "Dated when Send was tapped"
+        )
+        XCTAssertEqual(rows().map(content(of:)), expected, "Saved, \(model.sortMode)")
+        XCTAssertEqual(rows().map(\.id), waiting.map(\.id), "The saved row replaces the pending one in place")
+    }
+
+    private func content(of row: OpenSnipRow) -> String {
+        switch row {
+        case .snip(let snip, _): snip.content
+        case .pending(let pending): pending.content
+        }
     }
 
     private func makeComposer(
