@@ -66,3 +66,16 @@ jobs:
           for side in old554 new554 old556 new556 old557 new557 old558 new558 new558 old558 new557 old557 new556 old556 new554 old554; do
             round=$((round + 1)); BENCH_SIZES=5000,100 bash bench/run.sh $side $round testActions || echo "FAILED $side"
           done
+  app:
+    name: Account switch with and without its fix (throwaway)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/xcode
+      - run: |
+          cp bench/app.sh "$RUNNER_TEMP/app.sh"
+          git checkout -q --detach ecb77f029df214e1d479436debf9ae6ee205343b
+          bash "$RUNNER_TEMP/app.sh"
