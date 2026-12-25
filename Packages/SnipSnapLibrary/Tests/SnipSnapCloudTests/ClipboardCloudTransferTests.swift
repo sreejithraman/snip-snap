@@ -1,0 +1,302 @@
+import CloudKit
+import Foundation
+import Synchronization
+import Testing
+import SnipSnapCore
+import SnipSnapPersistence
+@testable import SnipSnapCloud
+
+/// Clipboard records in files, behind the calls the real transport makes. It counts what moves.
+private final class ClipboardRecordDatabase: Sendable {
+    private struct State {
+        var assets: [String: URL] = [:]
+        var payloadReads: [String] = []
+        /// Payload reads that succeed before the connection drops.
+        var readsBeforeDrop = Int.max
+        var holdsNextPayloadRead = false
+        var heldRead: CheckedContinuation<Void, Never>?
+    }
+    private let state = Mutex(State())
+    private let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ClipboardRecords-\(UUID().uuidString)", isDirectory: true)
+
+    init() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    func removeFiles() { try? FileManager.default.removeItem(at: directory) }
+
+    /// The payload records read since the last call.
+    func takePayloadReads() -> [String] {
+        state.withLock { state in
+            defer { state.payloadReads = [] }
+            return state.payloadReads
+        }
+    }
+    func dropConnection(afterPayloadReads count: Int) { state.withLock { $0.readsBeforeDrop = count } }
+    func restoreConnection() { state.withLock { $0.readsBeforeDrop = .max } }
+    func holdNextPayloadRead() { state.withLock { $0.holdsNextPayloadRead = true } }
+    func payloadReadHeld(within timeout: Duration = .seconds(5)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while state.withLock({ $0.heldRead == nil }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return state.withLock { state in
+            state.holdsNextPayloadRead = false
+            return state.heldRead != nil
+        }
+    }
+    func releasePayloadRead() {
+        state.withLock { state in
+            defer { state.heldRead = nil }
+            return state.heldRead
+        }?.resume()
+    }
+    /// Damages every payload, as a bad transfer would, and returns what restores them.
+    func corruptPayloads() throws -> () throws -> Void {
+        let payloads = state.withLock { $0.assets.filter { $0.key != "manifest" }.map(\.value) }
+        let originals = try payloads.map { ($0, try Data(contentsOf: $0)) }
+        for (url, data) in originals { try (data + Data(" ".utf8)).write(to: url) }
+        return { for (url, data) in originals { try data.write(to: url) } }
+    }
+
+    var calls: CloudKitDatabaseCalls {
+        CloudKitDatabaseCalls(
+            record: { [self] id, _ in try await read(id) },
+            modifyRecords: { [self] saving, deleting, _, _, _ in try write(saving, deleting: deleting) },
+            modifyRecordZones: { _, _, _ in ([:], [:]) },
+            saveZone: { zone, _ in zone }
+        )
+    }
+
+    private func read(_ id: CKRecord.ID) async throws -> CKRecord {
+        let isManifest = id.recordName == "manifest"
+        if !isManifest {
+            let holds = state.withLock { state in
+                defer { state.holdsNextPayloadRead = false }
+                return state.holdsNextPayloadRead
+            }
+            if holds { await withCheckedContinuation { read in state.withLock { $0.heldRead = read } } }
+        }
+        let asset = try state.withLock { state in
+            guard state.readsBeforeDrop > 0 else { throw CKError(.networkFailure) }
+            if !isManifest {
+                state.readsBeforeDrop -= 1
+                state.payloadReads.append(id.recordName)
+            }
+            return state.assets[id.recordName]
+        }
+        guard let asset else { throw CKError(.unknownItem) }
+        let record = isManifest
+            ? ClipboardCloudRecordCodec.manifestRecord(id: id) : ClipboardCloudRecordCodec.payloadRecord(id: id)
+        ClipboardCloudRecordCodec.setPayload(asset, on: record)
+        return record
+    }
+
+    private func write(_ saving: [CKRecord], deleting: [CKRecord.ID]) throws -> CloudKitDatabaseCalls.RecordResults {
+        var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
+        for record in saving {
+            let source = try #require((record["payload"] as? CKAsset)?.fileURL)
+            let asset = directory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.copyItem(at: source, to: asset)
+            state.withLock { $0.assets[record.recordID.recordName] = asset }
+            results.saveResults[record.recordID] = .success(record)
+        }
+        for id in deleting {
+            state.withLock { $0.assets[id.recordName] = nil }
+            results.deleteResults[id] = .success(())
+        }
+        return results
+    }
+}
+
+/// One device: its disk, and a service and transport that live until it relaunches.
+@MainActor private struct ClipboardTransferDevice {
+    let database: ClipboardRecordDatabase
+    let root: URL
+    let store: ClipboardHistoryStore
+    let sync: ClipboardCloudSyncService
+
+    init(_ database: ClipboardRecordDatabase) {
+        self.init(database, root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    }
+    private init(_ database: ClipboardRecordDatabase, root: URL) {
+        self.database = database
+        self.root = root
+        store = ClipboardHistoryStore(url: root.appendingPathComponent("clipboard.json"))
+        let clock = RetryClock()
+        sync = ClipboardCloudSyncService(
+            store: store, syncRootURL: root,
+            makeTransport: { CloudKitClipboardTransport(generation: $0, bound: .standard, calls: database.calls) },
+            retry: CloudKitOperationRetry(now: { clock.now }, sleep: { clock.advance($0) },
+                                          diagnostics: AppDiagnosticRecorder(record: { _ in }))
+        )
+    }
+    /// The app after a relaunch: what's on disk survives and what's in memory doesn't.
+    func relaunched() -> ClipboardTransferDevice { ClipboardTransferDevice(database, root: root) }
+    func removeFiles() { try? FileManager.default.removeItem(at: root) }
+
+    @discardableResult func run() async throws -> ClipboardHistoryState {
+        try await sync.synchronize(generation: "transfer-test", isEnabled: { true })
+    }
+    func insert(_ texts: [String]) async throws {
+        for text in texts {
+            try await store.insert(ClipboardEntry(items: [
+                .init(representations: [.init(type: "public.utf8-plain-text", data: Data(text.utf8))])
+            ]))
+        }
+    }
+    func pinFiles(_ texts: [String]) async throws {
+        let folder = root.appendingPathComponent("source-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let clip = ClipboardEntry(items: try texts.enumerated().map { index, text in
+            let source = folder.appendingPathComponent("\(index).txt")
+            try Data(text.utf8).write(to: source)
+            return ClipboardPayloadItem(representations: [
+                ClipboardRepresentation(type: "public.file-url", data: Data(source.absoluteString.utf8))
+            ])
+        })
+        try await store.insert(clip)
+        try await store.setPinned(true, id: clip.id)
+    }
+    func texts() async throws -> Set<String> { Set(try await store.load().entries.map(\.plainText)) }
+}
+
+@Suite @MainActor struct ClipboardCloudTransferTests {
+    private let texts = (0..<20).map { "clip \($0)" }
+
+    @Test func aRelaunchDownloadsNothingItAlreadyHas() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.pinFiles(["one", "two", "three"])
+        try await sender.run(); try await receiver.run()
+        #expect(database.takePayloadReads().count == 21, "A new device downloads everything")
+
+        for device in [sender, receiver] {
+            let history = try await device.store.load()
+            #expect(try await device.relaunched().run().entries.map(\.id) == history.entries.map(\.id))
+            #expect(database.takePayloadReads().isEmpty)
+        }
+    }
+
+    @Test func aRelaunchDownloadsWhatChangedWhileTheAppWasClosed() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.run(); try await receiver.run()
+        _ = database.takePayloadReads()
+
+        let edited = try #require(try await sender.store.load().entries.first)
+        try await sender.store.setPinned(true, id: edited.id)
+        try await sender.insert(["new clip"])
+        try await sender.run()
+
+        let history = try await receiver.relaunched().run()
+        #expect(database.takePayloadReads().count == 2)
+        #expect(history.entries.first { $0.id == edited.id }?.isPinned == true)
+        #expect(history.entries.contains { $0.plainText == "new clip" })
+    }
+
+    @Test func aRelaunchDownloadsAnEntryWhoseFileIsMissing() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.pinFiles(["kept", "lost"])
+        try await sender.run()
+        let received = try await receiver.run()
+        _ = database.takePayloadReads()
+        let file = try #require(received.entries.flatMap(\.ownedFiles).last)
+        let copy = try receiver.store.files.url(for: file)
+        try FileManager.default.removeItem(at: copy)
+
+        try await receiver.relaunched().run()
+        #expect(database.takePayloadReads().count == 1)
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "lost")
+    }
+
+    /// The unpin has to go out with the good file from iCloud, not the damaged one it was found with.
+    @Test(arguments: ["shared", "SHARED BYTES"])
+    func aFileDamagedWhileTheAppWasClosedNeverReplacesTheOneInICloud(damage: String) async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        let fresh = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles(); fresh.removeFiles() }
+        try await sender.pinFiles(["shared bytes"])
+        try await sender.run()
+        let entry = try #require(try await receiver.run().entries.first)
+        try await receiver.store.setPinned(false, id: entry.id)
+        let copy = try receiver.store.files.url(for: try #require(entry.ownedFiles.first))
+        try Data(damage.utf8).write(to: copy)
+
+        let relaunched = receiver.relaunched()
+        try await relaunched.run(); try await relaunched.run()
+        try await sender.run()
+        for device in [relaunched, sender, fresh] {
+            let received = try #require(try await device.run().entries.first)
+            let file = try device.store.files.url(for: try #require(received.ownedFiles.first))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "shared bytes")
+            #expect(!received.isPinned)
+        }
+    }
+
+    @Test func aDamagedDownloadIsRefusedAndFetchedAgain() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.run()
+        let restore = try database.corruptPayloads()
+        await #expect(throws: ClipboardCloudError.invalidPayload) { try await receiver.run() }
+        #expect(try await receiver.texts().isEmpty)
+        try restore()
+        try await receiver.run()
+        #expect(try await receiver.texts() == Set(texts))
+    }
+
+    @Test func aDroppedConnectionKeepsWhatArrivedAndARelaunchKeepsWhatWasSaved() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.run(); try await receiver.run()
+        let more = (0..<6).map { "later clip \($0)" }
+        try await sender.insert(more)
+        try await sender.run()
+        _ = database.takePayloadReads()
+
+        let interrupted = receiver.relaunched()
+        database.dropConnection(afterPayloadReads: 2)
+        await #expect(throws: CKError.self) { try await interrupted.run() }
+        #expect(database.takePayloadReads().count == 2)
+        database.dropConnection(afterPayloadReads: 1)
+        await #expect(throws: CKError.self) { try await interrupted.run() }
+        #expect(database.takePayloadReads().count == 1)
+        #expect(try await receiver.texts() == Set(texts), "Nothing is saved until every payload is here")
+
+        database.restoreConnection()
+        try await interrupted.relaunched().run()
+        #expect(database.takePayloadReads().count == 6, "Only the clips that never reached the disk")
+        #expect(try await receiver.texts() == Set(texts + more))
+    }
+
+    @Test func stoppingDuringASlowDownloadSavesNothingAndTheNextRunFinishes() async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles() }
+        try await sender.insert(texts)
+        try await sender.run()
+        database.holdNextPayloadRead()
+        let run = Task { try await receiver.run() }
+        let held = await database.payloadReadHeld()
+        receiver.sync.stop()
+        database.releasePayloadRead()
+        await #expect(throws: CancellationError.self) { try await run.value }
+        try #require(held, "The download never started")
+        #expect(try await receiver.texts().isEmpty)
+        try await receiver.run()
+        #expect(try await receiver.texts() == Set(texts))
+    }
+}
