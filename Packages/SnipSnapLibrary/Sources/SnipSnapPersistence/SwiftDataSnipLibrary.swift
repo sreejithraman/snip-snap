@@ -485,7 +485,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
-  private func makeSnapshot(
+  func makeSnapshot(
     state: SnipLibraryState,
     sortedBy sortMode: SnipSortMode
   ) -> SnipLibrarySnapshot {
