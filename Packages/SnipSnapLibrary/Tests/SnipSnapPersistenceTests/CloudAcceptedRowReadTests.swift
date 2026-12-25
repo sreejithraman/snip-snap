@@ -76,11 +76,16 @@ final class CloudAcceptedRowReadTests: XCTestCase {
 
   func testReadsDamagedRowsTheSameWayAsSwiftData() async throws {
     let first = oneRow
-    let cases: [(name: String, sql: String, isReadable: Bool)] = [
-      ("missing zone name", "UPDATE \(Self.table) SET ZZONENAME = NULL \(first)", true),
+    // Core Data decides what a missing value reads as, the same way for both reads. The next test
+    // covers a missing ID, the one value it leaves out.
+    let missing: [(name: String, sql: String, isReadable: Bool)] = [
+      "KIND", "ZONENAME", "OWNERNAME", "RECORDNAME", "SCHEMAVERSION", "ACCEPTEDDATA", "PRESENCEDATA",
+      "SHADOWDATA", "SYSTEMFIELDS", "DEPENDENCYLISTID", "ISDEFERRED", "LOCALREVISION",
+      "DEFERREDMUTATIONDATA",
+    ].map { ("missing \($0)", "UPDATE \(Self.table) SET Z\($0) = NULL \(first)", true) }
+    let cases: [(name: String, sql: String, isReadable: Bool)] = missing + [
       ("empty record data", "UPDATE \(Self.table) SET ZSHADOWDATA = x'' \(first)", true),
       ("unknown kind", "UPDATE \(Self.table) SET ZKIND = 'folder' \(first)", false),
-      ("missing kind", "UPDATE \(Self.table) SET ZKIND = NULL \(first)", false),
       ("invalid deferred change", "UPDATE \(Self.table) SET ZDEFERREDMUTATIONDATA = x'7B' \(first)", false),
       ("newer deferred change",
         "UPDATE \(Self.table) SET ZDEFERREDMUTATIONDATA = CAST('{\"storageVersion\":2}' AS BLOB) \(first)",
@@ -101,7 +106,7 @@ final class CloudAcceptedRowReadTests: XCTestCase {
         XCTAssertFalse(isReadable, name)
         XCTAssertEqual(event(read), event(objects), name)
         XCTAssertEqual(String(reflecting: type(of: read)), String(reflecting: type(of: objects)), name)
-        if name.hasSuffix("kind") {
+        if name == "unknown kind" {
           XCTAssertEqual(read as? SnipLibraryError, .invalidStore, name)
         }
       case (.success, .failure(let error)):
@@ -113,29 +118,17 @@ final class CloudAcceptedRowReadTests: XCTestCase {
     }
   }
 
-  func testTheReaderRefusesARowThatLacksARequiredValue() async throws {
-    let columns = [
-      "KIND", "DOMAINID", "ZONENAME", "OWNERNAME", "RECORDNAME", "SCHEMAVERSION", "ACCEPTEDDATA",
-      "PRESENCEDATA", "SHADOWDATA", "SYSTEMFIELDS", "ISDEFERRED", "LOCALREVISION",
-    ]
-    let library = try await makeLibrary(seed: 4)
-    let loaded = await library.container
-    let container = try XCTUnwrap(loaded)
-    let pristine = try StoredLibraryReader(container: container)
-    XCTAssertEqual(try pristine.acceptedEntities(namespaceKey: account.rawValue).count, 60)
-    for change in columns.map({ "Z\($0) = NULL" }) + ["ZLOCALREVISION = -1"] {
-      try StoreSQL.run([
-        "CREATE TABLE saved AS SELECT * FROM \(Self.table)",
-        "UPDATE \(Self.table) SET \(change) \(oneRow)",
-      ], on: storeURL)
-      let reader = try StoredLibraryReader(container: container)
+  func testTheReaderRefusesARowItCannotRepresent() async throws {
+    for change in ["ZDOMAINID = NULL", "ZLOCALREVISION = -1"] {
+      let library = try await makeLibrary(seed: 4)
+      let container = await library.container
+      let reader = try StoredLibraryReader(container: try XCTUnwrap(container))
+      XCTAssertEqual(try reader.acceptedEntities(namespaceKey: account.rawValue).count, 60)
+      try StoreSQL.run(["UPDATE \(Self.table) SET \(change) \(oneRow)"], on: storeURL)
       XCTAssertThrowsError(try reader.acceptedEntities(namespaceKey: account.rawValue), change) {
         XCTAssertTrue($0 is StoredLibraryReader.UnreadableRow, change)
       }
-      try StoreSQL.run([
-        "DELETE FROM \(Self.table)", "INSERT INTO \(Self.table) SELECT * FROM saved",
-        "DROP TABLE saved",
-      ], on: storeURL)
+      try FileManager.default.removeItem(at: root)
     }
   }
 
