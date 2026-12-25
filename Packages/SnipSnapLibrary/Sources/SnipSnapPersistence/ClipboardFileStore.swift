@@ -107,6 +107,10 @@ public struct ClipboardFileStore: Sendable {
         guard data.count <= ClipboardHistoryState.entryByteLimit else { throw Failure.tooLarge }
         let target = try url(for: file)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // An atomic write keeps the old file's permissions, so an unreadable one has to go first.
+        if FileManager.default.fileExists(atPath: target.path), !FileManager.default.isReadableFile(atPath: target.path) {
+            try FileManager.default.removeItem(at: target)
+        }
         try data.write(to: target, options: .atomic)
     }
 
