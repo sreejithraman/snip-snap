@@ -592,15 +592,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Keeps the current library and throws when `library` can't be read.
-    func replaceLibraryIfReadable(
-        _ library: any SnipLibrary,
-        recoveryScope: SnipRecoveryScope?
-    ) async throws {
+    /// Keeps the current library and throws when `unread` can't be read.
+    func replaceLibraryIfReadable(_ unread: UnreadSnipLibrary) async throws {
         let result: Result<Void, Error> = await withCommandLock {
             do {
-                let snapshot = try await library.checkedSnapshot(sortedBy: sortMode)
-                await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+                let read = try await unread.read(sortMode)
+                await replaceLibraryUnlocked(
+                    unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope
+                )
                 return .success(())
             } catch {
                 return .failure(error)

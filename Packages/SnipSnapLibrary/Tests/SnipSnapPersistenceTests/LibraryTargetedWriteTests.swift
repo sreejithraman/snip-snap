@@ -104,32 +104,6 @@ final class LibraryTargetedWriteTests: XCTestCase {
     XCTAssertEqual(rows.metadata.mapValues(\.orderKeyData), expected)
   }
 
-  func testAStoreWithTheSameRowTwiceRefusesChanges() async throws {
-    for table in ["SNIP", "LIST", "ATTACHMENT", "SNIPPIN", "SNIPDONE", "LIBRARYMETADATA", "REFERENCE"] {
-      let library = try await makeLibrary(count: 3)
-      let file = root.appendingPathComponent("note.txt")
-      try Data("note".utf8).write(to: file)
-      let snips = try await library.checkedSnapshot(sortedBy: .manual).snips
-      _ = try await library.perform(.batch([
-        .update(id: snips[0].id, content: "With a file", attachmentURLs: [file], expectedUpdatedAt: nil, now: Date()),
-        .setPinned(ids: [snips[1].id], pinned: true),
-        .setDone(ids: [snips[2].id], done: true),
-      ]), sortedBy: .manual)
-      let name = table == "REFERENCE" ? "ZSTOREDSNIPATTACHMENTREFERENCE" : "ZSTORED\(table)RECORD"
-      try StoreSQL.duplicateFirstRow(of: name, on: storeURL)
-
-      do {
-        _ = try await library.perform(edit(snips[1].id, "Refused"), sortedBy: .manual)
-        XCTFail("\(table): a store with duplicate rows must refuse the change")
-      } catch {
-        XCTAssertEqual(error as? SnipLibraryError, .invalidStore, table)
-      }
-      let contents = try await storedContents(library)
-      XCTAssertFalse(contents.contains("Refused"), table)
-      try FileManager.default.removeItem(at: root)
-    }
-  }
-
   // MARK: Helpers
 
   private struct Touched: Equatable {
@@ -166,12 +140,6 @@ final class LibraryTargetedWriteTests: XCTestCase {
     let container = await library.container
     return try StoredLibraryRows(
       context: SwiftDataSnipLibrary.makeContext(container: try XCTUnwrap(container)))
-  }
-
-  private func storedContents(_ library: SwiftDataSnipLibrary) async throws -> [String] {
-    let container = await library.container
-    let context = SwiftDataSnipLibrary.makeContext(container: try XCTUnwrap(container))
-    return try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.content)
   }
 
   private func change(

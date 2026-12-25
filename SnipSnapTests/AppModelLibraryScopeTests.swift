@@ -120,8 +120,7 @@ extension AppModelTests {
         ), sortedBy: .manual)
 
         let reads = try await fullLibraryReads {
-            let active = try await lifecycle.unreadActiveLibrary()
-            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+            try await model.replaceLibraryIfReadable(try await lifecycle.unreadActiveLibrary())
         }
 
         XCTAssertEqual(reads, 1)
@@ -175,8 +174,7 @@ extension AppModelTests {
                 }
             }
         }) {
-            let active = try await lifecycle.unreadActiveLibrary()
-            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+            try await model.replaceLibraryIfReadable(try await lifecycle.unreadActiveLibrary())
         }
         let task = try XCTUnwrap(changes.withLock { $0 })
         try await task.value
@@ -190,6 +188,11 @@ extension AppModelTests {
         await model.waitForInitialLoad()
         let added = await model.add(content: "First account", origin: .quickEntry)
         XCTAssertTrue(added)
+        let created = await model.createList(name: "First account's list", systemImage: "folder")
+        XCTAssertTrue(created)
+        let list = try XCTUnwrap(model.lists.first { $0.name == "First account's list" })
+        model.saveComposerText("Unsent", for: list.id)
+        let firstScope = model.composerDrafts.scope
         let next = CloudCollectionDescriptor.fresh(ownerName: "next")
             .namespace(cloudScope: "private", accountLineage: "next").binding
 
@@ -201,13 +204,22 @@ extension AppModelTests {
             }
             XCTAssertEqual(switched.wait(timeout: .now() + 60), .success)
         }) {
-            let active = try await lifecycle.unreadActiveLibrary()
-            try await model.replaceLibraryIfReadable(active.library, recoveryScope: active.recoveryScope)
+            try await model.replaceLibraryIfReadable(try await lifecycle.unreadActiveLibrary())
         }
 
         let current = try await persistence.snapshot().activeStore.namespace
         XCTAssertEqual(current, next)
         XCTAssertEqual(model.snips, [])
+        let nextScope = try XCTUnwrap(SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: next))
+        XCTAssertEqual(model.recoveryScope, nextScope)
+        XCTAssertEqual(model.cliScopeToken, AppModel.cliScopeToken(for: nextScope))
+        XCTAssertEqual(model.composerDrafts.scope, AppModel.draftScope(for: nextScope))
+        XCTAssertEqual(model.composerDraft(for: SnipList.inboxID).text, "")
+
+        // The first account's draft stays with its own list.
+        model.composerDrafts.switchScope(to: firstScope)
+        XCTAssertEqual(model.composerDrafts.draft(for: list.id).text, "Unsent")
+        XCTAssertEqual(model.composerDrafts.draft(for: SnipList.inboxID).text, "")
     }
 
     @MainActor
@@ -221,7 +233,9 @@ extension AppModelTests {
         await unreadable.failNextCheckedRead()
 
         do {
-            try await model.replaceLibraryIfReadable(unreadable, recoveryScope: nil)
+            try await model.replaceLibraryIfReadable(
+                UnreadSnipLibrary(library: unreadable, recoveryScope: nil)
+            )
             XCTFail("A library that can't be read must not replace the current one")
         } catch SnipLibraryError.storeUnavailable {}
 
