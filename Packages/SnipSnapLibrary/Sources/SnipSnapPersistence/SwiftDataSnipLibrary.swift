@@ -351,11 +351,13 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     try change(sortedBy: sortMode, decide: { _ in command })
   }
 
+  /// Nothing here suspends. It is `async` because async callers would otherwise pick the protocol's
+  /// default, which reads the library again for each step.
   public func performWithResult(
     sortedBy sortMode: SnipSortMode,
     retainingAttachments: SnipAttachmentRetention?,
     decide: @escaping SnipLibraryDecision
-  ) throws -> SnipLibraryCommandResult {
+  ) async throws -> SnipLibraryCommandResult {
     var result: SnipLibraryCommandResult?
     var before: SnipLibrarySnapshot?
     let update = try change(
