@@ -1,0 +1,147 @@
+import AppKit
+import SnipSnapCore
+import XCTest
+@testable import SnipSnap
+@testable import SnipSnapCloud
+@testable import SnipSnapPersistence
+
+/// Throwaway W6 benchmark, run unchanged on the base and the fix.
+final class LibraryLoadBench: StoreBackedTestCase {
+  @MainActor func testActions() async throws {
+    let sizes = (ProcessInfo.processInfo.environment["BENCH_SIZES"] ?? "100,1000,5000")
+      .split(separator: ",").compactMap { Int($0) }
+    for count in sizes {
+      for sync in [true, false] { try await run(count: count, sync: sync) }
+    }
+  }
+
+  @MainActor private func run(count: Int, sync: Bool) async throws {
+    let root = try storeURL().deletingLastPathComponent()
+    let localURL = root.appendingPathComponent("Local/snips.store")
+    let modeRoot = root.appendingPathComponent("SyncMode")
+    let snips = (0..<count).map { index in
+      Snip(createdAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index)),
+        content: "Synthetic snip \(index). " + String(repeating: "Some saved text. ", count: 12),
+        origin: .quickEntry, manualSortKey: .legacy(Int64(index)))
+    }
+    do {
+      let local = try SwiftDataSnipLibrary(storeURL: localURL)
+      _ = try await local.perform(.restore(snips: snips), sortedBy: .manual)
+    }
+    let zone = CloudZoneID(name: "meta", ownerName: "owner")
+    let payload = CloudZoneID(name: "payload", ownerName: "owner")
+    if sync {
+      let persistence = try SwiftDataSyncModePersistence(rootURL: modeRoot)
+      try await persistence.seedEmptyActiveStore(namespace: CloudSyncNamespace(cloudScope: "private",
+        accountLineage: "account", generation: UUID(), zones: [zone, payload]).binding)
+      let id = try await persistence.snapshot().activeStore.id
+      _ = try await persistence.libraryForTransition(storeID: id)
+        .perform(.restore(snips: snips), sortedBy: .manual)
+    }
+    let runs = count >= 5_000 ? 4 : 7
+    func measure(_ name: String, warm: Bool = true, _ body: () async throws -> Void) async throws {
+      var cpu: [Double] = [], wall: [Double] = [], values = BenchCounters.Values()
+      for index in 0..<runs {
+        _ = BenchCounters.take()
+        let start = (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID), clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+        try await body()
+        let used = (Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start.0) / 1e6,
+          Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start.1) / 1e6)
+        values = BenchCounters.take()
+        if index > 0 { cpu.append(used.0); wall.append(used.1) }
+      }
+      func median(_ list: [Double]) -> String { String(format: "%.1f", list.sorted()[list.count / 2]) }
+      print("BENCH n=\(count) sync=\(sync) action=\(name) loads=\(values.loads) opens=\(values.opens) main_loads=\(values.main) cpu_ms=\(median(cpu)) wall_ms=\(median(wall)) runs=\(cpu.count)")
+      fflush(stdout)
+    }
+
+    let settings = defaults()
+    try await measure("launch") {
+      let opened = MacLocalSnipLibraryBootstrap.open(storeURL: localURL)
+      let assembly = SnipLibraryAssembly(library: opened.library, syncModeRootURL: modeRoot)
+      let model = AppModel(library: assembly.library, defaults: settings, recoveryScope: assembly.recoveryScope,
+        userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory)
+      await model.waitForInitialLoad()
+      XCTAssertEqual(model.snips.count, count)
+    }
+
+    let source = MacLocalSnipLibraryBootstrap.open(storeURL: localURL).library
+    let assembly = SnipLibraryAssembly(library: source, syncModeRootURL: modeRoot)
+    let server = FakeCloudServer()
+    let lifecycle = SnipSnapICloudSyncLifecycle(rootURL: modeRoot, sourceLibrary: source,
+      syncModeStore: assembly.syncModeStore, cloudScope: "private", accountLineage: "account",
+      accountStateSource: FixedICloudAccountStateSource(state: .available(accountLineage: "account")),
+      ownerName: "owner", controlTransport: FakeCloudControlTransport(server: server),
+      makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
+      makeDescriptor: { CloudCollectionDescriptor.fresh(ownerName: "owner") })
+    let model = AppModel(library: assembly.library, defaults: settings, recoveryScope: assembly.recoveryScope,
+      userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory)
+    await model.waitForInitialLoad()
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+
+    try await measure("reload") { await model.reload() }
+    try await measure("panel-open") { try await benchOpenPanel(model, lifecycle) }
+    try await measure("reset-check") { _ = try await lifecycle.checkActiveAccount() }
+    try await measure("cli-list") {
+      _ = try await model.handleCLIRequest(SnipCLIRequest(action: .listSnips(list: nil)))
+    }
+    try await measure("cli-add") {
+      _ = try await model.handleCLIRequest(
+        SnipCLIRequest(action: .add(content: "CLI \(UUID())", list: nil, agentContext: nil)))
+    }
+    try await measure("cli-add-to-list") {
+      _ = try await model.handleCLIRequest(
+        SnipCLIRequest(action: .add(content: "CLI \(UUID())", list: "Inbox", agentContext: nil)))
+    }
+    try await measure("add") {
+      let added = await model.add(content: "Added \(UUID())", origin: .quickEntry)
+      XCTAssertTrue(added)
+    }
+    try await measure("edit") {
+      let edited = await model.update(id: snips[0].id, content: "Edited \(UUID())")
+      XCTAssertTrue(edited)
+    }
+    var next = 1
+    try await measure("mark-done") {
+      let id = snips[next].id
+      next += 1
+      await model.setDoneNow(true, ids: [id], to: pasteboard)
+      XCTAssertEqual(model.snips.first { $0.id == id }?.isDone, true)
+    }
+    try await measure("undo-done") {
+      guard let toast = model.toast else { return }
+      await model.performToastActionNow(toast)
+    }
+    try await measure("delete") {
+      let id = snips[next].id
+      next += 1
+      await model.deleteSelectionNow(ids: [id])
+      XCTAssertFalse(model.snips.contains { $0.id == id })
+    }
+
+    // The calls behind the iOS model's load, edit and Done, without a simulator.
+    let session = SavedSnipsSession(library: assembly.library, userActions: assembly.userActions,
+      userActionsFactory: assembly.userActionsFactory, recoveryScope: assembly.recoveryScope)
+    let handler = lifecycle.makeCloudSyncHandler(operationGate: AsyncOperationGate())
+    func states() async { _ = try? await handler.syncedAttachmentStates() }
+    try await measure("ios-load") {
+      _ = await session.state(sortedBy: .manual)
+      await states()
+    }
+    try await measure("ios-edit") {
+      _ = try await session.performUserCommandWithResult(.update(id: snips[0].id, content: "iOS \(UUID())",
+        attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
+      _ = await session.refreshRecovery()
+      await states()
+    }
+    try await measure("ios-mark-done") {
+      let id = snips[next].id
+      next += 1
+      let change = try await session.setDone(ids: [id], done: true, sortedBy: .manual)
+      XCTAssertTrue(change.didChange)
+      _ = await session.refreshRecovery()
+      await states()
+    }
+  }
+}
