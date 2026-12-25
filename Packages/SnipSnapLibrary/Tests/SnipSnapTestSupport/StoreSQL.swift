@@ -42,6 +42,13 @@ public enum StoreSQL {
     }
   }
 
+  /// How the store defines its tables and indexes.
+  public static func schema(on storeURL: URL) throws -> [String] {
+    try withDatabase(storeURL) {
+      try strings("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name", in: $0)
+    }
+  }
+
   /// Takes back the last `duplicateFirstRow(of:on:)`.
   public static func removeLastRow(of table: String, on storeURL: URL) throws {
     try run(["DELETE FROM \(table) WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"], on: storeURL)
