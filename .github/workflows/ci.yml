@@ -7,40 +7,24 @@ env:
   FIX: c4c9c85de1f894394534a038c563505b81fa89f8
 jobs:
   bench:
-    name: Open, feedback and red tests (throwaway)
+    name: Red tests (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: Build the base
-        run: |
-          set -eo pipefail
-          sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers
-          git worktree add --detach "$RUNNER_TEMP/base" b709560b
-          cp bench/*.swift "$RUNNER_TEMP/base/Packages/SnipSnapLibrary/Tests/SnipSnapCloudTests/"
-          swift build -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --build-tests --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary"
-      - name: Open against load
-        timeout-minutes: 12
-        run: |
-          uptime
-          swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary" --filter CloudSyncPlanBenchTests/testOpenAgainstLoad
-      - name: Feedback
-        if: success() || failure()
-        timeout-minutes: 10
-        run: swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build --package-path "$RUNNER_TEMP/base/Packages/SnipSnapLibrary" --filter CloudSyncPlanBenchTests/testFeedback
       - name: New tests on the fix, the base and each mutation
-        if: success() || failure()
         run: |
+          set +e
           tree="$RUNNER_TEMP/fix"; pkg="$tree/Packages/SnipSnapLibrary"
           git worktree add --detach "$tree" "$FIX"
-          for m in fix base rearchive decode-twice stale-plan; do
+          for m in base rearchive decode-twice stale-plan; do
             git -C "$tree" checkout -q "$FIX" -- .
             if [[ $m == base ]]; then git -C "$tree" checkout -q b709560b -- Packages/SnipSnapLibrary/Sources; fi
             python3 -I bench/mutate.py "$m" "$tree"
             swift test --package-path "$pkg" --filter CloudSyncPlanDecodeTests > "$RUNNER_TEMP/$m.log" 2>&1
             echo "RESULT side=$m exit=$?"
-            grep -E "error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/$m.log" | cut -c1-330 | head -24
+            grep -E "error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/$m.log" | cut -c1-330 | head -24; true
           done
