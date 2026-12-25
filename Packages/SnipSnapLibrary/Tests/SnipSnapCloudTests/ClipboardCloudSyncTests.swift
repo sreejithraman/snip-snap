@@ -1530,6 +1530,38 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
     }
 
+    /// The app clears an unchanged pass's pending marks, so it must not get one for a file just pinned.
+    @Test func aFilePinnedWhileAnIdlePassChecksFilesIsUploadedByThatPass() async throws {
+        let cloud = ClipboardTestCloud(); let client = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let source = client.root.appendingPathComponent("local.txt")
+        try FileManager.default.createDirectory(at: client.root, withIntermediateDirectories: true)
+        try Data("local bytes".utf8).write(to: source)
+        let file = ClipboardEntry(items: [.init(representations: [
+            .init(type: "public.file-url", data: Data(source.absoluteString.utf8))
+        ])])
+        try await client.store.insert(entry("shared"))
+        try await client.store.insert(file)
+        let pinsFile = ClipboardUnobservedOptIn()
+        pinsFile.isOn = false
+        let sync = ClipboardCloudSyncService(store: client.store, syncRootURL: client.root,
+                                             makeTransport: { _ in cloud }, settledCheck: {
+            guard pinsFile.isOn else { return }
+            pinsFile.isOn = false
+            try await client.store.setPinned(true, id: file.id)
+        })
+        func isUnchanged() async throws -> Bool {
+            if case .unchanged = try await sync.synchronizeChanges(generation: "account-generation-A", isEnabled: { true }) { true } else { false }
+        }
+        for _ in 0..<6 where try await isUnchanged() { break }
+        #expect(try await cloud.fetch().entries[file.id] == nil)
+
+        pinsFile.isOn = true
+        #expect(try await !isUnchanged())
+        #expect(!pinsFile.isOn, "The pass never checked the settled files")
+        #expect(try await cloud.fetch().entries[file.id] != nil)
+    }
+
     @Test func aResultDroppedByStopIsReturnedAgain() async throws {
         let client = ClipboardClient(ClipboardTestCloud())
         defer { try? FileManager.default.removeItem(at: client.root) }
@@ -1649,6 +1681,25 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         try await b.run()
         #expect(await cloud.serial == version + 1)
         #expect(try await a.run().entries.map(\.modifiedAt) == unpinned.entries.map(\.modifiedAt))
+    }
+
+    @Test func aSharedFileTheUserCannotCopyIsRestoredByTheNextFullPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        _ = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let file = try #require(try await b.store.load().entries.first?.ownedFiles.first)
+        let copy = try b.files.url(for: file)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: copy.path)
+        try #require(!FileManager.default.isReadableFile(atPath: copy.path))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+
+        try Data("shared".utf8).write(to: copy)
+        try await b.store.insert(entry("makes the next pass a full one"))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
     }
 
     @Test func localFileReferencesDoNotEvictSharedHistory() async throws {
