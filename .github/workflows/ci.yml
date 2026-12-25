@@ -4,18 +4,14 @@ on:
 permissions:
   contents: read
 jobs:
-  failing:
-    name: Reader tests in full (throwaway)
+  mutations:
+    name: Deliberate breaks (throwaway)
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/xcode
-      - run: |
-          set -o pipefail
-          status=0; swift test --package-path Packages/SnipSnapLibrary > out.log 2>&1 || status=$?
-          grep -v "CoreData" out.log | grep -E "\.swift:[0-9]+: error|error: -|Fatal|failed|Executed" | cut -c1-900 | tail -80 || true
-          exit $status
+      - run: bash bench/mutations.sh
   actions:
     name: Action timings on four versions (throwaway)
     runs-on: xcode-27
@@ -39,7 +35,7 @@ jobs:
             round=$((round + 1)); BENCH_SIZES=5000,1000,100 bash bench/run.sh $side $round testActions || echo "FAILED $side"
           done
       - name: Sync events
-        if: always()
+        if: success() || failure()
         run: |
           round=0
           for side in base rows reuse reuse rows base; do

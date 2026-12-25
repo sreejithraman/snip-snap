@@ -53,11 +53,11 @@ final class ActionBench: XCTestCase {
       let target = snips[10 + index * 10].id
       try await time("open-after-a-change", index) {
         let state = await session.state(sortedBy: .manual)
-        XCTAssertGreaterThanOrEqual(state.snips.count, count - 20)
+        XCTAssertGreaterThanOrEqual(state.snapshot.snips.count, count - 20)
       }
       try await time("open-again", index) {
         let state = await session.state(sortedBy: .manual)
-        XCTAssertGreaterThanOrEqual(state.snips.count, count - 20)
+        XCTAssertGreaterThanOrEqual(state.snapshot.snips.count, count - 20)
       }
       try await time("edit", index) {
         let result = try await session.performUserCommandWithResult(.update(id: target, content: "Edited \(UUID())",
@@ -95,7 +95,7 @@ final class ActionBench: XCTestCase {
       }
       try await time("launch-and-first-read", index) {
         let state = await makeSession(try assemble()).state(sortedBy: .manual)
-        XCTAssertGreaterThanOrEqual(state.snips.count, count - 20)
+        XCTAssertGreaterThanOrEqual(state.snapshot.snips.count, count - 20)
       }
     }
     for name in order {
