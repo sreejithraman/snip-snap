@@ -49,7 +49,9 @@ package struct RuntimeTrace: Sendable {
     Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown")
   private static let build = AppDiagnosticEventStore.safeVersion(
     Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown")
-  private static let logger = Logger(subsystem: "SnipSnap", category: "Runtime")
+  // `Logger.isEnabled(type:)` needs macOS and iOS 26.4; `OSLog` answers on every supported version.
+  private static let log = OSLog(subsystem: "SnipSnap", category: "Runtime")
+  private static let logger = Logger(log)
 
   package struct Event: Sendable {
     package let component: Component
@@ -93,7 +95,7 @@ package struct RuntimeTrace: Sendable {
   package static let live = RuntimeTrace { event in
     if event.persisted {
       logger.notice("\(event.line, privacy: .public)")
-    } else if logger.isEnabled(type: .debug) {
+    } else if log.isEnabled(type: .debug) {
       logger.debug("\(event.line, privacy: .public)")
     }
   }

@@ -50,6 +50,39 @@ final class SnipCLIAppLifecycleTests: XCTestCase {
   }
 
   @MainActor
+  func testStopGivesUpOnAStoreLockAnotherProcessHolds() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    let lifecycle = SnipCLIAppLifecycle(store: store, instance: instance())
+    try await lifecycle.start(reconcile: { "checked" }, scheduleSync: {}).value
+
+    let lock = root.appendingPathComponent("Agent/Commands/requests.lock")
+    let holder = Process()
+    holder.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+    // Reports once it holds the lock, then keeps it until its input closes.
+    holder.arguments = ["-k", lock.path, "/bin/sh", "-c", "echo held; cat"]
+    let input = Pipe()
+    let output = Pipe()
+    holder.standardInput = input
+    holder.standardOutput = output
+    try holder.run()
+    defer { if holder.isRunning { holder.terminate() } }
+    XCTAssertEqual(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self), "held\n")
+
+    do {
+      try await lifecycle.stop(waitingAtMost: .milliseconds(100))
+      XCTFail("Stopping must report that it left the session's markers behind.")
+    } catch SnipLibraryError.storeUnavailable {}
+    XCTAssertTrue(holder.isRunning, "Quitting must go ahead while the lock is still held.")
+
+    try input.fileHandleForWriting.close()
+    holder.waitUntilExit()
+    let ready = try await store.appReadiness()
+    XCTAssertNil(ready, "The abandoned cleanup finishes once the lock is free.")
+  }
+
+  @MainActor
   func testOverlappingForegroundReconciliationWaitsAndRunsOneTrailingCheck() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
