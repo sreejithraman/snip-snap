@@ -253,6 +253,31 @@ private final class ClipboardRecordDatabase: Sendable {
         #expect(try String(contentsOf: copy, encoding: .utf8) == "lost")
     }
 
+    /// The unpin has to go out with the good file from iCloud, not the damaged one it was found with.
+    @Test(arguments: ["shared", "SHARED BYTES"])
+    func aFileDamagedWhileTheAppWasClosedNeverReplacesTheOneInICloud(damage: String) async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        let fresh = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles(); fresh.removeFiles() }
+        try await sender.pinFiles(["shared bytes"])
+        try await sender.run()
+        let entry = try #require(try await receiver.run().entries.first)
+        try await receiver.store.setPinned(false, id: entry.id)
+        let copy = try receiver.store.files.url(for: try #require(entry.ownedFiles.first))
+        try Data(damage.utf8).write(to: copy)
+
+        let relaunched = receiver.relaunched()
+        try await relaunched.run(); try await relaunched.run()
+        try await sender.run()
+        for device in [relaunched, sender, fresh] {
+            let received = try #require(try await device.run().entries.first)
+            let file = try device.store.files.url(for: try #require(received.ownedFiles.first))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "shared bytes")
+            #expect(!received.isPinned)
+        }
+    }
+
     @Test func aDamagedDownloadIsRefusedAndFetchedAgain() async throws {
         let database = try ClipboardRecordDatabase()
         let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
@@ -358,6 +383,33 @@ private final class ClipboardRecordDatabase: Sendable {
         await expectTries(4)
         device.sync.stop()
         await expectTries(5)
+    }
+
+    @Test func aRefusalIsForgottenOnceNothingIsLeftToUpload() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["kept", "removed elsewhere"])
+        try await device.run(); try await other.run()
+        let removed = try #require(try await device.store.load().entries.first)
+        try await device.store.setPinned(true, id: removed.id)
+        database.refuseSaves(.quotaExceeded)
+        for _ in 0..<5 {
+            await #expect(throws: CKError.self) { try await device.run() }
+            device.clock.advance(.seconds(300))
+        }
+        database.acceptSaves()
+        try await other.store.delete(id: removed.id)
+        try await other.run()
+        try await device.run()
+
+        try await device.insert(["refused later"])
+        database.refuseSaves(.quotaExceeded)
+        await #expect(throws: CKError.self) { try await device.run() }
+        let tries = database.saveTries
+        device.clock.advance(.seconds(30))
+        await #expect(throws: CKError.self) { try await device.run() }
+        #expect(database.saveTries == tries + 1, "The first refusal waits 30 seconds, not five minutes")
     }
 
     @Test func aRefusedUploadDoesNotHoldBackDownloads() async throws {
