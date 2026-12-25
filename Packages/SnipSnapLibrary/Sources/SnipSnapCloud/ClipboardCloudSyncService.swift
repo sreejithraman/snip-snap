@@ -558,7 +558,7 @@ package actor ClipboardPayloadWorker {
                     for file in payload.entry.ownedFiles where liveFiles.contains(file.id) {
                         guard let data = payload.files[file.id] else { throw ClipboardCloudError.invalidPayload }
                         try cancellation.check()
-                        if try changed.contains(payload.entry.id) || !FileManager.default.fileExists(atPath: files.url(for: file).path) {
+                        if try changed.contains(payload.entry.id) || !hasUsableFile(file, byteCount: data.count) {
                             try files.importOwnedFile(file, data: data)
                             importCount += 1
                         }
@@ -606,6 +606,14 @@ package actor ClipboardPayloadWorker {
 
         encodedCache = encodedCache.filter { outgoing[$0.key] != nil }
         return (local, shared, outgoing, Set(outgoing.filter { remote.entries[$0.key] != $0.value }.map(\.key)))
+    }
+
+    /// Whether the user could copy the file: a readable regular file of the shared size.
+    private func hasUsableFile(_ file: ClipboardOwnedFile, byteCount: Int) throws -> Bool {
+        let url = try files.url(for: file)
+        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        return values?.isRegularFile == true && values?.fileSize == byteCount
+            && FileManager.default.isReadableFile(atPath: url.path)
     }
 
     /// The entry as other devices get it: marked as shared, with no path from this device.

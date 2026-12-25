@@ -1670,6 +1670,25 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(try await a.run().entries.map(\.modifiedAt) == unpinned.entries.map(\.modifiedAt))
     }
 
+    @Test func aSharedFileTheUserCannotCopyIsRestoredByTheNextFullPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        _ = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let file = try #require(try await b.store.load().entries.first?.ownedFiles.first)
+        let copy = try b.files.url(for: file)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: copy.path)
+        try #require(!FileManager.default.isReadableFile(atPath: copy.path))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+
+        try Data("shared".utf8).write(to: copy)
+        try await b.store.insert(entry("makes the next pass a full one"))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+    }
+
     @Test func localFileReferencesDoNotEvictSharedHistory() async throws {
         let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
         defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
