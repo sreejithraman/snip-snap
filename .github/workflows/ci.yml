@@ -8,7 +8,7 @@ env:
   FIX: 54fac38171a300d79be78568be87465fffb46061
 jobs:
   corrupt:
-    name: Two rows under one key, both sides (throwaway)
+    name: Which duplicate row is updated (throwaway)
     runs-on: xcode-27
     timeout-minutes: 50
     steps:
@@ -21,31 +21,13 @@ jobs:
           set -eo pipefail
           bash bench/build.sh fix "$FIX"
           bash bench/build.sh base "$BASE"
-      - name: Same outcome
+      - name: Detail
         run: |
-          set +e
-          bash bench/corrupt.sh fix; a=$?
-          bash bench/corrupt.sh base; b=$?
-          cat "$RUNNER_TEMP/base-corrupt.txt" | sed 's/^/BASE /'
-          diff "$RUNNER_TEMP/base-corrupt.txt" "$RUNNER_TEMP/fix-corrupt.txt"; d=$?
-          echo "CORRUPT diff status=$d"
-          exit $((a + b + d))
-  large:
-    name: Receive 5000 on both sides (throwaway)
-    runs-on: xcode-27
-    timeout-minutes: 58
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/xcode
-      - name: Build
-        run: |
-          set -eo pipefail
-          bash bench/build.sh fix "$FIX"
-          bash bench/build.sh base "$BASE"
-      - name: Time
-        run: |
-          export BENCH_LIMIT_S=2400
-          BENCH_PLAN=update:5000:100:1,receive:5000:0:1 bash bench/test.sh fix testPlan
-          BENCH_PLAN=update:5000:100:1,receive:5000:0:1 bash bench/test.sh base testPlan
+          export SWIFT_DETERMINISTIC_HASHING=1
+          for side in fix base; do
+            for launch in 1 2; do
+              swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --skip-build \
+                --package-path "$RUNNER_TEMP/$side/Packages/SnipSnapLibrary" --filter "CorruptCompare/testDetail" 2>&1 \
+                | grep -E "DETAIL|error|Executed" | sed "s/^/SIDE $side $launch /"
+            done
+          done

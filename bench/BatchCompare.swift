@@ -73,6 +73,19 @@ final class CorruptCompare: XCTestCase {
     file.write(Data("FINISHED cases=\(index)\n".utf8))
   }
 
+  /// Which of two differing snip rows an update changes, several times over.
+  func testDetail() async throws {
+    for attempt in 0..<4 {
+      for action in ["acknowledge", "update", "replay"] {
+        detail = []
+        let result = try await outcome("ZSTOREDSNIPRECORD", "ZCONTENT = 'copy ' || ZCONTENT", action)
+        for line in detail { print("DETAIL attempt=\(attempt) action=\(action) \(line)") }
+        print("DETAIL attempt=\(attempt) action=\(action) result \(result)")
+      }
+    }
+  }
+  private var detail: [String] = []
+
   private func id(_ value: UInt8) -> UUID {
     UUID(uuid: (value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
   }
@@ -163,6 +176,7 @@ final class CorruptCompare: XCTestCase {
       let after = try CompareRun(seed: 0).dump(url).filter { $0.hasPrefix(table + " ") }.count
       XCTAssertGreaterThan(before, 0, table)
       XCTAssertEqual(after, before * 2, table)
+      if table == "ZSTOREDSNIPRECORD" { detail += try await store.benchOrders(a.snipID, d.snipID) }
     }
 
     func update(_ old: CloudLocalSnipMutation, _ text: String, conflict: CloudConflictInput? = nil) -> CloudFullBatchItem {
@@ -205,6 +219,8 @@ final class CorruptCompare: XCTestCase {
     } catch {
       ending = "error \(error)"
     }
+    detail.append("stored " + (try StoreDump.strings(url,
+      "SELECT Z_PK || '=' || ZCONTENT FROM ZSTOREDSNIPRECORD ORDER BY Z_PK")).joined(separator: ", "))
     let rows = try CompareRun(seed: 0).dump(url)
     let digest = SHA256.hash(data: Data(rows.joined(separator: "\n").utf8)).prefix(8)
       .map { String(format: "%02x", $0) }.joined()
@@ -240,6 +256,24 @@ private extension SwiftDataSnipLibrary {
     let context = Self.makeContext(container: try XCTUnwrap(container))
     try edit(context)
     try context.save()
+  }
+  /// The order rows come back in, before and after unsaved edits. Nothing is saved.
+  func benchOrders(_ first: UUID, _ second: UUID) throws -> [String] {
+    let context = Self.makeContext(container: try XCTUnwrap(container))
+    let ids = [first, second]
+    func all() throws -> String {
+      try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.content).joined(separator: ", ")
+    }
+    func keyed() throws -> String {
+      try context.fetch(FetchDescriptor<StoredSnipRecord>(predicate: #Predicate { ids.contains($0.id) }))
+        .map(\.content).joined(separator: ", ")
+    }
+    var lines = ["order all: \(try all())", "order all again: \(try all())", "order keyed: \(try keyed())"]
+    context.insert(StoredRequestRecord(id: UUID()))
+    lines.append("order all, other table edited: \(try all())")
+    try context.fetch(FetchDescriptor<StoredSnipRecord>()).first { $0.id == first }?.isDone.toggle()
+    lines.append("order all, one row edited: \(try all())")
+    return lines
   }
   func benchPublications() throws -> [(attachmentID: UUID, snipID: UUID, identity: CloudTextStorageIdentity)] {
     let context = Self.makeContext(container: try XCTUnwrap(container))
