@@ -62,6 +62,46 @@ final class LibraryReadCountTests: XCTestCase {
     }
   }
 
+  func testARefusedCommandReadsTheLibraryOnceAndACancelledOneNotAtAll() async throws {
+    let world = try await World(sync: true, contents: ["Kept"])
+    defer { world.remove() }
+    let session = world.session
+
+    try await world.persistence.recordAttention(.storeReadFailed)
+    let refused = try await fullReads {
+      do {
+        _ = try await session.performLibraryCommand(update(UUID(), "Nowhere"), sortedBy: .manual)
+        XCTFail("A snip that does not exist can't be edited")
+      } catch SnipLibraryError.snipNotFound {}
+    }
+    XCTAssertEqual(refused, 1)
+    let undecided = try await fullReads {
+      do {
+        _ = try await session.performLibraryCommand(sortedBy: .manual) { _ in
+          throw SnipLibraryError.invalidList
+        }
+        XCTFail("The decision's error must reach the caller")
+      } catch SnipLibraryError.invalidList {}
+    }
+    XCTAssertEqual(undecided, 1)
+    let healthy = try await world.persistence.snapshot()
+    XCTAssertNil(healthy.attentionReason, "The library was read, so it is healthy again")
+
+    let cancelled = try await fullReads {
+      let task = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        _ = try await session.performLibraryCommand(addCommand("Cancelled"), sortedBy: .manual)
+      }
+      do {
+        try await task.value
+        XCTFail("A cancelled command must not run")
+      } catch is CancellationError {}
+    }
+    XCTAssertEqual(cancelled, 0)
+    let kept = try await session.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(kept.snips.map(\.content), ["Kept"])
+  }
+
   func testCheckingForACloudResetReadsNoLibrary() async throws {
     let world = try await World(sync: true, contents: ["Kept"])
     defer { world.remove() }

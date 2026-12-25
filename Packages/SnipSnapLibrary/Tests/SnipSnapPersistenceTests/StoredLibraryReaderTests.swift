@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SQLite3
 import SnipSnapCore
@@ -63,28 +64,38 @@ final class StoredLibraryReaderTests: XCTestCase {
     }
   }
 
-  func testTheReaderRefusesARowWithoutAnID() async throws {
-    for column in ["ZID", "ZLISTID", "ZREQUESTID"] {
-      let container = try await openContainer(of: try await makeLibrary())
+  func testARowWithoutAnIDIsRefusedInsteadOfCrashing() async throws {
+    let ids = [
+      ("ZSTOREDSNIPRECORD", "ZID"), ("ZSTOREDSNIPRECORD", "ZLISTID"),
+      ("ZSTOREDSNIPRECORD", "ZREQUESTID"), ("ZSTOREDLISTRECORD", "ZID"),
+      ("ZSTOREDATTACHMENTRECORD", "ZID"), ("ZSTOREDSNIPATTACHMENTREFERENCE", "ZSNIPID"),
+      ("ZSTOREDSNIPATTACHMENTREFERENCE", "ZATTACHMENTID"), ("ZSTOREDREQUESTRECORD", "ZID"),
+      ("ZSTOREDSNIPPINRECORD", "ZID"), ("ZSTOREDSNIPDONERECORD", "ZID"),
+    ]
+    for (table, column) in ids {
+      let library = try await makeLibrary()
       try StoreSQL.run(
-        ["UPDATE ZSTOREDSNIPRECORD SET \(column) = NULL WHERE Z_PK = 1"], on: storeURL)
-      let reader = try StoredLibraryReader(container: container)
-      XCTAssertThrowsError(try reader.rows(), column) {
-        XCTAssertTrue($0 is StoredLibraryReader.UnreadableRow, column)
-      }
+        ["UPDATE \(table) SET \(column) = NULL WHERE Z_PK = (SELECT MIN(Z_PK) FROM \(table))"],
+        on: storeURL)
+      try await assertRefusedByTheReader(library, "\(table) \(column)")
       try FileManager.default.removeItem(at: root)
     }
   }
 
-  func testAStoreWithTheSameRowTwiceIsRefused() async throws {
-    for table in ["LIST", "ATTACHMENT", "SNIPPIN", "SNIPDONE", "LIBRARYMETADATA"] {
-      _ = try await makeLibrary()
-      try StoreSQL.duplicateFirstRow(of: "ZSTORED\(table)RECORD", on: storeURL)
-      XCTAssertThrowsError(try SwiftDataSnipLibrary(storeURL: storeURL), table) {
-        XCTAssertEqual($0 as? SnipLibraryError, .invalidStore, table)
-      }
+  func testAStoreWithTheSameRowTwiceIsRefusedByTheReader() async throws {
+    for duplicate in DuplicateRow.allCases {
+      let library = try await makeLibrary()
+      try duplicate.add(to: storeURL)
+      try await assertRefusedByTheReader(library, "\(duplicate)")
       try FileManager.default.removeItem(at: root)
     }
+  }
+
+  func testReadersShareAModelThatCannotChange() throws {
+    let model = try XCTUnwrap(StoredLibraryReader.model)
+    // Core Data has no public way to ask.
+    XCTAssertTrue(model.responds(to: NSSelectorFromString("isEditable")))
+    XCTAssertEqual(model.value(forKey: "isEditable") as? Bool, false)
   }
 
   func testReadsAStoreFromAnOlderVersionWithoutSwiftDataObjects() async throws {
@@ -276,6 +287,33 @@ final class StoredLibraryReaderTests: XCTestCase {
       XCTFail("\(name): only SwiftData refused, with \(error)")
     }
     return nil
+  }
+
+  /// Requires an open library and a new one to refuse the store without asking SwiftData, and to
+  /// leave it as it was.
+  private func assertRefusedByTheReader(_ library: SwiftDataSnipLibrary, _ name: String) async throws {
+    let rows = try StoreSQL.rows(on: storeURL)
+    let url = storeURL
+    let events = Mutex<[AppDiagnosticEvent]>([])
+    let objectReads = try await objectReads {
+      let reader = try StoredLibraryReader(container: try await openContainer(of: library))
+      XCTAssertThrowsError(try reader.rows(), name) {
+        XCTAssertEqual($0 as? SnipLibraryError, .invalidStore, name)
+      }
+      do {
+        _ = try await library.checkedSnapshot(sortedBy: .manual)
+        XCTFail("\(name): an open library must refuse the store")
+      } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, name) }
+      XCTAssertThrowsError(
+        try SwiftDataSnipLibrary(
+          storeURL: url,
+          diagnostics: AppDiagnosticRecorder { event in events.withLock { $0.append(event) } }),
+        name
+      ) { XCTAssertEqual($0 as? SnipLibraryError, .invalidStore, name) }
+    }
+    XCTAssertEqual(objectReads, 0, name)
+    XCTAssertEqual(events.withLock { $0 }, [], name)
+    XCTAssertEqual(try StoreSQL.rows(on: storeURL), rows, name)
   }
 
   private func objectReads(_ operation: () async throws -> Void) async throws -> Int {

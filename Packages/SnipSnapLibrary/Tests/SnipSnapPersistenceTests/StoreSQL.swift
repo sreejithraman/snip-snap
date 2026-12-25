@@ -42,6 +42,20 @@ enum StoreSQL {
     }
   }
 
+  /// Every stored value in every table the app owns.
+  static func rows(on storeURL: URL) throws -> [String] {
+    try withDatabase(storeURL) { database in
+      let tables = try strings(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ZSTORED%' ORDER BY name",
+        in: database)
+      return try tables.flatMap { table -> [String] in
+        let values = try strings("SELECT name FROM pragma_table_info('\(table)')", in: database)
+          .map { "quote(\"\($0)\")" }.joined(separator: " || ',' || ")
+        return try strings("SELECT '\(table) ' || \(values) FROM \(table) ORDER BY 1", in: database)
+      }
+    }
+  }
+
   static func strings(_ sql: String, in database: OpaquePointer) throws -> [String] {
     var statement: OpaquePointer?
     defer { sqlite3_finalize(statement) }

@@ -8,14 +8,20 @@ import SwiftData
 /// It opens the store that `container` has already created and migrated. It is read-only and never
 /// migrates, so it can't change the store.
 final class StoredLibraryReader: Sendable {
+  /// A value this reader doesn't understand. SwiftData may still read it.
   struct UnreadableRow: Error {}
 
   private let coordinator: NSPersistentStoreCoordinator
 
-  // Core Data makes a model immutable once a coordinator uses it.
-  nonisolated(unsafe) private static let model = NSManagedObjectModel.makeManagedObjectModel(
-    for: Schema(versionedSchema: SnipSnapSchemaV10.self)
-  )
+  // Core Data makes a model immutable once a coordinator uses it. That happens here, so readers on
+  // different threads never share a model that can still change.
+  nonisolated(unsafe) static let model: NSManagedObjectModel? = {
+    let model = NSManagedObjectModel.makeManagedObjectModel(
+      for: Schema(versionedSchema: SnipSnapSchemaV10.self)
+    )
+    if let model { _ = NSPersistentStoreCoordinator(managedObjectModel: model) }
+    return model
+  }()
 
   init(container: ModelContainer) throws {
     guard let model = Self.model, let url = container.configurations.first?.url else {
@@ -51,7 +57,7 @@ final class StoredLibraryReader: Sendable {
 
   private static func rows(in context: NSManagedObjectContext) throws -> StoredLibraryRows {
     let id = "id" as NSString
-    return StoredLibraryRows(
+    return try StoredLibraryRows(
       snips: try snips(in: context),
       lists: try fetch(
         StoredListRecord.self, ["id", "name", "systemImage", "colorPresetID", "position"], in: context
@@ -77,26 +83,21 @@ final class StoredLibraryReader: Sendable {
         )
       },
       references: try fetch(
-        StoredSnipAttachmentReference.self, ["snipID", "attachmentID", "position"], in: context
+        StoredSnipAttachmentReference.self, ["id", "snipID", "attachmentID", "position"], in: context
       ).map { row in
         StoredLibraryRows.ReferenceRow(
+          id: try row.text(id),
           snipID: try row.uuid("snipID"),
           attachmentID: try row.uuid("attachmentID"),
           position: Int(try row.integer("position"))
         )
       },
-      requestIDs: Set(
-        try fetch(StoredRequestRecord.self, ["id"], in: context).map { try $0.uuid(id) }
-      ),
+      requestIDs: try fetch(StoredRequestRecord.self, ["id"], in: context).map { try $0.uuid(id) },
       metadata: try metadata(in: context),
-      pinnedAt: try Dictionary(
-        uniqueStoredRows: fetch(StoredSnipPinRecord.self, ["id", "pinnedAt"], in: context)
-          .map { (try $0.uuid(id), try $0.date("pinnedAt")) }
-      ),
-      doneAt: try Dictionary(
-        uniqueStoredRows: fetch(StoredSnipDoneRecord.self, ["id", "doneAt"], in: context)
-          .map { (try $0.uuid(id), try $0.date("doneAt")) }
-      )
+      pinnedAt: try fetch(StoredSnipPinRecord.self, ["id", "pinnedAt"], in: context)
+        .map { (try $0.uuid(id), try $0.date("pinnedAt")) },
+      doneAt: try fetch(StoredSnipDoneRecord.self, ["id", "doneAt"], in: context)
+        .map { (try $0.uuid(id), try $0.date("doneAt")) }
     )
   }
 
@@ -139,21 +140,19 @@ final class StoredLibraryReader: Sendable {
 
   private static func metadata(
     in context: NSManagedObjectContext
-  ) throws -> [String: StoredLibraryRows.MetadataRow] {
+  ) throws -> [(String, StoredLibraryRows.MetadataRow)] {
     let id = "id" as NSString, orderKey = "orderKeyData" as NSString
     let desiredName = "desiredName" as NSString
-    return try Dictionary(
-      uniqueStoredRows: fetch(
-        StoredLibraryMetadataRecord.self, [id, orderKey, desiredName], in: context
-      ).map { row in
-        (
-          try row.text(id),
-          StoredLibraryRows.MetadataRow(
-            orderKeyData: try row.data(orderKey), desiredName: row.optionalText(desiredName)
-          )
+    return try fetch(
+      StoredLibraryMetadataRecord.self, [id, orderKey, desiredName], in: context
+    ).map { row in
+      (
+        try row.text(id),
+        StoredLibraryRows.MetadataRow(
+          orderKeyData: try row.data(orderKey), desiredName: row.optionalText(desiredName)
         )
-      }
-    )
+      )
+    }
   }
 
   private static func fetch<Record: PersistentModel>(
@@ -172,8 +171,11 @@ final class StoredLibraryReader: Sendable {
     let values: NSDictionary
 
     func uuid(_ key: NSString) throws -> UUID {
-      guard let value = values.object(forKey: key) as? NSUUID else { throw UnreadableRow() }
-      return value as UUID
+      let value = values.object(forKey: key)
+      if let value = value as? NSUUID { return value as UUID }
+      // Every ID is required, so a row without one is damaged. SwiftData crashes on it.
+      guard value != nil, !(value is NSNull) else { throw SnipLibraryError.invalidStore }
+      throw UnreadableRow()
     }
 
     func date(_ key: NSString) throws -> Date {
