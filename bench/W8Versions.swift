@@ -13,6 +13,55 @@ private func text(_ value: String, _ time: Double) -> ClipboardEntry {
     ])
 }
 
+private struct SharedCloudFile: Codable, Equatable {
+    var entries: [UUID: Data] = [:]
+    var tombstones: [UUID: Date] = [:]
+    var retentionTombstones: [UUID: Date] = [:]
+    var unpinnedThrough: [UUID: Date]?
+    var serial = 0
+}
+
+/// iCloud stands in as one file, so every build sees what the last one left.
+private actor FolderCloud: ClipboardCloudTransport {
+    let url: URL
+    private(set) var fetches = 0
+    private(set) var saves = 0
+    init(_ url: URL) { self.url = url }
+    private func read() throws -> SharedCloudFile {
+        guard FileManager.default.fileExists(atPath: url.path) else { return SharedCloudFile() }
+        return try JSONDecoder().decode(SharedCloudFile.self, from: Data(contentsOf: url))
+    }
+    func fetch() async throws -> ClipboardCloudSnapshot {
+        fetches += 1
+        let file = try read(), version = file.serial == 0 ? nil : Data(String(file.serial).utf8)
+        #if W8_B50 || W8_V061
+        return ClipboardCloudSnapshot(entries: file.entries, tombstones: file.tombstones,
+                                      retentionTombstones: file.retentionTombstones, version: version)
+        #else
+        return ClipboardCloudSnapshot(entries: file.entries, tombstones: file.tombstones, retentionTombstones: file.retentionTombstones,
+                                      unpinnedThrough: file.serial == 0 ? [:] : file.unpinnedThrough, version: version)
+        #endif
+    }
+    func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
+        saves += 1
+        var file = SharedCloudFile(entries: snapshot.entries, tombstones: snapshot.tombstones,
+                                   retentionTombstones: snapshot.retentionTombstones, serial: try read().serial + 1)
+        #if !W8_B50 && !W8_V061
+        file.unpinnedThrough = snapshot.unpinnedThrough
+        #endif
+        try JSONEncoder().encode(file).write(to: url, options: .atomic)
+    }
+    func deleteAll() async throws { fatalError("never asked for") }
+}
+
+@MainActor private func syncPass(_ sync: ClipboardCloudSyncService) async throws -> ClipboardHistoryState {
+    #if W8_B50
+    return try await sync.synchronize(mainSyncEnabled: true, clipboardSyncEnabled: true, generation: "bench")
+    #else
+    return try await sync.synchronize(generation: "bench", isEnabled: { true })
+    #endif
+}
+
 @Suite(.serialized) @MainActor struct W8Versions {
     private static let environment = ProcessInfo.processInfo.environment
     private var folder: URL { URL(fileURLWithPath: Self.environment["W8_FOLDER"]!, isDirectory: true) }
@@ -21,11 +70,28 @@ private func text(_ value: String, _ time: Double) -> ClipboardEntry {
 
     private func contents() throws -> [String: Data] {
         var found: [String: Data] = [:]
-        for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) where !path.hasSuffix(".lock") {
+        for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) {
             let file = folder.appendingPathComponent(path)
             if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { found[path] = try Data(contentsOf: file) }
         }
         return found
+    }
+    /// Files kept beside the history folder, so they never count as part of it.
+    private func beside(_ suffix: String) -> URL {
+        folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + suffix)
+    }
+    private func expected() throws -> ClipboardHistoryState {
+        try JSONDecoder().decode(ClipboardHistoryState.self, from: Data(contentsOf: beside(".expected")))
+    }
+    private func remember(_ state: ClipboardHistoryState) throws {
+        try JSONEncoder().encode(state).write(to: beside(".expected"))
+        try JSONEncoder().encode(contents()).write(to: beside(".bytes"))
+    }
+    /// Compares every file with the bytes the new build left.
+    private func byteReport() throws -> String {
+        let before = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: beside(".bytes"))), after = try contents()
+        let changed = before.filter { after[$0.key] != $0.value }.keys.sorted(), added = after.keys.filter { before[$0] == nil }.sorted()
+        return "files=\(before.count) contentFiles=\(before.keys.filter { $0.hasPrefix("clipboard-content/") }.count) changedOrMissing=\(changed) added=\(added)"
     }
     private func encoded(_ state: ClipboardHistoryState) throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
@@ -65,12 +131,15 @@ private func text(_ value: String, _ time: Double) -> ClipboardEntry {
             let pinBytes = try pin.map { try String(contentsOf: store.files.url(for: $0.ownedFiles[0]), encoding: .utf8) }
             let sameBytes = try encoded(reopened) == encoded(expected)
             print("RESULT versions role=convert build=\(build) loadedEqual=\(loadedEqual) loadLeftFileAlone=\(untouched) convertedEqual=\(reopened == expected) sameEncoding=\(sameBytes) entries=\(reopened.entries.count) pinnedFile=\(pinBytes ?? "MISSING") indexBytes=\(try Data(contentsOf: history).count)")
-            try JSONEncoder().encode(reopened).write(to: folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".expected"))
+            try remember(reopened)
         case "return":
-            let expected = try JSONDecoder().decode(ClipboardHistoryState.self, from: Data(contentsOf: folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".expected")))
+            let expected = try self.expected(), beforeOpening = try byteReport()
             let loaded = try await store.load()
             if Self.environment["W8_AFTER_RESET"] == nil {
-                print("RESULT versions role=return build=\(build) historyIsBack=\(loaded == expected)")
+                print("RESULT versions role=return build=\(build) historyIsBack=\(loaded == expected) entries=\(loaded.entries.count) beforeOpening[\(beforeOpening)] afterOpening[\(try byteReport())]")
+                // The next round starts from a history this build changed again.
+                try await store.insert(text("copied after going back \(UUID())", 600))
+                try remember(try await ClipboardHistoryStore(url: history).load())
             } else {
                 let next = try await store.insert(text("after the update", 500))
                 try await store.clearUnpinned()
@@ -78,23 +147,71 @@ private func text(_ value: String, _ time: Double) -> ClipboardEntry {
                 var kept: [Bool] = []
                 for aside in asides {
                     let state = try await ClipboardHistoryStore(url: aside).load()
-                    kept.append(state == expected && state.entries.flatMap(\.ownedFiles).allSatisfy { (try? Data(contentsOf: store.files.url(for: $0))) == Data("file bytes".utf8) })
+                    kept.append(state == expected && state.entries.flatMap(\.ownedFiles).allSatisfy { file in
+                        let bytes = try? String(contentsOf: store.files.url(for: file), encoding: .utf8)
+                        return bytes == "file bytes" || bytes == "remote bytes"
+                    })
                 }
                 print("RESULT versions role=return-after-reset build=\(build) loaded=\(loaded.entries.map(\.plainText)) saved=\(next.entries.count) setAsideWhole=\(kept)")
             }
+        case "sync":
+            let before = try await store.load(), cloud = FolderCloud(beside(".cloud"))
+            let removed = try JSONDecoder().decode(SharedCloudFile.self, from: Data(contentsOf: beside(".cloud"))).tombstones.keys
+            let sync = ClipboardCloudSyncService(store: store, syncRootURL: folder, makeTransport: { _ in cloud })
+            var passes = 0, settled = false
+            while !settled, passes < 6 {
+                passes += 1
+                if case .unchanged = try await sync.synchronizeChanges(generation: "bench", isEnabled: { true }) { settled = true }
+            }
+            let after = try await ClipboardHistoryStore(url: history).load(), kept = Set(after.entries.map(\.id))
+            let missing = before.entries.filter { !kept.contains($0.id) && !removed.contains($0.id) }
+            let remote = after.entries.filter { $0.plainText == "from another device" || $0.fileURLs.contains { $0.lastPathComponent == "remote.txt" } }
+            let bytes = try remote.flatMap(\.ownedFiles).map { try String(contentsOf: store.files.url(for: $0), encoding: .utf8) }
+            print("RESULT versions role=sync build=\(build) entries=\(before.entries.count)->\(after.entries.count) deletedElsewhereGone=\(removed.allSatisfy { !kept.contains($0) }) deletedElsewhere=\(removed.filter { id in before.entries.contains { $0.id == id } }.count) fromOtherDevice=\(remote.count) itsFile=\(bytes) otherEntriesMissing=\(missing.count) missingPinned=\(missing.filter(\.isPinned).count) settledAfterPass=\(settled ? passes : -1)")
+            try remember(after)
         #endif
         case "refuse":
-            let before = try contents()
+            let known = try self.expected().entries
+            let plain = known.first { !$0.isPinned && $0.ownedFiles.isEmpty }!, file = known.first { !$0.ownedFiles.isEmpty }!
+            let pinned = known.first { $0.isPinned && $0.ownedFiles.isEmpty } ?? file
+            // Another device's history: synced by this same build, so a refusal below isn't a broken stand-in.
+            let otherRoot = beside(".other-device"), cloud = FolderCloud(beside(".cloud"))
+            if !FileManager.default.fileExists(atPath: otherRoot.path) {
+                try FileManager.default.createDirectory(at: otherRoot, withIntermediateDirectories: true)
+                let other = ClipboardHistoryStore(url: otherRoot.appendingPathComponent("clipboard.json"))
+                let source = otherRoot.appendingPathComponent("remote.txt"); try Data("remote bytes".utf8).write(to: source)
+                let remoteFile = ClipboardEntry(capturedAt: Date(timeIntervalSince1970: 700), items: [
+                    .init(representations: [.init(type: "public.file-url", data: Data(source.absoluteString.utf8))])
+                ])
+                try await other.insert(remoteFile); try await other.setPinned(true, id: remoteFile.id)
+                try await other.insert(text("from another device", 710))
+                try await other.merge(ClipboardHistoryState(tombstones: [pinned.id: Date()]))
+                let synced = try await syncPass(ClipboardCloudSyncService(store: other, syncRootURL: otherRoot, makeTransport: { _ in cloud }))
+                print("RESULT versions role=other-device build=\(build) entries=\(synced.entries.count) saves=\(await cloud.saves)")
+            }
+            let cloudBefore = try Data(contentsOf: beside(".cloud")), fetches = await cloud.fetches, saves = await cloud.saves
+            let sync = ClipboardCloudSyncService(store: store, syncRootURL: folder, makeTransport: { _ in cloud })
             let clip = text("copied in the older build", 400)
-            let id = UUID()
             var results: [String] = []
-            results.append(await refused("load") { _ = try await store.load() })
-            results.append(await refused("insert") { try await store.insert(clip) })
-            results.append(await refused("merge") { try await store.merge(ClipboardHistoryState(entries: [clip])) })
-            results.append(await refused("delete") { try await store.delete(id: id) })
-            results.append(await refused("clear") { try await store.clearUnpinned() })
-            results.append(await refused("pin") { try await store.togglePinned(id: id) })
-            print("RESULT versions role=refuse build=\(build) \(results.joined(separator: " ")) folderUnchanged=\(try contents() == before)")
+            func attempt(_ name: String, _ body: () async throws -> Void) async throws {
+                let outcome = await refused(name, body)
+                results.append(outcome + (try byteReport().contains("changedOrMissing=[]") ? "" : "(CHANGED FILES)"))
+            }
+            try await attempt("open") { _ = try await store.load() }
+            try await attempt("copy") { try await store.insert(clip) }
+            try await attempt("repeatCopy") { try await store.insert(plain) }
+            try await attempt("saveFromApp") { try await store.merge(ClipboardHistoryState(entries: [clip])) }
+            try await attempt("pin") { try await store.togglePinned(id: plain.id) }
+            try await attempt("unpin") { try await store.setPinned(false, id: pinned.id) }
+            try await attempt("deletePinned") { try await store.delete(id: pinned.id) }
+            try await attempt("deleteFile") { try await store.delete(id: file.id) }
+            #if W8_MAIN
+            try await attempt("edit") { _ = try await store.editText(of: plain, to: "edited in the older build") }
+            #endif
+            try await attempt("sync") { _ = try await syncPass(sync) }
+            try await attempt("clear") { try await store.clearUnpinned() }
+            try await attempt("syncAgain") { _ = try await syncPass(sync) }
+            print("RESULT versions role=refuse build=\(build) \(results.joined(separator: " ")) \(try byteReport()) fetches=\(await cloud.fetches - fetches) uploads=\(await cloud.saves - saves) iCloudUnchanged=\(try Data(contentsOf: beside(".cloud")) == cloudBefore)")
         case "reset":
             let before = try contents()
             try JSONEncoder().encode("bound").write(to: folder.appendingPathComponent("clipboard-account-binding.json"))
