@@ -28,7 +28,7 @@ jobs:
             done
           }
           check events f24f75059e9fbeed300b714b2c3fd9a063809b94 'CloudSyncEventReadCountTests|CloudSyncPlanDecodeTests' fix separate-read reread-accepted stale-plan
-          check library ae17e513e3e6dff73a568f1beb2d095ebbad195b 'LibraryReadCountTests' fix eager-open no-swap-check cached-read
+          check library 04fc43d9aeacc7731a4aab436cebedfd64db8319 'LibraryReadCountTests' fix eager-open no-swap-check cached-read
           true
       - name: Event time, the parent branch against this layer
         run: |
