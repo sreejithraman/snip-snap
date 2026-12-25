@@ -9,7 +9,7 @@ import XCTest
 /// Every sync event compares all synced records with the local library. These tests pin how
 /// much archive work that takes and what the comparison must keep.
 final class CloudSyncPlanDecodeTests: XCTestCase {
-  func testASettledEventNeverArchivesAndDecodesEachRecordOncePerPlan() async throws {
+  func testASettledEventNeverArchivesOrDecodesAnUnchangedSnip() async throws {
     for count in [2, 12] {
       let fixture = try await PlanFixture(snipCount: count)
       defer { fixture.remove() }
@@ -22,9 +22,8 @@ final class CloudSyncPlanDecodeTests: XCTestCase {
       let counts = CloudRecordArchiveCounter.counts(zoneName: fixture.zone.name)
 
       XCTAssertTrue(outcome.settled, "\(count) snips")
-      // One plan schedules work and one checks that nothing is left. Each reads every snip
-      // and the Inbox list.
-      XCTAssertEqual(counts, .init(decodes: 2 * (count + 1)), "\(count) snips")
+      // One plan schedules work and one checks that nothing is left. Each reads the Inbox list.
+      XCTAssertEqual(counts, .init(decodes: 2), "\(count) snips")
     }
   }
 
