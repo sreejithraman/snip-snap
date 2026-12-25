@@ -217,6 +217,31 @@ private final class ClipboardRecordDatabase: Sendable {
         #expect(try String(contentsOf: copy, encoding: .utf8) == "lost")
     }
 
+    /// The unpin has to go out with the good file from iCloud, not the damaged one it was found with.
+    @Test(arguments: ["shared", "SHARED BYTES"])
+    func aFileDamagedWhileTheAppWasClosedNeverReplacesTheOneInICloud(damage: String) async throws {
+        let database = try ClipboardRecordDatabase()
+        let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)
+        let fresh = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); sender.removeFiles(); receiver.removeFiles(); fresh.removeFiles() }
+        try await sender.pinFiles(["shared bytes"])
+        try await sender.run()
+        let entry = try #require(try await receiver.run().entries.first)
+        try await receiver.store.setPinned(false, id: entry.id)
+        let copy = try receiver.store.files.url(for: try #require(entry.ownedFiles.first))
+        try Data(damage.utf8).write(to: copy)
+
+        let relaunched = receiver.relaunched()
+        try await relaunched.run(); try await relaunched.run()
+        try await sender.run()
+        for device in [relaunched, sender, fresh] {
+            let received = try #require(try await device.run().entries.first)
+            let file = try device.store.files.url(for: try #require(received.ownedFiles.first))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "shared bytes")
+            #expect(!received.isPinned)
+        }
+    }
+
     @Test func aDamagedDownloadIsRefusedAndFetchedAgain() async throws {
         let database = try ClipboardRecordDatabase()
         let sender = ClipboardTransferDevice(database), receiver = ClipboardTransferDevice(database)

@@ -588,14 +588,15 @@ package actor ClipboardPayloadWorker {
         return (local, shared, outgoing, Set(outgoing.filter { remote.entries[$0.key] != $0.value }.map(\.key)))
     }
 
-    /// What this device would upload for its stored entries among `ids`. It leaves out an entry it
-    /// can't encode, such as one with a missing file.
+    /// This device's encoding of its stored entries among `ids`, without any it can't encode, such
+    /// as one with a missing file. Nothing has checked the files yet, so these bytes are only for
+    /// comparing with iCloud's digests and never join the encodings kept for upload.
     package func storedPayloads(for ids: Set<UUID>) async throws -> [UUID: Data] {
         guard let stored = try? await store.load() else { return [:] }
         var payloads: [UUID: Data] = [:]
         for entry in stored.entries where ids.contains(entry.id) {
             try Task.checkCancellation()
-            payloads[entry.id] = try? encodedPayload(for: entry)
+            payloads[entry.id] = try? encode(entry)
         }
         return payloads
     }
@@ -605,6 +606,12 @@ package actor ClipboardPayloadWorker {
            try entry.ownedFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: try files.url(for: $0).path) }) {
             return cached.1
         }
+        let data = try encode(entry)
+        encodedCache[entry.id] = (entry, data)
+        return data
+    }
+
+    private func encode(_ entry: ClipboardEntry) throws -> Data {
         var contents: [UUID: Data] = [:]
         var total = entry.byteCount
         guard total <= ClipboardHistoryState.entryByteLimit else { throw ClipboardCloudError.payloadTooLarge }
@@ -618,7 +625,6 @@ package actor ClipboardPayloadWorker {
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         let data = try encoder.encode(ClipboardCloudPayload(entry: Self.uploadEntry(for: entry), files: contents))
         encodeCount += 1
-        encodedCache[entry.id] = (entry, data)
         return data
     }
 
