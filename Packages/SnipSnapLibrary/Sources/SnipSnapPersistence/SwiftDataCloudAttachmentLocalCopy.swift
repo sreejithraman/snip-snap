@@ -53,7 +53,9 @@ extension SwiftDataSnipLibrary {
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
     let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
-    guard let attachment = loaded.attachments.first(where: { $0.id == attachmentID }) else {
+    guard let attachment = try context.fetch(
+      FetchDescriptor<StoredAttachmentRecord>(predicate: #Predicate { $0.id == attachmentID })
+    ).first else {
       throw SnipLibraryError.attachmentCopyFailed
     }
     let publication = try Self.cloudAttachmentPublications(
@@ -123,7 +125,7 @@ extension SwiftDataSnipLibrary {
         source: source,
         expectedByteCount: publication.byteCount,
         expectedSHA256: publication.sha256,
-        storedAttachments: loaded.attachments
+        storedAttachments: loaded.rows.attachments
       )
       durableCopy = copy
       attachment.relativePath = copy.relativePath
@@ -162,7 +164,7 @@ extension SwiftDataSnipLibrary {
     source: URL,
     expectedByteCount: Int64,
     expectedSHA256: Data,
-    storedAttachments: [StoredAttachmentRecord]
+    storedAttachments: [SnipAttachment]
   ) throws -> CloudAttachmentDurableCopy {
     let safeName = URL(fileURLWithPath: fileName).lastPathComponent
     guard !safeName.isEmpty else { throw SnipLibraryError.attachmentCopyFailed }
