@@ -7,6 +7,7 @@ public actor SnipSnapCloudSyncSession {
   package typealias SynchronizeAction = @Sendable () async throws -> SnipSnapCloudSyncResult
   package typealias ScheduleAction = @Sendable () async throws -> Void
   package typealias LibraryAction = @Sendable () async throws -> SnipSnapCloudActiveLibrary
+  package typealias UnreadLibraryAction = @Sendable () async throws -> UnreadSnipLibrary
   package typealias RecoveryScopeAction = @Sendable () async throws -> SnipRecoveryScope?
 
   private let checkAccountAction: SynchronizeAction
@@ -17,7 +18,7 @@ public actor SnipSnapCloudSyncSession {
   private let cancelEnableAction: SyncedContentSettingsModel.CancelEnableAction
   private let disableAction: SyncedContentSettingsModel.DisableAction
   private let libraryAction: LibraryAction
-  private let unreadLibraryAction: LibraryAction
+  private let unreadLibraryAction: UnreadLibraryAction
   private let recoveryScopeAction: RecoveryScopeAction
   private let automaticErrorHandler: @Sendable (any Error) async -> Void
   private enum RequestKind: Int {
@@ -132,7 +133,7 @@ public actor SnipSnapCloudSyncSession {
       throw CloudCollectionError.noActiveCollection
     },
     activeLibrary: @escaping LibraryAction,
-    unreadActiveLibrary: LibraryAction? = nil,
+    unreadActiveLibrary: UnreadLibraryAction? = nil,
     activeRecoveryScope: @escaping RecoveryScopeAction,
     operationGate: AsyncOperationGate = AsyncOperationGate(),
     automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> = AsyncStream { $0.finish() },
@@ -148,7 +149,10 @@ public actor SnipSnapCloudSyncSession {
     cancelEnableAction = cancelEnable
     disableAction = disable
     libraryAction = activeLibrary
-    unreadLibraryAction = unreadActiveLibrary ?? activeLibrary
+    unreadLibraryAction = unreadActiveLibrary ?? {
+      let active = try await activeLibrary()
+      return UnreadSnipLibrary(library: active.library, recoveryScope: active.recoveryScope)
+    }
     recoveryScopeAction = activeRecoveryScope
     self.automaticErrorHandler = automaticErrorHandler
   }
@@ -190,7 +194,7 @@ public actor SnipSnapCloudSyncSession {
 
   /// The library `activeLibrary()` would return, without its check that the store can be read.
   /// For a caller that makes its own checked read before it shows the library.
-  public func unreadActiveLibrary() async throws -> SnipSnapCloudActiveLibrary {
+  public func unreadActiveLibrary() async throws -> UnreadSnipLibrary {
     try await operationGate.withLease(unreadLibraryAction)
   }
 

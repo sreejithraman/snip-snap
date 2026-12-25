@@ -13,6 +13,8 @@ extension SwiftDataSnipLibrary {
       let current = try reader ?? StoredLibraryReader(container: container)
       reader = current
       entities = try current.acceptedEntities(namespaceKey: namespaceKey)
+    } catch SnipLibraryError.invalidStore {
+      throw SnipLibraryError.invalidStore
     } catch {
       // SwiftData decides whether the rows are readable. The next read tries a new reader.
       reader = nil

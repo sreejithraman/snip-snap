@@ -118,17 +118,27 @@ final class CloudAcceptedRowReadTests: XCTestCase {
     }
   }
 
-  func testTheReaderRefusesARowItCannotRepresent() async throws {
-    for change in ["ZDOMAINID = NULL", "ZLOCALREVISION = -1"] {
-      let library = try await makeLibrary(seed: 4)
-      let container = await library.container
-      let reader = try StoredLibraryReader(container: try XCTUnwrap(container))
-      XCTAssertEqual(try reader.acceptedEntities(namespaceKey: account.rawValue).count, 60)
-      try StoreSQL.run(["UPDATE \(Self.table) SET \(change) \(oneRow)"], on: storeURL)
-      XCTAssertThrowsError(try reader.acceptedEntities(namespaceKey: account.rawValue), change) {
-        XCTAssertTrue($0 is StoredLibraryReader.UnreadableRow, change)
-      }
-      try FileManager.default.removeItem(at: root)
+  func testARecordWithoutAnIDIsRefusedInsteadOfCrashing() async throws {
+    let events = EventLog()
+    let library = try await makeLibrary(seed: 4, diagnostics: events.recorder)
+    try StoreSQL.run(["UPDATE \(Self.table) SET ZDOMAINID = NULL \(oneRow)"], on: storeURL)
+    let uses = Mutex(0)
+    let read = await SnipStoreUse.$observer.withValue({ use in
+      if use == .objectRead { uses.withLock { $0 += 1 } }
+    }) { await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) } }
+    XCTAssertThrowsError(try read.get()) { XCTAssertEqual($0 as? SnipLibraryError, .invalidStore) }
+    XCTAssertEqual(uses.withLock { $0 }, 0, "SwiftData crashes on a missing ID, so it is not asked")
+    XCTAssertEqual(events.all, [])
+  }
+
+  func testTheReaderRefusesARevisionItCannotRepresent() async throws {
+    let library = try await makeLibrary(seed: 4)
+    let container = await library.container
+    let reader = try StoredLibraryReader(container: try XCTUnwrap(container))
+    XCTAssertEqual(try reader.acceptedEntities(namespaceKey: account.rawValue).count, 60)
+    try StoreSQL.run(["UPDATE \(Self.table) SET ZLOCALREVISION = -1 \(oneRow)"], on: storeURL)
+    XCTAssertThrowsError(try reader.acceptedEntities(namespaceKey: account.rawValue)) {
+      XCTAssertTrue($0 is StoredLibraryReader.UnreadableRow)
     }
   }
 
