@@ -236,6 +236,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       reader = current
       rows = try current.rows()
       SnipStoreUse.observer?(.fullRead)
+    } catch SnipLibraryError.invalidStore {
+      throw SnipLibraryError.invalidStore
     } catch {
       // SwiftData decides whether the store is readable. The next read tries a new reader.
       reader = nil

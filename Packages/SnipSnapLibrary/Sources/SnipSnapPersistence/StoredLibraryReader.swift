@@ -8,14 +8,20 @@ import SwiftData
 /// It opens the store that `container` has already created and migrated. It is read-only and never
 /// migrates, so it can't change the store.
 final class StoredLibraryReader: Sendable {
+  /// A value this reader doesn't understand. SwiftData may still read it.
   struct UnreadableRow: Error {}
 
   private let coordinator: NSPersistentStoreCoordinator
 
-  // Core Data makes a model immutable once a coordinator uses it.
-  nonisolated(unsafe) private static let model = NSManagedObjectModel.makeManagedObjectModel(
-    for: Schema(versionedSchema: SnipSnapSchemaV10.self)
-  )
+  // Core Data makes a model immutable once a coordinator uses it. That happens here, so readers on
+  // different threads never share a model that can still change.
+  nonisolated(unsafe) static let model: NSManagedObjectModel? = {
+    let model = NSManagedObjectModel.makeManagedObjectModel(
+      for: Schema(versionedSchema: SnipSnapSchemaV10.self)
+    )
+    if let model { _ = NSPersistentStoreCoordinator(managedObjectModel: model) }
+    return model
+  }()
 
   init(container: ModelContainer) throws {
     guard let model = Self.model, let url = container.configurations.first?.url else {
@@ -165,8 +171,11 @@ final class StoredLibraryReader: Sendable {
     let values: NSDictionary
 
     func uuid(_ key: NSString) throws -> UUID {
-      guard let value = values.object(forKey: key) as? NSUUID else { throw UnreadableRow() }
-      return value as UUID
+      let value = values.object(forKey: key)
+      if let value = value as? NSUUID { return value as UUID }
+      // Every ID is required, so a row without one is damaged. SwiftData crashes on it.
+      guard value != nil, !(value is NSNull) else { throw SnipLibraryError.invalidStore }
+      throw UnreadableRow()
     }
 
     func date(_ key: NSString) throws -> Date {
