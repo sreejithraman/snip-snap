@@ -211,10 +211,8 @@ final class PendingSnipSaves {
     /// A snip whose list is gone saves to Inbox, where it shows.
     func retry(_ requestID: UUID, using model: IOSAppModel) async {
         guard let index = index(of: requestID), snips[index].phase == .failed else { return }
-        if !model.lists.contains(where: { $0.id == snips[index].listID }) {
-            snips[index].listID = SnipList.inboxID
-        }
         snips[index].phase = .saving
+        await moveToInboxIfListIsGone([snips[index]], using: model)
         await save(requestID, using: model)
     }
 
@@ -264,11 +262,11 @@ final class PendingSnipSaves {
     }
 
     /// The model shows only Inbox when the library can't be read, so this checks with the library first.
-    private func moveToInboxIfListIsGone(_ resumed: [PendingSnip], using model: IOSAppModel) async {
+    private func moveToInboxIfListIsGone(_ pending: [PendingSnip], using model: IOSAppModel) async {
         let shown = Set(model.lists.map(\.id))
-        guard resumed.contains(where: { !shown.contains($0.listID) }),
+        guard pending.contains(where: { !shown.contains($0.listID) }),
               let saved = await model.savedListIDs() else { return }
-        for snip in resumed where !saved.contains(snip.listID) {
+        for snip in pending where !saved.contains(snip.listID) {
             if let index = index(of: snip.requestID) { snips[index].listID = SnipList.inboxID }
         }
     }

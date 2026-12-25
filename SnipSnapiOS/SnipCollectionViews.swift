@@ -419,7 +419,7 @@ struct SnipCollectionView: View {
             onPreviewAttachment: previewAttachment,
             onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
             onToggleDone: {
-                if inlineEditDraft?.original.id == snip.id { model.yieldUnchangedSnipEdit() }
+                closeUnchangedEdit(of: snip)
                 return await copyShare.toggleDone(snip: snip, model: model)
             }
         )
@@ -434,9 +434,11 @@ struct SnipCollectionView: View {
             beginEditing(snip)
         }
         .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
+            closeUnchangedEdit(of: snip)
             Task { await model.togglePinned(id: snip.id) }
         }
         .accessibilityAction(named: "Delete") {
+            closeUnchangedEdit(of: snip)
             Task { await model.deleteSnip(id: snip.id) }
         }
         .accessibilityActions {
@@ -446,11 +448,17 @@ struct SnipCollectionView: View {
                 }
             } else {
                 Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
+                    closeUnchangedEdit(of: snip)
                     Task { await copyShare.toggleDone(snip: snip, model: model) }
                 }
             }
         }
         .accessibilityIdentifier("snip-\(snip.id)")
+    }
+
+    /// Changing a snip leaves an open edit of it out of date, so its next save would fail.
+    private func closeUnchangedEdit(of snip: Snip) {
+        if inlineEditDraft?.original.id == snip.id { model.yieldUnchangedSnipEdit() }
     }
 
     /// The keyboard and the editing composer rise together; reveal the row once they settle.

@@ -458,7 +458,6 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(failed.listID, trip.id)
 
         await library.setUnreadable(false)
-        await model.load()
         await relaunched.pendingSnips.retry(failed.requestID, using: model)
         XCTAssertEqual(model.snips.map(\.listID), [trip.id])
     }
