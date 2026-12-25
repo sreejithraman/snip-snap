@@ -107,8 +107,6 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     private var uploaded: Set<String> = []
     private var zoneReady = false
     private var fetchedReferences: Set<String> = []
-    /// Whether payloads stored before the last fetch still need a check that iCloud has them.
-    private var checksUnpublished = false
     package init(database: CKDatabase, generation: String, bound: CloudKitCallBound = .standard) {
         self.init(generation: generation, bound: bound, calls: .live(database: database, bound: bound))
     }
@@ -168,16 +166,30 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
                                       version: try CloudRecordShadow.archive(record).data)
     }
     package func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
+        do {
+            try await publish(snapshot, cancellation: cancellation)
+        } catch let error as CKError where Self.isMissingZone(error) {
+            // The zone went away after the fetch, so the snapshot no longer describes iCloud.
+            zoneReady = false
+            throw ClipboardCloudError.conflict
+        }
+    }
+
+    private func publish(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
         try cancellation.check()
         try await prepare()
         try cancellation.check()
-        try await checkUnpublishedPayloads()
+        try await forgetMissingUploads()
         // An entry that changed since an earlier try no longer needs its old payload's bytes here.
-        cache = cache.filter { fetchedReferences.contains($0.key) || snapshot.entries.values.contains($0.value) }
+        let payloads = Set(snapshot.entries.values)
+        cache = cache.filter { fetchedReferences.contains($0.key) || payloads.contains($0.value) }
+        // The manifest's own name wins if an unpublished record holds the same bytes.
+        let recordNames = Dictionary(cache.map { ($0.value, $0.key) },
+                                     uniquingKeysWith: { fetchedReferences.contains($0) ? $0 : $1 })
         var references: [UUID: ClipboardCloudPayloadReference] = [:]
         for (id, data) in snapshot.entries {
             try cancellation.check()
-            let recordName = cache.first { $0.value == data }?.key ?? UUID().uuidString
+            let recordName = recordNames[data] ?? UUID().uuidString
             // Kept before the upload, so another try replaces the record even if the response is lost.
             cache[recordName] = data
             references[id] = ClipboardCloudPayloadReference(data: data, recordName: recordName)
@@ -214,26 +226,34 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     private func adoptReferences(_ references: Set<String>) {
         uploaded.subtract(fetchedReferences)
         cache = cache.filter { references.contains($0.key) || !fetchedReferences.contains($0.key) }
-        checksUnpublished = !uploaded.isSubset(of: references)
         uploaded.formUnion(references)
         fetchedReferences = references
     }
 
-    /// A manifest that lists a missing payload breaks sync on every device. Unpublished payloads
-    /// only disappear together: with their zone, or when a manifest whose response was lost listed
-    /// them and another device replaced it. So reading the smallest one answers for all.
-    private func checkUnpublishedPayloads() async throws {
-        guard checksUnpublished else { return }
-        let unpublished = uploaded.subtracting(fetchedReferences)
-        if let smallest = unpublished.min(by: { (cache[$0]?.count ?? .max) < (cache[$1]?.count ?? .max) }) {
-            do {
-                _ = try await transferRecord(CKRecord.ID(recordName: smallest, zoneID: zone))
-            } catch let error as CKError
-                where [.unknownItem, .zoneNotFound, .userDeletedZone].contains(error.code) {
-                uploaded.subtract(unpublished)
+    /// Forgets payloads an earlier try stored that iCloud no longer has, so this one stores them
+    /// again. A manifest that lists a missing payload breaks sync on every device. Each record is
+    /// checked, since a zone made again during an upload keeps only the later ones. That includes
+    /// records about to be deleted: deleting a missing one could fail the whole manifest save.
+    private func forgetMissingUploads() async throws {
+        let unpublished = uploaded.subtracting(fetchedReferences).map { CKRecord.ID(recordName: $0, zoneID: zone) }
+        // CloudKit refuses a request for more than 400 records.
+        for start in stride(from: 0, to: unpublished.count, by: 200) {
+            let ids = Array(unpublished[start..<min(start + 200, unpublished.count)])
+            let results = try await bound.read(.small) { [calls] in try await calls.recordMetadata(ids, .small) }
+            for id in ids {
+                switch results[id] {
+                case .success?: break
+                case .failure(let error)? where (error as? CKError)?.code != .unknownItem: throw error
+                case .failure?, nil: uploaded.remove(id.recordName)
+                }
             }
         }
-        checksUnpublished = false
+    }
+
+    private static func isMissingZone(_ error: CKError) -> Bool {
+        if error.code == .zoneNotFound || error.code == .userDeletedZone { return true }
+        guard error.code == .partialFailure, let nested = error.partialErrorsByItemID?.values else { return false }
+        return nested.contains { ($0 as? CKError).map(isMissingZone) == true }
     }
 
     package static func isConflict(_ error: CKError, recordID: CKRecord.ID) -> Bool {

@@ -136,6 +136,7 @@ final class CloudAppAccountOwnershipTests: XCTestCase {
       bound: .standard,
       calls: CloudKitDatabaseCalls(
         record: { _, _ in try await probe.record() },
+        recordMetadata: { _, _ in throw CloudTransportError.sendFailed },
         modifyRecords: { _, _, _, _, _ in throw CloudTransportError.sendFailed },
         modifyRecordZones: { _, _, _ in throw CloudTransportError.sendFailed },
         saveZone: { _, _ in throw CloudTransportError.sendFailed }),

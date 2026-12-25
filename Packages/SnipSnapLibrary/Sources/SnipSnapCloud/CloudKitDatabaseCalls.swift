@@ -14,6 +14,9 @@ package struct CloudKitDatabaseCalls: Sendable {
   )
 
   package let record: @Sendable (CKRecord.ID, CloudKitCallBound.Kind) async throws -> CKRecord
+  /// Whether each record exists, without its fields or assets.
+  package let recordMetadata: @Sendable ([CKRecord.ID], CloudKitCallBound.Kind) async throws
+    -> [CKRecord.ID: Result<CKRecord, any Error>]
   package let modifyRecords: @Sendable (
     [CKRecord],
     [CKRecord.ID],
@@ -30,6 +33,8 @@ package struct CloudKitDatabaseCalls: Sendable {
 
   package init(
     record: @escaping @Sendable (CKRecord.ID, CloudKitCallBound.Kind) async throws -> CKRecord,
+    recordMetadata: @escaping @Sendable ([CKRecord.ID], CloudKitCallBound.Kind) async throws
+      -> [CKRecord.ID: Result<CKRecord, any Error>],
     modifyRecords: @escaping @Sendable (
       [CKRecord],
       [CKRecord.ID],
@@ -46,6 +51,7 @@ package struct CloudKitDatabaseCalls: Sendable {
       -> CKRecordZone
   ) {
     self.record = record
+    self.recordMetadata = recordMetadata
     self.modifyRecords = modifyRecords
     self.modifyRecordZones = modifyRecordZones
     self.saveZone = saveZone
@@ -56,6 +62,11 @@ package struct CloudKitDatabaseCalls: Sendable {
       record: { id, kind in
         try await database.configuredWith(configuration: bound.configuration(kind)) {
           try await $0.record(for: id)
+        }
+      },
+      recordMetadata: { ids, kind in
+        try await database.configuredWith(configuration: bound.configuration(kind)) {
+          try await $0.records(for: ids, desiredKeys: [])
         }
       },
       modifyRecords: { saving, deleting, savePolicy, atomically, kind in
