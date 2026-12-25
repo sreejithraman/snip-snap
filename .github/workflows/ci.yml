@@ -19,7 +19,7 @@ permissions:
 jobs:
   bench:
     runs-on: xcode-27
-    timeout-minutes: 58
+    timeout-minutes: 100
     env:
       REF: ${{ inputs.ref }}
     steps:

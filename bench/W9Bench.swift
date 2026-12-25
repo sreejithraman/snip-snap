@@ -10,7 +10,7 @@ import SnipSnapPersistence
 // Only the CloudKit calls and the clock are faked.
 
 private final class CountingDatabase: Sendable {
-    struct Counts { var payloadReads = 0, manifestReads = 0, bytesRead = 0, payloadWrites = 0, manifestWrites = 0, bytesWritten = 0, tries = 0 }
+    struct Counts { var payloadReads = 0, manifestReads = 0, bytesRead = 0, payloadWrites = 0, manifestWrites = 0, bytesWritten = 0, metadataRequests = 0, metadataRecords = 0, tries = 0 }
     private struct Contents {
         var assets: [String: URL] = [:]
         var counts = Counts()
@@ -44,6 +44,17 @@ private final class CountingDatabase: Sendable {
                     ? ClipboardCloudRecordCodec.manifestRecord(id: id) : ClipboardCloudRecordCodec.payloadRecord(id: id)
                 ClipboardCloudRecordCodec.setPayload(url, on: record)
                 return record
+            },
+            recordMetadata: { [self] ids, _ in
+                contents.withLock { contents in
+                    contents.counts.metadataRequests += 1; contents.counts.metadataRecords += ids.count
+                    var found: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
+                    for id in ids {
+                        found[id] = contents.assets[id.recordName] == nil ? .failure(CKError(.unknownItem))
+                            : .success(ClipboardCloudRecordCodec.payloadRecord(id: id))
+                    }
+                    return found
+                }
             },
             modifyRecords: { [self] saving, deleting, _, _, _ in
                 var results: CloudKitDatabaseCalls.RecordResults = ([:], [:])
@@ -212,7 +223,7 @@ private func result(_ text: String) { print("RESULT \(text)") }
                 device.clock.advance(.seconds(15))
             }
             let counts = database.counts
-            result("lead5 \(name) passes=240 failedPasses=\(failures) uploadTries=\(counts.tries) payloadsStored=\(counts.payloadWrites) orphanedRecords=\(database.payloadRecords) bytesStored=\(counts.bytesWritten)")
+            result("lead5 \(name) passes=240 failedPasses=\(failures) uploadTries=\(counts.tries) payloadsStored=\(counts.payloadWrites) orphanedRecords=\(database.payloadRecords) bytesStored=\(counts.bytesWritten) metadataRequests=\(counts.metadataRequests) metadataRecords=\(counts.metadataRecords) payloadDownloads=\(counts.payloadReads)")
         }
     }
 }
