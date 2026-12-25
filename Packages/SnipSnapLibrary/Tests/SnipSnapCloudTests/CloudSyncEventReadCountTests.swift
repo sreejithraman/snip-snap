@@ -17,21 +17,16 @@ final class CloudSyncEventReadCountTests: XCTestCase {
     await fixture.transport.enqueue(.checkpoint(UUID(), CloudEngineStateEnvelope(
       namespace: fixture.namespace, serialization: Data("next".utf8), requiresInitialFetch: false)))
 
-    let loads = Mutex(0)
-    let acceptedReads = Mutex(0)
+    let uses = Mutex<[SnipStoreUse]>([])
     let outcome = try await SnipStoreUse.$observer.withValue({ use in
-      if use == .fullRead { loads.withLock { $0 += 1 } }
-    }) {
-      try await CloudAcceptedRowRead.$observer.withValue({
-        acceptedReads.withLock { $0 += 1 }
-      }) { try await fixture.coordinator.processAutomaticChanges() }
-    }
+      uses.withLock { $0.append(use) }
+    }) { try await fixture.coordinator.processAutomaticChanges() }
 
     XCTAssertTrue(outcome.settled)
-    let reads = (library: loads.withLock { $0 }, accepted: acceptedReads.withLock { $0 })
-    XCTAssertEqual(reads.library, 2)
+    let reads = uses.withLock { $0 }
+    XCTAssertEqual(reads.filter { $0 == .fullRead }.count, 2)
     // The third read looks for a stored issue before the settled check plans.
-    XCTAssertEqual(reads.accepted, 3)
+    XCTAssertEqual(reads.filter { $0 == .acceptedRead }.count, 3)
   }
 
   func testAnEditBetweenSchedulingAndTheSettledCheckIsNotReportedAsSettled() async throws {
