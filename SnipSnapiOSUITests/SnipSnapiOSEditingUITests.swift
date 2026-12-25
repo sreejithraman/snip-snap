@@ -295,6 +295,11 @@ extension SnipSnapiOSUITests {
         editor.typeText(" edited")
         try visibleTouchCenter(of: staying, in: app).press(forDuration: 1)
         XCTAssertFalse(app.buttons["delete-context-snip"].waitForExistence(timeout: 1))
+        let completion = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "completion-")).firstMatch
+        let state = completion.value as? String
+        completion.tap()
+        XCTAssertFalse(editor.waitForNonExistence(timeout: 1))
+        XCTAssertEqual(completion.value as? String, state, "Done waits for the changed edit")
         XCTAssertTrue((editor.value as? String)?.contains("edited") == true, "The changed edit stays open")
     }
 
