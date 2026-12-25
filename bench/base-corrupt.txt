@@ -1,0 +1,154 @@
+table=none change=same action=new applied rows=35 sha=2b9a5591e376bf1a
+table=none change=same action=acknowledge applied rows=31 sha=879b0aea3b735438
+table=none change=same action=update applied rows=31 sha=5614dfedd8bdd8f4
+table=none change=same action=replay applied rows=31 sha=ec1f39aaa3dc8ddc
+table=none change=same action=remove applied rows=21 sha=c7fda2168f63c139
+table=none change=same action=recover applied rows=32 sha=b15b026993546844
+table=none change=same action=restore applied rows=34 sha=da52c2c4ace0d3a8
+table=none change=same action=list applied rows=31 sha=ca30007a9383ecb8
+table=none change=same action=list-remove applied rows=28 sha=d3cdac99b36309dd
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=new applied rows=38 sha=c75565f140edcc5d
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=acknowledge applied rows=34 sha=d0161ba01b2a1793
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=update applied rows=34 sha=05ae138ee957bb8e
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=replay applied rows=34 sha=ce88695f82c7aa4c
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=remove applied rows=22 sha=0646944746c420c2
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=recover applied rows=34 sha=0c0619f62362f81c
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=restore applied rows=37 sha=fa7a09fc02a6a884
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=list applied rows=34 sha=1b30da5e87eaf09e
+table=ZSTOREDSNIPRECORD change=ZCONTENT = 'copy' action=list-remove stopped the process
+table=ZSTOREDSNIPRECORD change=same action=new applied rows=38 sha=032f91a639da96ed
+table=ZSTOREDSNIPRECORD change=same action=acknowledge applied rows=34 sha=7e96a408fcdcbfd4
+table=ZSTOREDSNIPRECORD change=same action=update applied rows=34 sha=b12eeacd6f7add30
+table=ZSTOREDSNIPRECORD change=same action=replay applied rows=34 sha=2945d405cc27acf5
+table=ZSTOREDSNIPRECORD change=same action=remove applied rows=22 sha=dc760ed0d1555cfb
+table=ZSTOREDSNIPRECORD change=same action=recover applied rows=34 sha=b1153f40cd228cc5
+table=ZSTOREDSNIPRECORD change=same action=restore applied rows=37 sha=e5825cbe01bb17f5
+table=ZSTOREDSNIPRECORD change=same action=list applied rows=34 sha=02689890ca5107f1
+table=ZSTOREDSNIPRECORD change=same action=list-remove stopped the process
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=new error invalidLocalMutation rows=33 sha=f62cffa902311f82
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=acknowledge error invalidLocalMutation rows=33 sha=9ec8b8565d1d01f0
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=update error invalidLocalMutation rows=33 sha=0bbfaa89a2fef06c
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=replay error invalidLocalMutation rows=33 sha=a2cf2cbd90ffdd32
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=remove error invalidLocalMutation rows=33 sha=92f13bbbba20e6cd
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=recover error invalidLocalMutation rows=33 sha=0bc2188d3bddd5d4
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=restore error invalidLocalMutation rows=33 sha=cfdae9a01f42b10b
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=list error invalidLocalMutation rows=33 sha=f2a4907b68c44a81
+table=ZSTOREDLISTRECORD change=ZNAME = 'copy' action=list-remove error invalidLocalMutation rows=33 sha=0d061fa7a6125c72
+table=ZSTOREDLISTRECORD change=same action=new error invalidLocalMutation rows=33 sha=7cfb82ae60e3bb02
+table=ZSTOREDLISTRECORD change=same action=acknowledge error invalidLocalMutation rows=33 sha=027f4de37feb276e
+table=ZSTOREDLISTRECORD change=same action=update error invalidLocalMutation rows=33 sha=48cc135abe8ff705
+table=ZSTOREDLISTRECORD change=same action=replay error invalidLocalMutation rows=33 sha=07fdca903b95e4fb
+table=ZSTOREDLISTRECORD change=same action=remove error invalidLocalMutation rows=33 sha=4e93c6ad2c7caf7c
+table=ZSTOREDLISTRECORD change=same action=recover error invalidLocalMutation rows=33 sha=da6c58239ccc52ba
+table=ZSTOREDLISTRECORD change=same action=restore error invalidLocalMutation rows=33 sha=579e57918c8f1b4c
+table=ZSTOREDLISTRECORD change=same action=list error invalidLocalMutation rows=33 sha=e417f92cbaa29a9c
+table=ZSTOREDLISTRECORD change=same action=list-remove error invalidLocalMutation rows=33 sha=67db933a84c78f04
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=new stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=acknowledge stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=update stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=replay stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=remove stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=recover stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=restore stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=list stopped the process
+table=ZSTOREDLIBRARYMETADATARECORD change=same action=list-remove stopped the process
+table=ZSTOREDREQUESTRECORD change=same action=new applied rows=39 sha=d079d5b2798e5b83
+table=ZSTOREDREQUESTRECORD change=same action=acknowledge applied rows=35 sha=4beb336df5f80554
+table=ZSTOREDREQUESTRECORD change=same action=update applied rows=35 sha=c6476691a3fdfa33
+table=ZSTOREDREQUESTRECORD change=same action=replay applied rows=35 sha=323bbee13418f7ae
+table=ZSTOREDREQUESTRECORD change=same action=remove applied rows=25 sha=fdadfe18b84daa6e
+table=ZSTOREDREQUESTRECORD change=same action=recover applied rows=36 sha=2762389500006ef2
+table=ZSTOREDREQUESTRECORD change=same action=restore applied rows=38 sha=ea7a90ad1c8131ce
+table=ZSTOREDREQUESTRECORD change=same action=list applied rows=35 sha=e8d5bdc9872335e1
+table=ZSTOREDREQUESTRECORD change=same action=list-remove applied rows=32 sha=e15451a5c4cf2e1e
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=new stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=acknowledge stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=update stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=replay stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=remove applied rows=21 sha=c7fda2168f63c139
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=recover applied rows=32 sha=b15b026993546844
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=restore stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=list stopped the process
+table=ZSTOREDSNIPPINRECORD change=ZPINNEDAT = ZPINNEDAT + 1 action=list-remove stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=new stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=acknowledge stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=update stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=replay stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=remove applied rows=21 sha=c7fda2168f63c139
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=recover stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=restore stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=list stopped the process
+table=ZSTOREDSNIPDONERECORD change=ZDONEAT = ZDONEAT + 1 action=list-remove stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=new stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=acknowledge stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=update stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=replay stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=remove applied rows=21 sha=c7fda2168f63c139
+table=ZSTOREDSNIPDONERECORD change=same action=recover stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=restore stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=list stopped the process
+table=ZSTOREDSNIPDONERECORD change=same action=list-remove stopped the process
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=new applied rows=36 sha=625998a7f4b51de5
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=acknowledge applied rows=32 sha=c69d7393ffe9df1c
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=update applied rows=32 sha=9c215d47c53428e7
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=replay applied rows=32 sha=553738b228b4b7d9
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=remove applied rows=22 sha=7b70a292c9ed361b
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=recover applied rows=33 sha=c5e624247b523a8e
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=restore applied rows=35 sha=71f93e6a3763e252
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=list applied rows=32 sha=781fd86db0076b67
+table=ZSTOREDCLOUDFULLCONFLICT change=ZPAYLOAD = x'00' action=list-remove applied rows=29 sha=58e1c4e6707ae3d2
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=new applied rows=36 sha=945b0a6661822877
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=acknowledge applied rows=32 sha=f617f85d06c5ae7a
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=update applied rows=32 sha=5a6ac69da592ec92
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=replay applied rows=32 sha=75d1b2dbbd25948d
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=remove applied rows=22 sha=eb2c1e435dc8425d
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=recover applied rows=33 sha=d43a2a8436dc0c48
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=restore applied rows=35 sha=0e2f830451d1c405
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=list applied rows=32 sha=02bd665b28f0de62
+table=ZSTOREDCLOUDFULLCONFLICT change=same action=list-remove applied rows=29 sha=1cdca4b9e10f9557
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=new applied rows=36 sha=239fb88100b714f6
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=acknowledge applied rows=32 sha=7e237448a31eec54
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=update applied rows=32 sha=29eb609c988c8866
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=replay applied rows=32 sha=8325980ee1d359c3
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=remove applied rows=22 sha=aead74b67d7c98ea
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=recover applied rows=33 sha=66aeee5da2574b19
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=restore applied rows=35 sha=12789d63150b97e0
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=list applied rows=32 sha=40fc1fd6493fc216
+table=ZSTOREDCLOUDRECOVERYEVENT change=ZPAYLOAD = x'00' action=list-remove applied rows=29 sha=dbe31bce51b7c6c3
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=new applied rows=36 sha=9dc2af9f52daadff
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=acknowledge applied rows=32 sha=50d4765dacf2b8a4
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=update applied rows=32 sha=eb041392d3bdf568
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=replay applied rows=32 sha=4b125f0dda4011c9
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=remove applied rows=22 sha=c26765259c56f90d
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=recover applied rows=33 sha=389b407485db1941
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=restore applied rows=35 sha=23f45b201dc9ee43
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=list applied rows=32 sha=fce6e9f52a9b17ca
+table=ZSTOREDCLOUDMAPPINGQUARANTINE change=same action=list-remove applied rows=29 sha=8f9e622ae9cfbf93
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=new stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=acknowledge stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=update stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=replay stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=remove stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=recover stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=restore stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=list stopped the process
+table=ZSTOREDCLOUDATTACHMENTPUBLICATION change=same action=list-remove stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=new stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=acknowledge stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=update stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=replay stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=remove stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=recover stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=restore stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=list stopped the process
+table=ZSTOREDATTACHMENTRECORD change=same action=list-remove stopped the process
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=new applied rows=36 sha=dcbe86a1f23df767
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=acknowledge applied rows=32 sha=43c36892ebc45e89
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=update applied rows=32 sha=de420dcec5aa3674
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=replay applied rows=32 sha=ec416bb826fa6318
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=remove applied rows=21 sha=c7fda2168f63c139
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=recover applied rows=32 sha=b15b026993546844
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=restore applied rows=35 sha=c97ffebb5cf60cb2
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=list applied rows=32 sha=2aed3f443b691696
+table=ZSTOREDSNIPATTACHMENTREFERENCE change=same action=list-remove applied rows=29 sha=67d492913194f87d
+FINISHED cases=153

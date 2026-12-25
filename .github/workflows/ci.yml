@@ -5,11 +5,12 @@ permissions:
   contents: read
 env:
   BASE: 9cc81fca
-  PRIOR: 54fac38171a300d79be78568be87465fffb46061
-  FIX: 5d58b19f48871a37b5505a96b6203eaab00a94d4
+  PASS1: 54fac38171a300d79be78568be87465fffb46061
+  PASS2: 5d58b19f48871a37b5505a96b6203eaab00a94d4
+  FIX: 3db755331f8f710e6d2d43034b5f668424642d67
 jobs:
   recheck:
-    name: Recheck the recovery lookup (throwaway)
+    name: Recheck recovery events (throwaway)
     runs-on: xcode-27
     timeout-minutes: 58
     steps:
@@ -17,54 +18,43 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/xcode
-      - name: New tests on each version
+      - name: Same tests on each version
         run: |
           set +e
           pkg=Packages/SnipSnapLibrary; sources=$pkg/Sources
-          names='testAReviewWhoseStoredIDIsDamaged|testTwoStoredEventsForOneFailedFetch|testAGoodRefetchClears'
+          cloud='testAGoodRefetchClears'
+          all="$cloud|testAReviewWhoseStoredIDIsDamaged|testAFailedFetchStoredTwice"
           run() { # <side> <filter>
             swift test --package-path "$tree/$pkg" --filter "$2" > "$RUNNER_TEMP/$1.log" 2>&1
             echo "RESULT side=$1 exit=$?"
-            grep -E "error:|Fatal|Executed" "$RUNNER_TEMP/$1.log" | cut -c1-420 | sort -u | head -14
+            grep -E "error:|Fatal|Executed|Test Case.*(passed|failed)" "$RUNNER_TEMP/$1.log" | cut -c1-420 | sort -u | head -24
           }
-          tree="$RUNNER_TEMP/tests"
-          git worktree add --detach "$tree" "$FIX"
-          run fix "$names"
-          rows="$tree/$sources/SnipSnapPersistence/SwiftDataCloudFullRecordBatchRows.swift"
-          grep -c 'guard found.count < 2 else' "$rows"
-          sed -i '' '/guard found.count < 2 else/d' "$rows"
-          run no-ambiguity-check "$names"
-          git -C "$tree" checkout -q "$PRIOR" -- "$sources"
-          run prior-lookup "$names"
           tree="$RUNNER_TEMP/basetests"
           git worktree add --detach "$tree" "$BASE"
-          git -C "$tree" checkout -q "$FIX" -- $pkg/Tests/SnipSnapCloudTests/CloudFullSyncFetchSafetyTests.swift
-          run base "testAGoodRefetchClears"
+          git -C "$tree" checkout -q "$FIX" -- $pkg/Tests/SnipSnapCloudTests/CloudFullSyncFetchSafetyTests.swift $pkg/Tests/SnipSnapTestSupport/StoreDump.swift
+          run base "$cloud"
+          tree="$RUNNER_TEMP/tests"
+          git worktree add --detach "$tree" "$FIX"
+          run fix "$all"
+          git -C "$tree" checkout -q "$PASS2" -- "$sources"
+          run pass2 "$all"
+          git -C "$tree" checkout -q "$PASS1" -- "$sources"
+          run pass1 "$all"
           true
       - name: Build
+        run: bash bench/build.sh fix "$FIX"
+      - name: Same batches, same stores as the base left in run 51742021587
         run: |
-          set -eo pipefail
-          bash bench/build.sh fix "$FIX"
-          bash bench/build.sh base "$BASE"
-      - name: Same batches, same stores
-        run: |
-          set +e
-          bash bench/compare.sh fix; a=$?
-          bash bench/compare.sh base; b=$?
-          diff "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/fix.txt" > "$RUNNER_TEMP/diff.txt"; d=$?
-          echo "COMPARE diff_lines=$(wc -l < "$RUNNER_TEMP/diff.txt") status=$d"
-          cut -c1-900 "$RUNNER_TEMP/diff.txt" | head -20
-          exit $((a + b + d))
+          bash bench/compare.sh fix
+          test "$(shasum -a 256 "$RUNNER_TEMP/fix.txt" | cut -c1-16)" = 7386416ab3b6f2c1 && echo "COMPARE same as base"
       - name: Read counts
         if: success() || failure()
-        run: |
-          BENCH_PLAN=receive:100:0:1,receive:1000:0:2,confirm:1000:0:1,update:1000:100:1 bash bench/test.sh fix testPlan
-      - name: Two rows under one key
+        run: BENCH_PLAN=receive:100:0:1,receive:1000:0:2,confirm:1000:0:1,update:1000:100:1 bash bench/test.sh fix testPlan
+      - name: Two rows under one key, against the base results of run 51751563519
         if: success() || failure()
         run: |
           set +e
           bash bench/corrupt.sh fix; a=$?
-          bash bench/corrupt.sh base; b=$?
-          diff "$RUNNER_TEMP/base-corrupt.txt" "$RUNNER_TEMP/fix-corrupt.txt"
+          diff bench/base-corrupt.txt "$RUNNER_TEMP/fix-corrupt.txt"
           echo "CORRUPT diff status=$?"
-          exit $((a + b))
+          exit $a
