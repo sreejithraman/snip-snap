@@ -97,6 +97,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let afterMutationBeforeSave: @Sendable () throws -> Void
   let beforeImportCommit: @Sendable () async throws -> Void
   let diagnostics: AppDiagnosticRecorder
+  private let metadataBackfillHook: @Sendable (LibraryMetadataBackfillPoint) throws -> Void
   var seenRequestIDs: Set<UUID>
   var knownAttachmentPaths: [UUID: String]
   var lastKnownState: SnipLibraryState
@@ -123,7 +124,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     metadataBackfillHook: @escaping @Sendable (LibraryMetadataBackfillPoint) throws -> Void = { _ in },
     diagnostics: AppDiagnosticRecorder = .live
   ) throws {
+    precondition(readsOnOpen || resetRetiredTextNamespace == nil, "The reset runs after the opening read")
     self.diagnostics = diagnostics
+    self.metadataBackfillHook = metadataBackfillHook
     self.checksCloudEnrollment = checksCloudEnrollment
     let directory = storeURL.deletingLastPathComponent()
     try DurableFile.createDirectory(directory)
@@ -173,7 +176,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private static func prepareStore(
     container: ModelContainer,
     lock: SnipStoreFileLock,
-    metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void = { _ in }
+    metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void
   ) throws -> (context: ModelContext, loaded: LoadedStore) {
     var context = makeContext(container: container)
     var loaded = try load(context: context, seenRequestIDs: [])
@@ -206,13 +209,16 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       let context = Self.makeContext(container: container)
       return (context, try Self.load(context: context, seenRequestIDs: seenRequestIDs))
     }
-    let prepared = try Self.prepareStore(container: container, lock: lock)
+    let prepared = try Self.prepareStore(
+      container: container, lock: lock, metadataBackfillHook: metadataBackfillHook
+    )
     isPrepared = true
     return prepared
   }
 
   private init(unavailableAt storeURL: URL) {
     diagnostics = .live
+    metadataBackfillHook = { _ in }
     let attachmentRootURL = Self.attachmentRootURL(forStoreURL: storeURL)
     lockURL = storeURL.appendingPathExtension("lock")
     self.attachmentRootURL = attachmentRootURL
