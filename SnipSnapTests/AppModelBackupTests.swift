@@ -64,7 +64,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [snip]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -136,7 +136,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [first, second]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -317,7 +317,7 @@ extension AppModelTests {
     }
 }
 
-private actor EvictingBackupAttachmentHandler: OptionalCloudSyncHandling {
+private actor EvictingBackupAttachmentHandler: SyncedAttachmentHandling {
     let cacheDirectory: URL
     let attachmentBytes: [UUID: Data]
     private var cachedURL: URL?
@@ -327,7 +327,6 @@ private actor EvictingBackupAttachmentHandler: OptionalCloudSyncHandling {
         self.attachmentBytes = attachmentBytes
     }
 
-    func syncWhenPossible() async {}
     func isCloudSyncActive() async throws -> Bool { true }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { [:] }
 

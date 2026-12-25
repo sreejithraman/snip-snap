@@ -190,13 +190,14 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         let device = IOSAppSession(
             library: library,
             syncedContentSettings: SyncedContentSettingsModel(mode: .iCloudSync),
-            cloudSyncSession: native
+            cloudSyncSession: native.makeSession()
         )
         let web = IOSCloudSyncHandlerProbe(states: [:])
         let work = IOSAppSession(
             library: ModelTestLibrary(),
             shareImportOperation: { ShareImportSummary(imported: 1, failed: 0) },
-            cloudSyncHandler: web,
+            librarySync: web,
+            attachmentHandler: web,
             deviceSession: device
         )
         await work.foreground()

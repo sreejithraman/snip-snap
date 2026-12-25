@@ -22,7 +22,7 @@ final class CloudAppAccountOwnershipTests: XCTestCase {
                 ICloudSyncZoneBinding(name: $0.name, ownerName: $0.ownerName)
             })
         )
-        let resolved = try SnipSnapCloudSyncHandler.validatedDescriptor(
+        let resolved = try SnipSnapCloudAttachmentHandler.validatedDescriptor(
             CloudCollectionControlRecord(descriptor: generated, version: Data("1".utf8)),
             matching: binding,
             ownerName: ownerName,
@@ -35,7 +35,7 @@ final class CloudAppAccountOwnershipTests: XCTestCase {
 
         let stale = CloudCollectionDescriptor.fresh(ownerName: ownerName)
         XCTAssertThrowsError(
-            try SnipSnapCloudSyncHandler.validatedDescriptor(
+            try SnipSnapCloudAttachmentHandler.validatedDescriptor(
                 CloudCollectionControlRecord(descriptor: stale, version: Data("2".utf8)),
                 matching: binding,
                 ownerName: ownerName,
@@ -48,7 +48,7 @@ final class CloudAppAccountOwnershipTests: XCTestCase {
         await control.seedControl(generated)
         let preparedURL = root.appendingPathComponent("prepared.bin")
         let probe = AttachmentTransferProbe(preparedURL: preparedURL)
-        let handler = SnipSnapCloudSyncHandler(
+        let handler = SnipSnapCloudAttachmentHandler(
             persistence: { persistence },
             controlTransport: control,
             accountStateSource: FixedICloudAccountStateSource(state: .available(accountLineage: "account-a")),
@@ -194,7 +194,7 @@ final class CloudAppAccountOwnershipTests: XCTestCase {
       controlTransport: FakeCloudControlTransport(server: server),
       makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
       makeDescriptor: { descriptor })
-    let handler = lifecycle.makeCloudSyncHandler(operationGate: AsyncOperationGate())
+    let handler = lifecycle.makeAttachmentHandler(operationGate: AsyncOperationGate())
     let isActive = try await handler.isCloudSyncActive()
     XCTAssertFalse(isActive)
     XCTAssertFalse(FileManager.default.fileExists(atPath: syncRoot.appendingPathComponent("activation.json").path))
@@ -269,12 +269,12 @@ private struct Fixture: Sendable {
   let persistence: SwiftDataSyncModePersistence
   let descriptor: CloudCollectionDescriptor
   let control: OwnerControlTransport
-  let handler: SnipSnapCloudSyncHandler
+  let handler: SnipSnapCloudAttachmentHandler
 
   static func make(
     attachmentPause: OwnerPause? = nil,
     controlTransport: (any CloudCollectionControlTransport)? = nil,
-    makeAttachmentCoordinator: SnipSnapCloudSyncHandler.AttachmentCoordinatorFactory? = nil
+    makeAttachmentCoordinator: SnipSnapCloudAttachmentHandler.AttachmentCoordinatorFactory? = nil
   ) async throws -> Fixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("CloudAppOwner-\(UUID())")
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
@@ -297,13 +297,7 @@ private struct Fixture: Sendable {
       makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
       makeDescriptor: { descriptor })
     let gate = AsyncOperationGate()
-    let session = SnipSnapCloudSyncSession(synchronize: { try await lifecycle.synchronize() },
-      enable: { try await lifecycle.enableICloudSync() },
-      disable: { try await lifecycle.disableICloudSync($0) },
-      activeLibrary: { try await lifecycle.activeLibrary() },
-      activeRecoveryScope: { try await lifecycle.activeRecoveryScope() }, operationGate: gate)
-    let handler = lifecycle.makeCloudSyncHandler(operationGate: gate,
-      syncWhenPossible: { _ = try? await session.synchronize() },
+    let handler = lifecycle.makeAttachmentHandler(operationGate: gate,
       makeAttachmentCoordinator: { library, namespace, descriptor in
         if let makeAttachmentCoordinator {
           return await makeAttachmentCoordinator(library, namespace, descriptor)

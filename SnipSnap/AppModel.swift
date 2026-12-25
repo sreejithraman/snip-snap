@@ -362,7 +362,8 @@ final class AppModel: ObservableObject {
     let session: SavedSnipsSession
     let attachmentPreparation: AttachmentPreparationCoordinator
     let diagnostics: AppDiagnosticRecorder
-    private(set) var cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private(set) var librarySync: (any LibrarySyncing)?
+    private(set) var attachmentHandler: (any SyncedAttachmentHandling)?
     private let defaults: UserDefaults
     let appearanceDefaults: UserDefaults
     let composerDrafts: ComposerDraftStore
@@ -480,7 +481,8 @@ final class AppModel: ObservableObject {
         additionalAccountID: UUID? = nil,
         initialError: String? = nil,
         recoveryScope: SnipRecoveryScope? = nil,
-        cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
+        librarySync: (any LibrarySyncing)? = nil,
+        attachmentHandler: (any SyncedAttachmentHandling)? = nil,
         previewBackupImport: @escaping SnipBackupImportPreviewer = { _, _ in
             throw SnipLibraryError.transferUnsupported
         },
@@ -525,9 +527,10 @@ final class AppModel: ObservableObject {
             attachmentsInUse: { await attachmentFilesInUse.attachmentIDs() }
         )
         attachmentPreparation = AttachmentPreparationCoordinator(
-            cloudSyncHandler: cloudSyncHandler
+            attachmentHandler: attachmentHandler
         )
-        self.cloudSyncHandler = cloudSyncHandler
+        self.librarySync = librarySync
+        self.attachmentHandler = attachmentHandler
         self.preparePasteboardExport = preparePasteboardExport
         self.diagnostics = diagnostics
         self.publishShareDestinations = publishShareDestinations
@@ -543,9 +546,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func setCloudSyncHandler(_ handler: (any OptionalCloudSyncHandling)?) {
-        cloudSyncHandler = handler
-        attachmentPreparation.setCloudSyncHandler(handler)
+    func connectSync(_ sync: any LibrarySyncing, attachmentHandler handler: (any SyncedAttachmentHandling)?) {
+        librarySync = sync
+        attachmentHandler = handler
+        attachmentPreparation.setAttachmentHandler(handler)
     }
 
     func prepareAttachments(
@@ -1411,7 +1415,7 @@ final class AppModel: ObservableObject {
     }
 
     func scheduleCloudSync() {
-        guard let cloudSyncHandler else { return }
-        Task { await cloudSyncHandler.scheduleSyncAfterLocalChange() }
+        guard let librarySync else { return }
+        Task { await librarySync.scheduleAfterLocalChange() }
     }
 }

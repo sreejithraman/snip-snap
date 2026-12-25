@@ -157,7 +157,7 @@ struct ContentView: View {
                     clear: { showingClearClipboard = true }
                 ),
                 syncedContentSettings: target.settings,
-                syncNow: { await target.model.cloudSyncHandler?.retrySyncWhenPossible() }
+                syncNow: { await target.model.librarySync?.retry() }
             )
 
             if accessibilityPermissions.isSetupCardVisible {

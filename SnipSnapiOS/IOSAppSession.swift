@@ -3,35 +3,6 @@ import SnipSnapCloud
 import SnipSnapCore
 import SnipSnapPersistence
 
-protocol IOSCloudSyncSessionHandling: Sendable {
-    func synchronize() async throws -> SnipSnapCloudSyncResult
-    func retrySynchronization() async throws -> SnipSnapCloudSyncResult
-    func scheduleAutomaticSync() async
-    func iosActiveLibrary() async throws -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
-    var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> { get }
-}
-
-extension IOSCloudSyncSessionHandling {
-    func retrySynchronization() async throws -> SnipSnapCloudSyncResult {
-        try await synchronize()
-    }
-
-    func scheduleAutomaticSync() async {}
-
-    var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> {
-        AsyncStream { $0.finish() }
-    }
-}
-
-extension SnipSnapCloudSyncSession: IOSCloudSyncSessionHandling {
-    func iosActiveLibrary() async throws
-        -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
-    {
-        let active = try await activeLibrary()
-        return (active.library, active.recoveryScope)
-    }
-}
-
 struct IOSLibraryStartup {
     let library: any SnipLibrary
     let sourceLibrary: any SnipLibrary
@@ -62,9 +33,10 @@ final class IOSAppSession {
     private let shareImporter: IOSShareImportCoordinator?
     var isImportingShares: Bool { shareImporter?.isImporting == true }
     private let shareDestinationPublisher: ShareListCatalogPublisher?
-    private let cloudSyncSession: (any IOSCloudSyncSessionHandling)?
+    private let cloudSyncSession: SnipSnapCloudSyncSession?
     private let cloudLifecycleHooks: SnipSnapCloudLifecycleHooks
-    private var automaticSyncTask: Task<Void, Never>?
+    /// Only this device's library has one. Additional accounts sync through `model.librarySync`.
+    private let deviceSync: DeviceLibrarySync?
 
     init(
         library: any SnipLibrary,
@@ -81,9 +53,10 @@ final class IOSAppSession {
         syncedContentSettings: SyncedContentSettingsModel = SyncedContentSettingsModel(
             mode: .localOnly
         ),
-        cloudSyncSession: (any IOSCloudSyncSessionHandling)? = nil,
+        cloudSyncSession: SnipSnapCloudSyncSession? = nil,
         shareImportOperation: (@Sendable () async -> ShareImportSummary)? = nil,
-        cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
+        librarySync: (any LibrarySyncing)? = nil,
+        attachmentHandler: (any SyncedAttachmentHandling)? = nil,
         haptics: IOSHapticFeedback = IOSHapticFeedback(),
         clipboardRootURL: URL? = nil,
         clipboardSyncRootURL: URL? = nil,
@@ -98,6 +71,11 @@ final class IOSAppSession {
         let shareDestinationPublisher = shareImports.map {
             ShareListCatalogPublisher(imports: $0)
         }
+        let deviceSync = cloudSyncSession.map {
+            DeviceLibrarySync(session: $0, settings: syncedContentSettings)
+        }
+        self.deviceSync = deviceSync
+        let librarySync = librarySync ?? deviceSync
         let model = IOSAppModel(
             library: library,
             defaults: defaults,
@@ -105,7 +83,8 @@ final class IOSAppSession {
             recoveryScope: recoveryScope,
             initialSnapshot: initialSnapshot,
             startupError: startupError,
-            cloudSyncHandler: cloudSyncHandler,
+            librarySync: librarySync,
+            attachmentHandler: attachmentHandler,
             haptics: deviceSession?.model.haptics ?? haptics,
             diagnostics: diagnostics,
             publishShareDestinations: shareDestinationPublisher.map { publisher in
@@ -141,7 +120,7 @@ final class IOSAppSession {
                 }
                 if let cloudSyncSession {
                     do {
-                        let active = try await cloudSyncSession.iosActiveLibrary()
+                        let active = try await cloudSyncSession.activeLibrary()
                         return await imports.importPending(into: active.library)
                     } catch {
                         diagnostics.record(.failure(
@@ -154,15 +133,10 @@ final class IOSAppSession {
         }
         let syncOperation: @MainActor @Sendable () async throws -> Void = {
             if deviceSession != nil {
-                await cloudSyncHandler?.scheduleSyncAfterLocalChange()
-                return
+                await librarySync?.scheduleAfterLocalChange()
+            } else {
+                await deviceSync?.sync(includingClipboard: false)
             }
-            try await Self.synchronizeCloudSessionOrThrow(
-                cloudSyncSession,
-                model: model,
-                settings: syncedContentSettings,
-                clipboard: clipboard
-            )
         }
         if let activeShareImportOperation {
             shareImporter = IOSShareImportCoordinator(
@@ -174,29 +148,11 @@ final class IOSAppSession {
             shareImporter = nil
         }
 
-        if let cloudSyncSession {
-            let reloadActiveLibrary: SyncedContentSettingsModel.CompletionAction = {
-                let active = try await cloudSyncSession.iosActiveLibrary()
-                await model.replaceLibrary(
-                    active.library,
-                    recoveryScope: active.recoveryScope
-                )
-            }
-            syncedContentSettings.setEnableCompletionAction(reloadActiveLibrary)
-            syncedContentSettings.setDisableCompletionAction(reloadActiveLibrary)
-        }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks {
-            await cloudSyncSession?.scheduleAutomaticSync()
+            await deviceSync?.scheduleAfterLocalChange()
         }
-        if let cloudSyncSession {
-            let results = cloudSyncSession.automaticSyncResults
-            automaticSyncTask = Task { [weak self] in
-                for await result in results {
-                    guard let self, !Task.isCancelled else { return }
-                    await self.handleAutomaticSyncResult(result)
-                }
-            }
-        }
+        deviceSync?.connect(self)
+        deviceSync?.startApplyingAutomaticResults()
     }
 
     /// `afterLoading` runs once the library is loaded, before sync and share imports.
@@ -216,134 +172,31 @@ final class IOSAppSession {
     }
 
     func syncWhenPossible() async {
-        try? await Self.synchronizeCloudSessionOrThrow(
-            cloudSyncSession,
-            model: model,
-            settings: syncedContentSettings,
-            clipboard: clipboard
-        )
-        await clipboard.synchronize()
+        await deviceSync?.sync()
     }
 
     func retrySyncWhenPossible() async {
         model.haptics.invalidatePendingFeedback()
-        if deviceSession != nil {
-            await model.cloudSyncHandler?.retrySyncWhenPossible()
-            return
-        }
-        await syncedContentSettings.performExplicitSync {
-            try? await Self.synchronizeCloudSessionOrThrow(
-                cloudSyncSession,
-                model: model,
-                settings: syncedContentSettings,
-                clipboard: clipboard,
-                retryingUserRecoverableFailures: true
-            )
-            await clipboard.synchronize()
-        }
-    }
-
-    func scheduleSyncAfterLocalChange() async {
-        await cloudSyncSession?.scheduleAutomaticSync()
-    }
-
-    private func handleAutomaticSyncResult(_ result: SnipSnapCloudSyncResult) async {
-        switch result {
-        case .contentUpdated:
-            await model.load()
-        case .syncCompleted:
-            await model.load()
-            syncedContentSettings.recordOutstandingSyncRecovered()
-        case .syncScheduled:
-            break
-        case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
-            clipboard.stop()
-            await clipboard.resetAccountBinding()
-            if let cloudSyncSession,
-               let active = try? await cloudSyncSession.iosActiveLibrary()
-            {
-                await model.replaceLibrary(
-                    active.library,
-                    recoveryScope: active.recoveryScope
-                )
-            }
-            let issue = result.syncStopIssue ?? .iCloudAccountChanged
-            syncedContentSettings.recordSyncStopped(issue)
-        case .syncIssue(let issue):
-            syncedContentSettings.recordSyncFailure(issue)
-            return
-        default:
-            break
-        }
-    }
-
-    private static func synchronizeCloudSessionOrThrow(
-        _ session: (any IOSCloudSyncSessionHandling)?,
-        model: IOSAppModel,
-        settings: SyncedContentSettingsModel,
-        clipboard: IOSClipboardModel,
-        retryingUserRecoverableFailures: Bool = false
-    ) async throws {
-        guard let session else { return }
-        let syncStart = settings.recordSyncStarted()
-        var stopIssue: SyncedContentSyncIssue?
-        do {
-            let result: SnipSnapCloudSyncResult
-            if retryingUserRecoverableFailures {
-                result = try await session.retrySynchronization()
-            } else {
-                result = try await session.synchronize()
-            }
-            switch result {
-            case .noChange:
-                break
-            case .contentUpdated:
-                await model.load()
-            case .syncCompleted:
-                await model.load()
-                settings.recordOutstandingSyncRecovered()
-            case .syncScheduled:
-                break
-            case .iCloudSyncSettingUp, .iCloudSyncEnabled:
-                guard await result.applyEnableProgress(to: settings, started: syncStart, reload: {
-                    let active = try await session.iosActiveLibrary()
-                    await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
-                }) else { return }
-            case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
-                let issue = result.syncStopIssue ?? .iCloudAccountChanged
-                stopIssue = issue
-                clipboard.stop()
-                await clipboard.resetAccountBinding()
-                let active = try await session.iosActiveLibrary()
-                await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
-                settings.recordSyncStopped(issue)
-            case .syncIssue(let issue):
-                settings.recordSyncFailure(issue)
-                return
-            }
-            settings.recordSyncCompleted()
-        } catch {
-            settings.recordSyncFailure(SnipSnapCloudSyncIssueMapper.issue(for: error))
-            if let stopIssue { settings.recordSyncStopped(stopIssue) }
-            throw error
-        }
+        await model.librarySync?.retry()
     }
 }
 
-@MainActor
-final class IOSCloudSyncActionBridge {
-    weak var session: IOSAppSession?
+extension IOSAppSession: DeviceLibrarySyncHost {
+    func reloadLibraryContents() async { await model.load() }
 
-    func syncWhenPossible() async {
-        await session?.syncWhenPossible()
+    func adoptActiveLibrary() async throws {
+        guard let active = try await cloudSyncSession?.activeLibrary() else { return }
+        await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
     }
 
-    func retrySyncWhenPossible() async {
-        await session?.retrySyncWhenPossible()
+    func prepareForSyncStop() async {
+        clipboard.stop()
+        await clipboard.resetAccountBinding()
     }
 
-    func scheduleSyncAfterLocalChange() async {
-        await session?.scheduleSyncAfterLocalChange()
+    func syncClipboard(at moment: DeviceLibrarySyncMoment) async {
+        // Coming to the foreground also syncs the clipboard, so a settled automatic sync doesn't.
+        if case .requestedSyncEnded = moment { await clipboard.synchronize() }
     }
 }
 

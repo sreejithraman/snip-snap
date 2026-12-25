@@ -1,7 +1,7 @@
 import Observation
 import ImageIO
 import SnipSnapCore
-import SnipSnapCloud
+@testable import SnipSnapCloud
 import SnipSnapPersistence
 import SwiftUI
 import UIKit
@@ -14,7 +14,7 @@ final class IOSShareImportTests: IOSModelTestCase {
     func testSavingASnipSchedulesCloudSync() async {
         let syncRequested = expectation(description: "Saving requests cloud sync")
         let handler = IOSCloudSyncHandlerProbe(states: [:], onSchedule: { syncRequested.fulfill() })
-        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(), librarySync: handler, attachmentHandler: handler)
 
         let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
         XCTAssertTrue(created)
@@ -195,12 +195,14 @@ final class IOSShareImportTests: IOSModelTestCase {
         )
         let session = IOSAppSession(
             library: library,
-            cloudSyncSession: cloudSession,
+            cloudSyncSession: cloudSession.makeSession(),
             shareImportOperation: { ShareImportSummary(imported: 0, failed: 0) }
         )
 
         await session.foreground()
 
+        let scheduled = await TestReadiness.wait { await cloudSession.scheduleCount() > 0 }
+        XCTAssertTrue(scheduled)
         let syncCount = await cloudSession.syncCount()
         let scheduleCount = await cloudSession.scheduleCount()
         XCTAssertEqual(syncCount, 0)
@@ -216,7 +218,7 @@ final class IOSShareImportTests: IOSModelTestCase {
             activeLibrary: library,
             pausesCloudWork: true
         )
-        let session = IOSAppSession(library: library, cloudSyncSession: cloudSession)
+        let session = IOSAppSession(library: library, cloudSyncSession: cloudSession.makeSession())
 
         let launch = Task { await session.launch() }
         await cloudSession.waitUntilCloudWorkStarts()
@@ -290,7 +292,7 @@ final class IOSShareImportTests: IOSModelTestCase {
         let session = IOSAppSession(
             library: library,
             shareImports: ShareImportStore(sharedRootURL: root),
-            cloudSyncSession: cloudSession
+            cloudSyncSession: cloudSession.makeSession()
         )
 
         await session.foreground()
@@ -309,7 +311,7 @@ final class IOSShareImportTests: IOSModelTestCase {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let session = IOSAppSession(
             library: ModelTestLibrary(), shareImports: imports,
-            cloudSyncSession: ActiveLibraryFailureProbe(error: SnipLibraryError.storeUnavailable),
+            cloudSyncSession: ActiveLibraryFailureProbe(error: SnipLibraryError.storeUnavailable).makeSession(),
             diagnostics: diagnostics.recorder
         )
 
@@ -627,17 +629,22 @@ private actor SequencedSyncProbe {
     func callCount() -> Int { calls }
 }
 
-private actor ActiveLibraryFailureProbe: IOSCloudSyncSessionHandling {
+private actor ActiveLibraryFailureProbe {
     private var activeLibraryCalls = 0
     private let error: any Error
 
     init(error: any Error = ProbeError.offline) { self.error = error }
 
-    func synchronize() async throws -> SnipSnapCloudSyncResult { .noChange }
+    nonisolated func makeSession() -> SnipSnapCloudSyncSession {
+        SnipSnapCloudSyncSession(
+            synchronize: { .noChange },
+            enable: { .enabled },
+            activeLibrary: { try await self.activeLibrary() },
+            activeRecoveryScope: { nil }
+        )
+    }
 
-    func iosActiveLibrary() async throws
-        -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
-    {
+    private func activeLibrary() throws -> SnipSnapCloudActiveLibrary {
         activeLibraryCalls += 1
         throw error
     }

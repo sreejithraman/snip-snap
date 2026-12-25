@@ -57,7 +57,8 @@ final class IOSAppModel {
     private(set) var attachmentSourceRevision: UUID? = UUID()
     var isManagingLists = false
     let haptics: IOSHapticFeedback
-    let cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    let librarySync: (any LibrarySyncing)?
+    let attachmentHandler: (any SyncedAttachmentHandling)?
     let diagnostics: AppDiagnosticRecorder
     private let publishShareDestinations: (([SnipList]) -> Void)?
 
@@ -286,7 +287,8 @@ final class IOSAppModel {
             lists: [.inbox]
         ),
         startupError: String? = nil,
-        cloudSyncHandler: (any OptionalCloudSyncHandling)? = nil,
+        librarySync: (any LibrarySyncing)? = nil,
+        attachmentHandler: (any SyncedAttachmentHandling)? = nil,
         haptics: IOSHapticFeedback = IOSHapticFeedback(),
         diagnostics: AppDiagnosticRecorder = AppDiagnosticRecorder.live,
         publishShareDestinations: (([SnipList]) -> Void)? = nil
@@ -300,11 +302,12 @@ final class IOSAppModel {
             previewBackupImport: previewBackupImport,
             recoveryScope: recoveryScope
         )
-        self.cloudSyncHandler = cloudSyncHandler
+        self.librarySync = librarySync
+        self.attachmentHandler = attachmentHandler
         self.haptics = haptics
         self.diagnostics = diagnostics
         self.publishShareDestinations = publishShareDestinations
-        cloudAttachmentKnowledge = cloudSyncHandler == nil
+        cloudAttachmentKnowledge = attachmentHandler == nil
             ? .known(.libraryFiles)
             : .unknown(lastKnown: nil, refresh: nil)
         snips = initialSnapshot.snips
@@ -1321,11 +1324,11 @@ final class IOSAppModel {
     }
 
     func scheduleCloudSync() {
-        guard let cloudSyncHandler else { return }
+        guard let librarySync else { return }
         Task {
             // A save that scheduled this sync keeps its copy reporter to itself.
             await AttachmentCopyProgress.$report.withValue(nil) {
-                await cloudSyncHandler.scheduleSyncAfterLocalChange()
+                await librarySync.scheduleAfterLocalChange()
             }
         }
     }
