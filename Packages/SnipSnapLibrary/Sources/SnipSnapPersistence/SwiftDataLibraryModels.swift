@@ -388,6 +388,11 @@ final class StoredLibraryMetadataRecord {
   }
 
   func update(orderKey: SnipOrderKey, desiredName: String? = nil) {
+    if LoadProbe.skipsEqualUpdates {
+      if orderKeyData != orderKey.data { orderKeyData = orderKey.data }
+      if self.desiredName != desiredName { self.desiredName = desiredName }
+      return
+    }
     orderKeyData = orderKey.data
     self.desiredName = desiredName
   }

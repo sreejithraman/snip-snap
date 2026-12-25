@@ -432,6 +432,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         try lock.check()
         try context.save()
       }
+      LoadProbe.saved(context, state)
     } catch {
       context.rollback()
       removeAttachmentDirectories(createdDirectories)
@@ -469,7 +470,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     return context
   }
 
-  private static func makeContainer(storeURL: URL) throws -> ModelContainer {
+  static func makeContainer(storeURL: URL) throws -> ModelContainer {
     SnipStoreUse.observer?(.open)
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
@@ -677,7 +678,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           ?? .legacy(Int64(record.position))
       )
     }
-    return LoadedStore(
+    let loadedStore = LoadedStore(
       state: SnipLibraryState(
         snips: snips,
         lists: lists,
@@ -692,6 +693,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       requests: storedRequests,
       metadata: storedMetadata
     )
+    LoadProbe.loaded(context, loadedStore.state)
+    return loadedStore
   }
 
   private static func backfillLibraryMetadata(
@@ -893,5 +896,39 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           )
         }
       })
+  }
+}
+
+/// Throwaway: how often a load finds what the last load or save in this process left.
+enum LoadProbe {
+  nonisolated(unsafe) static var isOn = false
+  nonisolated(unsafe) static var skipsEqualUpdates = false
+  nonisolated(unsafe) private static var known: [String: SnipLibraryState] = [:]
+  nonisolated(unsafe) private static var results: [Bool?] = []
+  private static let lock = NSLock()
+
+  static func take() -> [Bool?] {
+    lock.lock(); defer { lock.unlock() }
+    defer { results = [] }
+    return results
+  }
+  private static func key(_ context: ModelContext) -> String {
+    context.container.configurations.map { $0.url.path }.joined()
+  }
+  static func loaded(_ context: ModelContext, _ state: SnipLibraryState) {
+    guard isOn else { return }
+    lock.lock(); defer { lock.unlock() }
+    let key = key(context)
+    results.append(known[key].map { same($0, state) })
+    known[key] = state
+  }
+  static func saved(_ context: ModelContext, _ state: SnipLibraryState) {
+    guard isOn else { return }
+    lock.lock(); defer { lock.unlock() }
+    known[key(context)] = state
+  }
+  static func same(_ left: SnipLibraryState, _ right: SnipLibraryState) -> Bool {
+    left.allSnips(sortMode: .manual) == right.allSnips(sortMode: .manual)
+      && left.allLists() == right.allLists() && left.seenRequestIDs == right.seenRequestIDs
   }
 }
