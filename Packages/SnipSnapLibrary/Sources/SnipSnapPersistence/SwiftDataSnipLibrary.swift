@@ -61,6 +61,8 @@ final class SnipStoreFileLock {
 /// What a snip store was asked to do. Tests count these for work their own task starts.
 enum SnipStoreUse {
   case open, fullRead
+  /// A full read that builds a SwiftData object for every row.
+  case objectRead
 
   @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
 }
@@ -82,6 +84,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let attachmentCacheRootURL: URL
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
+  private var reader: StoredLibraryReader?
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
   let afterMutationBeforeSave: @Sendable () throws -> Void
@@ -95,7 +98,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private var isPrepared = false
 
   deinit {
-    SnipStoreContainerCleanup.release(&container)
+    SnipStoreContainerCleanup.release(&reader, then: &container)
   }
 
   public init(storeURL: URL = SwiftDataSnipLibrary.defaultStoreURL()) throws {
@@ -144,9 +147,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     lastKnownState = SnipLibraryState(snips: [], lists: [.inbox], seenRequestIDs: [])
 
     guard readsOnOpen else { return }
+    var reader: StoredLibraryReader?
     let loaded = try Self.prepareStore(
-      container: container, lock: lock, metadataBackfillHook: metadataBackfillHook
+      container: container, reader: &reader, lock: lock, diagnostics: diagnostics,
+      metadataBackfillHook: metadataBackfillHook
     )
+    self.reader = reader
     isPrepared = true
     if let resetRetiredTextNamespace {
       let context = Self.makeContext(container: container)
@@ -166,17 +172,24 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
 
   private static func prepareStore(
     container: ModelContainer,
+    reader: inout StoredLibraryReader?,
     lock: SnipStoreFileLock,
+    diagnostics: AppDiagnosticRecorder,
     metadataBackfillHook: (LibraryMetadataBackfillPoint) throws -> Void
   ) throws -> LoadedStore {
-    var loaded = try load(context: makeContext(container: container), seenRequestIDs: [])
+    func read() throws -> LoadedStore {
+      try Self.read(
+        container: container, reader: &reader, seenRequestIDs: [], diagnostics: diagnostics
+      )
+    }
+    var loaded = try read()
     if loaded.rows.lists.isEmpty {
       guard loaded.rows.isEmpty else { throw SnipLibraryError.invalidStore }
       let context = makeContext(container: container)
       context.insert(StoredListRecord(.inbox))
       try lock.check()
       try context.save()
-      loaded = try load(context: makeContext(container: container), seenRequestIDs: [])
+      loaded = try read()
     }
     let context = makeContext(container: container)
     if try backfillLibraryMetadata(loaded, context: context) {
@@ -184,7 +197,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       try lock.check()
       try context.save()
       try metadataBackfillHook(.afterSave)
-      loaded = try load(context: makeContext(container: container), seenRequestIDs: [])
+      loaded = try read()
     }
     try validate(loaded.state)
     return loaded
@@ -195,16 +208,44 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     container: ModelContainer,
     lock: SnipStoreFileLock
   ) throws -> LoadedStore {
-    if isPrepared {
-      return try Self.load(
-        context: Self.makeContext(container: container), seenRequestIDs: seenRequestIDs
-      )
-    }
+    if isPrepared { return try readSaved(container: container) }
     let loaded = try Self.prepareStore(
-      container: container, lock: lock, metadataBackfillHook: metadataBackfillHook
+      container: container, reader: &reader, lock: lock, diagnostics: diagnostics,
+      metadataBackfillHook: metadataBackfillHook
     )
     isPrepared = true
     return loaded
+  }
+
+  /// Reads the saved library as it is. The caller holds the store lock.
+  func readSaved(container: ModelContainer) throws -> LoadedStore {
+    try Self.read(
+      container: container, reader: &reader, seenRequestIDs: seenRequestIDs, diagnostics: diagnostics
+    )
+  }
+
+  static func read(
+    container: ModelContainer,
+    reader: inout StoredLibraryReader?,
+    seenRequestIDs: Set<UUID>,
+    diagnostics: AppDiagnosticRecorder
+  ) throws -> LoadedStore {
+    let rows: StoredLibraryRows
+    do {
+      let current = try reader ?? StoredLibraryReader(container: container)
+      reader = current
+      rows = try current.rows()
+      SnipStoreUse.observer?(.fullRead)
+    } catch SnipLibraryError.invalidStore {
+      throw SnipLibraryError.invalidStore
+    } catch {
+      // SwiftData decides whether the store is readable. The next read tries a new reader.
+      reader = nil
+      diagnostics.record(
+        .failure(operation: "library.fast_read", error: error, visibility: .background))
+      return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
+    }
+    return LoadedStore(state: try rows.state(seenRequestIDs: seenRequestIDs), rows: rows)
   }
 
   private init(unavailableAt storeURL: URL) {
@@ -607,11 +648,13 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     }
   }
 
+  /// Reads through `context`, so changes it has not saved are included.
   static func load(
     context: ModelContext,
     seenRequestIDs: Set<UUID>
   ) throws -> LoadedStore {
     SnipStoreUse.observer?(.fullRead)
+    SnipStoreUse.observer?(.objectRead)
     let rows = try StoredLibraryRows(context: context)
     return LoadedStore(state: try rows.state(seenRequestIDs: seenRequestIDs), rows: rows)
   }

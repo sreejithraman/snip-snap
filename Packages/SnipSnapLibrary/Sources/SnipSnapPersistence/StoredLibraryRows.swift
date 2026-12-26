@@ -141,7 +141,6 @@ struct StoredLibraryRows {
 }
 
 extension StoredLibraryRows {
-  /// Reads through `context`, so changes it has not saved are included.
   init(context: ModelContext) throws {
     let snips = try context.fetch(FetchDescriptor<StoredSnipRecord>()).map { record in
       SnipRow(
