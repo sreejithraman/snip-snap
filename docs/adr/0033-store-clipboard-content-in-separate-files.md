@@ -25,7 +25,8 @@ The new files get the history file's permissions and take the folder's file
 protection and backup setting, as the history file does.
 
 Until something changes there is nothing to store, so a new install that only
-reads history, merges nothing or resets its account gets no file or folder.
+reads history, merges nothing or resets its account gets no history file. It can
+get an empty content folder with the lock file.
 
 ## Saving
 
@@ -42,6 +43,10 @@ never names content that was lost. It does not promise that the last save
 survived: the history can be the one from before it. `F_FULLFSYNC` every time
 would promise that at a much higher cost for each copy. A plain `fsync` keeps no
 order in the drive, so a save fails rather than rely on it.
+
+If only the last flush in step 3 fails, the save still counts, step 4 is left
+for later and a power failure can bring back the history from before. Setting
+history aside fails then, because the app forgets the account next.
 
 A crash or a full disk before step 3 leaves the old history. After step 3 the
 new one stands, and the next launch flushes that folder and removes the content
@@ -72,9 +77,10 @@ App Group, where a file lock can end the app
 ([ADR 0031](0031-keep-ios-locks-out-of-the-app-group.md)), and one app process
 writes it, so there the lock is in memory.
 
-The first load takes the lock to clean up after a crash. Later loads take none.
-A load starts over if the index changes while it reads, and waits for the
-writers after two such tries.
+Once there is a content folder, a store's first load takes the lock to clean up
+after a crash, and so does each later one until that succeeds. Other loads take
+no lock. A load starts over if the index changes while it reads, and waits for
+the writers after two such tries.
 
 Older builds don't take the lock. A save compares the index with the one it read
 and fails if an older build has replaced it, but an older build that read the
@@ -98,22 +104,28 @@ left alone, as before.
 
 ## Older builds
 
-Builds from 0.5.0 beta 50 through 0.6.1 can't decode the index. They report that
+Builds from 0.5.0 beta 50 up to this format can't decode the index. They report that
 history couldn't be loaded, keep new copies only until they quit, and leave the
 files alone. Their sync stops before it saves or uploads anything. After an
 update the history is back, without those copies.
 
 The exception is when such a build sets history aside: on an account reset,
 when synced history is deleted (beta 50), or when its next sync finds that
-iCloud sync was started over (0.6.1). It copies `clipboard.json` to a
+iCloud sync was started over (0.6.1 and later). It copies `clipboard.json` to a
 `clipboard-quarantine` file and writes an empty history in the old format. A
-later update starts from that history. The set-aside copy is then an index, so
-cleanup keeps every file that a set-aside history names, and removes nothing
-while one can't be read. Set-aside copies made by this build are indexes too.
+later update starts from that history.
 
-No copy of the old file is kept. It would hold everything the user had copied,
-so it would have to go at the first delete, clear or trim. A full history trims
-at nearly every new copy, so the copy would rarely last a day, and no older
+A set-aside copy is the history file as it was, so it can be an index. Cleanup
+keeps every file that such a copy names. If the copy can't be decoded, it keeps
+every file whose name is in the copy's text. If the copy can't be read at all, it
+removes nothing.
+
+Builds before 0.5.0 beta 50 are not covered. They read any history since then,
+in either format, as empty and replace it at the next copy or clear.
+
+Conversion keeps no copy of the old file. It would hold everything the user had
+copied, so it would have to go at the first delete, clear or trim. A full history
+trims at nearly every new copy, so the copy would rarely last a day, and no older
 build would find it. Privacy wins over going back.
 
 ## Rejected

@@ -179,15 +179,12 @@ final class ClipboardHistoryFiles {
         return try body()
     }
 
-    var hasHistory: Bool { get throws { try ClipboardFileVersion(of: url) != nil } }
-
-    /// Whether anything was stored here in separate files. A history that never was gets no folder or lock.
-    var hasContentFolder: Bool { FileManager.default.fileExists(atPath: contentURL.path) }
-
-    /// Replaces `previous`, which must be what is stored now, or nil if there is no history or an
-    /// unreadable one that was copied aside. Call it as the only writer.
-    func commit(_ state: ClipboardHistoryState, over previous: Snapshot?) throws {
+    /// Replaces `previous`, which must be what is stored now, or nil if there is no history. With
+    /// `evenIfUnreadable`, nil can also be a history that couldn't be read. Call it as the only writer.
+    func commit(_ state: ClipboardHistoryState, over previous: Snapshot?, evenIfUnreadable: Bool = false) throws {
         let version = try ClipboardFileVersion(of: url)
+        // An older build doesn't take the lock, so it can have written the first history just now.
+        guard previous != nil || version == nil || evenIfUnreadable else { throw POSIXError(.EAGAIN) }
         let stored = previous?.state ?? (version == nil ? ClipboardHistoryState() : nil)
         guard stored != state else { return }
         let names = try write(state, over: previous, version: version)
@@ -330,8 +327,8 @@ final class ClipboardHistoryFiles {
     /// it names. A plain `fsync` leaves that order to the drive, so it is no substitute.
     private func flush(_ descriptor: Int32) -> Bool {
         traffic.flushes += 1
-        guard (try? onStep(.flushing)) != nil else { return false }
-        return fcntl(descriptor, F_BARRIERFSYNC) == 0 || fcntl(descriptor, F_FULLFSYNC) == 0
+        if (try? onStep(.barrierFlush)) != nil, fcntl(descriptor, F_BARRIERFSYNC) == 0 { return true }
+        return (try? onStep(.fullFlush)) != nil && fcntl(descriptor, F_FULLFSYNC) == 0
     }
 
     static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -359,12 +356,12 @@ final class ClipboardHistoryFiles {
     /// Removes what a save cut short by a crash left in the content folder. It runs before anything
     /// else uses the store, until it succeeds once.
     func removeLeftovers() {
-        guard !removedLeftovers, hasContentFolder else { return }
+        guard !removedLeftovers, FileManager.default.fileExists(atPath: contentURL.path) else { return }
         try? whileOnlyWriter {
             guard let current = try current() else { return }
             // The crash can have come before the save's own flush.
             try flushHistory()
-            removedLeftovers = removeUnused(keeping: current.folder == contentURL.lastPathComponent ? current.fileNames : [])
+            removedLeftovers = removeUnused(keeping: current.fileNames)
         }
     }
 
