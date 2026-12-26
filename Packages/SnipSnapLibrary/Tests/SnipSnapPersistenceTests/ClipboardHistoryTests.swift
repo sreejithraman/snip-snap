@@ -544,4 +544,33 @@ final class ClipboardHistoryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: files.rootURL.path))
         XCTAssertThrowsError(try files.importOwnedFile(ClipboardOwnedFile(name: "escape", relativePath: "../escape"), data: Data()))
     }
+    func testRevisionChangesWithEveryWriteAndOnlyThen() async throws {
+        let directory = try root(); defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("clipboard.json")
+        let store = ClipboardHistoryStore(url: url)
+        let missing = await store.revision
+        XCTAssertNil(missing)
+
+        let saved = try await store.insert(text("one"))
+        let (loaded, first) = try await store.loadWithRevision()
+        XCTAssertNotNil(first)
+        try await store.save(saved)
+        let (reloaded, unchanged) = try await store.loadWithRevision()
+        XCTAssertEqual(loaded, reloaded)
+        XCTAssertEqual(first, unchanged)
+
+        let bytes = try Data(contentsOf: url)
+        let modified = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+        try bytes.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        let replaced = await store.revision
+        XCTAssertNotEqual(replaced, first)
+
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: bytes)
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        let rewritten = await store.revision
+        XCTAssertNotEqual(rewritten, replaced)
+    }
 }
