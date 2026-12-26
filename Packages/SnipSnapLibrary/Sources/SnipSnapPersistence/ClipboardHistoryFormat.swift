@@ -25,8 +25,6 @@ struct ClipboardHistoryIndex: Codable {
     var recentRemovals: ClipboardRemovals
     /// The file with the removals that were no longer recent when it was written.
     var olderRemovals: String?
-    /// The app-owned files this save dropped, so the next launch can finish removing them.
-    var droppedFiles: [ClipboardOwnedFile]
 
     var fileNames: Set<String> { Set(history.map(\.content)).union(olderRemovals.map { [$0] } ?? []) }
 }
@@ -69,7 +67,7 @@ struct ClipboardStoredContent: Codable {
     }
 
     func matches(_ entry: ClipboardEntry) -> Bool {
-        items == entry.items && plainText.utf8.count == entry.plainText.utf8.count && plainText == entry.plainText
+        items == entry.items && plainText.utf8.elementsEqual(entry.plainText.utf8)
     }
 }
 
@@ -185,10 +183,14 @@ struct ClipboardFileVersion: Equatable, Sendable {
     private let changed: [Int]
     let mode: mode_t
 
-    /// Nil when the file is missing or unreadable.
-    init?(of url: URL) {
+    /// Nil only when there is no such file. Any other failure throws, so a history that can't be
+    /// looked up never passes for an empty one.
+    init?(of url: URL) throws {
         var status = stat()
-        guard stat(url.path, &status) == 0 else { return nil }
+        guard stat(url.path, &status) == 0 else {
+            if errno == ENOENT || errno == ENOTDIR { return nil }
+            throw ClipboardHistoryFiles.posixError()
+        }
         device = status.st_dev
         inode = status.st_ino
         size = status.st_size
@@ -220,5 +222,5 @@ package struct ClipboardHistoryTraffic: Sendable {
 
 /// A point where a test can copy the folder as a crash there would leave it, change it, or fail.
 package enum ClipboardHistoryStep: Sendable {
-    case indexRead, contentWritten, indexStaged, indexReplaced, unusedFileRemoved
+    case indexRead, contentWritten, indexStaged, indexReplaced, unusedFileRemoved, flushing
 }

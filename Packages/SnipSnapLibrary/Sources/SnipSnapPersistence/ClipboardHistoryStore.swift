@@ -35,25 +35,39 @@ public actor ClipboardHistoryStore {
     /// Copies the history beside itself, then empties it, in one step, so no other store write
     /// lands between the copy and the empty save.
     public func setAside() throws {
+        guard try storage.hasHistory else { return }
         try storage.whileOnlyWriter {
             try storage.copyAside()
+            // The copy has everything, so an unreadable history can go too.
             try storage.commit(ClipboardHistoryState(), over: try? storage.current())
+            // The caller forgets the account next, so its history must not come back.
+            try storage.flushHistory()
         }
     }
 
-    /// Replaces the stored history, even one that can't be read.
+    /// Replaces the stored history. One that can't be read stays, and this throws.
     public func save(_ state: ClipboardHistoryState) throws {
-        try storage.whileOnlyWriter { try storage.commit(state, over: try? storage.current()) }
+        try storage.whileOnlyWriter { try storage.commit(state, over: storage.current()) }
     }
 
     /// Applies `change` to the stored history and saves it before another writer can.
     @discardableResult
     func update(_ change: (inout ClipboardHistoryState) throws -> Void) throws -> ClipboardHistoryState {
         storage.removeLeftovers()
+        var tried: (from: ClipboardHistoryState, to: ClipboardHistoryState)?
+        if !storage.hasContentFolder {
+            // Taking the lock creates the folder, which a change to nothing shouldn't.
+            let stored = try storage.current(waitingForWriters: true)?.state ?? ClipboardHistoryState()
+            var state = stored
+            try change(&state)
+            if state == stored { return stored }
+            tried = (stored, state)
+        }
         return try storage.whileOnlyWriter {
             let previous = try storage.current()
             var state = previous?.state ?? ClipboardHistoryState()
-            try change(&state)
+            // Changing it once more could copy a pinned file twice.
+            if let tried, tried.from == state { state = tried.to } else { try change(&state) }
             try storage.commit(state, over: previous)
             return state
         }

@@ -15,11 +15,12 @@ import SnipSnapPersistence
         try await store.insert(text("converts the history", time: 200))
         try await store.togglePinned(id: images[50].id)
 
-        func cost(_ change: () async throws -> Void) async throws -> (files: Int, bytes: Int, read: Int) {
+        func cost(_ change: () async throws -> Void) async throws -> (files: Int, bytes: Int, read: Int, flushes: Int) {
             let before = await store.traffic
             try await change()
             let after = await store.traffic
-            return (after.filesWritten - before.filesWritten, after.bytesWritten - before.bytesWritten, after.bytesRead - before.bytesRead)
+            return (after.filesWritten - before.filesWritten, after.bytesWritten - before.bytesWritten, after.bytesRead - before.bytesRead,
+                    after.flushes - before.flushes)
         }
         let copy = try await cost { try await store.insert(text(String(repeating: "c", count: 1_000), time: 300)) }
         let repeated = try await cost { try await store.insert(entry(type: "public.png", data: Data(repeating: 60, count: 50_000), time: 301)) }
@@ -30,7 +31,8 @@ import SnipSnapPersistence
         let cleared = try await cost { try await store.clearUnpinned() }
         let unchanged = try await cost { try await store.merge(store.load()) }
 
-        #expect(copy.files == 2)
+        #expect(copy.files == 2 && copy.flushes == 4)
+        #expect(repeated.flushes == 2)
         for change in [repeated, pinned, deleted, merged, cleared] { #expect(change.files == 1) }
         for change in [copy, repeated, pinned, deleted, merged, cleared] {
             #expect(change.bytes < 100_000, "The stored content is 5 MB")
@@ -98,6 +100,7 @@ import SnipSnapPersistence
             await #expect(throws: DecodingError.self) { try await store.insert(text("new", time: 2)) }
             await #expect(throws: DecodingError.self) { try await store.merge(ClipboardHistoryState()) }
             await #expect(throws: DecodingError.self) { try await store.clearUnpinned() }
+            await #expect(throws: DecodingError.self) { try await store.save(ClipboardHistoryState()) }
             #expect(await store.revision == nil)
             #expect(try folder.contents() == content)
         }
@@ -141,13 +144,17 @@ import SnipSnapPersistence
 
                 let crashes = Mutex<[(ClipboardHistoryStep, Folder)]>([])
                 let store = folder.store { step in
-                    guard step != .indexRead else { return }
+                    guard step != .indexRead, step != .flushing else { return }
                     let copy = try folder.copy()
                     crashes.withLock { $0.append((step, copy)) }
                 }
                 try await change(store)
                 let new = try await store.load()
                 #expect(old != new)
+                if name == "delete" {
+                    #expect(!folder.ownedFileExists("pin/owned.txt"))
+                    #expect(try !folder.contains("owned.txt"), "Its name is gone too")
+                }
                 let taken = crashes.withLock { $0 }
                 #expect(taken.contains { $0.0 == .indexStaged } && taken.contains { $0.0 == .indexReplaced })
 
@@ -161,7 +168,10 @@ import SnipSnapPersistence
                     try crash.expectOnlyNamedContent(context)
                     if isCommitted, name != "set aside" {
                         #expect(try !crash.contains("secret one") || found.contains("secret one"), context)
-                        #expect(crash.ownedFileExists("pin/owned.txt") == found.entries.flatMap(\.ownedFiles).contains(owned), context)
+                    }
+                    // A crash can leave a removed entry's copied file behind, but never takes a kept one's.
+                    if found.entries.flatMap(\.ownedFiles).contains(owned) || name == "set aside" {
+                        #expect(crash.ownedFileExists("pin/owned.txt"), context)
                     }
                     let next = try await relaunched.insert(text("after the crash", time: 800))
                     #expect(try await crash.store().load() == next, context)
@@ -249,7 +259,205 @@ import SnipSnapPersistence
         #expect(reads.withLock { $0 } == 2)
     }
 
+    @Test func aHistoryReplacedJustBeforeASaveIsKept() async throws {
+        for converted in [false, true] {
+            let folder = try Folder(); defer { folder.remove() }
+            try folder.writeWholeHistory(ClipboardHistoryState(entries: [text("old", time: 1)]))
+            if converted { try await folder.store().insert(text("converts the history", time: 2)) }
+            let store = folder.store { step in
+                if step == .indexStaged {
+                    try folder.writeWholeHistory(ClipboardHistoryState(entries: [text("from an older build", time: 3)]))
+                }
+            }
+            await #expect(throws: POSIXError.self) { try await store.insert(text("new", time: 4)) }
+            #expect(try await folder.store().load().entries.map(\.plainText) == ["from an older build"])
+        }
+    }
+
+    @Test func aConversionThatDoesNotReadBackLeavesTheOldFile() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        let old = try folder.writeWholeHistory(variedHistory())
+        let damages = Mutex(true)
+        let store = folder.store { step in
+            guard step == .indexStaged, damages.withLock({ $0 }) else { return }
+            let file = try #require(folder.contentFiles().first { !$0.lastPathComponent.hasPrefix("staged-") })
+            try Data("damaged".utf8).write(to: file)
+        }
+        await #expect(throws: DecodingError.self) { try await store.insert(text("new", time: 600)) }
+        #expect(try folder.contents() == ["clipboard.json": old])
+        damages.withLock { $0 = false }
+        let saved = try await store.insert(text("new", time: 600))
+        #expect(try await folder.store().load() == saved)
+    }
+
+    @Test func leftoversStayUntilTheHistoryIsFlushedAndASetAsideCanBeRead() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        try await folder.store().insert(text("kept", time: 1))
+        let leftover = folder.url.appendingPathComponent("clipboard-content/staged-leftover")
+        try Data("leftover".utf8).write(to: leftover)
+        let blocker = folder.url.appendingPathComponent("clipboard-quarantine-folder.json")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
+        let flushes = Mutex(false)
+        let store = folder.store { step in
+            if step == .flushing, !flushes.withLock({ $0 }) { throw POSIXError(.EIO) }
+        }
+        _ = try await store.load()
+        #expect(try folder.contains("leftover"))
+        flushes.withLock { $0 = true }
+        _ = try await store.load()
+        #expect(try folder.contains("leftover"))
+        try FileManager.default.removeItem(at: blocker)
+        _ = try await store.load()
+        #expect(try !folder.contains("leftover"), "The same store tries again")
+    }
+
+    @Test func settingAsideFailsWhenItsLastFlushDoes() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        let isReplaced = Mutex(false)
+        let store = folder.store { step in
+            if step == .indexReplaced { isReplaced.withLock { $0 = true } }
+            if step == .flushing, isReplaced.withLock({ $0 }) { throw POSIXError(.EIO) }
+        }
+        let clip = text("set aside", time: 1)
+        let original = try await folder.store().insert(clip)
+        await #expect(throws: POSIXError.self) { try await store.setAside() }
+        #expect(try await ClipboardHistoryStore(url: #require(folder.setAsideCopies().first)).load() == original)
+        isReplaced.withLock { $0 = false }
+        try await store.setAside()
+        #expect(try await folder.store().load() == ClipboardHistoryState())
+    }
+
     // MARK: Changes from outside
+
+    /// A link to itself makes the lookup fail without the file being missing.
+    @Test func aHistoryThatCannotBeLookedUpIsNotAnEmptyOne() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        let store = folder.store()
+        let saved = try await store.insert(text("stored", time: 1))
+        let index = try Data(contentsOf: folder.history)
+        let content = try folder.contentFiles()
+        for blocked in [folder.history, try #require(content.first)] {
+            let bytes = try Data(contentsOf: blocked)
+            try FileManager.default.removeItem(at: blocked)
+            try FileManager.default.createSymbolicLink(at: blocked, withDestinationURL: blocked)
+            for reader in [store, folder.store()] {
+                await #expect(throws: POSIXError.self) { try await reader.load() }
+                await #expect(throws: POSIXError.self) { try await reader.insert(text("new", time: 2)) }
+                await #expect(throws: POSIXError.self) { try await reader.merge(ClipboardHistoryState()) }
+                await #expect(throws: POSIXError.self) { try await reader.save(ClipboardHistoryState()) }
+                if blocked == folder.history {
+                    await #expect(throws: POSIXError.self) { try await reader.setAside() }
+                }
+                #expect(await reader.revision == nil)
+            }
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: blocked.path) == blocked.path)
+            try FileManager.default.removeItem(at: blocked)
+            try bytes.write(to: blocked)
+            #expect(try Data(contentsOf: folder.history) == index)
+            #expect(try await store.load() == saved)
+        }
+    }
+
+    /// Loading drops or merges entries that break a rule. Their files stay while the index names them.
+    @Test func openingAHistoryWithEntriesItDropsRemovesNoFileItNames() async throws {
+        for damage in ["duplicate ID", "removed entry", "over the limit"] {
+            let folder = try Folder(); defer { folder.remove() }
+            let count = damage == "over the limit" ? ClipboardHistoryState.limit : 2
+            let clips = (0..<count).map { text("clip \($0)", time: Double($0 + 10)) }
+            try await folder.store().merge(ClipboardHistoryState(entries: clips))
+            let other = try Folder(); defer { other.remove() }
+            try await other.store().insert(text("one more", time: 1))
+            let extra = try #require(other.contentFiles().first)
+            try FileManager.default.copyItem(at: extra, to: folder.url.appendingPathComponent("clipboard-content/\(extra.lastPathComponent)"))
+            let extraEntries = try #require(other.index()["history"] as? [[String: Any]])
+            try folder.editIndex { index in
+                var history = try #require(index["history"] as? [[String: Any]]) + extraEntries
+                var details = try #require(history[count]["details"] as? [String: Any])
+                if damage == "duplicate ID" { details["id"] = clips[0].id.uuidString }
+                history[count]["details"] = details
+                index["history"] = history
+                if damage == "removed entry" {
+                    let id = try #require(details["id"] as? String)
+                    let none: [Any] = [], removal: [Any] = [id, 1e9]
+                    index["recentRemovals"] = ["tombstones": removal, "retentionTombstones": none, "unpinnedThrough": none]
+                }
+            }
+
+            let before = try folder.contents()
+            let first = try await folder.store().load()
+            #expect(first.entries.count == count, "\(damage)")
+            #expect(try folder.contents() == before, "\(damage)")
+            let store = folder.store()
+            #expect(try await store.load() == first, "\(damage)")
+            let changed = try await store.insert(text("a change", time: 500))
+            #expect(try await folder.store().load() == changed, "\(damage)")
+            try folder.expectOnlyNamedContent("\(damage)")
+            #expect(try folder.contentFiles().count == changed.entries.count, "\(damage)")
+        }
+    }
+
+    @Test func anIndexWithNamesThisAppNeverWritesIsRefused() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        try await folder.store().insert(text("stored", time: 1))
+        let original = try Data(contentsOf: folder.history)
+        let name = try #require(folder.contentFiles().first).lastPathComponent
+        try Data(contentsOf: #require(folder.contentFiles().first)).write(to: folder.url.appendingPathComponent(name))
+        let names = ["", "../\(name)", ".lock", String(name.dropLast()), name + "0"]
+        var cases: [(key: String, value: String)] = ["", ".", "..", ".hidden", "a/b", "/clipboard-content"].map { ("folder", $0) }
+        for name in names { cases += [("content", name), ("olderRemovals", name)] }
+        for (key, value) in cases {
+            try original.write(to: folder.history)
+            try folder.editIndex { index in
+                guard key == "content" else { index[key] = value; return }
+                var history = try #require(index["history"] as? [[String: Any]])
+                history[0]["content"] = value
+                index["history"] = history
+            }
+            let before = try folder.contents()
+            let isAccepted = Mutex(false)
+            let store = folder.store { step in if step == .indexRead { isAccepted.withLock { $0 = true } } }
+            await #expect(throws: DecodingError.self, "\(key) \(value)") { try await store.load() }
+            await #expect(throws: DecodingError.self, "\(key) \(value)") { try await store.insert(text("new", time: 2)) }
+            #expect(!isAccepted.withLock { $0 }, "\(key) \(value) was used to look for a file")
+            #expect(try folder.contents() == before)
+        }
+    }
+
+    @Test func olderRemovalsAreCheckedAndRewrittenWhenTheyChange() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        var dates = Dictionary(uniqueKeysWithValues: (0..<600).map { (UUID(), Date(timeIntervalSince1970: Double($0))) })
+        try folder.writeWholeHistory(ClipboardHistoryState(entries: [text("kept", time: 9_000)], tombstones: dates))
+        let store = folder.store()
+        try await store.insert(text("converts the history", time: 9_001))
+        func older() throws -> URL {
+            let name = try #require(folder.index()["olderRemovals"] as? String)
+            return folder.url.appendingPathComponent("clipboard-content/\(name)")
+        }
+        let first = try older(), good = try Data(contentsOf: first)
+
+        for damaged in [Data(good.dropLast()), nil] {
+            if let damaged { try damaged.write(to: first) } else { try FileManager.default.removeItem(at: first) }
+            await #expect(throws: DecodingError.self) { try await folder.store().load() }
+            await #expect(throws: DecodingError.self) { try await store.insert(text("new", time: 9_002)) }
+        }
+        try good.write(to: first)
+
+        let changed = try #require(dates.keys.first)
+        dates[changed] = Date(timeIntervalSince1970: 50_000)
+        try await store.delete(id: changed, at: Date(timeIntervalSince1970: 50_000))
+        #expect(try older() == first, "One change fits in the index")
+        #expect(try await folder.store().load().tombstones == dates)
+
+        for id in dates.keys.prefix(50) where id != changed { dates[id] = nil }
+        try await store.save(ClipboardHistoryState(entries: [text("kept", time: 9_000)], tombstones: dates))
+        #expect(try older() != first)
+        #expect(try await folder.store().load().tombstones == dates)
+        for id in dates.keys.prefix(200) { dates[id] = nil }
+        try await store.save(ClipboardHistoryState(entries: [text("kept", time: 9_000)], tombstones: dates))
+        #expect(try folder.index()["olderRemovals"] == nil)
+        #expect(try await folder.store().load().tombstones == dates)
+        try folder.expectOnlyNamedContent()
+    }
 
     @Test func contentDamagedOrRepairedInPlaceIsNoticed() async throws {
         let folder = try Folder(); defer { folder.remove() }
@@ -297,7 +505,85 @@ import SnipSnapPersistence
         #expect(after.bytesRead - before.bytesRead < 10_000)
     }
 
+    @Test func changingNothingCreatesNothing() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        let store = folder.store()
+        _ = try await store.load()
+        try await store.merge(ClipboardHistoryState())
+        try await store.clearUnpinned()
+        try await store.togglePinned(id: UUID())
+        try await store.setAside()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty)
+
+        let earlier = try Folder(); defer { earlier.remove() }
+        try earlier.writeWholeHistory(variedHistory())
+        try await earlier.store().merge(earlier.store().load())
+        #expect(try FileManager.default.contentsOfDirectory(atPath: earlier.url.path) == ["clipboard.json"])
+
+        // As a first save that was cut short leaves it.
+        try FileManager.default.createDirectory(at: folder.url.appendingPathComponent("clipboard-content"), withIntermediateDirectories: false)
+        try await folder.store().merge(ClipboardHistoryState())
+        #expect(!FileManager.default.fileExists(atPath: folder.history.path))
+    }
+
+    @Test func theFirstChangeCopiesAPinnedFileOnce() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        let source = folder.url.appendingPathComponent("source.txt")
+        try Data("bytes".utf8).write(to: source)
+        let clip = entry(type: "public.file-url", data: Data(source.absoluteString.utf8), time: 1)
+        try folder.writeWholeHistory(ClipboardHistoryState(entries: [clip]))
+        let saved = try await folder.store().togglePinned(id: clip.id)
+        #expect(saved.entries.first?.ownedFiles.count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.url.appendingPathComponent("ClipboardFiles").path).count == 1)
+    }
+
     // MARK: Removed content
+
+    /// Mac Undo writes the file back before it saves the entry. Another copy of the app can open then.
+    @Test func openingAHistoryKeepsAFileThatUndoJustPutBack() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        var pin = text("pin", time: 1)
+        pin.ownedFiles = [try folder.ownFile("pin/owned.txt", "owned bytes")]
+        let store = folder.store()
+        try await store.insert(pin)
+        try await store.delete(id: pin.id)
+        #expect(!folder.ownedFileExists("pin/owned.txt"))
+        _ = try folder.ownFile("pin/owned.txt", "owned bytes")
+        _ = try await folder.store().load()
+        #expect(folder.ownedFileExists("pin/owned.txt"))
+    }
+
+    /// The two texts have the same length and look the same, but their bytes differ.
+    @Test func textIsComparedByItsBytes() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        var clip = text("body", time: 1)
+        clip.plainText = "\u{E9}e\u{301}"
+        let store = folder.store()
+        try await store.insert(clip)
+        clip.plainText = "e\u{301}\u{E9}"
+        clip.modifiedAt = Date(timeIntervalSince1970: 2)
+        try await store.save(ClipboardHistoryState(entries: [clip]))
+        let stored = try #require(try await folder.store().load().entries.first)
+        #expect(Array(stored.plainText.utf8) == Array(clip.plainText.utf8))
+    }
+
+    @Test func aNewerEntryWithStoredContentUsesTheFileThatIsThere() async throws {
+        let folder = try Folder(); defer { folder.remove() }
+        func shared(_ fingerprint: String, time: Double) -> ClipboardEntry {
+            ClipboardEntry(capturedAt: Date(timeIntervalSince1970: time), items: [ClipboardEntry.textPayload("shared")], payloadFingerprint: fingerprint)
+        }
+        let store = folder.store()
+        try await store.insert(shared("first", time: 1))
+        let file = try #require(folder.contentFiles().first)
+        let before = try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int
+        let saved = try await store.insert(shared("second", time: 2))
+        #expect(saved.entries.map(\.payloadFingerprint) == ["second", "first"])
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int == before)
+        let reads = await store.traffic.filesRead
+        #expect(try await store.load() == saved)
+        #expect(await store.traffic.filesRead == reads)
+        #expect(try await store.revision == folder.store().loadWithRevision().1)
+    }
 
     @Test func removedContentIsInNoFileAfterwards() async throws {
         let folder = try Folder(); defer { folder.remove() }
@@ -349,6 +635,26 @@ import SnipSnapPersistence
         try await store.delete(id: clip.id)
         #expect(try !folder.contains("after the update"))
         #expect(try await ClipboardHistoryStore(url: aside).load() == original)
+    }
+
+    @Test func aDamagedHistoryCanBeSetAsideAndKeepsTheFilesItNames() async throws {
+        for isMissing in [false, true] {
+            let folder = try Folder(); defer { folder.remove() }
+            let store = folder.store()
+            try await store.insert(text("damaged", time: 1))
+            let damaged = try #require(folder.contentFiles().first)
+            try await store.insert(text("whole", time: 2))
+            let whole = try #require(folder.contentFiles().first { $0.lastPathComponent != damaged.lastPathComponent })
+            if isMissing { try FileManager.default.removeItem(at: damaged) } else { try Data("damaged".utf8).write(to: damaged) }
+            let index = try Data(contentsOf: folder.history), bytes = try Data(contentsOf: whole)
+
+            try await store.setAside()
+            #expect(try await folder.store().load() == ClipboardHistoryState())
+            try await store.insert(text("afterwards", time: 3))
+            #expect(try Data(contentsOf: #require(folder.setAsideCopies().first)) == index)
+            #expect(try Data(contentsOf: whole) == bytes)
+            #expect(FileManager.default.fileExists(atPath: damaged.path) != isMissing)
+        }
     }
 
     @Test func aSetAsideHistoryKeepsItsContentThroughFailedSavesAndDeletes() async throws {
@@ -481,6 +787,15 @@ private struct Folder: Sendable {
         }
         try data.write(to: history, options: .atomic)
         return data
+    }
+
+    func index() throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: Data(contentsOf: history)) as? [String: Any])
+    }
+    func editIndex(_ edit: (inout [String: Any]) throws -> Void) throws {
+        var index = try self.index()
+        try edit(&index)
+        try JSONSerialization.data(withJSONObject: index).write(to: history)
     }
 
     func ownFile(_ path: String, _ value: String) throws -> ClipboardOwnedFile {

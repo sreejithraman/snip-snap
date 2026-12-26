@@ -24,24 +24,39 @@ them. Beyond that, all of them move to a named file of their own.
 The new files get the history file's permissions and take the folder's file
 protection and backup setting, as the history file does.
 
+Until something changes there is nothing to store, so a new install that only
+reads history, merges nothing or resets its account gets no file or folder.
+
 ## Saving
 
 1. Write each new content file under a temporary name, flush it, rename it,
    then flush the folder.
 2. Write the new index under a temporary name and flush it.
 3. Rename it over `clipboard.json`. This commits the save. Flush that folder.
-4. Remove files that neither this index nor a set-aside history names.
+4. Remove content files that neither this index nor a set-aside history names,
+   and the app-owned copies of pinned files that this save dropped.
 
-A flush is `F_BARRIERFSYNC`. It keeps later writes behind earlier ones in the
-drive, so after a power failure the index never names content that was lost.
-It does not promise that the last save survived: the history can be the one
-from before it. `F_FULLFSYNC` would promise that at a much higher cost for each
-copy.
+A flush is `F_BARRIERFSYNC`, or `F_FULLFSYNC` where that fails. It keeps later
+writes behind earlier ones in the drive, so after a power failure the index
+never names content that was lost. It does not promise that the last save
+survived: the history can be the one from before it. `F_FULLFSYNC` every time
+would promise that at a much higher cost for each copy. A plain `fsync` keeps no
+order in the drive, so a save fails rather than rely on it.
 
 A crash or a full disk before step 3 leaves the old history. After step 3 the
-new one stands, and the next launch finishes step 4, including app-owned files
-the save dropped. The store also compares the index with what it wrote for: if
-an older build replaced the file meanwhile, the save fails and can be retried.
+new one stands, and the next launch flushes that folder and removes the content
+files that are left. It keeps every file the index on disk names, even for an
+entry that loading drops, until a save writes an index without it. There are two
+gaps:
+
+- An app-owned copy can stay behind for good, as before this format. The index
+  doesn't list copies to remove: at the next launch such a list could delete a
+  file that Undo had just put back, and it would keep the name of a deleted file.
+- After a first save that was cut short there is no index, so its content stays
+  until the next save.
+
+Only a missing file counts as no history. If looking it up fails in any other
+way, loads and saves fail and nothing is replaced.
 
 A missing or damaged content file makes the whole history unreadable. A part of
 it must never pass for all of it, because sync and the next save would treat it
@@ -57,8 +72,15 @@ App Group, where a file lock can end the app
 ([ADR 0031](0031-keep-ios-locks-out-of-the-app-group.md)), and one app process
 writes it, so there the lock is in memory.
 
-A load takes no lock. It starts over if the index changes while it reads, and
-waits for the writers after two such tries.
+The first load takes the lock to clean up after a crash. Later loads take none.
+A load starts over if the index changes while it reads, and waits for the
+writers after two such tries.
+
+Older builds don't take the lock. A save compares the index with the one it read
+and fails if an older build has replaced it, but an older build that read the
+history first can still write after that. If both run at once during the
+conversion, it can put back the whole old file, and the changes made since are
+lost. Two builds could already undo each other's changes before this format.
 
 The store keeps the last history it read or wrote, and uses it while the index
 and every file it names have the same version on disk. The version includes the

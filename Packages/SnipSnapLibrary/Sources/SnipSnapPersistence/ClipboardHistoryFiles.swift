@@ -14,10 +14,8 @@ final class ClipboardHistoryFiles {
         var folder: String?
         var contentNames: [UUID: String] = [:]
         var olderRemovals: (name: String, removals: ClipboardRemovals)?
-
-        var droppedFiles: [ClipboardOwnedFile] = []
-
-        var fileNames: Set<String> { Set(contentNames.values).union(olderRemovals.map { [$0.name] } ?? []) }
+        /// Every file the index on disk names, even for entries that loading dropped or merged.
+        var fileNames: Set<String> = []
     }
 
     static let setAsidePrefix = "clipboard-quarantine-"
@@ -53,9 +51,9 @@ final class ClipboardHistoryFiles {
     func current(waitingForWriters: Bool = false) throws -> Snapshot? {
         for attempt in 1... {
             if attempt == 3, waitingForWriters { return try whileOnlyWriter { try current() } }
-            guard let version = ClipboardFileVersion(of: url) else { latest = nil; return nil }
+            guard let version = try ClipboardFileVersion(of: url) else { latest = nil; return nil }
             if let latest, let revision = latest.revision, revision.index == version,
-               revision.content.allSatisfy({ ClipboardFileVersion(of: location(of: $0.key, in: latest.folder)) == $0.value }) {
+               try revision.content.allSatisfy({ try ClipboardFileVersion(of: location(of: $0.key, in: latest.folder)) == $0.value }) {
                 return latest
             }
             do {
@@ -64,17 +62,17 @@ final class ClipboardHistoryFiles {
                 guard snapshot.revision != nil || attempt == 3 else { continue }
                 latest = snapshot
                 return snapshot
-            } catch where attempt < 3 && ClipboardFileVersion(of: url) != version {}
+            } catch where attempt < 3 && (try? ClipboardFileVersion(of: url)) != version {}
         }
         return nil
     }
 
     private func read(_ source: URL) throws -> Snapshot {
-        let version = ClipboardFileVersion(of: source)
+        let version = try ClipboardFileVersion(of: source)
         let index: ClipboardHistoryIndex
         switch try JSONDecoder().decode(ClipboardStoredHistory.self, from: contents(of: source)) {
         case .whole(let state):
-            return Snapshot(state: state, revision: revision(version, of: source))
+            return try Snapshot(state: state, revision: revision(version, of: source))
         case .index(let stored):
             index = stored
         }
@@ -85,13 +83,13 @@ final class ClipboardHistoryFiles {
         var isStable = true
         func part<Value: Decodable>(_ name: String, known: Value?) throws -> Value {
             let file = location(of: name, in: index.folder)
-            let before = ClipboardFileVersion(of: file)
+            let before = try ClipboardFileVersion(of: file)
             if let known, let before, before == latest?.revision?.content[name] {
                 versions[name] = before
                 return known
             }
             let value: Value = try decodeContent(named: name, from: file)
-            if let before, before == ClipboardFileVersion(of: file) { versions[name] = before } else { isStable = false }
+            if let before, try before == ClipboardFileVersion(of: file) { versions[name] = before } else { isStable = false }
             return value
         }
 
@@ -117,14 +115,14 @@ final class ClipboardHistoryFiles {
         let names = state.entries.compactMap { entry in
             stored[entry.id].flatMap { $0.content.matches(entry) ? (entry.id, $0.name) : nil }
         }
-        return Snapshot(state: state, revision: isStable ? revision(version, of: source, content: versions) : nil,
-                        folder: index.folder, contentNames: Dictionary(uniqueKeysWithValues: names), olderRemovals: olderRemovals,
-                        droppedFiles: index.droppedFiles)
+        return try Snapshot(state: state, revision: isStable ? revision(version, of: source, content: versions) : nil,
+                            folder: index.folder, contentNames: Dictionary(uniqueKeysWithValues: names), olderRemovals: olderRemovals,
+                            fileNames: index.fileNames)
     }
 
     private func revision(_ version: ClipboardFileVersion?, of source: URL,
-                          content: [String: ClipboardFileVersion] = [:]) -> ClipboardHistoryRevision? {
-        guard let version, version == ClipboardFileVersion(of: source) else { return nil }
+                          content: [String: ClipboardFileVersion] = [:]) throws -> ClipboardHistoryRevision? {
+        guard let version, try version == ClipboardFileVersion(of: source) else { return nil }
         return ClipboardHistoryRevision(index: version, content: content)
     }
 
@@ -181,29 +179,38 @@ final class ClipboardHistoryFiles {
         return try body()
     }
 
-    /// Replaces `previous`, which must be what is stored now, or nil to replace whatever is there.
-    /// Call it as the only writer.
+    var hasHistory: Bool { get throws { try ClipboardFileVersion(of: url) != nil } }
+
+    /// Whether anything was stored here in separate files. A history that never was gets no folder or lock.
+    var hasContentFolder: Bool { FileManager.default.fileExists(atPath: contentURL.path) }
+
+    /// Replaces `previous`, which must be what is stored now, or nil if there is no history or an
+    /// unreadable one that was copied aside. Call it as the only writer.
     func commit(_ state: ClipboardHistoryState, over previous: Snapshot?) throws {
-        if let previous, previous.state == state { return }
-        // Without this, a conversion that ran out of space would leave less for the next try.
-        if let previous, previous.folder == nil { removeUnused(droppedFiles: [], keeping: []) }
-        let written = try write(state, over: previous)
+        let version = try ClipboardFileVersion(of: url)
+        let stored = previous?.state ?? (version == nil ? ClipboardHistoryState() : nil)
+        guard stored != state else { return }
+        let names = try write(state, over: previous, version: version)
         guard flushFolder(url.deletingLastPathComponent()) else { return }
-        removeUnused(droppedFiles: written.droppedFiles, keeping: written.fileNames)
+        // Only files the previous history owned go, so an import that isn't saved yet stays.
+        let owned = Set(state.entries.flatMap(\.ownedFiles).map(\.relativePath))
+        let dropped = previous?.state.entries.flatMap(\.ownedFiles).filter { !owned.contains($0.relativePath) } ?? []
+        removeUnused(droppedFiles: dropped, keeping: names)
     }
 
-    private func write(_ state: ClipboardHistoryState, over previous: Snapshot?) throws -> Snapshot {
+    /// Returns the names of the files the new index names.
+    private func write(_ state: ClipboardHistoryState, over previous: Snapshot?, version: ClipboardFileVersion?) throws -> Set<String> {
         let folder = contentURL.lastPathComponent
         let reusable = previous?.folder == folder ? previous : nil
-        let mode = ClipboardFileVersion(of: url)?.mode
+        let mode = version?.mode
         var versions: [String: ClipboardFileVersion] = [:]
         var added: [URL] = []
         var isCommitted = false
         defer { if !isCommitted { for file in added { try? FileManager.default.removeItem(at: file) } } }
 
         /// Whether the file is still there to name.
-        func keep(_ name: String) -> Bool {
-            versions[name] = reusable?.revision?.content[name] ?? ClipboardFileVersion(of: location(of: name, in: folder))
+        func keep(_ name: String) throws -> Bool {
+            versions[name] = try reusable?.revision?.content[name] ?? ClipboardFileVersion(of: location(of: name, in: folder))
             return versions[name] != nil
         }
         func store(_ value: some Encodable) throws -> String {
@@ -212,14 +219,15 @@ final class ClipboardHistoryFiles {
             let data = try encoder.encode(value)
             let name = ClipboardFileName.content(for: data)
             guard versions[name] == nil else { return name }
+            if let reusable, reusable.fileNames.contains(name), try keep(name) { return name }
             let staged = contentURL.appendingPathComponent(ClipboardFileName.staged())
             added.append(staged)
             try writeDurably(data, to: staged, mode: mode)
             let file = location(of: name, in: folder)
             // One that exists already can belong to a set-aside history.
-            if ClipboardFileVersion(of: file) == nil { added.append(file) }
+            if try ClipboardFileVersion(of: file) == nil { added.append(file) }
             try rename(staged, to: file)
-            versions[name] = ClipboardFileVersion(of: file)
+            versions[name] = try ClipboardFileVersion(of: file)
             try onStep(.contentWritten)
             return name
         }
@@ -229,7 +237,7 @@ final class ClipboardHistoryFiles {
         let history = try state.entries.map { entry in
             let content = ClipboardStoredContent(entry)
             let name: String
-            if let kept = reusable?.contentNames[entry.id], let old = stored[entry.id], content.matches(old), keep(kept) {
+            if let kept = reusable?.contentNames[entry.id], let old = stored[entry.id], content.matches(old), try keep(kept) {
                 name = kept
             } else {
                 name = try store(content)
@@ -244,7 +252,7 @@ final class ClipboardHistoryFiles {
         let removals = ClipboardRemovals(state)
         var olderRemovals = reusable?.olderRemovals
         var recentRemovals = removals.changes(since: olderRemovals?.removals ?? ClipboardRemovals())
-        if let recent = recentRemovals, recent.count <= Self.recentRemovalLimit, olderRemovals.map({ keep($0.name) }) ?? true {
+        if let recent = recentRemovals, recent.count <= Self.recentRemovalLimit, try olderRemovals.map({ try keep($0.name) }) ?? true {
             // The older file still stands.
         } else if removals.count <= Self.recentRemovalLimit {
             olderRemovals = nil
@@ -254,15 +262,12 @@ final class ClipboardHistoryFiles {
             recentRemovals = nil
         }
         if !added.isEmpty, !flushFolder(contentURL) { throw POSIXError(.EIO) }
-        // Only files the previous history owned are dropped, so an import that isn't saved yet stays.
-        let owned = Set(state.entries.flatMap(\.ownedFiles).map(\.relativePath))
-        let dropped = previous?.state.entries.flatMap(\.ownedFiles).filter { !owned.contains($0.relativePath) } ?? []
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let index = try encoder.encode(ClipboardHistoryIndex(
             folder: folder, history: history, recentRemovals: recentRemovals ?? ClipboardRemovals(),
-            olderRemovals: olderRemovals?.name, droppedFiles: dropped
+            olderRemovals: olderRemovals?.name
         ))
         let staged = contentURL.appendingPathComponent(ClipboardFileName.staged())
         added.append(staged)
@@ -272,28 +277,30 @@ final class ClipboardHistoryFiles {
             let copy = try read(staged)
             guard copy.state == state, copy.contentNames == names else { throw CocoaError(.fileWriteUnknown) }
         }
-        let stagedVersion = ClipboardFileVersion(of: staged)
-        // An older build doesn't take the lock, so it can still replace a history it has read.
-        if let expected = previous?.revision?.index, expected != ClipboardFileVersion(of: url) { throw POSIXError(.EAGAIN) }
+        let stagedVersion = try ClipboardFileVersion(of: staged)
+        // An older build doesn't take the lock. This notices a file it wrote since the read, but not
+        // one it writes later.
+        guard try ClipboardFileVersion(of: url) == previous?.revision?.index ?? version else { throw POSIXError(.EAGAIN) }
         try rename(staged, to: url)
         isCommitted = true
         try? onStep(.indexReplaced)
 
-        var snapshot = Snapshot(state: state, folder: folder, contentNames: names, olderRemovals: olderRemovals,
-                                droppedFiles: dropped)
-        if let version = ClipboardFileVersion(of: url), let stagedVersion, version.isSameFile(as: stagedVersion),
+        var snapshot = Snapshot(state: state, folder: folder, contentNames: names, olderRemovals: olderRemovals)
+        snapshot.fileNames = Set(names.values).union(olderRemovals.map { [$0.name] } ?? [])
+        if let version = try? ClipboardFileVersion(of: url), let stagedVersion, version.isSameFile(as: stagedVersion),
            versions.count == snapshot.fileNames.count {
             snapshot.revision = ClipboardHistoryRevision(index: version, content: versions)
         }
         latest = snapshot
-        return snapshot
+        return snapshot.fileNames
     }
 
     private func writeDurably(_ data: Data, to file: URL, mode: mode_t?) throws {
-        let descriptor = open(file.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o666)
+        let descriptor = open(file.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode ?? 0o666)
         guard descriptor >= 0 else { throw Self.posixError() }
         defer { close(descriptor) }
-        if let mode { fchmod(descriptor, mode) }
+        // The mask can clear bits that the history file has.
+        if let mode, fchmod(descriptor, mode) != 0 { throw Self.posixError() }
         try data.withUnsafeBytes { bytes in
             var written = 0
             while written < bytes.count {
@@ -320,19 +327,20 @@ final class ClipboardHistoryFiles {
     }
 
     /// Keeps later writes behind these, so a power failure can't save an index without the content
-    /// it names. A plain `fsync` leaves that order to the drive.
+    /// it names. A plain `fsync` leaves that order to the drive, so it is no substitute.
     private func flush(_ descriptor: Int32) -> Bool {
         traffic.flushes += 1
-        return fcntl(descriptor, F_BARRIERFSYNC) == 0 || fsync(descriptor) == 0
+        guard (try? onStep(.flushing)) != nil else { return false }
+        return fcntl(descriptor, F_BARRIERFSYNC) == 0 || fcntl(descriptor, F_FULLFSYNC) == 0
     }
 
-    private static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
     // MARK: Setting aside
 
     /// Copies the history file beside itself. The copy keeps every file it names.
     func copyAside() throws {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard try ClipboardFileVersion(of: url) != nil else { return }
         let copy = url.deletingLastPathComponent().appendingPathComponent("\(Self.setAsidePrefix)\(UUID().uuidString).json")
         try FileManager.default.copyItem(at: url, to: copy)
         let descriptor = open(copy.path, O_RDONLY | O_CLOEXEC)
@@ -341,31 +349,40 @@ final class ClipboardHistoryFiles {
         guard flush(descriptor), flushFolder(copy.deletingLastPathComponent()) else { throw Self.posixError() }
     }
 
+    /// Makes sure a power failure can't bring back the history that was replaced.
+    func flushHistory() throws {
+        guard flushFolder(url.deletingLastPathComponent()) else { throw Self.posixError() }
+    }
+
     // MARK: Removing
 
-    /// Once per store, before anything else uses it, removes what a save cut short by a crash left.
+    /// Removes what a save cut short by a crash left in the content folder. It runs before anything
+    /// else uses the store, until it succeeds once.
     func removeLeftovers() {
-        guard !removedLeftovers, FileManager.default.fileExists(atPath: contentURL.path) else { return }
-        removedLeftovers = true
+        guard !removedLeftovers, hasContentFolder else { return }
         try? whileOnlyWriter {
             guard let current = try current() else { return }
-            let owned = Set(current.state.entries.flatMap(\.ownedFiles).map(\.relativePath))
-            removeUnused(droppedFiles: current.droppedFiles.filter { !owned.contains($0.relativePath) },
-                         keeping: current.folder == contentURL.lastPathComponent ? current.fileNames : [])
+            // The crash can have come before the save's own flush.
+            try flushHistory()
+            removedLeftovers = removeUnused(keeping: current.folder == contentURL.lastPathComponent ? current.fileNames : [])
         }
     }
 
     /// Removes `droppedFiles` and every content file outside `names`, except those a set-aside
-    /// history needs. Call it as the only writer, or a save in progress loses its files.
-    private func removeUnused(droppedFiles: [ClipboardOwnedFile], keeping names: Set<String>) {
-        let unused = (try? FileManager.default.contentsOfDirectory(atPath: contentURL.path))?.filter {
+    /// history needs. Call it as the only writer, or a save in progress loses its files. Returns
+    /// whether it removed all the content files it should.
+    @discardableResult
+    private func removeUnused(droppedFiles: [ClipboardOwnedFile] = [], keeping names: Set<String>) -> Bool {
+        guard let content = try? FileManager.default.contentsOfDirectory(atPath: contentURL.path) else { return false }
+        let unused = content.filter {
             ClipboardFileName.isStaged($0) || (ClipboardFileName.isContent($0) && !names.contains($0))
-        } ?? []
-        guard !unused.isEmpty || !droppedFiles.isEmpty,
-              let needed = namesNeededBySetAsides(among: Set(unused + droppedFiles.map(\.relativePath))) else { return }
+        }
+        if unused.isEmpty, droppedFiles.isEmpty { return true }
+        guard let needed = namesNeededBySetAsides(among: Set(unused + droppedFiles.map(\.relativePath))) else { return false }
 
+        var removedAll = true
         for name in unused where !needed.contains(name) {
-            try? FileManager.default.removeItem(at: contentURL.appendingPathComponent(name))
+            do { try FileManager.default.removeItem(at: contentURL.appendingPathComponent(name)) } catch { removedAll = false }
             try? onStep(.unusedFileRemoved)
         }
         for file in droppedFiles where !needed.contains(file.relativePath) {
@@ -376,6 +393,7 @@ final class ClipboardHistoryFiles {
                 try? FileManager.default.removeItem(at: parent)
             }
         }
+        return removedAll
     }
 
     /// Nil when a set-aside history can't be read, since it could need any of them.
@@ -385,7 +403,7 @@ final class ClipboardHistoryFiles {
         var needed: Set<String> = []
         for sibling in siblings where sibling.hasPrefix(Self.setAsidePrefix) {
             let copy = folder.appendingPathComponent(sibling)
-            let version = ClipboardFileVersion(of: copy)
+            let version = try? ClipboardFileVersion(of: copy)
             if let known = setAsides[sibling], known.version == version {
                 needed.formUnion(known.names)
                 continue
