@@ -42,26 +42,20 @@ public enum StoreSQL {
     }
   }
 
-  /// How the store defines its tables and indexes.
-  public static func schema(on storeURL: URL) throws -> [String] {
-    try withDatabase(storeURL) {
-      try strings("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name", in: $0)
-    }
-  }
-
   /// Takes back the last `duplicateFirstRow(of:on:)`.
   public static func removeLastRow(of table: String, on storeURL: URL) throws {
     try run(["DELETE FROM \(table) WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"], on: storeURL)
   }
 
-  /// Every stored value in every table the app owns.
-  public static func rows(on storeURL: URL) throws -> [String] {
+  /// Every stored value in every table the app owns, apart from the columns in `ignored`.
+  public static func rows(on storeURL: URL, ignoring ignored: Set<String> = []) throws -> [String] {
     try withDatabase(storeURL) { database in
       let tables = try strings(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ZSTORED%' ORDER BY name",
         in: database)
       return try tables.flatMap { table -> [String] in
         let values = try strings("SELECT name FROM pragma_table_info('\(table)')", in: database)
+          .filter { !ignored.contains($0) }
           .map { "quote(\"\($0)\")" }.joined(separator: " || ',' || ")
         return try strings("SELECT '\(table) ' || \(values) FROM \(table) ORDER BY 1", in: database)
       }

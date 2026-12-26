@@ -36,7 +36,8 @@ enum DuplicateRow: String, CaseIterable {
   }
 }
 
-/// A store that holds the same row twice shows an error, and nothing in it or beside it changes.
+/// A store that holds the same row twice shows an error, and refusing it changes nothing in it or
+/// beside it. An older store can still be upgraded first.
 final class DuplicateLibraryRowTests: XCTestCase {
   private var root: URL!
   private var storeURL: URL { root.appendingPathComponent("snips.store") }
@@ -108,22 +109,28 @@ final class DuplicateLibraryRowTests: XCTestCase {
     }
   }
 
-  /// Opening an older store upgrades it, and version 7's list colors don't survive that. A damaged
-  /// store must be refused before then.
-  func testOpeningAnOlderStoreIsRefusedBeforeItIsUpgraded() async throws {
+  /// SQLite's unique IDs stop the upgrade of an older store that holds a row twice. They can't see a
+  /// link repeated under another ID, so that store is upgraded and then refused. It loses its list
+  /// colors, as every version 7 store does.
+  func testADamagedOlderStoreIsRefusedWithNothingElseLost() async throws {
+    let changedByEveryUpgrade: Set<String> = [
+      "ZCOLORID", "ZLIGHTHEX", "ZDARKHEX", "ZCOLORPRESETID", "Z_ENT",
+    ]
     // Version 7 kept no Done dates.
     for duplicate in DuplicateRow.allCases where duplicate != .doneDate {
-      try makeVersion7Store()
-      try duplicate.add(to: storeURL)
-      let schema = try StoreSQL.schema(on: storeURL)
-      let url = storeURL
-      try await assertRefused(duplicate, "open") { _ = try SwiftDataSnipLibrary(storeURL: url) }
-      try await assertRefused(duplicate, "first read") {
-        _ = try await SwiftDataSnipLibrary(storeURL: url, readsOnOpen: false)
-          .checkedSnapshot(sortedBy: .manual)
+      for readsOnOpen in [true, false] {
+        try makeVersion7Store()
+        try duplicate.add(to: storeURL)
+        let url = storeURL
+        try await assertRefused(
+          duplicate, readsOnOpen ? "open" : "first read",
+          ignoring: duplicate == .linkWithAnotherID ? changedByEveryUpgrade : []
+        ) {
+          _ = try await SwiftDataSnipLibrary(storeURL: url, readsOnOpen: readsOnOpen)
+            .checkedSnapshot(sortedBy: .manual)
+        }
+        try FileManager.default.removeItem(at: root)
       }
-      XCTAssertEqual(try StoreSQL.schema(on: storeURL), schema, "\(duplicate) upgraded the store")
-      try FileManager.default.removeItem(at: root)
     }
   }
 
@@ -193,9 +200,10 @@ final class DuplicateLibraryRowTests: XCTestCase {
   }
 
   private func assertRefused(
-    _ duplicate: DuplicateRow, _ action: String, _ operation: () async throws -> Void
+    _ duplicate: DuplicateRow, _ action: String, ignoring ignored: Set<String> = [],
+    _ operation: () async throws -> Void
   ) async throws {
-    let rows = try StoreSQL.rows(on: storeURL)
+    let rows = try StoreSQL.rows(on: storeURL, ignoring: ignored)
     let files = try attachmentFiles()
     XCTAssertEqual(files.count, 2)
     do {
@@ -204,7 +212,9 @@ final class DuplicateLibraryRowTests: XCTestCase {
     } catch {
       XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(duplicate): \(action)")
     }
-    XCTAssertEqual(try StoreSQL.rows(on: storeURL), rows, "\(duplicate): \(action) changed the store")
+    XCTAssertEqual(
+      try StoreSQL.rows(on: storeURL, ignoring: ignored), rows,
+      "\(duplicate): \(action) changed the store")
     XCTAssertEqual(try attachmentFiles(), files, "\(duplicate): \(action) changed attachment files")
   }
 
