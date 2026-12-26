@@ -1165,11 +1165,13 @@ extension PanelTests {
         XCTAssertTrue(responder.isDescendant(of: fixture.hostingView), file: file, line: line)
 
         fixture.model.selection = []
+        // The panel's first responder is the same view before and after SwiftUI focuses the list, so
+        // press until the list answers. One that never gets focus still fails.
         let event = try panelKeyEvent(.downArrow, keyCode: 125, modifiers: [.numericPad, .function], in: fixture)
-        fixture.panel.sendEvent(event)
         let deadline = Date().addingTimeInterval(1)
-        while fixture.model.selection != [snip.id], Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        while fixture.model.selection.isEmpty, Date() < deadline {
+            fixture.panel.sendEvent(event)
+            if fixture.model.selection.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         }
         XCTAssertEqual(
             fixture.model.selection, [snip.id],
