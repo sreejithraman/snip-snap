@@ -95,7 +95,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let attachmentCacheRootURL: URL
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
-  private var reader: StoredLibraryReader?
+  var reader: StoredLibraryReader?
   private let reuse: LibraryReadReuse?
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
