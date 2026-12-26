@@ -301,6 +301,41 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertNil(session.model.errorMessage)
     }
 
+    func testAModeSwitchThatLosesFileAccessShowsAnErrorUntilTheNextForeground() async throws {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let lists = [SnipList.inbox, SnipList(id: UUID(), name: "Trip", systemImage: "airplane", position: 1)]
+        for sharesLists in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let imports = ShareImportStore(sharedRootURL: root)
+            let session = IOSAppSession(
+                library: ModelTestLibrary(snips: [snip], lists: lists),
+                shareImports: sharesLists ? imports : nil
+            )
+            await session.launch()
+            if sharesLists {
+                let published = await TestReadiness.wait {
+                    await imports.availableLists().contains { $0.id == lists[1].id }
+                }
+                XCTAssertTrue(published)
+            }
+            let catalog = await imports.availableLists()
+
+            let synced = ModelTestLibrary(snips: [snip], lists: lists)
+            await synced.failReads(with: CancellationError())
+            await session.model.replaceLibrary(synced, recoveryScope: SnipRecoveryScope("cloud"))
+            XCTAssertEqual(session.model.errorMessage, SnipLibraryError.invalidStore.localizedDescription)
+            XCTAssertEqual(session.model.snips, [])
+            let overwritten = await TestReadiness.wait(timeout: 1) { await imports.availableLists() != catalog }
+            XCTAssertFalse(overwritten, "The share sheet must keep its lists")
+
+            await synced.setUnreadable(false)
+            await session.foreground()
+            XCTAssertNil(session.model.errorMessage)
+            XCTAssertEqual(session.model.snips, [snip])
+        }
+    }
+
     func testPendingShareLibraryFailureKeepsRequestAndRecordsItsCause() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -357,7 +392,7 @@ final class IOSShareImportTests: IOSModelTestCase {
         let pending = await imports.pendingImportCount()
         XCTAssertEqual(pending, 1)
         XCTAssertEqual(session.model.snips, [])
-        XCTAssertNotNil(session.model.errorMessage)
+        XCTAssertEqual(session.model.errorMessage, "The library is unavailable.")
         let created = await session.model.createSnip(content: "New", in: SnipList.inboxID)
         XCTAssertFalse(created)
         XCTAssertEqual(try [oldURL, current.storeURL].map { try StoreSQL.rows(on: $0) }, rows)
