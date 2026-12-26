@@ -81,6 +81,19 @@ extension AppCoordinatorTests {
     }
 
     @MainActor
+    func testTakingKeyboardFocusFailsTheTest() {
+        let wasEnforced = KeyboardFocusGuard.isEnforced
+        KeyboardFocusGuard.isEnforced = true
+        defer { KeyboardFocusGuard.isEnforced = wasEnforced }
+        for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification] {
+            // Announces the change without making it, so this never takes focus itself.
+            XCTExpectFailure("The guard must fail a test that takes focus.") {
+                NotificationCenter.default.post(name: name, object: nil)
+            }
+        }
+    }
+
+    @MainActor
     func testShowingAndHidingThePanelRequestsFocusWithoutTakingIt() throws {
         let thisProcess = ProcessInfo.processInfo.processIdentifier
         let previousApplication = try XCTUnwrap(
