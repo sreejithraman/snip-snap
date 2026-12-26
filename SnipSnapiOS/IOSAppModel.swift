@@ -1058,8 +1058,11 @@ final class IOSAppModel {
             showsReadLibrary = false
             // The startup failure already says this in more detail.
             let shown = failure?.operation
-            if !(error is CancellationError), shown != "app.startup", shown != "\(Self.libraryLoad)" {
-                presentError(error, operation: Self.libraryLoad)
+            if !Task.isCancelled, shown != "app.startup", shown != "\(Self.libraryLoad)" {
+                presentError(
+                    AppFailure.unreadableLibraryMessage(for: error),
+                    operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
+                )
             }
             return false
         }

@@ -206,6 +206,8 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
             XCTAssertEqual(model.snips.map(\.content), [ManagedLibraryFixture.snip])
             XCTAssertEqual(model.selectedList.id, trip.id)
 
+            _ = try await imports.save(ShareImportRequest(
+                content: "Shared", destinationListID: SnipList.inboxID))
             let (relaunched, _) = try await launch()
             let empty = relaunched.active.model
             XCTAssertEqual(empty.errorMessage, damaged, "additional account: \(isAdditional)")
@@ -218,7 +220,7 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
             try library.repair()
             await relaunched.active.foreground()
             XCTAssertNil(empty.errorMessage)
-            XCTAssertEqual(empty.snips.map(\.content), [ManagedLibraryFixture.snip])
+            XCTAssertEqual(Set(empty.snips.map(\.content)), [ManagedLibraryFixture.snip, "Shared"])
             XCTAssertTrue(empty.lists.contains { $0.id == trip.id })
             if isAdditional { XCTAssertEqual(empty.selectedList.id, trip.id) }
         }

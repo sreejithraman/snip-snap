@@ -371,7 +371,7 @@ final class AppModel: ObservableObject {
     let preparePasteboardExport: @Sendable (String, [URL]) async throws
         -> SnipPasteboardExport
     private let publishShareDestinations: (([SnipList]) -> Void)?
-    static let libraryLoad: StaticString = "library.load"
+    private static let libraryLoad: StaticString = "library.load"
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
@@ -714,10 +714,17 @@ final class AppModel: ObservableObject {
     }
 
     /// Startup, reloads and command-line readiness can all find the same unreadable library.
-    func presentLibraryFailure(_ error: any Error, operation: StaticString = AppModel.libraryLoad) {
+    func presentLibraryFailure(_ error: any Error) {
+        guard !Task.isCancelled, !showsLibraryFailure else { return }
+        presentError(
+            AppFailure.unreadableLibraryMessage(for: error),
+            operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
+        )
+    }
+
+    var showsLibraryFailure: Bool {
         let shown = snackbarAndErrors.presentedFailure?.operation
-        guard !(error is CancellationError), shown != "app.startup", shown != "\(Self.libraryLoad)" else { return }
-        presentError(error, operation: operation)
+        return shown == "app.startup" || shown == "\(Self.libraryLoad)"
     }
 
     var needsAttentionCount: Int {
