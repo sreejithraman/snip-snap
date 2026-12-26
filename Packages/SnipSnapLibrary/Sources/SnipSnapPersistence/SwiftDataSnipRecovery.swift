@@ -247,7 +247,8 @@ extension SwiftDataSnipLibrary {
     } catch {
       throw error
     }
-    return try await checkedSnapshot(sortedBy: .chronological)
+    // The choice is saved, so a failed read must not report it as failed.
+    return snapshot(sortedBy: .chronological)
   }
 
   private static func resolve(

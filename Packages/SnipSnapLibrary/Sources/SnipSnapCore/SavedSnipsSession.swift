@@ -305,6 +305,7 @@ public actor SavedSnipsSession {
         return try await library.recoverySnapshot(in: recoveryScope)
     }
 
+    /// Succeeds once the choice is saved, even if the library can't be read again.
     public func resolveRecovery(
         _ id: UUID,
         choice: SnipRecoveryChoice,
@@ -312,11 +313,19 @@ public actor SavedSnipsSession {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SavedSnipsSessionState? {
         guard let recoveryScope else { return nil }
-        _ = try await library.resolveRecovery(id, in: recoveryScope, choice: choice,
-                                              expectation: expectation)
+        let saved = try await library.resolveRecovery(id, in: recoveryScope, choice: choice,
+                                                      expectation: expectation)
         pendingDoneUndo = nil
         await discardPendingDeletion(sortedBy: sortMode)
-        return try await state(sortedBy: sortMode)
+        let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
+        return SavedSnipsSessionState(
+            library: SnipLibrarySnapshot(
+                snips: saved.lists.flatMap { Snip.sorted(snipsByList[$0.id] ?? [], by: sortMode) },
+                lists: saved.lists,
+                attachmentURLs: saved.attachmentURLs
+            ),
+            recovery: await refreshRecovery()
+        )
     }
 
     /// Throws `CancellationError` when the library is replaced or a newer preview starts first.
