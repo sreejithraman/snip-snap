@@ -61,7 +61,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/merged" "origin/$REF" >/dev/null
           git -C "$RUNNER_TEMP/merged" merge -q --no-edit "$GROUP_TOP" && echo "RESULT merge=clean parents=$(git -C "$RUNNER_TEMP/merged" log -1 --format=%p)"
           check() { swift test --package-path "$1/Packages/SnipSnapLibrary" --filter Clipboard > "$RUNNER_TEMP/$2.log" 2>&1; local status=$?; echo "RESULT $2 tests exit=$status"
-            grep -E "error:|recorded an issue|Test run with|Executed" "$RUNNER_TEMP/$2.log" | cut -c1-300 | sort -u | head -30; return $status; }
+            grep -E "error:|recorded an issue|Test run with|Executed|aFilePinnedWhileAnIdle|everyChangeMoves|aFirstSaveInAnother" "$RUNNER_TEMP/$2.log" | cut -c1-300 | sort -u | head -45; return $status; }
           check "$RUNNER_TEMP/merged" merged && exit 0
           # Says whose failure it is.
           git worktree add --detach "$RUNNER_TEMP/top" "$GROUP_TOP" >/dev/null; check "$RUNNER_TEMP/top" top-alone; exit 1
@@ -76,7 +76,7 @@ jobs:
           for m in none $(python3 -I bench/mutate.py list); do
             git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
             [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
-            /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter ClipboardHistoryFilesTests > "$RUNNER_TEMP/$m.log" 2>&1
+            /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'ClipboardHistoryFilesTests|aFirstSaveInAnotherAppCopy' > "$RUNNER_TEMP/$m.log" 2>&1
             echo "RESULT mutation=$m exit=$?"
             grep -E "error:|recorded an issue|Test run with" "$RUNNER_TEMP/$m.log" | grep -v "terminated(1)" | cut -c1-230 | sort -u | head -5
           done
