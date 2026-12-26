@@ -59,6 +59,7 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         }
         return active
     }
+    func activeReads() -> Int { activeReadCount }
     func syncCount() -> Int { syncCalls }
     func scheduleCount() -> Int { scheduleCalls }
     func prepareCount() -> Int { prepareCalls }

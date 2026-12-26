@@ -2,13 +2,14 @@
 import SnipSnapCloud
 import SnipSnapCore
 import SnipSnapPersistence
+import SnipSnapTestSupport
 import XCTest
 @testable import SnipSnapiOS
 
 @MainActor
 final class IOSLibrarySessionsTests: IOSModelTestCase {
     private func deviceSession(
-        library: ModelTestLibrary = ModelTestLibrary(), shareImports: ShareImportStore? = nil
+        library: any SnipLibrary = ModelTestLibrary(), shareImports: ShareImportStore? = nil
     ) throws -> IOSAppSession {
         let suite = "test-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -149,6 +150,80 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         await accounts.signOut(workID)
         XCTAssertTrue(sessions.active === sessions.device)
         XCTAssertTrue(accounts.accounts.isEmpty)
+    }
+
+    func testADamagedLibraryShowsAnErrorAndKeepsItsContentAndShareLists() async throws {
+        for isAdditional in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let shared = root.appending(path: "Shared")
+            try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+            let location: SnipLibraryLocation
+            if isAdditional {
+                let accounts = LibraryAccounts(testRootURL: root, shareRootURL: shared)
+                _ = try await addWork(to: accounts)
+                location = .appContainer(applicationSupportURL: try XCTUnwrap(accounts.selected).rootURL)
+            } else {
+                location = .appContainer(applicationSupportURL: root)
+            }
+            let library = try await ManagedLibraryFixture(modeRootURL: location.syncModeRootURL)
+            func launch() async throws -> (IOSLibrarySessions, ShareImportStore) {
+                let sessions: IOSLibrarySessions, imports: ShareImportStore
+                if isAdditional {
+                    let accounts = LibraryAccounts(testRootURL: root, shareRootURL: shared)
+                    sessions = IOSLibrarySessions(device: try deviceSession(), accounts: accounts)
+                    imports = try XCTUnwrap(accounts.selected?.shareImports)
+                } else {
+                    imports = ShareImportStore(sharedRootURL: shared)
+                    let assembly = SnipLibraryAssembly(
+                        library: try SwiftDataSnipLibrary(storeURL: location.storeURL),
+                        syncModeRootURL: location.syncModeRootURL
+                    )
+                    XCTAssertFalse(assembly.libraryUnavailable)
+                    let device = try deviceSession(library: assembly.library, shareImports: imports)
+                    sessions = IOSLibrarySessions(device: device, accounts: LibraryAccounts(testRootURL: root))
+                }
+                await sessions.active.launch()
+                return (sessions, imports)
+            }
+            let damaged = SnipLibraryError.invalidStore.localizedDescription
+
+            let (open, imports) = try await launch()
+            let model = open.active.model
+            XCTAssertEqual(model.snips.map(\.content), [ManagedLibraryFixture.snip])
+            let trip = try XCTUnwrap(model.lists.first { $0.name == ManagedLibraryFixture.list })
+            model.selectList(trip.id)
+            let published = await TestReadiness.wait {
+                await imports.availableLists().contains { $0.id == trip.id }
+            }
+            XCTAssertTrue(published)
+            let catalog = await imports.availableLists()
+
+            try library.damage()
+            let rows = try StoreSQL.rows(on: library.storeURL)
+            await open.active.foreground()
+            XCTAssertEqual(model.errorMessage, damaged)
+            XCTAssertEqual(model.snips.map(\.content), [ManagedLibraryFixture.snip])
+            XCTAssertEqual(model.selectedList.id, trip.id)
+
+            _ = try await imports.save(ShareImportRequest(
+                content: "Shared", destinationListID: SnipList.inboxID))
+            let (relaunched, _) = try await launch()
+            let empty = relaunched.active.model
+            XCTAssertEqual(empty.errorMessage, damaged, "additional account: \(isAdditional)")
+            XCTAssertEqual(empty.snips, [])
+            await relaunched.active.foreground()
+            let overwritten = await TestReadiness.wait(timeout: 1) { await imports.availableLists() != catalog }
+            XCTAssertFalse(overwritten, "The share sheet must keep its lists")
+            XCTAssertEqual(try StoreSQL.rows(on: library.storeURL), rows)
+
+            try library.repair()
+            await relaunched.active.foreground()
+            XCTAssertNil(empty.errorMessage)
+            XCTAssertEqual(Set(empty.snips.map(\.content)), [ManagedLibraryFixture.snip, "Shared"])
+            XCTAssertTrue(empty.lists.contains { $0.id == trip.id })
+            if isAdditional { XCTAssertEqual(empty.selectedList.id, trip.id) }
+        }
     }
 
     func testShareImportAndLateReloadUseOnlyTheirOwnLibraryAndCatalog() async throws {

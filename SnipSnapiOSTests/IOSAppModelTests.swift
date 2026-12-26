@@ -86,6 +86,82 @@ final class IOSAppModelTests: IOSModelTestCase {
         }
     }
 
+    func testAFailedLoadRefreshesNoAttachmentsAndHidesOnlyAnotherAccountsSnips() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let handler = IOSCloudSyncHandlerProbe(states: [:])
+        let scope = SnipRecoveryScope("account-a")
+        var published: [[SnipList]] = []
+        let model = IOSAppModel(
+            library: library, recoveryScope: scope, cloudSyncHandler: handler,
+            publishShareDestinations: { published.append($0) }
+        )
+        await model.load()
+        let reads = await handler.activeReads()
+        XCTAssertGreaterThan(reads, 0)
+        XCTAssertEqual(published.count, 1)
+
+        await library.setUnreadable(true)
+        await model.load()
+        XCTAssertEqual(model.errorMessage, SnipLibraryError.storeUnavailable.localizedDescription)
+        await model.replaceLibrary(library, recoveryScope: scope)
+        XCTAssertEqual(model.snips, [snip])
+        await model.replaceLibrary(library, recoveryScope: SnipRecoveryScope("account-b"), sameAccount: true)
+        XCTAssertEqual(model.snips, [snip])
+        await model.replaceLibrary(library, recoveryScope: SnipRecoveryScope("account-c"))
+        XCTAssertEqual(model.snips, [])
+        let readsWhileUnreadable = await handler.activeReads()
+        XCTAssertEqual(readsWhileUnreadable, reads)
+        XCTAssertEqual(published.count, 1)
+
+        await library.setUnreadable(false)
+        await model.load()
+        XCTAssertEqual(model.snips, [snip])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(published.count, 2)
+    }
+
+    func testOnlyACancelledLoadHidesItsFailure() async {
+        let library = ModelTestLibrary()
+        let model = IOSAppModel(library: library)
+        await library.failReads(with: CancellationError())
+
+        let cancelled = Task { await model.load() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(model.errorMessage)
+
+        await model.load()
+        XCTAssertEqual(model.errorMessage, SnipLibraryError.invalidStore.localizedDescription)
+    }
+
+    func testASavedRecoveryChoiceSucceedsWhenTheLibraryCannotBeReadAgain() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let syncRequested = expectation(description: "The saved choice requests one sync")
+        let model = IOSAppModel(
+            library: library, recoveryScope: SnipRecoveryScope("cloud"),
+            cloudSyncHandler: IOSCloudSyncHandlerProbe(states: [:], onSchedule: { syncRequested.fulfill() })
+        )
+        await model.load()
+        await library.setUnreadable(true)
+
+        let resolved = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+
+        XCTAssertTrue(resolved)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.snips, [current])
+        XCTAssertEqual(model.recoverySnapshot, .empty)
+        let choices = await library.resolutionChoices()
+        XCTAssertEqual(choices, [.keepCurrent])
+        await fulfillment(of: [syncRequested], timeout: TestReadiness.timeout)
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)

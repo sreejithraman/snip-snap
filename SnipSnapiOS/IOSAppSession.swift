@@ -208,7 +208,12 @@ final class IOSAppSession {
     }
 
     func foreground() async {
-        shareDestinationPublisher?.enqueue(model.lists, force: true)
+        if model.showsReadLibrary {
+            shareDestinationPublisher?.enqueue(model.lists, force: true)
+        } else if shareImporter == nil {
+            // With a share importer, the import below reads the library again.
+            await model.load()
+        }
         if deviceSession == nil {
             await cloudLifecycleHooks.run()
             await clipboard.synchronize()
@@ -421,12 +426,17 @@ final class IOSShareImportCoordinator {
     }
 
     private func report(_ importFailures: Int) {
-        if importFailures > 0 {
-            model.presentError(
-                String(localized: "Some shared items couldn’t be added. Snip Snap will try again when you reopen the app."),
-                operation: "share.import",
-                diagnosticCode: "import.partialFailure"
-            )
+        guard importFailures > 0 else { return }
+        // The library's own error explains why its shares are still waiting.
+        guard model.showsReadLibrary else {
+            model.diagnostics.record(.failure(
+                operation: "share.import", errorCode: "import.partialFailure", visibility: .background))
+            return
         }
+        model.presentError(
+            String(localized: "Some shared items couldn’t be added. Snip Snap will try again when you reopen the app."),
+            operation: "share.import",
+            diagnosticCode: "import.partialFailure"
+        )
     }
 }
