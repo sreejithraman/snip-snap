@@ -66,6 +66,32 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     }
   }
 
+  func testASavedChoiceSucceedsWhenTheLibraryCannotBeReadAgain() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fault = RecoveryReadFault()
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root, readHook: { try await fault.check() })
+    let scope = SnipRecoveryScope("managed-saved-choice")
+    let fixture = try await seedRecoveries(in: persistence, scope: scope)
+    let older = Snip(
+      createdAt: fixture.current.createdAt.addingTimeInterval(-60), content: "Older",
+      origin: .quickEntry, listID: fixture.list.id, isDone: true)
+    _ = try await fixture.store.perform(.restore(snips: [older]), sortedBy: .chronological)
+    let library = try await persistence.activeLibrary()
+    let session = SavedSnipsSession(library: library, recoveryScope: scope)
+
+    await fault.setFailing(true)
+    let saved = try await session.resolveRecovery(
+      fixture.snipRecovery.id, choice: .keepCurrent, sortedBy: .oldestFirst)
+    XCTAssertEqual(saved?.library.snips.map(\.content), ["Older", "Current"])
+
+    await fault.setFailing(false)
+    let read = try await session.state(sortedBy: .oldestFirst)
+    XCTAssertEqual(read.library, saved?.library)
+    XCTAssertEqual(read.recovery.pendingSnips, [])
+    XCTAssertEqual(read.recovery.pendingLists, [fixture.listRecovery])
+  }
+
   func testRecoveryReadFailureIsReportedAndLaterRecoveryReadClearsOnlyReadAttention() async throws {
     let root = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }
