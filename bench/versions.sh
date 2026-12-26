@@ -28,12 +28,12 @@ for old in b50 v061 main; do
   W8_ROLE=refuse run $old turn; W8_ROLE=return run fix turn
   W8_ROLE=reset run $old turn; W8_ROLE=return W8_AFTER_RESET=1 run fix turn
 done
-exit 0
 export W8_FOLDER="$RUNNER_TEMP/two"; mkdir -p "$W8_FOLDER"
 W8_WRITER=a run fix writer & W8_WRITER=b run fix writer & wait
 W8_CHECK_WRITERS=1 run fix checkWriters
 export W8_FOLDER="$RUNNER_TEMP/killed"; mkdir -p "$W8_FOLDER"
 for round in $(seq 1 20); do W8_KILL=$round run fix killed >/dev/null; W8_CHECK_KILL=$round run fix checkKilled; done
+exit 0
 fi
 hdiutil create -size 60m -fs APFS -volname w8 "$RUNNER_TEMP/w8.dmg" >/dev/null; mkdir -p "$RUNNER_TEMP/disk"
 hdiutil attach "$RUNNER_TEMP/w8.dmg" -mountpoint "$RUNNER_TEMP/disk" -nobrowse >/dev/null

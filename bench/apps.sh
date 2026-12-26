@@ -19,12 +19,12 @@ echo; W8_ROLE=return W8_AFTER_RESET=1 turn
 git -C "$RUNNER_TEMP/fix" checkout -q .
 xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1
 udid="$(scripts/ci-boot-ios-simulator.sh --find-only "iPhone 18 Pro")"
-for label in base fix; do
+for label in fix; do
   tree="$RUNNER_TEMP/$label"; [[ -d "$tree" ]] || git worktree add --detach "$tree" "$BASE" >/dev/null
   cat bench/IOSMemory.swift.txt >> "$tree/SnipSnapiOSTests/IOSClipboardModelTests.swift"
   ios() { xcodebuild -project "$tree/SnipSnap.xcodeproj" -scheme SnipSnapiOS -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/dd-ios-$label" CODE_SIGNING_ALLOWED=NO SNIP_SNAP_CLOUDKIT_CONTAINER_IDENTIFIER= "$@" >> "$RUNNER_TEMP/ios-$label.log" 2>&1; }
   ios build-for-testing || { grep error: "$RUNNER_TEMP/ios-$label.log" | sort -u | head; continue; }
-  [[ $label != base ]] || scripts/ci-boot-ios-simulator.sh --udid "$udid" >/dev/null
+  scripts/ci-boot-ios-simulator.sh --udid "$udid" >/dev/null
   folder="/tmp/w8-ios-$label"
   for phase in prepare first-launch later-launch; do
     TEST_RUNNER_W8_FOLDER="$folder" TEST_RUNNER_W8_PHASE=$phase ios -parallel-testing-enabled NO -only-testing:SnipSnapiOSTests/W8IOSMemory test-without-building || grep -E "error:" "$RUNNER_TEMP/ios-$label.log" | sort -u | head -5

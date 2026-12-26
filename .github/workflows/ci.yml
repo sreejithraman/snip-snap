@@ -17,7 +17,7 @@ env:
   BASE: 73ddd7695c0c31e98ab67c6425119e86cf8d00e4
   REF: ${{ inputs.ref }}
   MAIN: ffd0f0a949619e2c1108f27fb13bf4de76a6983c
-  GROUP_TOP: d60b3b78d72359bcfef72fb86643650b3e8a09dc
+  GROUP_TOP: 75ece62262c27b4708bc76ffa42ccfed71e809d8
 
 jobs:
   bench:
@@ -32,6 +32,7 @@ jobs:
         if: contains(inputs.steps, 'base')
         run: bench/measure.sh base "$BASE"
       - name: Clipboard tests on the change
+        id: tests
         if: contains(inputs.steps, 'tests') && !cancelled()
         run: |
           set -o pipefail
@@ -40,20 +41,20 @@ jobs:
           swift test --package-path "$RUNNER_TEMP/fix/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'Clipboard' > "$RUNNER_TEMP/tests.log" 2>&1; status=$?
           grep -E "error:|recorded an issue|failed|Executed|Test run with" "$RUNNER_TEMP/tests.log" | sort -u | cut -c1-500 | grep -v "terminated(1)\|SwiftCompile normal" | head -60; exit $status
       - name: Counts on the change
-        if: contains(inputs.steps, 'counts') && !cancelled()
+        if: contains(inputs.steps, 'counts') && !cancelled() && steps.tests.outcome != 'failure'
         run: bench/measure.sh fix "origin/$REF" -Xswiftc -DW8_FIX
       - name: Older builds, crashes and full disks
-        if: contains(inputs.steps, 'versions') && !cancelled()
+        if: contains(inputs.steps, 'versions') && !cancelled() && steps.tests.outcome != 'failure'
         run: |
           git log -1 --format='RESULT under-test=%H' "origin/$REF"
           bench/versions.sh "origin/$REF" 2>&1 | tee "$RUNNER_TEMP/versions.txt"
-          if grep -E "ACCEPTED|CHANGED FILES|rror|BUILD FAILED|historyIsBack=false|changedOrMissing=\[\"|iCloudUnchanged=false|recorded an issue|Fatal" "$RUNNER_TEMP/versions.txt"; then echo "A check above failed"; exit 1; fi
+          if grep -E "ACCEPTED|CHANGED FILES|rror|BUILD FAILED|historyIsBack=false|changedOrMissing=\[\"|iCloudUnchanged=false|whole=false|recorded an issue|Fatal" "$RUNNER_TEMP/versions.txt"; then echo "A check above failed"; exit 1; fi
           [[ $(grep -c "role=refuse" "$RUNNER_TEMP/versions.txt") == 9 && $(grep -c "role=return " "$RUNNER_TEMP/versions.txt") == 9 ]]
       - name: Full disk
-        if: contains(inputs.steps, 'disk') && !cancelled()
+        if: contains(inputs.steps, 'disk') && !cancelled() && steps.tests.outcome != 'failure'
         run: bench/versions.sh "origin/$REF" disk
       - name: Merged with the later clipboard PRs
-        if: contains(inputs.steps, 'merged') && !cancelled()
+        if: contains(inputs.steps, 'merged') && !cancelled() && steps.tests.outcome != 'failure'
         run: |
           set +e
           git config user.name bench; git config user.email bench@example.invalid
@@ -65,17 +66,17 @@ jobs:
           # Says whose failure it is.
           git worktree add --detach "$RUNNER_TEMP/top" "$GROUP_TOP" >/dev/null; check "$RUNNER_TEMP/top" top-alone; exit 1
       - name: 0.6.1 app and iOS memory
-        if: contains(inputs.steps, 'apps') && !cancelled()
+        if: contains(inputs.steps, 'apps') && !cancelled() && steps.tests.outcome != 'failure'
         run: bench/apps.sh "origin/$REF"
       - name: Each safeguard has a test
-        if: (contains(inputs.steps, 'mutations') || contains(inputs.steps, 'survivors')) && !cancelled()
+        if: (contains(inputs.steps, 'mutations') || contains(inputs.steps, 'survivors')) && !cancelled() && steps.tests.outcome != 'failure'
         run: |
           set +e; set -uo pipefail
           tree="$RUNNER_TEMP/fix"; [[ -d "$tree" ]] || git worktree add --detach "$tree" "origin/$REF" >/dev/null
-          for m in none $(python3 -I bench/mutate.py ${{ contains(inputs.steps, 'survivors') && 'survivors' || 'list' }}); do
+          for m in none $(python3 -I bench/mutate.py list); do
             git -C "$tree" checkout -q -- Packages/SnipSnapLibrary/Sources
             [[ "$m" == none ]] || python3 -I bench/mutate.py "$m" "$tree"
-            /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter 'ClipboardHistoryFilesTests|ClipboardHistoryTests' > "$RUNNER_TEMP/$m.log" 2>&1
+            /usr/bin/perl -e 'alarm shift; exec @ARGV' 240 swift test --package-path "$tree/Packages/SnipSnapLibrary" -Xswiftc -DW8_FIX --filter ClipboardHistoryFilesTests > "$RUNNER_TEMP/$m.log" 2>&1
             echo "RESULT mutation=$m exit=$?"
             grep -E "error:|recorded an issue|Test run with" "$RUNNER_TEMP/$m.log" | grep -v "terminated(1)" | cut -c1-230 | sort -u | head -5
           done
