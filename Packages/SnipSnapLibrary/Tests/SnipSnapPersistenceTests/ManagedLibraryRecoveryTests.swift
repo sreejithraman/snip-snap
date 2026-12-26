@@ -20,7 +20,7 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     let recovery = try await session.checkedRecovery()
     XCTAssertEqual(recovery.pendingSnips, [fixture.snipRecovery])
     XCTAssertEqual(recovery.pendingLists, [fixture.listRecovery])
-    let state = await session.state(sortedBy: .chronological)
+    let state = try await session.state(sortedBy: .chronological)
     XCTAssertEqual(state.library.snips.map(\.content), ["Current"])
     XCTAssertEqual(state.recovery, recovery)
   }
@@ -148,15 +148,15 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     let library = try await persistence.activeLibrary()
     let session = SavedSnipsSession(library: library)
-    let local = await session.state(sortedBy: .chronological)
+    let local = try await session.state(sortedBy: .chronological)
     XCTAssertEqual(local.recovery, .empty)
 
     let firstNamespace = namespace()
     try await persistence.seedEmptyActiveStore(namespace: firstNamespace)
     let firstScope = SnipRecoveryScope(firstNamespace.namespaceKey.rawValue)
     let first = try await seedRecoveries(in: persistence, scope: firstScope)
-    let firstState = await session.replaceLibrary(
-      library, recoveryScope: firstScope, sortedBy: .chronological)
+    await session.replaceLibrary(library, recoveryScope: firstScope, sortedBy: .chronological)
+    let firstState = try await session.state(sortedBy: .chronological)
     XCTAssertEqual(firstState.recovery.pendingSnips, [first.snipRecovery])
 
     let secondNamespace = namespace()
@@ -164,8 +164,8 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     let secondScope = SnipRecoveryScope(secondNamespace.namespaceKey.rawValue)
     let second = try await seedRecoveries(in: persistence, scope: secondScope)
     let secondLibrary = try await persistence.activeLibrary()
-    let secondState = await session.replaceLibrary(
-      secondLibrary, recoveryScope: secondScope, sortedBy: .chronological)
+    await session.replaceLibrary(secondLibrary, recoveryScope: secondScope, sortedBy: .chronological)
+    let secondState = try await session.state(sortedBy: .chronological)
     XCTAssertEqual(secondState.recovery.pendingSnips, [second.snipRecovery])
     XCTAssertEqual(secondState.recovery.pendingLists, [second.listRecovery])
     let oldScope = try await library.recoverySnapshot(in: firstScope)
@@ -178,8 +178,8 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     XCTAssertEqual(stillPending.pendingSnips, [second.snipRecovery])
 
     try await persistence.seedEmptyActiveStore(namespace: nil)
-    let backToLocal = await session.replaceLibrary(
-      library, recoveryScope: nil, sortedBy: .chronological)
+    await session.replaceLibrary(library, recoveryScope: nil, sortedBy: .chronological)
+    let backToLocal = try await session.state(sortedBy: .chronological)
     XCTAssertEqual(backToLocal.recovery, .empty)
     XCTAssertEqual(backToLocal.library.snips, [])
   }

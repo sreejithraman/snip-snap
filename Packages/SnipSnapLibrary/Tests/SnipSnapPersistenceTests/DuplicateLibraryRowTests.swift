@@ -1,5 +1,7 @@
 import Foundation
 import SnipSnapCore
+import SnipSnapTestSupport
+import SwiftData
 import XCTest
 
 @testable import SnipSnapPersistence
@@ -34,7 +36,8 @@ enum DuplicateRow: String, CaseIterable {
   }
 }
 
-/// A store that holds the same row twice shows an error, and nothing in it or beside it changes.
+/// A store that holds the same row twice shows an error, and refusing it changes nothing in it or
+/// beside it. An older store can still be upgraded first.
 final class DuplicateLibraryRowTests: XCTestCase {
   private var root: URL!
   private var storeURL: URL { root.appendingPathComponent("snips.store") }
@@ -106,7 +109,64 @@ final class DuplicateLibraryRowTests: XCTestCase {
     }
   }
 
+  /// SQLite's unique IDs stop the upgrade of an older store that holds a row twice. They can't see a
+  /// link repeated under another ID, so that store is upgraded and then refused. It loses its list
+  /// colors, as every version 7 store does.
+  func testADamagedOlderStoreIsRefusedWithNothingElseLost() async throws {
+    let changedByEveryUpgrade: Set<String> = [
+      "ZCOLORID", "ZLIGHTHEX", "ZDARKHEX", "ZCOLORPRESETID", "Z_ENT",
+    ]
+    // Version 7 kept no Done dates.
+    for duplicate in DuplicateRow.allCases where duplicate != .doneDate {
+      for readsOnOpen in [true, false] {
+        try makeVersion7Store()
+        try duplicate.add(to: storeURL)
+        let url = storeURL
+        try await assertRefused(
+          duplicate, readsOnOpen ? "open" : "first read",
+          ignoring: duplicate == .linkWithAnotherID ? changedByEveryUpgrade : []
+        ) {
+          _ = try await SwiftDataSnipLibrary(storeURL: url, readsOnOpen: readsOnOpen)
+            .checkedSnapshot(sortedBy: .manual)
+        }
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+  }
+
   // MARK: Helpers
+
+  private func makeVersion7Store() throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let schema = Schema(versionedSchema: SnipSnapSchemaV7.self)
+    let container = try ModelContainer(for: schema, configurations: [
+      ModelConfiguration("SnipSnapLocal", schema: schema, url: storeURL, cloudKitDatabase: .none)
+    ])
+    let context = ModelContext(container)
+    context.autosaveEnabled = false
+    let list = SnipList(id: UUID(), name: "Colored", systemImage: "star", position: 1)
+    let snip = Snip(content: "With a file", origin: .quickEntry)
+    let attachment = SnipAttachment(
+      id: UUID(), fileName: "note.txt", relativePath: "used/note.txt", contentType: nil, byteCount: 4)
+    context.insert(SnipSnapSchemaV6.StoredListRecord(.inbox))
+    context.insert(SnipSnapSchemaV6.StoredListRecord(
+      list, colorID: "purple", lightHex: "#112233", darkHex: "#445566"))
+    context.insert(StoredSnipRecord(snip))
+    context.insert(StoredSnipPinRecord(id: snip.id, pinnedAt: Date()))
+    context.insert(StoredRequestRecord(id: UUID()))
+    context.insert(StoredAttachmentRecord(attachment))
+    context.insert(
+      StoredSnipAttachmentReference(snipID: snip.id, attachmentID: attachment.id, position: 0))
+    context.insert(
+      StoredLibraryMetadataRecord(kind: .list, domainID: list.id, orderKey: list.sortKey))
+    try context.save()
+    for (folder, text) in [("used", "note"), ("unused", "unused")] {
+      let directory = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+        .appendingPathComponent(folder)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try Data(text.utf8).write(to: directory.appendingPathComponent("note.txt"))
+    }
+  }
 
   /// A library with a row in every table and a file that no snip uses, which a prune would remove.
   private func makeLibrary() async throws -> (SwiftDataSnipLibrary, [Snip]) {
@@ -140,9 +200,10 @@ final class DuplicateLibraryRowTests: XCTestCase {
   }
 
   private func assertRefused(
-    _ duplicate: DuplicateRow, _ action: String, _ operation: () async throws -> Void
+    _ duplicate: DuplicateRow, _ action: String, ignoring ignored: Set<String> = [],
+    _ operation: () async throws -> Void
   ) async throws {
-    let rows = try StoreSQL.rows(on: storeURL)
+    let rows = try StoreSQL.rows(on: storeURL, ignoring: ignored)
     let files = try attachmentFiles()
     XCTAssertEqual(files.count, 2)
     do {
@@ -151,7 +212,9 @@ final class DuplicateLibraryRowTests: XCTestCase {
     } catch {
       XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(duplicate): \(action)")
     }
-    XCTAssertEqual(try StoreSQL.rows(on: storeURL), rows, "\(duplicate): \(action) changed the store")
+    XCTAssertEqual(
+      try StoreSQL.rows(on: storeURL, ignoring: ignored), rows,
+      "\(duplicate): \(action) changed the store")
     XCTAssertEqual(try attachmentFiles(), files, "\(duplicate): \(action) changed attachment files")
   }
 

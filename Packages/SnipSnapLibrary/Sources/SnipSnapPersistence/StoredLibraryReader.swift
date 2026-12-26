@@ -16,13 +16,15 @@ final class StoredLibraryReader: Sendable {
 
   // Core Data makes a model immutable once a coordinator uses it. That happens here, so readers on
   // different threads never share a model that can still change.
-  nonisolated(unsafe) static let model: NSManagedObjectModel? = {
+  nonisolated(unsafe) private static let model = makeFixedModel()
+
+  static func makeFixedModel() -> NSManagedObjectModel? {
     let model = NSManagedObjectModel.makeManagedObjectModel(
       for: Schema(versionedSchema: SnipSnapSchemaV10.self)
     )
     if let model { _ = NSPersistentStoreCoordinator(managedObjectModel: model) }
     return model
-  }()
+  }
 
   init(container: ModelContainer) throws {
     guard let model = Self.model, let url = container.configurations.first?.url else {
