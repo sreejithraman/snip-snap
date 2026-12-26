@@ -67,6 +67,47 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testAFailedReadOnActivationIsShownOnceAndClearsWhenTheLibraryIsBack() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let fixture = try await ManagedLibraryFixture(modeRootURL: root.appendingPathComponent("SyncMode"))
+        let assembly = SnipLibraryAssembly(
+            library: try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store")),
+            syncModeRootURL: fixture.modeRootURL
+        )
+        let probe = MacDiagnosticRecorderProbe()
+        let model = AppModel(
+            library: assembly.library, defaults: defaults(), userActions: assembly.userActions,
+            userActionsFactory: assembly.userActionsFactory, diagnostics: probe.recorder
+        )
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        func activate() async {
+            do {
+                _ = try await libraries.reconcileCLI { try await model.reloadIfReadable() }
+            } catch {
+                libraries.presentReadinessFailure(error)
+            }
+        }
+
+        try fixture.damage()
+        await activate()
+        await activate()
+        XCTAssertEqual(model.presentedError, SnipLibraryError.invalidStore.localizedDescription)
+        XCTAssertEqual(
+            probe.events.filter { $0.visibility == .user }.map(\.operation), ["library.load"])
+
+        try fixture.repair()
+        await activate()
+        XCTAssertNil(model.presentedError)
+        XCTAssertEqual(model.snips.map(\.content), [ManagedLibraryFixture.snip])
+
+        libraries.presentReadinessFailure(SnipLibraryError.storeUnavailable)
+        await model.reload()
+        XCTAssertEqual(model.presentedError, SnipLibraryError.storeUnavailable.localizedDescription)
+        XCTAssertEqual(model.latestFailure?.operation, "cli.readiness")
+    }
+
+    @MainActor
     func testReplacingWithAnUnreadableLibraryHidesOnlyAnotherAccountsSnips() async throws {
         let snip = Snip(content: "Kept", origin: .quickEntry)
         let cases: [(accountID: UUID?, scope: String, keeps: Bool)] = [
@@ -698,6 +739,53 @@ extension AppModelTests {
         XCTAssertTrue(model.snips.isEmpty)
         model.enterSearch()
         XCTAssertTrue(model.isSearchExpanded)
+    }
+
+    @MainActor
+    func testOnlyACancelledReloadHidesItsFailure() async {
+        let library = InMemorySnipLibrary(snips: [])
+        let model = AppModel(library: library, defaults: defaults())
+        await model.waitForInitialLoad()
+
+        await library.failNextCheckedRead(with: CancellationError())
+        let cancelled = Task { await model.reload() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(model.presentedError)
+
+        await library.failNextCheckedRead(with: CancellationError())
+        await model.reload()
+        XCTAssertEqual(model.presentedError, SnipLibraryError.invalidStore.localizedDescription)
+        await model.reload()
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
+    func testASavedRecoveryChoiceSucceedsWhenTheLibraryCannotBeReadAgain() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let syncRequested = expectation(description: "The saved choice requests one sync")
+        let model = AppModel(
+            library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("cloud"),
+            cloudSyncHandler: MacOptionalCloudSyncHandlerProbe(onSchedule: { syncRequested.fulfill() })
+        )
+        await model.waitForInitialLoad()
+        await library.failNextCheckedRead()
+
+        let resolved = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+
+        XCTAssertTrue(resolved)
+        XCTAssertNil(model.presentedError)
+        XCTAssertEqual(model.snips, [current])
+        XCTAssertEqual(model.needsAttentionCount, 0)
+        let choices = await library.recordedRecoveryChoices()
+        XCTAssertEqual(choices, [.keepCurrent])
+        await fulfillment(of: [syncRequested], timeout: 5)
     }
 
     @MainActor

@@ -121,6 +121,47 @@ final class IOSAppModelTests: IOSModelTestCase {
         XCTAssertEqual(published.count, 2)
     }
 
+    func testOnlyACancelledLoadHidesItsFailure() async {
+        let library = ModelTestLibrary()
+        let model = IOSAppModel(library: library)
+        await library.failReads(with: CancellationError())
+
+        let cancelled = Task { await model.load() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(model.errorMessage)
+
+        await model.load()
+        XCTAssertEqual(model.errorMessage, SnipLibraryError.invalidStore.localizedDescription)
+    }
+
+    func testASavedRecoveryChoiceSucceedsWhenTheLibraryCannotBeReadAgain() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let syncRequested = expectation(description: "The saved choice requests one sync")
+        let model = IOSAppModel(
+            library: library, recoveryScope: SnipRecoveryScope("cloud"),
+            cloudSyncHandler: IOSCloudSyncHandlerProbe(states: [:], onSchedule: { syncRequested.fulfill() })
+        )
+        await model.load()
+        await library.setUnreadable(true)
+
+        let resolved = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+
+        XCTAssertTrue(resolved)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.snips, [current])
+        XCTAssertEqual(model.recoverySnapshot, .empty)
+        let choices = await library.resolutionChoices()
+        XCTAssertEqual(choices, [.keepCurrent])
+        await fulfillment(of: [syncRequested], timeout: TestReadiness.timeout)
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)

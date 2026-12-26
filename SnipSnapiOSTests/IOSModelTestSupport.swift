@@ -180,7 +180,7 @@ actor ModelTestLibrary: SnipLibrary {
     private let failsListDeletion: Bool
     private var failsMoveOnce: Bool
     private var failsNextAdd = false
-    private var isUnreadable = false
+    private var readError: (any Error)?
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
     private var suspendsNextSnapshot = false
@@ -358,19 +358,23 @@ actor ModelTestLibrary: SnipLibrary {
             snapshotStartWaiters.removeAll()
             await withCheckedContinuation { snapshotContinuation = $0 }
         }
-        if isUnreadable { throw SnipLibraryError.storeUnavailable }
+        if let readError { throw readError }
         return makeSnapshot(sortMode: sortMode)
     }
 
     func setUnreadable(_ unreadable: Bool) {
-        isUnreadable = unreadable
+        readError = unreadable ? SnipLibraryError.storeUnavailable : nil
+    }
+
+    func failReads(with error: any Error) {
+        readError = error
     }
 
     func perform(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate {
-        if isUnreadable { throw SnipLibraryError.storeUnavailable }
+        if let readError { throw readError }
         activeCommandCount += 1
         maximumActiveCommandCount = max(maximumActiveCommandCount, activeCommandCount)
         defer { activeCommandCount -= 1 }
