@@ -1,5 +1,6 @@
 import Foundation
 import SnipSnapCore
+import SnipSnapTestSupport
 import SwiftData
 import Synchronization
 import XCTest
