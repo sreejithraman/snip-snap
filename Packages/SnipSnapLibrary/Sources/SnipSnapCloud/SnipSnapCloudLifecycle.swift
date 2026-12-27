@@ -418,12 +418,17 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       automaticResultHandler(result)
       return
     }
+    let optOutChoice: ICloudSyncOptOutChoice
     if let coordinator {
       do {
-        let result = syncResult(for: try await coordinator.synchronize())
-        if result == .iCloudDataReset {
+        switch try await coordinator.synchronize() {
+        case .on(let refreshed), .settled(let refreshed):
+          optOutChoice = .refreshed(refreshed)
+        case .scheduled, .requiresEnable:
+          throw CloudSyncRetryableError.itemFailure
+        case .purged:
           await clearCollectionCoordinator()
-          automaticResultHandler(result)
+          automaticResultHandler(.iCloudDataReset)
           return
         }
       } catch CloudRecordWorkError.replaced {
@@ -432,6 +437,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
         }
         return
       }
+    } else {
+      optOutChoice = .useCurrentCacheAfterStaleDataWarning
     }
     let snapshot = try await persistence.snapshot()
     guard snapshot.activeStore.kind == .iCloudSync,
@@ -462,8 +469,6 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       },
       accountStateSource: accountStateSource
     )
-    let optOutChoice: ICloudSyncOptOutChoice = choice == .refreshThenCopy
-      ? .refreshThenCopy : .useCurrentCacheAfterStaleDataWarning
     let status = try await mode.optOut(optOutChoice)
     guard status.state == .off else { throw CloudSyncRetryableError.itemFailure }
     await clearCollectionCoordinator()

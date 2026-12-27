@@ -436,7 +436,6 @@ extension CloudFullSyncPersistenceTests {
       try await persistence.applyStaged(sent.id)
 
       let evidence = try await persistence.enrollmentEvidence()
-      XCTAssertEqual(evidence.hasRetryableRecordFailures, retryable)
       XCTAssertEqual(evidence.needsAttention, needsAttention)
       XCTAssertEqual(evidence.retryableEventKeys.isEmpty, !retryable)
     }

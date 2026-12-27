@@ -6,11 +6,15 @@ package enum CloudNamespaceEnrollmentError: Error, Equatable, Sendable {
     case invalidSeedSelection
 }
 
-package struct CloudTextEnrollmentEvidence: Equatable, Sendable {
+package struct CloudEnrollmentEvidence: Equatable, Sendable {
     package let phase: CloudNamespaceBootstrapPhase
-    package let hasRetryableRecordFailures: Bool
+    package let canPrepareModeMerge: Bool
     package let retryableEventKeys: Set<String>
     package let needsAttention: Bool
+
+    var isActive: Bool {
+        !needsAttention && (phase == .active || phase == .seeding)
+    }
 }
 
 package enum CloudSyncRetryableError: Error, Equatable, Sendable {

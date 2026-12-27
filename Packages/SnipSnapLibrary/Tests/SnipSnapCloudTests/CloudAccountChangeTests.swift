@@ -6,6 +6,55 @@ import SnipSnapTestSupport
 import XCTest
 
 final class CloudAccountChangeTests: XCTestCase {
+  func testRefreshThenCopyStopsWhenOneRemoteSnipCannotBeFetched() async throws {
+    let fixture = try await Fixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let initial = try await fixture.persistence.snapshot()
+    let remote = Snip(content: "still in iCloud", origin: .quickEntry)
+    let zone = fixture.descriptor.metadataZone
+    _ = try await fixture.server.send(CloudOutboundBatch(operations: [
+      .save(CloudFullRecordCodec.snipDraft(remote, in: zone))
+    ]), failures: [:])
+    await fixture.records.failNextFetchedItem(.snip(remote.id, in: zone), failure: .networkUnavailable)
+
+    do {
+      try await fixture.lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("A partial refresh must not authorize a local copy")
+    } catch let error as CloudSyncIssueError {
+      XCTAssertEqual(error.issue, .waitingForConnection)
+    }
+    let after = try await fixture.persistence.snapshot()
+    XCTAssertEqual(after.activeStore.id, initial.activeStore.id)
+    XCTAssertEqual(after.activeStore.namespace, fixture.namespace.binding)
+    XCTAssertNil(after.transition)
+    let deletes = await fixture.server.acceptedDeletionCount()
+    XCTAssertEqual(deletes, 0)
+  }
+
+  func testAccountSwitchDuringRefreshKeepsTheOriginalLibraryBoundToItsAccount() async throws {
+    let fixture = try await Fixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let library = try await fixture.persistence.activeLibrary()
+    _ = try await add("original library", to: library)
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let original = try await fixture.persistence.snapshot().activeStore
+    await fixture.records.pauseNextFetch()
+    let disable = Task { try await fixture.lifecycle.disableICloudSync(.refreshThenCopy) }
+    await fixture.records.waitUntilFetchPauses()
+    await fixture.account.set(.available(accountLineage: "account-b"))
+    await fixture.records.resumeFetch()
+    try await disable.value
+
+    let kept = try await fixture.persistence.snapshot()
+    XCTAssertEqual(kept.activeStore.id, original.id)
+    XCTAssertEqual(kept.activeStore.kind, .localOnly)
+    XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
+    XCTAssertEqual(kept.attentionReason, .accountChanged)
+    let local = try await library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips.map(\.content), ["original library"])
+  }
+
   func testSignOutKeepsLocalBytesAndTheOriginalAccountCanResume() async throws {
     let fixture = try await Fixture.make()
     defer { try? FileManager.default.removeItem(at: fixture.root) }

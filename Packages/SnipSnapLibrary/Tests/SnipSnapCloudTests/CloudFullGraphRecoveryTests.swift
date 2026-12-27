@@ -779,7 +779,7 @@ extension CloudFullSyncPersistenceTests {
     let stillIncomplete = CloudFetchedBatch(id: UUID(), items: [], engineState: nil)
     try await persistence.stage(.fetched(stillIncomplete))
     try await persistence.applyStaged(stillIncomplete.id)
-    let waiting = try await persistence.isReenableReady()
+    let waiting = try await persistence.enrollmentEvidence().canPrepareModeMerge
     XCTAssertFalse(waiting)
 
     let complete = CloudFetchedBatch(
@@ -795,7 +795,7 @@ extension CloudFullSyncPersistenceTests {
     let local = await library.snapshot(sortedBy: .manual)
     XCTAssertFalse(local.snips.contains { $0.id == readySnip.id })
     XCTAssertFalse(stored.readyEntities.contains { $0.reference.domainID == readySnip.id })
-    let ready = try await persistence.isReenableReady()
+    let ready = try await persistence.enrollmentEvidence().canPrepareModeMerge
     XCTAssertTrue(ready)
     let pending = try await persistence.pendingChanges()
     XCTAssertFalse(pending.operations.contains { $0.id == snapshot.id })

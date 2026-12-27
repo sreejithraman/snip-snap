@@ -60,20 +60,10 @@ private struct ICloudSyncRecoveryPayload: Codable, Equatable {
 }
 
 extension CloudFullSyncPersistence {
-  package func approveEnrollment(references: Set<CloudEntityReference>) async throws {
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
-    let dependencies = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0.listID) })
-    try await library.setCloudEnrollment(
-      namespaceKey: namespaceKey,
-      references: references,
-      localDependencies: dependencies
-    )
-  }
-
   package func approveModeMerge(snipIDs: Set<UUID>) async throws {
     let local = try await library.checkedSnapshot(sortedBy: .manual)
-    let availableSnips = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0) })
-    guard snipIDs.allSatisfy({ availableSnips[$0] != nil }) else {
+    let dependencies = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0.listID) })
+    guard snipIDs.isSubset(of: dependencies.keys) else {
       throw CloudNamespaceEnrollmentError.invalidSeedSelection
     }
     var references = Set(local.lists.map {
@@ -81,16 +71,18 @@ extension CloudFullSyncPersistence {
     })
     references.insert(CloudEntityReference(kind: .list, domainID: SnipList.inbox.id))
     references.formUnion(snipIDs.map { CloudEntityReference(kind: .snip, domainID: $0) })
-    try await approveEnrollment(references: references)
+    try await library.setCloudEnrollment(
+      namespaceKey: namespaceKey, references: references, localDependencies: dependencies
+    )
   }
 
-  package func enrollmentEvidence() async throws -> CloudTextEnrollmentEvidence {
+  package func enrollmentEvidence() async throws -> CloudEnrollmentEvidence {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     let recovery = try await library.cloudFullRecoveryEvents(namespaceKey: namespaceKey)
     let retryable = recovery.filter(Self.isRetryableRecovery)
-    return CloudTextEnrollmentEvidence(
+    return CloudEnrollmentEvidence(
       phase: stored.namespaceState.phase,
-      hasRetryableRecordFailures: !retryable.isEmpty,
+      canPrepareModeMerge: stored.namespaceState.phase != .notEnrolled && stored.deferredEntities.isEmpty,
       retryableEventKeys: Set(retryable.map(Self.recoveryKey)),
       needsAttention: stored.namespaceState.phase == .blocked
         || recovery.contains { !Self.isRetryableRecovery($0) }
@@ -101,7 +93,9 @@ extension CloudFullSyncPersistence {
 
   package func acceptedSnipIDs() async throws -> Set<UUID> {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
-    return Set(stored.readyEntities.filter { $0.reference.kind == .snip }.map(\.reference.domainID))
+    return Set(stored.readyEntities.compactMap {
+      $0.reference.kind == .snip ? $0.reference.domainID : nil
+    })
   }
 
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
@@ -150,11 +144,6 @@ extension CloudFullSyncPersistence {
     return Dictionary(grouping: accepted.sorted { $0.attachmentID.uuidString < $1.attachmentID.uuidString }, by: \.snipID)
   }
 
-  package func isReenableReady() async throws -> Bool {
-    try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
-      .deferredEntities.isEmpty
-  }
-
   package func makeReenableApplyPlan(
     source: SnipLibraryTransferSnapshot,
     transitionID: UUID
@@ -190,8 +179,7 @@ extension CloudFullSyncPersistence {
     guard stored.deferredEntities.isEmpty else {
       throw CloudFullReenableError.deferredDependencies
     }
-    let acceptedValues = stored.readyEntities + stored.deferredEntities
-    let accepted = Dictionary(uniqueKeysWithValues: acceptedValues.map { ($0.reference, $0) })
+    let accepted = Dictionary(uniqueKeysWithValues: stored.readyEntities.map { ($0.reference, $0) })
     let attachmentEdits = try await resolvePeerAttachmentDeletes(
       source: source, transitionID: transitionID, bases: bases, accepted: accepted,
       sharedAttachmentDigests: sharedAttachmentDigests
@@ -261,7 +249,7 @@ extension CloudFullSyncPersistence {
       let reference = CloudEntityReference(kind: .snip, domainID: local.id)
       if deletedLists.contains(local.listID) {
         let deletedListID = local.listID
-        local = Self.replacing(local, listID: SnipList.inbox.id)
+        local.listID = SnipList.inboxID
         adjustedSnips[index] = local
         recoveryInputs.append(try Self.modeRecovery(
           transitionID: transitionID,
@@ -273,8 +261,9 @@ extension CloudFullSyncPersistence {
       }
       guard let base = bases[reference] else { continue }
       guard let server = accepted[reference], server.identity == base.identity else {
-        let baseFields = try Self.snipFields(Self.snipRecord(base))
-        let localFields = Self.snipFields(local, accepted: try Self.snipRecord(base))
+        let baseRecord = try Self.snipRecord(base)
+        let baseFields = try Self.snipFields(baseRecord)
+        let localFields = Self.snipFields(local, accepted: baseRecord)
         if Self.sameSnipFields(baseFields, localFields), local.attachments.isEmpty {
           adjustedSnips.remove(at: index)
           continue
@@ -287,7 +276,7 @@ extension CloudFullSyncPersistence {
         adjustedSnips[index] = recovered
         recoveryInputs.append(try Self.modeRecovery(
           transitionID: transitionID,
-            namespaceKey: namespaceKey.rawValue,
+          namespaceKey: namespaceKey.rawValue,
           sourceID: local.id,
           kind: .modeRecoveredSnip,
           payload: ICloudSyncRecoveryPayload(sourceID: local.id, recoveredID: recoveredID)
@@ -342,7 +331,7 @@ extension CloudFullSyncPersistence {
         adjustedSnips.append(recovered)
         recoveryInputs.append(try Self.modeRecovery(
           transitionID: transitionID,
-            namespaceKey: namespaceKey.rawValue,
+          namespaceKey: namespaceKey.rawValue,
           sourceID: local.id,
           kind: .modeRecoveredSnip,
           payload: ICloudSyncRecoveryPayload(sourceID: local.id, recoveredID: recoveredID)
@@ -471,24 +460,6 @@ extension CloudFullSyncPersistence {
       pinnedAt: mutation.pinnedAt,
       manualSortKey: mutation.orderKey,
       attachments: attachments
-    )
-  }
-
-  private static func replacing(_ value: Snip, listID: UUID) -> Snip {
-    Snip(
-      id: value.id,
-      requestID: value.requestID,
-      createdAt: value.createdAt,
-      updatedAt: value.updatedAt,
-      content: value.content,
-      origin: value.origin,
-      source: value.source,
-      listID: listID,
-      isDone: value.isDone,
-      doneAt: value.doneAt,
-      pinnedAt: value.pinnedAt,
-      manualSortKey: value.manualSortKey,
-      attachments: value.attachments
     )
   }
 
