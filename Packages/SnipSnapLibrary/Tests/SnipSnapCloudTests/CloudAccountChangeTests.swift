@@ -34,42 +34,36 @@ final class CloudAccountChangeTests: XCTestCase {
   }
 
   func testAccountSwitchDuringRefreshKeepsTheOriginalLibraryBoundToItsAccount() async throws {
-    try await verifyAccountSwitchDuringRefresh(removeControl: false)
-  }
+    for removeControl in [false, true] {
+      let results = Mutex<[SnipSnapCloudSyncResult]>([])
+      let fixture = try await Fixture.make { result in results.withLock { $0.append(result) } }
+      defer { try? FileManager.default.removeItem(at: fixture.root) }
+      let library = try await fixture.persistence.activeLibrary()
+      _ = try await add("original library", to: library)
+      _ = try await fixture.lifecycle.retrySynchronization()
+      let original = try await fixture.persistence.snapshot().activeStore
+      await fixture.records.pauseNextFetch()
+      let disable = Task { try await fixture.lifecycle.disableICloudSync(.refreshThenCopy) }
+      await fixture.records.waitUntilFetchPauses()
+      await fixture.account.set(.available(accountLineage: "account-b"))
+      let before = await fixture.records.events().count
+      if removeControl { await fixture.control.removeControl() }
+      await fixture.records.resumeFetch()
+      try await disable.value
 
-  func testAccountSwitchDuringRefreshWithMissingControlKeepsTheOriginalLibrary() async throws {
-    try await verifyAccountSwitchDuringRefresh(removeControl: true)
-  }
-
-  private func verifyAccountSwitchDuringRefresh(removeControl: Bool) async throws {
-    let results = Mutex<[SnipSnapCloudSyncResult]>([])
-    let fixture = try await Fixture.make { result in results.withLock { $0.append(result) } }
-    defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let library = try await fixture.persistence.activeLibrary()
-    _ = try await add("original library", to: library)
-    _ = try await fixture.lifecycle.retrySynchronization()
-    let original = try await fixture.persistence.snapshot().activeStore
-    await fixture.records.pauseNextFetch()
-    let disable = Task { try await fixture.lifecycle.disableICloudSync(.refreshThenCopy) }
-    await fixture.records.waitUntilFetchPauses()
-    await fixture.account.set(.available(accountLineage: "account-b"))
-    let before = await fixture.records.events().count
-    if removeControl { await fixture.control.removeControl() }
-    await fixture.records.resumeFetch()
-    try await disable.value
-
-    let events = await fixture.records.events()
-    for case .sent in events.dropFirst(before) {
-      XCTFail("The old account must not send after the switch")
+      let events = await fixture.records.events()
+      for case .sent in events.dropFirst(before) {
+        XCTFail("The old account must not send after the switch")
+      }
+      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      let kept = try await fixture.persistence.snapshot()
+      XCTAssertEqual(kept.activeStore.id, original.id)
+      XCTAssertEqual(kept.activeStore.kind, .localOnly)
+      XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
+      XCTAssertEqual(kept.attentionReason, .accountChanged)
+      let local = try await library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(local.snips.map(\.content), ["original library"])
     }
-    XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
-    let kept = try await fixture.persistence.snapshot()
-    XCTAssertEqual(kept.activeStore.id, original.id)
-    XCTAssertEqual(kept.activeStore.kind, .localOnly)
-    XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
-    XCTAssertEqual(kept.attentionReason, .accountChanged)
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(local.snips.map(\.content), ["original library"])
   }
 
   func testStagedChangesAfterRefreshStayAvailableForReplay() async throws {
@@ -349,9 +343,7 @@ final class CloudAccountChangeTests: XCTestCase {
       let library = try await fixture.persistence.activeLibrary()
       _ = try await add("purged data", to: library)
       let storeID = try await fixture.persistence.snapshot().activeStore.id
-      let store = try await fixture.persistence.libraryForTransition(storeID: storeID)
-      let cloud = CloudFullSyncPersistence(library: store, namespace: fixture.namespace,
-        dataZone: fixture.descriptor.metadataZone, payloadZone: fixture.descriptor.payloadZone)
+      let cloud = try await fixture.cloudRecords(for: storeID)
       try await cloud.stage(.fetched(CloudFetchedBatch(id: UUID(), items: [],
         databaseEvents: [.zoneDeleted(fixture.descriptor.metadataZone, reason: .purged)],
         engineState: nil)), outbound: nil)
