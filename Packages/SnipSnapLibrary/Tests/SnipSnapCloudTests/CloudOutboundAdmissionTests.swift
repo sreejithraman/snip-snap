@@ -284,6 +284,7 @@ actor AdmissionTransport: CloudRecordTransport, CloudAutomaticSyncScheduling {
   }
   func admission() -> CloudRecordOutboundAdmission { queue.admission }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { _ = queue.schedule(batch) }
+  func requestFetch() {}
   func pendingEvent() async -> CloudRecordTransportEvent? { mailbox.first }
   func confirmApplied(_ id: UUID) throws { _ = try mailbox.confirm(id) }
   func confirmApplied(_ id: UUID, outboundAdmission: CloudRecordOutboundAdmission) throws {

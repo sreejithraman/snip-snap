@@ -823,6 +823,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
     if rejectsStoredState, state != nil { throw CloudTransportError.invalidEngineState }
   }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { scheduled.append(batch) }
+  func requestFetch() {}
   func fetch(scope: CloudFetchScope) throws -> CloudFetchedBatch {
     fetches += 1
     if let fetchCheckpoint { enqueue(.checkpoint(UUID(), fetchCheckpoint)) }

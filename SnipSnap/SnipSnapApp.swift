@@ -405,7 +405,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             await cloudServices.syncSession?.scheduleAutomaticSync()
         }
         let lifecycleScheduleAction: SnipSnapCloudLifecycleHooks.SyncAction = {
-            await scheduleAction()
+            await cloudServices.syncSession?.requestRemoteChanges()
             model.clipboardHistory.requestSync()
         }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks(
@@ -587,7 +587,11 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard mainPanel != nil else { return }
         accounts.foreground()
-        Task { await self.reloadActiveLibrary() }
+        Task {
+            await self.reloadActiveLibrary()
+            guard !isFlushingBeforeTermination else { return }
+            await cloudSyncSession?.requestRemoteChanges()
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {

@@ -138,6 +138,8 @@ package enum CloudCollectionSendResult: Equatable, Sendable {
 package protocol CloudCollectionSyncDriver: Sendable {
   func invalidate() async
   func prepareAutomaticSync(_ context: CloudCollectionSyncContext) async throws
+  /// Asks the prepared engine for one background fetch.
+  func requestFetch(_ context: CloudCollectionSyncContext) async
   func prepareManualRetry(_ context: CloudCollectionSyncContext) async throws
   func fetch(_ context: CloudCollectionSyncContext) async throws -> CloudCollectionFetchResult
   func send(_ context: CloudCollectionSyncContext) async throws -> CloudCollectionSendResult
@@ -146,6 +148,7 @@ package protocol CloudCollectionSyncDriver: Sendable {
 package extension CloudCollectionSyncDriver {
   func invalidate() async {}
   func prepareAutomaticSync(_ context: CloudCollectionSyncContext) async throws {}
+  func requestFetch(_ context: CloudCollectionSyncContext) async {}
   func prepareManualRetry(_ context: CloudCollectionSyncContext) async throws {}
 }
 
@@ -274,7 +277,7 @@ package actor CloudCollectionCoordinator {
 
   /// The sync requests of ADR 0028.
   enum SyncRequest: Sendable {
-    /// Launch, foreground, and edits: check the collection, then let the engine schedule.
+    /// Account changes and share imports: check the collection, then let the engine schedule.
     case schedule
     /// Fetch, recheck control, send and report whether all work settled.
     case transfer
@@ -321,11 +324,14 @@ package actor CloudCollectionCoordinator {
     await syncDriver.invalidate()
   }
 
-  package func prepareAutomaticSync(_ descriptor: CloudCollectionDescriptor) async throws {
+  package func prepareAutomaticSync(
+    _ descriptor: CloudCollectionDescriptor, requestsFetch: Bool = false
+  ) async throws {
     try beginOperation()
     defer { finishOperation() }
     try validate(descriptor)
     try await syncDriver.prepareAutomaticSync(context(descriptor))
+    if requestsFetch { await syncDriver.requestFetch(context(descriptor)) }
   }
 
   /// Fetches the control record before work and again immediately before the only send.

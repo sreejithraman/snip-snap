@@ -4,6 +4,8 @@ This record follows later decisions: the text-only adapter is removed ([ADR 0016
 
 Launch, foreground, and local edits request work from the existing
 `CKSyncEngine`. They do not start a second explicit fetch-and-send sequence.
+Launch and a return to the front also ask that engine to fetch once in the
+background, because a push can arrive late or not at all.
 Try Again uses that same engine for one checked fetch, then sends each ready
 follow-up batch until work settles, a batch reports an issue, or the run reaches
 a fixed limit. It waits for that result. The sync session orders app requests and coalesces repeated
@@ -119,8 +121,30 @@ using old recovery notes as the result of the current transfer. An explicit
 caller can cancel its wait for an active cycle without cancelling engine work
 or releasing other callers from that cycle.
 
+`CKSyncEngine` downloads on its own schedule and on silent pushes. A resumed app
+that missed a push had no reason to fetch, so new snips stayed hidden until the
+user chose Sync. On launch and on a return to the front, the session now runs
+its normal scheduling step, then asks the running engine for one fetch. The same
+applies when the Mac app launches or becomes active. Local edits, share imports,
+and account-change checks still only schedule.
+
+The request returns at once and holds no session or coordinator lock while
+CloudKit works. Downloads arrive as delegate events in the ordered queue above,
+so apply order, first-fetch checks, resets, and account checks do not change. A
+local-only library has no engine to ask. An engine whose outbound work is blocked
+by a reset ignores the request.
+
+Requests within five seconds of a requested fetch's start share it. A request
+during an older fetch, such as one that iOS suspended, adds one follow-up. The
+fetch waits for the latest retry time CloudKit gave any fetch, then retries a
+transient failure up to twice. It logs a transient failure and leaves Settings
+alone. The unfetched zone does not count as fetched, so a first fetch stays
+open. Local backoff ends with the request, so opening the app offline does not
+delay the next open.
+
 Scheduling work does not mean it reached iCloud. Settings clears a prior sync failure only after the record module reports settled work. A sync, retry, or engine batch that finds another generation stops with the keep-local result of ADR 0024. The account check, the sync generation check ([ADR 0018](0018-use-a-generation-marker-for-cloud-resets.md)), and the keep-local rules in ADR 0015 and ADR 0024 still govern every apply and send.
 
-We chose two clear actions: schedule background work, or await a user retry. This
+We chose two clear actions: schedule background work, with a fetch when the app
+opens, or await a user retry. This
 keeps ordering and recovery behind the sync module's existing interface without
 making callers learn CloudKit's state or adding a general command framework.

@@ -2,6 +2,7 @@ import CloudKit
 import Foundation
 @testable import SnipSnapCloud
 import SnipSnapCore
+@testable import SnipSnapPersistence
 import Synchronization
 import XCTest
 
@@ -1057,7 +1058,246 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         XCTAssertEqual(snapshotText(snapshot), "new body")
     }
 
+    // MARK: Requested fetches
+
+    /// The engine never schedules a fetch here, as when no push arrives.
+    func testReturningToTheFrontFetchesARemoteSnipWithoutAPush() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CloudForegroundFetch-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let active = CloudCollectionDescriptor.fresh(ownerName: "owner")
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+        try await persistence.seedEmptyActiveStore(
+            namespace: active.namespace(cloudScope: "private", accountLineage: "account-a").binding
+        )
+        let control = FakeCloudControlTransport(server: FakeCloudServer())
+        await control.seedControl(active)
+        let clock = RetryClock()
+        let factory = ScriptedEngineFactory()
+        let transport = CloudKitRecordTransport(
+            namespace: active.namespace(cloudScope: "private", accountLineage: "account-a"),
+            automaticallyFetchedZones: [active.metadataZone],
+            diagnostics: AppDiagnosticRecorder(record: { _ in }),
+            now: { clock.now },
+            sleep: { clock.advance($0) },
+            readRecords: { _, _ in [:] },
+            makeEngine: { serialization, automaticallySync, _ in
+                factory.make(serialization: serialization, automaticallySync: automaticallySync)
+            }
+        )
+        let updates = AsyncStream.makeStream(of: SnipSnapCloudSyncResult.self)
+        let lifecycle = SnipSnapICloudSyncLifecycle(
+            rootURL: root,
+            sourceLibrary: try JSONSnipLibrary(fileURL: root.appendingPathComponent("source.json")),
+            syncModeStore: SnipSyncModeStore(persistence),
+            cloudScope: "private", accountLineage: "account-a", ownerName: "owner",
+            controlTransport: control, makeRecordTransport: { _ in transport }, makeDescriptor: { active },
+            automaticResultHandler: { updates.continuation.yield($0) }
+        )
+        let session = SnipSnapCloudSyncSession(
+            synchronize: { try await lifecycle.synchronize() },
+            scheduleAutomaticSync: { try await lifecycle.scheduleAutomaticSync() },
+            requestRemoteChanges: { try await lifecycle.requestRemoteChanges() },
+            enable: { .enabled },
+            activeLibrary: { try await lifecycle.activeLibrary() },
+            activeRecoveryScope: { try await lifecycle.activeRecoveryScope() }
+        )
+        let zone = active.metadataZone
+        await session.scheduleAutomaticSync()
+        _ = try await waitForValue { factory.calls.first?.engine }
+        let engine = try XCTUnwrap(factory.calls.first?.engine)
+        let snipID = UUID()
+        let remote = CloudRecordDraft.text(
+            id: .snip(snipID, in: zone), snipID: snipID, text: "Saved on another device"
+        )
+        engine.onFetch { engine, _ in
+            await transport.emit(
+                .stateUpdate(Data("first-fetch".utf8)),
+                .willFetchChanges,
+                .fetchedRecordZoneChanges(
+                    modifications: [try CloudKitRecordMapper.record(for: remote)], deletions: []
+                ),
+                .didFetchRecordZoneChanges(zoneID: CloudKitRecordMapper.zoneID(for: zone), error: nil),
+                .didFetchChanges,
+                from: engine
+            )
+        }
+
+        await session.requestRemoteChanges()
+
+        let library = try await session.activeLibrary().library
+        let arrived = try await waitForValue {
+            let snips = try await library.checkedSnapshot(sortedBy: .manual).snips
+            return snips.isEmpty ? nil : snips.map(\.content)
+        }
+        XCTAssertEqual(arrived, ["Saved on another device"])
+        XCTAssertEqual(engine.fetchOptions.count, 1)
+        // The reload signal the app waits for must follow the commit.
+        var results = updates.stream.makeAsyncIterator()
+        while let result = await results.next() {
+            if result == .contentUpdated || result == .syncCompleted { break }
+        }
+    }
+
+    func testQuickRequestsShareOneFetchAndALaterReturnFetchesAgain() async throws {
+        let clock = RetryClock()
+        let fixture = makeFixture(zoneNames: ["a", "b"], automaticZoneNames: ["a"], clock: clock)
+        let transport = fixture.transport
+        await transport.requestFetch()
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+
+        for _ in 0..<5 { await transport.requestFetch() }
+        _ = try await waitForValue { engine.fetchOptions.isEmpty ? nil : true }
+        clock.advance(.seconds(4))
+        await transport.requestFetch()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(engine.fetchOptions.count, 1)
+        XCTAssertEqual(engine.fetchOptions.first.flatMap { fetchedZones(in: $0.scope) }, [fixture.zones[0]])
+
+        clock.advance(.seconds(1))
+        await transport.requestFetch()
+        _ = try await waitForValue { engine.fetchOptions.count == 2 ? true : nil }
+    }
+
+    func testReturnDuringAFetchThatStartedLongAgoFetchesOnceMore() async throws {
+        let clock = RetryClock()
+        let fixture = makeFixture(clock: clock)
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        let gate = AsyncOpenGate()
+        defer { gate.open() }
+        engine.onFetch { _, _ in await gate.wait() }
+
+        await transport.requestFetch()
+        _ = try await waitForValue { engine.fetchOptions.isEmpty ? nil : true }
+        clock.advance(.seconds(3_600))
+        await transport.requestFetch()
+        await transport.requestFetch()
+        XCTAssertEqual(engine.fetchOptions.count, 1, "Requested fetches never overlap")
+        gate.open()
+
+        _ = try await waitForValue { engine.fetchOptions.count == 2 ? true : nil }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(engine.fetchOptions.count, 2)
+    }
+
+    func testRequestedFetchWaitsForTheServerDeadlineAndKeepsARoutineFailureQuiet() async throws {
+        let clock = RetryClock()
+        let fixture = makeFixture(clock: clock)
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        let zone = CloudKitRecordMapper.zoneID(for: fixture.zones[0])
+        let starts = Mutex<[Duration]>([])
+        engine.onFetch { engine, _ in
+            let attempt = starts.withLock { $0.append(clock.elapsed); return $0.count }
+            let error = attempt == 1 ? ckError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30]) : nil
+            await transport.emit(
+                .willFetchChanges, .didFetchRecordZoneChanges(zoneID: zone, error: error), .didFetchChanges,
+                from: engine
+            )
+        }
+
+        await transport.requestFetch()
+        _ = try await waitForValue { starts.withLock { $0.count == 2 ? true : nil } }
+        XCTAssertEqual(starts.withLock { $0 }, [.zero, .seconds(30)])
+        let batches = try await transport.confirmAllEvents().compactMap(\.fetchedBatch)
+        XCTAssertTrue(batches.allSatisfy { CloudSyncIssueError.issue(in: .fetched($0)) == nil })
+        XCTAssertEqual(batches.first?.zoneEvents, [], "An unfetched zone can't complete the first fetch")
+    }
+
+    func testRequestedFetchHonorsADeadlineFromTryAgain() async throws {
+        let clock = RetryClock()
+        let fixture = makeFixture(clock: clock)
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        engine.onFetch { _, _ in throw ckError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: 60]) }
+        _ = try await transport.fetch(scope: .all)
+        let started = Mutex<Duration?>(nil)
+        engine.onFetch { _, _ in started.withLock { $0 = clock.elapsed } }
+
+        await transport.requestFetch()
+
+        let start = try await waitForValue { started.withLock { $0 } }
+        XCTAssertEqual(start, .seconds(60))
+    }
+
+    func testOpeningOfflineRepeatedlyDoesNotDelayTheNextFetch() async throws {
+        let clock = RetryClock()
+        let fixture = makeFixture(clock: clock)
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        engine.onFetch { _, _ in throw ckError(.networkUnavailable) }
+        for open in 1...4 {
+            await transport.requestFetch()
+            _ = try await waitForValue { engine.fetchOptions.count == open * 3 ? true : nil }
+            // The last attempt clears the request just after it fails.
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let queued = await transport.headEvent()
+        XCTAssertNil(queued)
+        let online = clock.elapsed
+        let started = Mutex<Duration?>(nil)
+        engine.onFetch { _, _ in started.withLock { $0 = clock.elapsed } }
+
+        await transport.requestFetch()
+
+        let start = try await waitForValue { started.withLock { $0 } }
+        XCTAssertEqual(start, online)
+    }
+
+    func testTryAgainStillReportsAFailureWhileARequestedFetchFinishes() async throws {
+        let fixture = makeFixture()
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        let gate = AsyncOpenGate()
+        defer { gate.open() }
+        engine.onFetch { _, _ in await gate.wait() }
+        await transport.requestFetch()
+        _ = try await waitForValue { engine.fetchOptions.isEmpty ? nil : true }
+        let zone = fixture.zones[0]
+        engine.onFetch { engine, _ in
+            await transport.emit(
+                .willFetchChanges,
+                .didFetchRecordZoneChanges(
+                    zoneID: CloudKitRecordMapper.zoneID(for: zone), error: ckError(.networkUnavailable)
+                ),
+                .didFetchChanges,
+                from: engine
+            )
+        }
+
+        let fetched = try await transport.fetch(scope: .all)
+
+        XCTAssertEqual(fetched.zoneEvents, [.failed(zone, .networkUnavailable)])
+    }
+
+    func testBlockedAdmissionIgnoresARequestedFetch() async throws {
+        let fixture = makeFixture()
+        try await fixture.transport.startEngine(
+            state: nil, initialOutbound: nil, outboundAdmission: CloudRecordOutboundAdmission(blocksAll: true)
+        )
+        await fixture.transport.requestFetch()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(try fixture.engine(0).fetchOptions.isEmpty)
+    }
+
     // MARK: Helpers
+
+    /// Polls for a value and throws instead of hanging when none appears in time.
+    private func waitForValue<T: Sendable>(_ read: () async throws -> T?) async throws -> T {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let value = try await read() { return value }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        throw TransferTimeout()
+    }
 
     private func value<T: Sendable>(of task: Task<T, any Error>) async throws -> T {
         let finished = expectation(description: "Transfer finished")
@@ -1225,7 +1465,8 @@ private struct TransportFixture {
 
 private func makeFixture(
     zoneNames: [String] = ["records"],
-    automaticZoneNames: [String]? = nil
+    automaticZoneNames: [String]? = nil,
+    clock: RetryClock = RetryClock()
 ) -> TransportFixture {
     let zones = zoneNames.map { CloudZoneID(name: $0, ownerName: "owner") }
     let namespace = CloudSyncNamespace(
@@ -1241,6 +1482,8 @@ private func makeFixture(
             Set(names.map { CloudZoneID(name: $0, ownerName: "owner") })
         },
         diagnostics: AppDiagnosticRecorder(record: { _ in }),
+        now: { clock.now },
+        sleep: { clock.advance($0) },
         readRecords: { _, _ in [:] },
         makeEngine: { serialization, automaticallySync, _ in
             factory.make(serialization: serialization, automaticallySync: automaticallySync)

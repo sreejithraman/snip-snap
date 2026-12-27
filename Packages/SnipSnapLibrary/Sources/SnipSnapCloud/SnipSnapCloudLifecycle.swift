@@ -379,6 +379,15 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func scheduleAutomaticSync() async throws {
+    try await scheduleAutomaticSync(requestsFetch: false)
+  }
+
+  /// Launch and return to the front: also ask the engine to fetch, since a push can be late or missed.
+  package func requestRemoteChanges() async throws {
+    try await scheduleAutomaticSync(requestsFetch: true)
+  }
+
+  private func scheduleAutomaticSync(requestsFetch: Bool) async throws {
     if try await stopRecordedResetIfNeeded() {
       automaticResultHandler(.iCloudDataReset)
       return
@@ -389,7 +398,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
         let binding = try await persistence.snapshot().activeStore.namespace,
         let cached = try? cachedDescriptor(for: binding)
       else { return }
-      try await coordinator.prepareAutomaticSync(cached)
+      try await coordinator.prepareAutomaticSync(cached, requestsFetch: requestsFetch)
     } catch let error as ICloudAccountGateError {
       guard let result = try await stopSync(for: error) else { throw error }
       automaticResultHandler(result)

@@ -561,4 +561,7 @@ package protocol CloudAutomaticSyncScheduling: Sendable {
     /// The complete desired record and zone work. Omitted work is no longer pending.
     /// An empty snapshot clears unsent work while preserving frozen acknowledgements.
     func scheduleAutomaticSync(_ batch: CloudOutboundBatch) async throws
+    /// Asks the running engine to fetch once and returns without waiting. Results arrive as
+    /// ordinary engine events. Requests close together share one fetch.
+    func requestFetch() async
 }
