@@ -82,7 +82,7 @@ extension CloudFullSyncPersistence {
     let retryable = recovery.filter(Self.isRetryableRecovery)
     return CloudEnrollmentEvidence(
       phase: stored.namespaceState.phase,
-      canPrepareModeMerge: stored.namespaceState.phase != .notEnrolled && stored.deferredEntities.isEmpty,
+      hasDeferredEntities: !stored.deferredEntities.isEmpty,
       retryableEventKeys: Set(retryable.map(Self.recoveryKey)),
       needsAttention: stored.namespaceState.phase == .blocked
         || recovery.contains { !Self.isRetryableRecovery($0) }

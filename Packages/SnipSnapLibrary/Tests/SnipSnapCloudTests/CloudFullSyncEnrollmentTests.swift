@@ -123,6 +123,7 @@ extension CloudFullSyncPersistenceTests {
     let evidence = try await blocked.persistence.enrollmentEvidence()
     let blockedPending = try await blocked.persistence.pendingChanges()
     XCTAssertEqual(evidence.phase, .blocked)
+    XCTAssertFalse(evidence.canPrepareModeMerge)
     XCTAssertEqual(blockedPending, CloudOutboundBatch(operations: []))
   }
 

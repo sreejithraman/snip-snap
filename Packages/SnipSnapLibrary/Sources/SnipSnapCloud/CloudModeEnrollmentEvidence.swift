@@ -8,9 +8,13 @@ package enum CloudNamespaceEnrollmentError: Error, Equatable, Sendable {
 
 package struct CloudEnrollmentEvidence: Equatable, Sendable {
     package let phase: CloudNamespaceBootstrapPhase
-    package let canPrepareModeMerge: Bool
+    let hasDeferredEntities: Bool
     package let retryableEventKeys: Set<String>
     package let needsAttention: Bool
+
+    package var canPrepareModeMerge: Bool {
+        !needsAttention && retryableEventKeys.isEmpty && phase != .notEnrolled && !hasDeferredEntities
+    }
 
     var isActive: Bool {
         !needsAttention && (phase == .active || phase == .seeding)

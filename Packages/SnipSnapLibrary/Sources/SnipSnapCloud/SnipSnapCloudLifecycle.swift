@@ -402,25 +402,11 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       automaticResultHandler(.iCloudDataReset)
       return
     }
-    var coordinator: CloudCollectionCoordinator?
-    do {
-      // Only a refresh syncs the collection. Turning off with this device's copy doesn't open
-      // it, so a collection that can't open doesn't keep sync on.
-      if choice == .refreshThenCopy {
-        coordinator = try await activeCollectionCoordinator()
-        if coordinator == nil { return }
-      } else if try await checkedActiveBinding() == nil {
-        await clearCollectionCoordinator()
-        return
-      }
-    } catch let error as ICloudAccountGateError {
-      guard let result = try await stopSync(for: error) else { throw error }
-      automaticResultHandler(result)
-      return
-    }
     let optOutChoice: ICloudSyncOptOutChoice
-    if let coordinator {
-      do {
+    do {
+      switch choice {
+      case .refreshThenCopy:
+        guard let coordinator = try await activeCollectionCoordinator() else { return }
         switch try await coordinator.synchronize() {
         case .on(let refreshed), .settled(let refreshed):
           optOutChoice = .refreshed(refreshed)
@@ -431,14 +417,23 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
           automaticResultHandler(.iCloudDataReset)
           return
         }
-      } catch CloudRecordWorkError.replaced {
-        guard try await persistence.snapshot().keptAfterCloudReset else {
-          throw CloudRecordWorkError.replaced
+      case .useCurrentCache:
+        // A collection that can't open must not prevent copying this device's cache.
+        guard try await checkedActiveBinding() != nil else {
+          await clearCollectionCoordinator()
+          return
         }
-        return
+        optOutChoice = .useCurrentCacheAfterStaleDataWarning
       }
-    } else {
-      optOutChoice = .useCurrentCacheAfterStaleDataWarning
+    } catch let error as ICloudAccountGateError {
+      guard let result = try await stopSync(for: error) else { throw error }
+      automaticResultHandler(result)
+      return
+    } catch CloudRecordWorkError.replaced {
+      guard try await persistence.snapshot().keptAfterCloudReset else {
+        throw CloudRecordWorkError.replaced
+      }
+      return
     }
     let snapshot = try await persistence.snapshot()
     guard snapshot.activeStore.kind == .iCloudSync,
@@ -472,6 +467,12 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     let status = try await mode.optOut(optOutChoice)
     guard status.state == .off else { throw CloudSyncRetryableError.itemFailure }
     await clearCollectionCoordinator()
+    switch status.attentionReason {
+    case .accountChanged: automaticResultHandler(.iCloudAccountChanged)
+    case .accountSignedOut: automaticResultHandler(.iCloudSignedOut)
+    case .namespaceChanged: automaticResultHandler(.iCloudDataReset)
+    default: break
+    }
   }
 
   package func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {

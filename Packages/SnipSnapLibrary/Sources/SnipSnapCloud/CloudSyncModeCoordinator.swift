@@ -196,7 +196,6 @@ package actor ICloudSyncModeCoordinator {
             state: current?.state ?? .needsAttention,
             activeStoreID: storeID,
             attentionReason: current?.attentionReason,
-            syncIssue: current?.syncIssue,
             activatedCloudStore: true
         )
     }
@@ -288,6 +287,16 @@ package actor ICloudSyncModeCoordinator {
         // Close cloud admission before promoting files so the local copy cannot see a late fetch.
         let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
         do {
+            // A callback can stage a batch after refresh and before cloud admission closes.
+            if try await persistence.recoverRecordedCloudReset(
+                storeID: transition.sourceStoreID, namespace: namespace.binding
+            ) {
+                return try await statusUnchecked()
+            }
+            if case .refreshed = choice {
+                let source = try await records(storeID: transition.sourceStoreID)
+                guard try await source.stagedBatches().isEmpty else { throw CloudSyncRetryableError.itemFailure }
+            }
             try await preserveOptOutAttachments(storeID: transition.sourceStoreID)
         } catch {
             let reason = isRetryableConnectivity(error) ? priorAttention : .terminalFetchFailure
