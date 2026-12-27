@@ -400,6 +400,25 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   package func disableICloudSync(_ choice: SyncedContentDisableChoice) async throws {
     guard let persistence else { return }
+    do {
+      try await disableICloudSync(choice, persistence: persistence)
+    } catch {
+      // A refresh can commit a review even when the copy fails and Settings skips its reload.
+      if let store = try? await persistence.snapshot().activeStore,
+        let scope = SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: store.namespace),
+        let library = try? await persistence.libraryForTransition(storeID: store.id),
+        let recovery = try? await library.recoverySnapshot(in: scope),
+        recovery.needsAttentionCount > 0
+      {
+        automaticResultHandler(.contentUpdated)
+      }
+      throw error
+    }
+  }
+
+  private func disableICloudSync(
+    _ choice: SyncedContentDisableChoice, persistence: SwiftDataSyncModePersistence
+  ) async throws {
     if try await stopRecordedResetIfNeeded() {
       automaticResultHandler(.iCloudDataReset)
       return

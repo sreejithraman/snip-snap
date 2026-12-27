@@ -117,7 +117,8 @@ final class CloudAccountChangeTests: XCTestCase {
   }
 
   func testCachedCopyPreservesUnresolvedLocalEditsAcrossReopen() async throws {
-    let fixture = try await Fixture.make()
+    let results = Mutex<[SnipSnapCloudSyncResult]>([])
+    let fixture = try await Fixture.make(onResult: { result in results.withLock { $0.append(result) } })
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     let library = try await fixture.persistence.activeLibrary()
     let update = try await add("base", to: library)
@@ -141,6 +142,15 @@ final class CloudAccountChangeTests: XCTestCase {
         try await fixture.lifecycle.disableICloudSync(choice)
         XCTFail("Resolve pending edits before retiring the library")
       } catch CloudSyncRetryableError.itemFailure {}
+      let delivered = results.withLock { values in
+        defer { values.removeAll() }
+        return values
+      }
+      XCTAssertEqual(delivered, [.contentUpdated])
+      let active = try await fixture.lifecycle.activeLibrary()
+      let scope = try XCTUnwrap(active.recoveryScope)
+      let live = try await active.library.recoverySnapshot(in: scope)
+      XCTAssertEqual(live.pendingSnips.first?.recovered.content, "local edit")
     }
     let reopened = try SwiftDataSyncModePersistence(rootURL: fixture.root)
     let active = try await reopened.snapshot().activeStore
