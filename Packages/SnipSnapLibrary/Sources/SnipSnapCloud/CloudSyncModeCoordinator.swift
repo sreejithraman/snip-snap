@@ -293,9 +293,16 @@ package actor ICloudSyncModeCoordinator {
             ) {
                 return try await statusUnchecked()
             }
+            let library = try await persistence.libraryForTransition(storeID: transition.sourceStoreID)
+            // A pending review can hold the only copy of a local edit. Ordinary transfers omit reviews.
+            let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
+            guard try await library.recoverySnapshot(in: scope).needsAttentionCount == 0 else {
+                throw CloudSyncRetryableError.itemFailure
+            }
             if case .refreshed = choice {
-                let source = try await records(storeID: transition.sourceStoreID)
-                guard try await source.stagedBatches().isEmpty else { throw CloudSyncRetryableError.itemFailure }
+                guard try await library.stagedCloudFullBatches(namespaceKey: namespace.namespaceKey).isEmpty else {
+                    throw CloudSyncRetryableError.itemFailure
+                }
             }
             try await preserveOptOutAttachments(storeID: transition.sourceStoreID)
         } catch {
@@ -313,7 +320,11 @@ package actor ICloudSyncModeCoordinator {
             let payload = try await records.dormantAcceptedBaseTransferPayload()
             _ = try await persistence.mergeCandidate(source.replacingOpaqueSyncStatePayload(payload), for: transition)
             try await persistence.markCandidateMerged(transitionID: transition.id)
+            try await requireMatchingAccount()
             try await persistence.swapPointer(transitionID: transition.id, sourceRevision: source.revision)
+        } catch is ICloudAccountGateError {
+            await discardCandidate(transition, reason: priorAttention)
+            return try await updateAccountStatus(await accountStateSource.currentAccountState())
         } catch {
             let retryable = isRetryableConnectivity(error)
             let reason = retryable || CloudSyncDiagnostics.isCancellation(error) ? nil : failureReason(error)

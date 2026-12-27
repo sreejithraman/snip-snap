@@ -60,6 +60,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     CloudCollectionSyncContext
   ) -> any CloudRecordTransport
 
+  @TaskLocal private static var refreshingForLocalCopy = false
+
   private static let importID = UUID(
     uuidString: "7b4f8730-42bd-4b56-9117-cc7db03ec46e"
   )!
@@ -407,7 +409,10 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       switch choice {
       case .refreshThenCopy:
         guard let coordinator = try await activeCollectionCoordinator() else { return }
-        switch try await coordinator.synchronize() {
+        let status = try await Self.$refreshingForLocalCopy.withValue(true) {
+          try await coordinator.synchronize()
+        }
+        switch status {
         case .on(let refreshed), .settled(let refreshed):
           optOutChoice = .refreshed(refreshed)
         case .scheduled, .requiresEnable:
@@ -652,6 +657,10 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       cloudScope: context.binding.scope, accountLineage: context.binding.accountLineage
     ).binding == context.binding {
       try descriptor?.validate(ownerName: ownerName, reservedZones: reservedZones)
+      // A refresh can still see the previous account's control while a switch is in flight.
+      if Self.refreshingForLocalCopy {
+        try await requireAccountLineage(context.binding.accountLineage)
+      }
       return
     }
     // A missing record, other zones, or another generation all mean a missed reset. A
