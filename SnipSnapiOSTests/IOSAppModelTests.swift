@@ -396,7 +396,9 @@ final class IOSAppModelTests: IOSModelTestCase {
             _ = try await task.value
             XCTFail("A cancelled camera import must not publish a staged file.")
         } catch is CancellationError {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+            // The import may have created the shared root before it saw the cancellation.
+            let staged = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+            XCTAssertEqual(staged, [])
         }
     }
 

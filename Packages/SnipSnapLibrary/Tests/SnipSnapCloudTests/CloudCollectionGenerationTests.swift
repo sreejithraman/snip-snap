@@ -345,6 +345,8 @@ extension CloudCollectionCoordinatorTests {
     let fetched = try await fetcher.fetch(scope: .all)
     let records = LifecycleAutomaticTransportProbe()
     let delivered = expectation(description: "The engine delivers its fetch")
+    // One fetch reports when it's saved and again when its run ends.
+    delivered.assertForOverFulfill = false
     let lifecycle = SnipSnapICloudSyncLifecycle(
       rootURL: root, sourceLibrary: source, syncModeStore: SnipSyncModeStore(persistence),
       cloudScope: "private", accountLineage: "account-a", ownerName: "owner",
