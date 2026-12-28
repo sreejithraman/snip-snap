@@ -87,7 +87,16 @@ struct CloudFullBatchPlanner {
       attachmentOperationIDs: normalized.attachmentOperationIDs,
       outboundOperations: normalized.outboundOperations,
       sentItemResults: normalized.sentItemResults,
-      storage: attachmentStorage
+      storage: attachmentStorage,
+      snipHasUnsentEdit: { snipID in
+        guard let snip = local.snips.first(where: { $0.id == snipID }),
+          let accepted = byReference[CloudEntityReference(kind: .snip, domainID: snipID)],
+          let record = try? CloudFullSyncPersistence.snipRecord(accepted),
+          let acceptedFields = try? CloudFullSyncPersistence.snipFields(record)
+        else { return true }
+        return !CloudFullSyncPersistence.sameSnipFields(
+          acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
+      }
     )
     var recoveryInputs = normalized.recoveryInputs
     var movedByDeletedList: [UUID: [UUID]] = [:]

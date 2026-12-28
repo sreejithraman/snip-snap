@@ -15,6 +15,7 @@ struct CloudFullAttachmentBatchPlanner {
   private let publicationByMetadataIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let publicationByPayloadIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
+  private let snipHasUnsentEdit: (UUID) -> Bool
 
   init(
     dataZone: CloudZoneID,
@@ -22,8 +23,10 @@ struct CloudFullAttachmentBatchPlanner {
     attachmentOperationIDs _: Set<CloudRecordID>,
     outboundOperations: [CloudRecordID: CloudOutboundOperation],
     sentItemResults: [CloudRecordID: CloudSendItemResult],
-    storage: CloudAttachmentStorageSnapshot
+    storage: CloudAttachmentStorageSnapshot,
+    snipHasUnsentEdit: @escaping (UUID) -> Bool
   ) {
+    self.snipHasUnsentEdit = snipHasUnsentEdit
     self.dataZone = dataZone
     self.payloadZone = payloadZone
     self.outboundOperations = outboundOperations
@@ -185,10 +188,7 @@ struct CloudFullAttachmentBatchPlanner {
               expectedRevision: local.revision
             ))
           }
-          let snipID = CloudRecordID.snip(local.metadata.snipID, in: dataZone)
-          let snipIsGone = if case .unknownItem? = sentItemResults[snipID] { true } else { false }
-          // An edited snip the peer deleted comes back whole, so it keeps this attachment.
-          if !snipIsGone, changedOnlyPosition(draft, now: local.metadata) {
+          if !snipAwaitsSave(local.metadata.snipID), hasNoFileEdit(local, sent: draft) {
             return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
           }
           return .handled(metadataUnknown(local))
@@ -224,15 +224,24 @@ struct CloudFullAttachmentBatchPlanner {
     ))
   }
 
+  /// An edited snip the peer deleted comes back, and needs its attachments then.
+  private func snipAwaitsSave(_ snipID: UUID) -> Bool {
+    switch sentItemResults[.snip(snipID, in: dataZone)] {
+    case .saved, .conflict: false
+    default: snipHasUnsentEdit(snipID)
+    }
+  }
+
   /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
-  /// `current` can hold an edit made after `draft` was sent.
-  private func changedOnlyPosition(_ draft: CloudRecordDraft, now current: CloudAttachmentMetadataValue) -> Bool {
+  /// The stored metadata and the file can each hold an edit made after `draft` was sent.
+  private func hasNoFileEdit(_ local: CloudAttachmentPublication, sent draft: CloudRecordDraft) -> Bool {
     guard let payloadZone, let shadow = draft.base,
       let record = try? CloudKitRecordMapper.snapshot(shadow.record()),
       let base = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
       let sent = try? CloudAttachmentRecordCodec.metadata(from: draft, metadataZone: dataZone, payloadZone: payloadZone)
     else { return false }
-    return sent.position != base.position && [sent, current].allSatisfy {
+    if let file = local.localSourceURL, (try? AttachmentFileIO.digest(at: file)) != base.sha256 { return false }
+    return [sent, local.metadata].allSatisfy {
       $0.snipID == base.snipID && $0.fileName == base.fileName && $0.contentType == base.contentType
         && $0.payloadIdentity == base.payloadIdentity && $0.sha256 == base.sha256 && $0.byteCount == base.byteCount
     }
