@@ -106,7 +106,11 @@ package struct CloudSyncIssueError: Error, Equatable, Sendable, AppDiagnosticErr
   }
 
   package static func issues(in batch: CloudSyncBatch) -> [SyncedContentSyncIssue] {
-    let failures: [CloudOperationFailure] = switch batch {
+    failures(in: batch).compactMap(\.syncIssue)
+  }
+
+  private static func failures(in batch: CloudSyncBatch) -> [CloudOperationFailure] {
+    switch batch {
     case .fetched(let fetched):
       fetched.items.compactMap(\.failure)
         + fetched.databaseEvents.compactMap(\.failure)
@@ -116,7 +120,6 @@ package struct CloudSyncIssueError: Error, Equatable, Sendable, AppDiagnosticErr
         + sent.databaseEvents.compactMap(\.failure)
         + sent.zoneEvents.compactMap(\.failure)
     }
-    return failures.compactMap(\.syncIssue)
   }
 
   package static func blocksOutbound(in batch: CloudSyncBatch) -> Bool {
@@ -133,17 +136,7 @@ package struct CloudSyncIssueError: Error, Equatable, Sendable, AppDiagnosticErr
   }
 
   package static func requiresEngineReset(_ batch: CloudSyncBatch) -> Bool {
-    let failures: [CloudOperationFailure] = switch batch {
-    case .fetched(let fetched):
-      fetched.items.compactMap(\.failure)
-        + fetched.databaseEvents.compactMap(\.failure)
-        + fetched.zoneEvents.compactMap(\.failure)
-    case .sent(let sent):
-      sent.items.compactMap(\.failure)
-        + sent.databaseEvents.compactMap(\.failure)
-        + sent.zoneEvents.compactMap(\.failure)
-    }
-    return failures.contains(.changeTokenExpired)
+    failures(in: batch).contains(.changeTokenExpired)
   }
 
   package static func preferredIssue(
