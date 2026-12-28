@@ -1,6 +1,7 @@
 import XCTest
 import SnipSnapCore
 import AppKit
+import SwiftUI
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
@@ -113,6 +114,25 @@ extension PanelTests {
 
         XCTAssertNil(controller.inspection(atWindowPoint: NSPoint(x: 150, y: 260)))
         XCTAssertNotNil(controller.inspection(atWindowPoint: NSPoint(x: 150, y: 220)))
+    }
+
+    @MainActor
+    func testCompactPageHeaderLeavesTheRowJustBelowItDraggable() throws {
+        let window = borderlessWindow()
+        let host = try XCTUnwrap(window.contentView)
+        let controller = PanelDragSessionController()
+        let snipView = snipDragRegionView(controller: controller, id: UUID(), text: "Row")
+        snipView.frame = host.bounds
+        host.addSubview(snipView)
+        let header = NSHostingView(rootView: PanelListHeader(
+            "List", style: .page(.primary), hasScrolledFromTop: true, dragSessionController: controller
+        ))
+        header.frame = NSRect(x: 0, y: 252, width: 300, height: 48)
+        host.addSubview(header)
+        header.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(controller.inspection(atWindowPoint: NSPoint(x: 150, y: 300 - 16)))
+        XCTAssertNotNil(controller.inspection(atWindowPoint: NSPoint(x: 150, y: 300 - 40)))
     }
 
     @MainActor
