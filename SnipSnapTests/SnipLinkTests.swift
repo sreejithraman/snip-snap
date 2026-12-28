@@ -167,7 +167,21 @@ final class LinkPreviewStoreTests: XCTestCase {
         XCTAssertEqual(savedFiles(), 0)
     }
 
-    func testTurningBackOnLoadsAgainAfterTheOldVisitStops() async throws {
+    func testTurningOffDeletesWithoutWaitingForASlowVisit() async throws {
+        let site = Site()
+        let store = store(site)
+        store.request(link)
+        try await wait("the preview is saved") { savedFiles() == 1 }
+        site.isSlow = true
+        store.request(URL(string: "https://a.example/slow")!)
+        try await wait("the slow visit starts") { site.holds.count == 1 }
+
+        store.isEnabled = false
+        try await wait("the saved previews are deleted") { savedFiles() == 0 }
+        site.holds.removeFirst().resume()
+    }
+
+    func testTurningBackOnLoadsAgainWhileTheOldVisitStops() async throws {
         let site = Site()
         site.isSlow = true
         let store = store(site)

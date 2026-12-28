@@ -12,7 +12,7 @@ Load each page with Apple's Link Presentation framework, once per device, when i
 
 Never load links from clipboard history, links without HTTPS, or local addresses. Skip links whose parameters or fragment suggest a sign-in, a signature or a single use, because loading one could spend it. This is a precaution, not a guarantee: it can't recognize a secret in a link's path, or see where a link redirects, because Link Presentation follows redirects itself.
 
-Turn previews on by default. The Settings switch stops all loading, including pages already underway, and deletes saved previews. Links then show by site name.
+Turn previews on by default. The Settings switch stops all loading and deletes saved previews. A page already underway is cancelled, though Link Presentation can take a few seconds to stop. Links then show by site name.
 
 ## Consequences
 

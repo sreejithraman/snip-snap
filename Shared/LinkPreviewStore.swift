@@ -100,15 +100,12 @@ final class LinkPreviewStore {
     }
 
     private func clear() {
-        let stopped = Array(tasks.values)
+        tasks.values.forEach { $0.cancel() }
         tasks = [:]
         previews = [:]
-        stopped.forEach { $0.cancel() }
         let archive = archive
-        // Deletes last, so a load that was already being saved doesn't stay.
         clearing = Task { [clearing] in
             await clearing?.value
-            for task in stopped { await task.value }
             await archive.removeAll()
         }
     }
@@ -144,6 +141,9 @@ actor LinkPreviewArchive {
     }
 
     func save(_ preview: LinkPreview, for url: URL) {
+        // Previews were turned off, and `removeAll` may already have run. Link Presentation can take
+        // seconds to stop, so deleting doesn't wait for it.
+        guard !Task.isCancelled else { return }
         guard let data = try? JSONEncoder().encode(preview) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: file(for: url), options: .atomic)
