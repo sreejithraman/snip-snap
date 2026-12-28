@@ -33,7 +33,7 @@ package enum CloudKitRetryPolicy {
     return .seconds(1 << (min(7, max(1, attempt)) - 1))
   }
 
-  private static func serverDelay(after error: Error) -> Duration? {
+  static func serverDelay(after error: Error) -> Duration? {
     guard let error = error as? CKError else { return nil }
     var delays = error.partialErrorsByItemID?.values.compactMap { serverDelay(after: $0) } ?? []
     if let number = error.userInfo[CKErrorRetryAfterKey] as? NSNumber,

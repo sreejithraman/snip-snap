@@ -17,6 +17,7 @@ struct PendingSnip: Identifiable, Equatable {
     var listID: UUID
     var content: String
     var attachments: [URL]
+    /// When Send or Paste and Save was tapped. The saved snip keeps it, however late it saves.
     let createdAt: Date
     var phase: Phase
     /// The share of its attachments' bytes the library has copied, or nil before the copy starts and for a
@@ -24,6 +25,42 @@ struct PendingSnip: Identifiable, Equatable {
     var progress: Double?
 
     var id: UUID { requestID }
+}
+
+/// A row among a list's Not Done snips. A pending snip's row, and its saved snip's row, share the request ID,
+/// so the saved snip replaces the pending row in place.
+enum OpenSnipRow: Identifiable {
+    case snip(Snip, id: UUID)
+    case pending(PendingSnip)
+
+    var id: UUID {
+        switch self {
+        case .snip(_, let id): id
+        case .pending(let pending): pending.requestID
+        }
+    }
+
+    /// Puts each pending snip where its saved snip will go: by date among the open, unpinned snips, or above
+    /// them in a manually sorted list. `snips` is already in `sortMode`'s order.
+    static func rows(
+        _ snips: [Snip], pending: [PendingSnip], handedOff: Set<UUID>, sortMode: SnipSortMode
+    ) -> [OpenSnipRow] {
+        var rows = snips.map { OpenSnipRow.snip($0, id: handedOff.contains($0.requestID) ? $0.requestID : $0.id) }
+        // Bottom row first, so an insertion never shifts the index of a later one.
+        let oldestFirst = pending.sorted { $0.createdAt < $1.createdAt }
+        for pending in sortMode == .oldestFirst ? oldestFirst.reversed() : oldestFirst {
+            let index = snips.firstIndex { snip in
+                guard !snip.isPinned else { return false }
+                return switch sortMode {
+                case .chronological: snip.isDone || snip.createdAt < pending.createdAt
+                case .oldestFirst: snip.isDone || snip.createdAt > pending.createdAt
+                case .manual: true
+                }
+            } ?? snips.count
+            rows.insert(.pending(pending), at: index)
+        }
+        return rows
+    }
 }
 
 /// Counts what the library's copy reports on its own thread, for the main actor to read.
@@ -148,7 +185,8 @@ final class PendingSnipSaves {
                 in: snip.listID,
                 attachmentURLs: snip.attachments,
                 selectCreatedSnip: false,
-                requestID: requestID
+                requestID: requestID,
+                createdAt: snip.createdAt
             )
         }
         meter?.cancel()
@@ -173,16 +211,17 @@ final class PendingSnipSaves {
     /// A snip whose list is gone saves to Inbox, where it shows.
     func retry(_ requestID: UUID, using model: IOSAppModel) async {
         guard let index = index(of: requestID), snips[index].phase == .failed else { return }
-        if !model.lists.contains(where: { $0.id == snips[index].listID }) {
-            snips[index].listID = SnipList.inboxID
-        }
         snips[index].phase = .saving
+        await moveToInboxIfListIsGone([snips[index]], using: model)
         await save(requestID, using: model)
     }
 
-    /// Moves a failed snip's attachments into `stagingDirectory` and returns its text and their new places,
-    /// or nil once it's no longer failed. Its folder stays until `discard`, once a draft holds them.
-    func takeBack(_ requestID: UUID, into stagingDirectory: URL) throws -> (content: String, attachments: [URL])? {
+    /// Moves a failed snip's attachments into `stagingDirectory` and returns its text, their new places, and the
+    /// names of those whose files are gone, or nil once it's no longer failed. Its folder stays until `discard`,
+    /// once a draft holds them.
+    func takeBack(
+        _ requestID: UUID, into stagingDirectory: URL
+    ) throws -> (content: String, attachments: [URL], missing: [String])? {
         guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .failed }) else { return nil }
         // An attachment whose file is gone fails every retry, so the rest comes back without it.
         let attachments = snip.attachments.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -194,7 +233,8 @@ final class PendingSnipSaves {
         try Self.move(attachments, to: destinations)
         // A second tap before the list redraws finds nothing to take back.
         snips.removeAll { $0.requestID == requestID }
-        return (snip.content, destinations)
+        let missing = snip.attachments.filter { !attachments.contains($0) }.map(\.lastPathComponent)
+        return (snip.content, destinations, missing)
     }
 
     func discard(_ requestID: UUID) {
@@ -202,7 +242,8 @@ final class PendingSnipSaves {
         try? FileManager.default.removeItem(at: folder(for: requestID))
     }
 
-    /// Saves the snips an earlier launch handed off. One the library already has only loses its folder.
+    /// Saves the snips an earlier launch handed off. One the library already has only loses its folder,
+    /// and one whose list is gone saves to Inbox.
     func resume(using model: IOSAppModel) async {
         guard !hasResumed else { return }
         hasResumed = true
@@ -218,8 +259,19 @@ final class PendingSnipSaves {
             }
         }
         snips.insert(contentsOf: resumed, at: 0)
+        await moveToInboxIfListIsGone(resumed, using: model)
         for snip in resumed {
             await save(snip.requestID, using: model)
+        }
+    }
+
+    /// The model shows only Inbox when the library can't be read, so this checks with the library first.
+    private func moveToInboxIfListIsGone(_ pending: [PendingSnip], using model: IOSAppModel) async {
+        let shown = Set(model.lists.map(\.id))
+        guard pending.contains(where: { !shown.contains($0.listID) }),
+              let saved = await model.savedListIDs() else { return }
+        for snip in pending where !saved.contains(snip.listID) {
+            if let index = index(of: snip.requestID) { snips[index].listID = SnipList.inboxID }
         }
     }
 

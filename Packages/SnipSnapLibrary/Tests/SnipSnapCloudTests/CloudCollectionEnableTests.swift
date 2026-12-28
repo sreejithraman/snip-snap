@@ -70,7 +70,7 @@ extension CloudCollectionCoordinatorTests {
     XCTAssertEqual(foreground, .syncScheduled)
   }
 
-  func testModeLifecycleTurnsSyncOffWithoutDeletingCloudContent() async throws {
+  func testRefreshThenCopyFetchesOnceAndKeepsBothLocalAndRemoteSnips() async throws {
     let root = temporaryRoot("ICloudSyncDisable")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let source = try JSONSnipLibrary(
@@ -90,27 +90,69 @@ extension CloudCollectionCoordinatorTests {
     )
     let active = CloudCollectionDescriptor.fresh(ownerName: "owner")
     let server = FakeCloudServer()
-    let lifecycle = makeLifecycle(
-      at: root.appendingPathComponent("SyncMode", isDirectory: true),
-      source: source, control: FakeCloudControlTransport(server: server),
-      server: server, makeDescriptor: { active }
+    let namespace = active.namespace(cloudScope: "private", accountLineage: "account-a")
+    let transport = FakeCloudRecordTransport(server: server, namespace: namespace)
+    let lifecycle = SnipSnapICloudSyncLifecycle(
+      rootURL: root.appendingPathComponent("SyncMode", isDirectory: true),
+      sourceLibrary: source, syncModeStore: nil,
+      cloudScope: "private", accountLineage: "account-a", ownerName: "owner",
+      controlTransport: FakeCloudControlTransport(server: server),
+      makeRecordTransport: { _ in transport }, makeDescriptor: { active }
     )
 
     try await lifecycle.enableICloudSync()
     _ = try await lifecycle.retrySynchronization()
+    let peer = FakeCloudRecordTransport(server: server, namespace: namespace)
+    let remote = Snip(content: "remote before opt out", origin: .quickEntry)
+    _ = try await peer.send(CloudOutboundBatch(operations: [
+      .save(CloudFullRecordCodec.snipDraft(remote, in: active.metadataZone))
+    ]))
+    let syncRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+    await transport.failNextFetch()
+    do {
+      try await lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("A failed refresh must leave the cloud store active")
+    } catch CloudTransportError.fetchFailed {}
+    XCTAssertEqual(
+      SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot),
+      namespace.binding
+    )
+
+    let before = await transport.events().count
     try await lifecycle.disableICloudSync(.refreshThenCopy)
+    let events = await transport.events().dropFirst(before)
+    XCTAssertEqual(events.filter { $0 == .fetched }.count, 1)
 
     let local = try await lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
-    let manifest = SyncModeActivationManifestReader.activeCloudNamespace(
-      atSyncModeRootURL: root.appendingPathComponent("SyncMode", isDirectory: true)
-    )
+    let manifest = SyncModeActivationManifestReader.activeCloudNamespace(atSyncModeRootURL: syncRoot)
     let cloudControl = await server.controlDescriptor()
     let cloudSnips = await server.storedTextValues()
-    XCTAssertEqual(cloudSnips, ["keep this after turning sync off"])
-    XCTAssertEqual(local.snips.map(\.content), ["keep this after turning sync off"])
+    let expected = ["keep this after turning sync off", remote.content]
+    XCTAssertEqual(cloudSnips.sorted(), expected)
+    XCTAssertEqual(local.snips.map(\.content).sorted(), expected)
     XCTAssertNil(manifest)
     XCTAssertEqual(cloudControl, active)
   }
+
+  #if DEBUG
+  func testSimulatedRefreshThenCopyKeepsTheEditedLibrary() async throws {
+    let root = temporaryRoot("SimulatedRefreshThenCopy")
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    let fixture = SimulatedCloudCollectionReset(rootURL: root, persistence: persistence)
+    _ = try await fixture.synchronize()
+    let active = try await fixture.activeLibrary()
+    _ = try await active.library.perform(.add(
+      content: "written in Settings fixture", origin: .quickEntry, source: nil,
+      listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: .distantPast
+    ), sortedBy: .manual)
+
+    try await fixture.disableICloudSync(.refreshThenCopy)
+    let local = try await fixture.activeLibrary()
+    XCTAssertNil(local.recoveryScope)
+    let snapshot = try await local.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(snapshot.snips.map(\.content), ["written in Settings fixture"])
+  }
+  #endif
 
   func testStartupReaderDoesNotTreatPendingOrFailedEnableAsActiveCloud() async throws {
     let root = temporaryRoot("ICloudStartupState")

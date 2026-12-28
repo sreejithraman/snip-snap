@@ -21,6 +21,12 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     private var lifecycle = EngineLifecycle.stopped
     private var outboundQueue = CloudRecordOutboundQueue()
     private let mailbox = CloudRecordTransportMailbox()
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let sleep: @Sendable (Duration) async throws -> Void
+    /// The latest retry time CloudKit gave any fetch. It outlives an engine reset.
+    private var fetchDeadline: ContinuousClock.Instant?
+    /// Launch and activation can arrive together, and quick app switches repeat them.
+    static let requestedFetchInterval = Duration.seconds(5)
     private var recordSendGate: RecordSendGate?
     private let diagnostics: AppDiagnosticRecorder
     private var lastDiagnosticSnapshot: AppDiagnosticEvent?
@@ -61,9 +67,13 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         automaticallyFetchedZones: Set<CloudZoneID>?,
         diagnostics: AppDiagnosticRecorder,
         bound: CloudKitCallBound = .standard,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         readRecords: @escaping RecordReader,
         makeEngine: @escaping EngineFactory
     ) {
+        self.now = now
+        self.sleep = sleep
         self.namespace = namespace
         self.automaticallyFetchedZones = automaticallyFetchedZones ?? namespace.zones
         self.diagnostics = diagnostics
@@ -114,6 +124,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
 
     package func reset() async {
         runningEngine?.cycles.finishAll()
+        runningEngine?.requestedFetch.task?.cancel()
         lifecycle = .stopped
         outboundQueue = CloudRecordOutboundQueue()
         mailbox.reset()
@@ -151,6 +162,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         do {
             try await running.engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
         } catch {
+            keepFetchDeadline(from: error)
             guard isCurrent(running) else { throw CloudTransportError.notStarted }
             CloudSyncDiagnostics.record(error, operation: "record fetch")
             running.fetchedBatch.databaseEvents.append(.failed(nil, Self.failure(error)))
@@ -361,8 +373,14 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         case .didFetchRecordZoneChanges(let zoneID, let error):
             let zone = CloudKitRecordMapper.id(for: zoneID)
             if let error {
+                keepFetchDeadline(from: error)
                 if Self.isEncryptedDataReset(error) {
                     running.fetchedBatch.databaseEvents.append(.zoneDeleted(zone, reason: .encryptedDataReset))
+                } else if running.requestedFetch.isFetching, !running.explicitTransfer.isFetching,
+                          CloudKitRetryPolicy.isTransient(error) {
+                    // The request retries this itself. The batch keeps it, so apply can't trust a partial fetch.
+                    running.requestedFetch.failure = error
+                    running.fetchedBatch.deferredFailure = Self.failure(error)
                 } else {
                     running.fetchedBatch.zoneEvents.append(.failed(zone, Self.failure(error)))
                 }
@@ -429,6 +447,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         case .willFetchChanges:
             diagnostics.record(.started(operation: "sync.fetch"))
             running.cycles.begin(.fetch)
+            running.requestedFetch.failure = nil
             running.fetchedBatch.isInitialFetch = running.initialFetch == .required
         case .didFetchChanges:
             running.cycles.end(.fetch)
@@ -633,9 +652,15 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             id: draft.id, items: draft.items, databaseEvents: draft.databaseEvents,
             zoneEvents: draft.zoneEvents,
             engineState: running.cycles.isRunning(.send) ? nil : envelope(of: running),
-            isInitialFetch: draft.isInitialFetch
+            isInitialFetch: draft.isInitialFetch, deferredFailure: draft.deferredFailure
         )
         running.fetchedBatch = FetchedBatchDraft()
+        // Applying a batch checks iCloud first, which would report the outage this request keeps quiet.
+        // A fetch that delivered nothing has nothing to apply. The next event carries its checkpoint.
+        if draft.deferredFailure != nil, draft.items.isEmpty, draft.databaseEvents.isEmpty, draft.zoneEvents.isEmpty {
+            recordDiagnosticSnapshot()
+            return batch
+        }
         mailbox.append(.batch(CloudPendingBatch(batch: .fetched(batch), outbound: nil)))
         running.explicitTransfer.recordFinished(batch)
         recordDiagnosticSnapshot()
@@ -724,6 +749,61 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         }
     }
 
+    package func requestFetch() {
+        guard let running = runningEngine, !outboundQueue.admission.blocksAll else { return }
+        if let started = running.requestedFetch.lastStart,
+           started.duration(to: now()) < Self.requestedFetchInterval { return }
+        running.requestedFetch.isWanted = true
+        guard running.requestedFetch.task == nil else { return }
+        let engine = running.engine
+        running.requestedFetch.task = Task { [weak self] in await self?.runRequestedFetches(on: engine) }
+    }
+
+    private func runRequestedFetches(on engine: any CloudKitRecordEngine) async {
+        while let running = session(for: engine), running.requestedFetch.isWanted {
+            running.requestedFetch.isWanted = false
+            // Local backoff starts fresh, so failed opens offline don't delay the next one.
+            let retry = CloudKitOperationRetry(now: now, sleep: sleep, diagnostics: diagnostics)
+            do {
+                try await retry.run(operationName: "record fetch") {
+                    try await self.fetchRequestedChanges(from: engine)
+                }
+            } catch {
+                // The retry module logged it. The next request may try again after its deadline.
+                running.requestedFetch.lastStart = nil
+            }
+        }
+        session(for: engine)?.requestedFetch.task = nil
+    }
+
+    private func fetchRequestedChanges(from engine: any CloudKitRecordEngine) async throws {
+        while let deadline = fetchDeadline, deadline > now() {
+            try await sleep(now().duration(to: deadline))
+        }
+        guard let running = session(for: engine), !outboundQueue.admission.blocksAll else { throw CancellationError() }
+        running.requestedFetch.isWanted = false
+        // Try Again is already fetching the same zones.
+        if running.explicitTransfer.isFetching { return }
+        running.requestedFetch.lastStart = now()
+        running.requestedFetch.failure = nil
+        running.requestedFetch.isFetching = true
+        defer { running.requestedFetch.isFetching = false }
+        let zones = automaticallyFetchedZones.map(CloudKitRecordMapper.zoneID(for:))
+        do {
+            try await engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
+        } catch {
+            keepFetchDeadline(from: error)
+            throw error
+        }
+        if let failure = running.requestedFetch.failure { throw failure }
+    }
+
+    private func keepFetchDeadline(from error: any Error) {
+        guard let delay = CloudKitRetryPolicy.serverDelay(after: error) else { return }
+        let deadline = now().advanced(by: delay)
+        fetchDeadline = max(fetchDeadline ?? deadline, deadline)
+    }
+
     package nonisolated static func failure(_ error: Error) -> CloudOperationFailure {
         guard let error = error as? CKError else { return .retryable }
         return switch error.code {
@@ -778,6 +858,7 @@ private final class RunningEngine {
     // provider until the ordered consumer has checked the new account.
     var unverifiedAccountEvent: UUID?
     var explicitTransfer = ExplicitTransfer.idle
+    var requestedFetch = RequestedFetch()
     var fetchedBatch = FetchedBatchDraft()
     var sentBatch = SentBatchDraft()
 
@@ -841,6 +922,16 @@ private enum EngineCycles {
     }
 }
 
+/// The background fetch asked for when the app opens or returns to the front.
+private struct RequestedFetch {
+    var task: Task<Void, Never>?
+    /// A request that no started fetch has answered yet.
+    var isWanted = false
+    var isFetching = false
+    var lastStart: ContinuousClock.Instant?
+    var failure: CKError?
+}
+
 /// At most one explicit fetch or send runs on an engine. It keeps the batch its own cycle finished.
 private enum ExplicitTransfer {
     case idle
@@ -851,6 +942,8 @@ private enum ExplicitTransfer {
         guard case .fetching(let zones, _) = self else { return nil }
         return zones
     }
+
+    var isFetching: Bool { fetchZones != nil }
 
     var fetchedResult: CloudFetchedBatch? {
         guard case .fetching(_, let result) = self else { return nil }
@@ -879,6 +972,7 @@ private struct FetchedBatchDraft {
     var items: [CloudFetchItemResult] = []
     var databaseEvents: [CloudDatabaseEvent] = []
     var zoneEvents: [CloudZoneEvent] = []
+    var deferredFailure: CloudOperationFailure?
 }
 
 private struct SentBatchDraft {

@@ -5,7 +5,14 @@ import SwiftData
 
 extension SwiftDataSnipLibrary {
   public func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot {
+    try transferSnapshot(revision: revision, validate: { _ in })
+  }
+
+  func transferSnapshot(
+    revision: UInt64, validate: (SnipLibrarySnapshot) throws -> Void
+  ) throws -> SnipLibraryTransferSnapshot {
     let current = try checkedSnapshot(sortedBy: .manual)
+    try validate(current)
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
