@@ -11,6 +11,8 @@ extension SwiftDataSnipLibrary {
     )
   }
 
+  /// Matches the upload rows to the library's attachments, and returns the library they now match.
+  @discardableResult
   package func reconcileCloudAttachments(
     namespaceKey: CloudSyncNamespaceKey,
     metadataZoneName: String,
@@ -18,7 +20,7 @@ extension SwiftDataSnipLibrary {
     payloadZoneName: String,
     payloadOwnerName: String,
     digestFile: @Sendable (URL) throws -> Data = AttachmentFileIO.digest(at:)
-  ) throws {
+  ) throws -> SnipLibrarySnapshot {
     let namespaceKey = namespaceKey.rawValue
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
@@ -241,6 +243,10 @@ extension SwiftDataSnipLibrary {
       }
       throw error
     }
+    lastKnownState = loaded.state
+    seenRequestIDs = loaded.state.seenRequestIDs
+    rememberAttachments(in: loaded.state)
+    return makeSnapshot(state: loaded.state, sortedBy: .manual)
   }
 
   package func cloudAttachmentStorageSnapshot(

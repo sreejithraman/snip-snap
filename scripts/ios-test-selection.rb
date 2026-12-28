@@ -41,6 +41,7 @@ module IOSTestSelection
         testLibrarySelectorKeepsSavedSnipsAndDraftsInTheirAccountAfterRelaunch
         testTappingLongSnipEditsItsFullTextInTheComposer
         testEditingTextLongerThanTheFieldCanExpandAboveTheKeyboard
+        testEditingCardScrollsBelowTheBarWithLargeTextAndTheKeyboardInLandscape
         testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying
         testContextEditUsesInlineDraftAndPreservesAttachmentsOnCancel
         testRowMenuClosesAnUnchangedEditAndWaitsForAChangedOne

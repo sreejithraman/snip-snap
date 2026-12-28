@@ -7,6 +7,21 @@ import XCTest
 @testable import SnipSnapPersistence
 
 extension CloudFullSyncPersistenceTests {
+  func testModeMergeRejectsUnknownSnipsWithoutChangingEnrollment() async throws {
+    let store = try CloudEnrollmentTestStore(namespace: makeNamespace(), name: "InvalidModeSeed")
+    defer { store.remove() }
+    try await store.apply(store.fetch(zones: [.fetched(store.zone)]))
+    let key = store.namespace.namespaceKey
+    let before = try await store.library.cloudFullStorageSnapshot(namespaceKey: key)
+    do {
+      try await store.persistence.approveModeMerge(snipIDs: [UUID()])
+      XCTFail("A missing snip must not start enrollment")
+    } catch CloudNamespaceEnrollmentError.invalidSeedSelection {}
+    let after = try await store.library.cloudFullStorageSnapshot(namespaceKey: key)
+    XCTAssertEqual(after.namespaceState, before.namespaceState)
+    XCTAssertEqual(after.enrolledEntities, before.enrolledEntities)
+  }
+
   func testFetchOutcomesBeforeSeedingCharacterizeTheRemoteCheck() async throws {
     let store = try CloudEnrollmentTestStore(namespace: makeNamespace(), name: "EnrollmentRemoteCheck")
     defer { store.remove() }
@@ -108,6 +123,7 @@ extension CloudFullSyncPersistenceTests {
     let evidence = try await blocked.persistence.enrollmentEvidence()
     let blockedPending = try await blocked.persistence.pendingChanges()
     XCTAssertEqual(evidence.phase, .blocked)
+    XCTAssertFalse(evidence.canPrepareModeMerge)
     XCTAssertEqual(blockedPending, CloudOutboundBatch(operations: []))
   }
 
