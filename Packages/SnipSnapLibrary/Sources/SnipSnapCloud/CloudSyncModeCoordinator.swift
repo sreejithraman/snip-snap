@@ -10,77 +10,6 @@ package enum ICloudAccountGateError: Error, Equatable, Sendable {
     case accountChanged
 }
 
-private actor FullRecordSyncAdapter {
-    private let raw: CloudFullSyncPersistence
-    private let syncDriver: CloudFullSyncCoordinator
-    private var pendingIssue: SyncedContentSyncIssue?
-
-    init(
-        raw: CloudFullSyncPersistence,
-        transport: any CloudRecordTransport,
-        accountChanged: @escaping CloudFullSyncPersistence.ApplyHook
-    ) {
-        self.raw = raw
-        syncDriver = CloudFullSyncCoordinator(
-            store: raw,
-            transport: transport,
-            fetchScope: .zones([raw.dataZone]),
-            accountChanged: accountChanged
-        )
-    }
-
-    func fetchRemote(
-        beforeApply: @escaping @Sendable () async throws -> Void = {}
-    ) async throws {
-        pendingIssue = nil
-        let outcome = try await syncDriver.fetchRemote(beforeApply: beforeApply)
-        try retainFetchIssue(outcome)
-    }
-
-    private func retainFetchIssue(_ outcome: CloudFullSyncOutcome) throws {
-        if let issue = outcome.issue {
-            if outcome.blocksOutbound { throw CloudSyncIssueError(issue) }
-            pendingIssue = issue
-        }
-    }
-
-    func takeSyncIssue() async -> SyncedContentSyncIssue? {
-        defer { pendingIssue = nil }
-        return pendingIssue
-    }
-
-    func approveModeMerge(snipIDs: Set<UUID>) async throws {
-        try await raw.approveModeMerge(snipIDs: snipIDs)
-    }
-
-    func enrollmentEvidence() async throws -> CloudTextEnrollmentEvidence {
-        try await raw.enrollmentEvidence()
-    }
-
-    func dormantAcceptedBaseTransferPayload() async throws -> Data? {
-        try await raw.dormantAcceptedBaseTransferPayload()
-    }
-
-    func canPrepareModeMerge() async throws -> Bool {
-        try await raw.isReenableReady()
-    }
-
-    func makeReenableApplyPlan(
-        source: SnipLibraryTransferSnapshot, transitionID: UUID
-    ) async throws -> CloudFullReenableApplyPlan? {
-        try await raw.makeReenableApplyPlan(source: source, transitionID: transitionID)
-    }
-
-    func acceptedSnipIDs() async throws -> Set<UUID> {
-        try await raw.acceptedSnipIDs()
-    }
-
-    func clearRetryableEvents(_ keys: Set<String>) async throws {
-        try await raw.clearRetryableEvents(keys)
-    }
-
-}
-
 package enum ICloudSyncModeState: String, Codable, Equatable, Sendable {
     case off
     case settingUp
@@ -112,9 +41,8 @@ package struct ICloudSyncModeStatus: Equatable, Sendable {
 }
 
 package enum ICloudSyncOptOutChoice: Equatable, Sendable {
-    case refreshThenCopy
+    case refreshed(CloudSyncNamespace)
     case useCurrentCacheAfterStaleDataWarning
-    case cancel
 }
 
 /// Coordinates safe mode changes while platform startup owns only assembly and presentation.
@@ -185,18 +113,22 @@ package actor ICloudSyncModeCoordinator {
             return try await statusUnchecked()
         }
         if payloadZone != nil {
-            let local = try await persistence.activeLibrary().checkedSnapshot(sortedBy: .manual)
+            let local = try await persistence.lazyActiveLibrary().checkedSnapshot(sortedBy: .manual)
             try validateAttachmentCompatibility(local)
         }
 
         let transition = try await persistence.beginTransition(to: .iCloudSync, namespace: namespace.binding)
         var failure: ICloudSyncAttentionReason = .terminalFetchFailure
         do {
-            let bridge = try await adapter(storeID: transition.candidateStoreID)
+            let records = try await records(storeID: transition.candidateStoreID)
             if initialAccountState == nil { try await requireMatchingAccount() }
-            try await bridge.fetchRemote()
-            if let issue = await bridge.takeSyncIssue() { throw CloudSyncIssueError(issue) }
-            let evidence = try await bridge.enrollmentEvidence()
+            let sync = CloudFullSyncCoordinator(
+                store: records, transport: makeTransport(), fetchScope: .zones([textZone]),
+                accountChanged: { try await self.requireMatchingAccount() }
+            )
+            let outcome = try await sync.fetchRemote()
+            if let issue = outcome.issue { throw CloudSyncIssueError(issue) }
+            let evidence = try await records.enrollmentEvidence()
             guard evidence.retryableEventKeys.isEmpty else {
                 throw CloudSyncIssueError(.someChangesPending)
             }
@@ -206,7 +138,7 @@ package actor ICloudSyncModeCoordinator {
                 )
                 return try await statusUnchecked()
             }
-            guard evidence.phase != .notEnrolled, try await bridge.canPrepareModeMerge() else {
+            guard evidence.canPrepareModeMerge else {
                 throw CloudSyncRetryableError.itemFailure
             }
 
@@ -216,19 +148,19 @@ package actor ICloudSyncModeCoordinator {
                 try self.validateAttachmentCompatibility(snapshot)
             }
             let approvedSnipIDs: Set<UUID>
-            if !initial.keptAfterCloudReset, let plan = try await bridge.makeReenableApplyPlan(source: source, transitionID: transition.id) {
-                let candidate = try await persistence.libraryForTransition(storeID: transition.candidateStoreID)
-                try await candidate.applyCloudFullReenablePlan(plan)
+            if !initial.keptAfterCloudReset,
+               let plan = try await records.makeReenableApplyPlan(source: source, transitionID: transition.id) {
+                try await records.library.applyCloudFullReenablePlan(plan)
                 approvedSnipIDs = plan.transfer.result.approvedSnipIDs
             } else {
-                _ = try await preserveAttachments(storeID: transition.candidateStoreID)
-                let acceptedSnipIDs = try await bridge.acceptedSnipIDs()
+                try await preserveAttachments(storeID: transition.candidateStoreID)
+                let acceptedSnipIDs = try await records.acceptedSnipIDs()
                 let result = try await persistence.mergeCandidate(
                     source, for: transition, acceptedTargetSnipIDs: acceptedSnipIDs
                 )
                 approvedSnipIDs = result.approvedSnipIDs
             }
-            try await bridge.approveModeMerge(snipIDs: approvedSnipIDs)
+            try await records.approveModeMerge(snipIDs: approvedSnipIDs)
             try await persistence.markCandidateMerged(transitionID: transition.id)
             try await checkSetupCollection()
             try await requireMatchingAccount()
@@ -264,7 +196,6 @@ package actor ICloudSyncModeCoordinator {
             state: current?.state ?? .needsAttention,
             activeStoreID: storeID,
             attentionReason: current?.attentionReason,
-            syncIssue: current?.syncIssue,
             activatedCloudStore: true
         )
     }
@@ -296,10 +227,6 @@ package actor ICloudSyncModeCoordinator {
     package func optOut(_ choice: ICloudSyncOptOutChoice) async throws -> ICloudSyncModeStatus {
         try begin(.optOut)
         defer { end() }
-        if choice == .cancel {
-            currentOperation = nil
-            return try await statusUnchecked()
-        }
         try await persistence.retryCandidateRollback()
         let initial = try await persistence.snapshot()
         if initial.activeStore.kind == .localOnly, initial.transition == nil {
@@ -318,7 +245,8 @@ package actor ICloudSyncModeCoordinator {
             return try await updateAccountStatus(await accountStateSource.currentAccountState())
         }
 
-        if choice == .useCurrentCacheAfterStaleDataWarning {
+        switch choice {
+        case .useCurrentCacheAfterStaleDataWarning:
             let source = try await persistence.libraryForTransition(storeID: initial.activeStore.id)
             let stored = try await source.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
             // Do not transfer an unresolved cloud collection.
@@ -326,25 +254,21 @@ package actor ICloudSyncModeCoordinator {
                 try await persistence.recordAttention(.enrollmentBlocked)
                 return try await statusUnchecked()
             }
-        }
-
-        if choice == .refreshThenCopy {
+        case .refreshed(let refreshed):
+            guard refreshed == namespace else { throw SyncModePersistenceError.namespaceMismatch }
             let lease = try await persistence.activeCloudMutation(storeID: initial.activeStore.id)
-            let activeBridge = try await adapter(storeID: initial.activeStore.id)
+            let records = try await records(storeID: initial.activeStore.id)
             do {
                 let evidence = try await lease.run {
                     try await self.requireMatchingAccount()
-                    try await activeBridge.fetchRemote {
-                        try await self.requireMatchingAccount()
-                    }
-                    let evidence = try await activeBridge.enrollmentEvidence()
-                    if evidence.hasRetryableRecordFailures || !evidence.retryableEventKeys.isEmpty {
-                        try await activeBridge.clearRetryableEvents(evidence.retryableEventKeys)
+                    let evidence = try await records.enrollmentEvidence()
+                    if !evidence.retryableEventKeys.isEmpty {
+                        try await records.clearRetryableEvents(evidence.retryableEventKeys)
                         throw CloudSyncRetryableError.itemFailure
                     }
                     return evidence
                 }
-                guard !evidence.needsAttention, [.active, .seeding].contains(evidence.phase) else {
+                guard evidence.isActive else {
                     try await persistence.recordAttention(.enrollmentBlocked)
                     return try await statusUnchecked()
                 }
@@ -363,6 +287,23 @@ package actor ICloudSyncModeCoordinator {
         // Close cloud admission before promoting files so the local copy cannot see a late fetch.
         let transition = try await persistence.beginTransition(to: .localOnly, namespace: nil)
         do {
+            // A callback can stage a batch after refresh and before cloud admission closes.
+            if try await persistence.recoverRecordedCloudReset(
+                storeID: transition.sourceStoreID, namespace: namespace.binding
+            ) {
+                return try await statusUnchecked()
+            }
+            let library = try await persistence.libraryForTransition(storeID: transition.sourceStoreID)
+            // A pending review can hold the only copy of a local edit. Ordinary transfers omit reviews.
+            let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
+            guard try await library.recoverySnapshot(in: scope).needsAttentionCount == 0 else {
+                throw CloudSyncRetryableError.itemFailure
+            }
+            if case .refreshed = choice {
+                guard try await library.stagedCloudFullBatches(namespaceKey: namespace.namespaceKey).isEmpty else {
+                    throw CloudSyncRetryableError.itemFailure
+                }
+            }
             try await preserveOptOutAttachments(storeID: transition.sourceStoreID)
         } catch {
             let reason = isRetryableConnectivity(error) ? priorAttention : .terminalFetchFailure
@@ -374,14 +315,16 @@ package actor ICloudSyncModeCoordinator {
         }
 
         do {
-            var source = try await persistence.sourceSnapshot(for: transition)
-            let sourceAdapter = try await adapter(storeID: transition.sourceStoreID)
-            if let payload = try await sourceAdapter.dormantAcceptedBaseTransferPayload() {
-                source = source.replacingOpaqueSyncStatePayload(payload)
-            }
-            _ = try await persistence.mergeCandidate(source, for: transition)
+            let source = try await persistence.sourceSnapshot(for: transition)
+            let records = try await records(storeID: transition.sourceStoreID)
+            let payload = try await records.dormantAcceptedBaseTransferPayload()
+            _ = try await persistence.mergeCandidate(source.replacingOpaqueSyncStatePayload(payload), for: transition)
             try await persistence.markCandidateMerged(transitionID: transition.id)
+            try await requireMatchingAccount()
             try await persistence.swapPointer(transitionID: transition.id, sourceRevision: source.revision)
+        } catch is ICloudAccountGateError {
+            await discardCandidate(transition, reason: priorAttention)
+            return try await updateAccountStatus(await accountStateSource.currentAccountState())
         } catch {
             let retryable = isRetryableConnectivity(error)
             let reason = retryable || CloudSyncDiagnostics.isCancellation(error) ? nil : failureReason(error)
@@ -393,37 +336,34 @@ package actor ICloudSyncModeCoordinator {
         return try await statusUnchecked()
     }
 
-    private func adapter(storeID: UUID) async throws -> FullRecordSyncAdapter {
+    private func records(storeID: UUID) async throws -> CloudFullSyncPersistence {
         let storage = try await persistence.snapshot()
         let isActive = storage.activeStore.id == storeID
         let isCandidate = storage.transition?.candidateStoreID == storeID
         guard isActive || isCandidate else { throw SyncModePersistenceError.missingStore }
         let library = try await persistence.libraryForTransition(storeID: storeID)
-        let raw = CloudFullSyncPersistence(
+        return CloudFullSyncPersistence(
             library: library,
             namespace: namespace,
             dataZone: textZone,
             payloadZone: payloadZone,
             attachmentPolicy: attachmentPolicy
         )
-        return FullRecordSyncAdapter(raw: raw, transport: makeTransport()) {
-            try await self.requireMatchingAccount()
-        }
     }
 
     private func preserveOptOutAttachments(storeID: UUID) async throws {
         do {
-            _ = try await preserveAttachments(storeID: storeID)
+            try await preserveAttachments(storeID: storeID)
         } catch where (error as? SnipLibraryError) == .attachmentCopyFailed
             || (error as? CloudAttachmentStorageError) == .missingPublication {
             // Local edits can remove an attachment during promotion. Only retry against a fresh
             // snapshot once, so a file failure for a still-present attachment still stops opt-out.
-            _ = try await preserveAttachments(storeID: storeID)
+            try await preserveAttachments(storeID: storeID)
         }
     }
 
-    private func preserveAttachments(storeID: UUID) async throws -> Bool {
-        guard let payloadZone else { return false }
+    private func preserveAttachments(storeID: UUID) async throws {
+        guard let payloadZone else { return }
         let library = try await persistence.libraryForTransition(storeID: storeID)
         let coordinator = CloudAttachmentTransferCoordinator(
             library: library,
@@ -432,7 +372,7 @@ package actor ICloudSyncModeCoordinator {
             transport: makeTransport(),
             maximumCacheBytes: CloudAttachmentTransferCoordinator.standardMaximumCacheBytes
         )
-        return try await coordinator.preserveAllAttachmentsForLocalCopy()
+        try await coordinator.preserveAllAttachmentsForLocalCopy()
     }
 
     private func isRetryableConnectivity(_ error: Error) -> Bool {
@@ -453,10 +393,7 @@ package actor ICloudSyncModeCoordinator {
         return reason
     }
 
-    private func statusUnchecked(
-        accountState: ICloudAccountState? = nil,
-        syncIssue: SyncedContentSyncIssue? = nil
-    ) async throws -> ICloudSyncModeStatus {
+    private func statusUnchecked(accountState: ICloudAccountState? = nil) async throws -> ICloudSyncModeStatus {
         let storage = try await persistence.snapshot()
         if storage.transition?.targetKind == .iCloudSync {
             let transitionAccountState: ICloudAccountState
@@ -492,8 +429,7 @@ package actor ICloudSyncModeCoordinator {
                 : .syncing
             return ICloudSyncModeStatus(
                 state: state,
-                activeStoreID: storage.activeStore.id,
-                syncIssue: syncIssue
+                activeStoreID: storage.activeStore.id
             )
         }
         guard storage.activeStore.kind == .iCloudSync else {
@@ -516,10 +452,8 @@ package actor ICloudSyncModeCoordinator {
         if currentOperation == .optOut {
             return ICloudSyncModeStatus(state: .syncing, activeStoreID: storage.activeStore.id)
         }
-        let evidence = try await adapter(storeID: storage.activeStore.id).enrollmentEvidence()
-        let state: ICloudSyncModeState = !evidence.needsAttention && [.active, .seeding].contains(evidence.phase)
-            ? .on
-            : .needsAttention
+        let evidence = try await records(storeID: storage.activeStore.id).enrollmentEvidence()
+        let state: ICloudSyncModeState = evidence.isActive ? .on : .needsAttention
         return ICloudSyncModeStatus(state: state, activeStoreID: storage.activeStore.id)
     }
 

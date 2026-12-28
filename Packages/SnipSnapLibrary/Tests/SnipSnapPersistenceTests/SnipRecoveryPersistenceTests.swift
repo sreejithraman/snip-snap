@@ -1,4 +1,5 @@
 import Foundation
+import SnipSnapTestSupport
 import XCTest
 
 @testable import SnipSnapCore
@@ -289,14 +290,15 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
       )
       let file = try await store.attachmentURL(relativePath: attachment.relativePath)
 
-      _ = try await store.perform(
+      let edited = try await store.performWithResult(
+        sortedBy: .manual, retainingAttachments: { _ in [] }
+      ) { _ in
         .editAttachments(
           snipID: current.id, content: "Current", edits: [], expectedUpdatedAt: nil,
           now: Date(timeIntervalSince1970: 2)
-        ),
-        sortedBy: .manual
-      )
-      _ = try await store.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
+        )
+      }
+      XCTAssertTrue(edited.didChange)
       XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
 
       _ = try await store.resolveRecovery(recoveredID, in: scope, choice: choice)
@@ -495,6 +497,42 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
     XCTAssertEqual(localAfterFailure.snips.first?.content, "Current")
     XCTAssertEqual(recoveryAfterFailure.pendingSnips, [item])
     XCTAssertEqual(cloudAfterFailure.conflicts.map(\.key), ["atomic"])
+  }
+
+  func testASavedChoiceSucceedsWhenTheStoreCannotBeReadAfterwards() async throws {
+    let location = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: location.root) }
+    let scope = SnipRecoveryScope("private|account-a|generation-a")
+    let current = Snip(content: "Current", origin: .quickEntry)
+    let recovered = Snip(id: UUID(), content: "Recovered", origin: .quickEntry)
+    let item = RecoveredSnip(
+      id: recovered.id, currentSnipID: current.id, recovered: recovered, conflictingFields: [.text])
+    let url = location.store
+    do {
+      let store = try SwiftDataSnipLibrary(storeURL: url)
+      _ = try await store.perform(.restore(snips: [current]), sortedBy: .manual)
+      try await store.testStoreCloudConflict(
+        namespaceKey: CloudSyncNamespaceKey(rawValue: scope.rawValue), key: "saved",
+        reference: CloudEntityReference(kind: .snip, domainID: current.id), payload: Data("wire".utf8),
+        recovery: .snip(item))
+    }
+
+    let store = try SwiftDataSnipLibrary(
+      storeURL: url,
+      afterMutationBeforeSave: { try StoreSQL.duplicateFirstRow(of: "ZSTOREDLISTRECORD", on: url) }
+    )
+    let saved = try await store.resolveRecovery(item.id, in: scope, choice: .useRecovered)
+    XCTAssertEqual(saved.snips.map(\.content), ["Recovered"])
+    do {
+      _ = try await store.checkedSnapshot(sortedBy: .manual)
+      XCTFail("The store must be unreadable for this test")
+    } catch SnipLibraryError.invalidStore {}
+
+    try StoreSQL.removeLastRow(of: "ZSTOREDLISTRECORD", on: url)
+    let read = try await store.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(read.snips.map(\.content), ["Recovered"])
+    let recovery = try await store.recoverySnapshot(in: scope)
+    XCTAssertEqual(recovery, .empty)
   }
 
   func testRecoverySnapshotsStayNamespaceScopedAndMissingCurrentDoesNotConsumeRecovery() async throws {

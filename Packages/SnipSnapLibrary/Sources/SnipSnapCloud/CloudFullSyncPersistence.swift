@@ -42,6 +42,7 @@ package struct CloudFullSyncOutcome: Sendable {
 package actor CloudFullSyncCoordinator {
   private struct RunState {
     var fetched = false
+    var fetchDeferred = false
     var processedEvents = false
     var fetchIssue: SyncedContentSyncIssue?
     var sendIssue: SyncedContentSyncIssue?
@@ -332,6 +333,7 @@ package actor CloudFullSyncCoordinator {
       }
       if let observed {
         recordCommittedBatch(observed)
+        await reportDownload(in: observed)
       }
     }
     if let state = try await store.loadEngineState() {
@@ -400,6 +402,7 @@ package actor CloudFullSyncCoordinator {
       throw error
     }
     recordCommittedBatch(batch)
+    await reportDownload(in: batch)
     if CloudSyncIssueError.requiresEngineReset(batch) {
       try await store.clearEngineState()
       await transport.reset()
@@ -409,9 +412,11 @@ package actor CloudFullSyncCoordinator {
     }
     let issue = CloudSyncIssueError.issue(in: batch)
     switch batch {
-    case .fetched:
+    case .fetched(let fetched):
       state.fetched = true
-      state.fetchIssue = issue
+      state.fetchDeferred = fetched.deferredFailure != nil
+      // A quiet background failure can't clear an issue this run already found.
+      if issue != nil || !state.fetchDeferred { state.fetchIssue = issue }
       if !CloudSyncIssueError.blocksOutbound(in: batch), batch.engineState?.requiresInitialFetch == false {
         session.completeInitialFetch()
       }
@@ -419,6 +424,14 @@ package actor CloudFullSyncCoordinator {
       if sent.hasResults { state.sendIssue = issue }
     }
     state.blocksOutbound = state.blocksOutbound || CloudSyncIssueError.blocksOutbound(in: batch)
+  }
+
+  /// Reports at commit: later events and uploads can be slow, fail, or wait while iOS suspends the app.
+  private func reportDownload(in batch: CloudSyncBatch) async {
+    guard case .fetched(let fetched) = batch,
+      fetched.items.contains(where: { if case .failed = $0 { false } else { true } })
+    else { return }
+    try? await reportResult(.contentUpdated)
   }
 
   private func diagnosticBatch(in commit: CloudFullBatchCommit) -> CloudSyncBatch? {
@@ -443,8 +456,9 @@ package actor CloudFullSyncCoordinator {
     let issue = CloudSyncIssueError.issue(in: batch)
     if let issue {
       diagnostics.record(.failure(operation: operation, errorCode: issue.diagnosticCode, visibility: .background))
-    } else if case .fetched = batch {
-      diagnostics.record(.succeeded(operation: operation))
+    } else if case .fetched(let fetched) = batch {
+      // The transport already logged a deferred failure.
+      if fetched.deferredFailure == nil { diagnostics.record(.succeeded(operation: operation)) }
     } else if case .sent(let sent) = batch, sent.hasResults {
       diagnostics.record(.succeeded(operation: operation))
     }
@@ -484,7 +498,7 @@ package actor CloudFullSyncCoordinator {
       issue = state.issue
       if let issue {
         result = .syncIssue(issue)
-      } else if case .settled = stored, !requiresInitialFetch {
+      } else if case .settled = stored, !requiresInitialFetch, !state.fetchDeferred {
         result = .syncCompleted
       } else if state.fetched {
         result = .contentUpdated
@@ -552,6 +566,9 @@ package actor CloudFullSyncPersistence: CloudFullSyncStore {
   let diagnostics: AppDiagnosticRecorder
   private var observedDestructiveReset: CloudZoneDeletionReason?
   private let activeMutation: SyncModeActiveMutation?
+  /// The accepted snips the last plan found unchanged. One store serves one library and account, and
+  /// each plan replaces these, so they hold at most one proof per accepted snip.
+  var snipMatches: [UUID: CloudSnipMatchProof] = [:]
 
   package init(
     library: SwiftDataSnipLibrary,
@@ -628,6 +645,7 @@ extension CloudFullSyncPersistence {
   }
 
   private func clearEngineStateWithinMutation() async throws {
+    snipMatches = [:]
     try await library.clearCloudEngineState(namespaceKey: namespaceKey, resetsFullRecordInitialFetch: true)
   }
 
@@ -685,7 +703,9 @@ extension CloudFullSyncPersistence {
       Self.destructiveResetReason(raw.batch) == nil
     else { return }
     switch raw.batch {
-    case .fetched: _ = try await clearRetryableRecoveryEvents(kind: .retryableFetch)
+    case .fetched(let fetched):
+      guard fetched.deferredFailure == nil else { return }
+      _ = try await clearRetryableRecoveryEvents(kind: .retryableFetch)
     case .sent(let sent):
       if sent.hasResults { _ = try await clearRetryableRecoveryEvents(kind: .retryableSend) }
     }

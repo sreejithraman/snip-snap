@@ -107,7 +107,7 @@ public actor SnipSnapCloudSyncHandler: OptionalCloudSyncHandling {
               let binding = storage.activeStore.namespace
         else { throw SnipLibraryError.transferUnsupported }
         try await requireCurrentSource(storage, persistence: persistence)
-        let library = try await persistence.libraryForTransition(storeID: storage.activeStore.id)
+        let library = try await persistence.libraryForOneOperation(storeID: storage.activeStore.id)
         let snapshot = try await library.cloudAttachmentStorageSnapshot(namespaceKey: binding.namespaceKey)
         try await requireCurrentSource(storage, persistence: persistence)
         return Dictionary(uniqueKeysWithValues: snapshot.publications.map { publication in

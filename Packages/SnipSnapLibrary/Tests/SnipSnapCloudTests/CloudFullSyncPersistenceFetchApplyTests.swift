@@ -367,6 +367,33 @@ extension CloudFullSyncPersistenceTests {
     XCTAssertTrue(staged.isEmpty)
   }
 
+  func testDownloadLeftStagedByAnInterruptionIsReportedWhenItIsApplied() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("CloudFullStagedReportTests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let namespace = makeNamespace()
+    let zone = try XCTUnwrap(namespace.zones.first)
+    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
+    let persistence = CloudFullSyncPersistence(library: library, namespace: namespace, dataZone: zone)
+    let inbox = try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(
+      for: CloudFullRecordCodec.listDraft(.inbox, updatedAt: .distantPast, in: zone)))
+    let remote = try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(
+      for: CloudFullRecordCodec.snipDraft(Snip(content: "from the Mac", origin: .quickEntry), in: zone)))
+    try await persistence.stage(.fetched(CloudFetchedBatch(
+      id: UUID(), items: [.record(inbox), .record(remote)], engineState: nil)))
+    let results = AutomaticSyncReports()
+    let coordinator = CloudFullSyncCoordinator(
+      store: persistence, transport: AutomaticSyncTransportProbe(),
+      reportResult: { await results.append($0) })
+
+    try await coordinator.prepareAutomaticSync()
+
+    let reported = await results.values()
+    XCTAssertEqual(reported.first, .contentUpdated)
+    let visible = await library.snapshot(sortedBy: .manual).snips.map(\.content)
+    XCTAssertEqual(visible, ["from the Mac"])
+  }
+
   func testStagedFetchReplansAfterLocalEditAndKeepsTheRawBatchAcrossReopen() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("CloudFullReplanTests-\(UUID().uuidString)")
@@ -461,9 +488,18 @@ extension CloudFullSyncPersistenceTests {
       try await persistence.applyStaged(batch.id)
 
       let evidence = try await persistence.enrollmentEvidence()
-      XCTAssertEqual(evidence.hasRetryableRecordFailures, retryable)
       XCTAssertEqual(evidence.needsAttention, needsAttention)
       XCTAssertEqual(evidence.retryableEventKeys.isEmpty, !retryable)
+
+      // A later fetch that failed quietly recovered nothing. One that succeeded did.
+      for deferred in [CloudOperationFailure.networkUnavailable, nil] {
+        let later = CloudFetchedBatch(id: UUID(), items: [], engineState: nil, deferredFailure: deferred)
+        try await persistence.stage(.fetched(later))
+        try await persistence.applyStaged(later.id)
+        let remaining = try await persistence.enrollmentEvidence()
+        XCTAssertEqual(remaining.retryableEventKeys.isEmpty, !retryable || deferred == nil)
+        XCTAssertEqual(remaining.phase, deferred == nil ? .remoteChecked : .notEnrolled)
+      }
     }
   }
 

@@ -7,6 +7,7 @@ protocol IOSCloudSyncSessionHandling: Sendable {
     func synchronize() async throws -> SnipSnapCloudSyncResult
     func retrySynchronization() async throws -> SnipSnapCloudSyncResult
     func scheduleAutomaticSync() async
+    func requestRemoteChanges() async
     func iosActiveLibrary() async throws -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
     var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> { get }
 }
@@ -17,6 +18,8 @@ extension IOSCloudSyncSessionHandling {
     }
 
     func scheduleAutomaticSync() async {}
+
+    func requestRemoteChanges() async {}
 
     var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> {
         AsyncStream { $0.finish() }
@@ -186,7 +189,7 @@ final class IOSAppSession {
             syncedContentSettings.setDisableCompletionAction(reloadActiveLibrary)
         }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks {
-            await cloudSyncSession?.scheduleAutomaticSync()
+            await cloudSyncSession?.requestRemoteChanges()
         }
         if let cloudSyncSession {
             let results = cloudSyncSession.automaticSyncResults
@@ -207,7 +210,12 @@ final class IOSAppSession {
     }
 
     func foreground() async {
-        shareDestinationPublisher?.enqueue(model.lists, force: true)
+        if model.showsReadLibrary {
+            shareDestinationPublisher?.enqueue(model.lists, force: true)
+        } else if shareImporter == nil {
+            // With a share importer, the import below reads the library again.
+            await model.load()
+        }
         if deviceSession == nil {
             await cloudLifecycleHooks.run()
             await clipboard.synchronize()
@@ -250,9 +258,9 @@ final class IOSAppSession {
     private func handleAutomaticSyncResult(_ result: SnipSnapCloudSyncResult) async {
         switch result {
         case .contentUpdated:
-            await model.load()
+            await model.loadDuringSync()
         case .syncCompleted:
-            await model.load()
+            await model.loadDuringSync()
             syncedContentSettings.recordOutstandingSyncRecovered()
         case .syncScheduled:
             break
@@ -270,6 +278,8 @@ final class IOSAppSession {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.loadDuringSync()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:
@@ -420,12 +430,17 @@ final class IOSShareImportCoordinator {
     }
 
     private func report(_ importFailures: Int) {
-        if importFailures > 0 {
-            model.presentError(
-                String(localized: "Some shared items couldn’t be added. Snip Snap will try again when you reopen the app."),
-                operation: "share.import",
-                diagnosticCode: "import.partialFailure"
-            )
+        guard importFailures > 0 else { return }
+        // The library's own error explains why its shares are still waiting.
+        guard model.showsReadLibrary else {
+            model.diagnostics.record(.failure(
+                operation: "share.import", errorCode: "import.partialFailure", visibility: .background))
+            return
         }
+        model.presentError(
+            String(localized: "Some shared items couldn’t be added. Snip Snap will try again when you reopen the app."),
+            operation: "share.import",
+            diagnosticCode: "import.partialFailure"
+        )
     }
 }
