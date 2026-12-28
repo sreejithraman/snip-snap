@@ -461,9 +461,18 @@ extension CloudFullSyncPersistenceTests {
       try await persistence.applyStaged(batch.id)
 
       let evidence = try await persistence.enrollmentEvidence()
-      XCTAssertEqual(evidence.hasRetryableRecordFailures, retryable)
       XCTAssertEqual(evidence.needsAttention, needsAttention)
       XCTAssertEqual(evidence.retryableEventKeys.isEmpty, !retryable)
+
+      // A later fetch that failed quietly recovered nothing. One that succeeded did.
+      for deferred in [CloudOperationFailure.networkUnavailable, nil] {
+        let later = CloudFetchedBatch(id: UUID(), items: [], engineState: nil, deferredFailure: deferred)
+        try await persistence.stage(.fetched(later))
+        try await persistence.applyStaged(later.id)
+        let remaining = try await persistence.enrollmentEvidence()
+        XCTAssertEqual(remaining.retryableEventKeys.isEmpty, !retryable || deferred == nil)
+        XCTAssertEqual(remaining.phase, deferred == nil ? .remoteChecked : .notEnrolled)
+      }
     }
   }
 

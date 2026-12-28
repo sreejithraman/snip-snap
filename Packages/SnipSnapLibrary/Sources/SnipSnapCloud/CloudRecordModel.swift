@@ -380,6 +380,9 @@ package struct CloudFetchedBatch: Codable, Equatable, Sendable {
     package let zoneEvents: [CloudZoneEvent]
     package let engineState: CloudEngineStateEnvelope?
     package let isInitialFetch: Bool
+    /// A failure its requester retries quietly. It is no sync issue, but the batch isn't a complete fetch.
+    /// Optional, so staged batches from other app versions still decode.
+    package let deferredFailure: CloudOperationFailure?
 
     package init(
         id: UUID,
@@ -387,7 +390,8 @@ package struct CloudFetchedBatch: Codable, Equatable, Sendable {
         databaseEvents: [CloudDatabaseEvent] = [],
         zoneEvents: [CloudZoneEvent] = [],
         engineState: CloudEngineStateEnvelope?,
-        isInitialFetch: Bool = false
+        isInitialFetch: Bool = false,
+        deferredFailure: CloudOperationFailure? = nil
     ) {
         self.id = id
         self.items = items
@@ -395,6 +399,7 @@ package struct CloudFetchedBatch: Codable, Equatable, Sendable {
         self.zoneEvents = zoneEvents
         self.engineState = engineState
         self.isInitialFetch = isInitialFetch
+        self.deferredFailure = deferredFailure
     }
 }
 
@@ -575,4 +580,7 @@ package protocol CloudAutomaticSyncScheduling: Sendable {
     /// The complete desired record and zone work. Omitted work is no longer pending.
     /// An empty snapshot clears unsent work while preserving frozen acknowledgements.
     func scheduleAutomaticSync(_ batch: CloudOutboundBatch) async throws
+    /// Asks the running engine to fetch once and returns without waiting. Results arrive as
+    /// ordinary engine events. Requests close together share one fetch.
+    func requestFetch() async
 }

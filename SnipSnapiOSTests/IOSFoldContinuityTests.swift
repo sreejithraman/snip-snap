@@ -730,9 +730,10 @@ private final class RootHarness {
 
     var diagnostics: String {
         let composers = allViews(ComposerTextView.self).map {
-            "text=\($0.text ?? "nil") window=\($0.window != nil) hidden=\($0.isHidden) frame=\($0.frame)"
+            "text=\($0.text ?? "nil") window=\($0.window != nil) hidden=\($0.isHidden) frame=\($0.frame) focused=\($0.isFirstResponder)"
         }
-        return "regular=\(isRegular) composers=\(composers) windowFrame=\(window.frame)"
+        let cover = presentedCover.map { "\(type(of: $0)) closing=\($0.isBeingDismissed)" } ?? "none"
+        return "regular=\(isRegular) composers=\(composers) windowFrame=\(window.frame) keyWindow=\(window.isKeyWindow) cover=\(cover)"
     }
 
     /// Read from the host's own views: a full-screen cover, such as the camera, takes them out of the window.
