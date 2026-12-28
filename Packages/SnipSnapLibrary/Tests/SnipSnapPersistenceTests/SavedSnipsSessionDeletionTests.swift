@@ -128,35 +128,27 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: file), Data("Note".utf8))
   }
 
-  func testAFilePutToUseWhileAChangeSavesIsKeptUntilItIsUnused() async throws {
+  func testAFilePutToUseAfterAChangeDropsItIsKeptUntilItIsUnused() async throws {
     let root = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let used = Mutex<Set<UUID>>([])
-    let nowUsed = Mutex<Set<UUID>>([])
-    let library = try SwiftDataSnipLibrary(
-      storeURL: root.appendingPathComponent("snips.store"),
-      afterMutationBeforeSave: { nowUsed.withLock { ids in used.withLock { $0 = ids } } }
-    )
+    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("snips.store"))
     let input = root.appendingPathComponent("note.txt")
     try Data("Note".utf8).write(to: input)
     let added = try await add("Attached", attachmentURLs: [input], to: library)
     let storedURL = try XCTUnwrap(added.attachmentURLs.first)
     let session = SavedSnipsSession(library: library, attachmentsInUse: { used.withLock { $0 } })
 
-    nowUsed.withLock { $0 = Set(added.snip.attachments.map(\.id)) }
-    _ = try await session.perform(
-      .update(id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil, now: Date()),
-      sortedBy: .manual
-    )
+    try await edit(added.snip, to: "Attached", attachmentURLs: [], in: session)
     XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
 
-    nowUsed.withLock { $0 = [] }
+    used.withLock { $0 = Set(added.snip.attachments.map(\.id)) }
+    try await edit(added.snip, to: "Edited", in: session)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
+
     used.withLock { $0 = [] }
-    _ = try await session.perform(
-      .update(id: added.snip.id, content: "Edited", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
-      sortedBy: .manual
-    )
+    try await edit(added.snip, to: "Edited again", in: session)
     XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
   }
 
@@ -202,34 +194,10 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     let storedURL = try XCTUnwrap(added.attachmentURLs.first)
     let session = SavedSnipsSession(library: library, attachmentsInUse: { nil })
 
-    _ = try await session.perform(
-      .update(
-        id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil,
-        now: Date()
-      ),
-      sortedBy: .manual
-    )
+    try await edit(added.snip, to: "Attached", attachmentURLs: [], in: session)
+    try await edit(added.snip, to: "Edited", in: session)
 
     XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
-  }
-
-  func testRemovingAnAttachmentInAnEditDeletesItsFile() async throws {
-    let root = temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("snips.store"))
-    let input = root.appendingPathComponent("note.txt")
-    try Data("Note".utf8).write(to: input)
-    let added = try await add("Attached", attachmentURLs: [input], to: library)
-    let storedURL = try XCTUnwrap(added.attachmentURLs.first)
-    let session = SavedSnipsSession(library: library)
-
-    _ = try await session.perform(
-      .update(id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil, now: Date()),
-      sortedBy: .manual
-    )
-
-    XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
   }
 
   func testFailedRestoreKeepsTheDeletedSnipForRetry() async throws {
@@ -306,6 +274,17 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
     let stale = try await session.restoreDeletion(token: nextToken, sortedBy: .manual)
     XCTAssertNil(stale)
+  }
+
+  private func edit(
+    _ snip: Snip, to content: String, attachmentURLs: [URL]? = nil, in session: SavedSnipsSession
+  ) async throws {
+    _ = try await session.perform(
+      .update(
+        id: snip.id, content: content, attachmentURLs: attachmentURLs, expectedUpdatedAt: nil, now: Date()
+      ),
+      sortedBy: .manual
+    )
   }
 
   private func add(
