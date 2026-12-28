@@ -78,7 +78,7 @@ extension CloudFullSyncPersistenceTests {
     let engineAfter = try await persistence.loadEngineState()
     XCTAssertEqual(after, before)
     XCTAssertEqual(engineAfter, engineBefore)
-    let isReady = try await persistence.isReenableReady()
+    let isReady = try await persistence.enrollmentEvidence().canPrepareModeMerge
     XCTAssertFalse(isReady)
     let source = SnipLibraryTransferSnapshot(
       revision: 1,

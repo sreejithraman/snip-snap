@@ -186,7 +186,7 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertEqual(events, [.importPending, .importPending])
     }
 
-    func testForegroundWithoutPendingShareSchedulesAutomaticSyncAndShowsNoShareAlert() async {
+    func testForegroundWithoutPendingShareRequestsRemoteChangesAndShowsNoShareAlert() async {
         let library = ModelTestLibrary()
         let cloudSession = IOSCloudSyncSessionProbe(
             result: .noChange,
@@ -202,9 +202,9 @@ final class IOSShareImportTests: IOSModelTestCase {
         await session.foreground()
 
         let syncCount = await cloudSession.syncCount()
-        let scheduleCount = await cloudSession.scheduleCount()
+        let remoteChangeRequests = await cloudSession.remoteChangeRequests()
         XCTAssertEqual(syncCount, 0)
-        XCTAssertEqual(scheduleCount, 1)
+        XCTAssertEqual(remoteChangeRequests, 1)
         XCTAssertNil(session.model.errorMessage)
     }
 
@@ -226,9 +226,9 @@ final class IOSShareImportTests: IOSModelTestCase {
         await cloudSession.resumeCloudWork()
         await launch.value
         let syncCount = await cloudSession.syncCount()
-        let scheduleCount = await cloudSession.scheduleCount()
+        let remoteChangeRequests = await cloudSession.remoteChangeRequests()
         XCTAssertEqual(syncCount, 0)
-        XCTAssertEqual(scheduleCount, 1)
+        XCTAssertEqual(remoteChangeRequests, 1)
     }
 
     func testTrailingEmptyPassDoesNotRepeatAShareSync() async {
