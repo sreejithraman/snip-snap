@@ -14,6 +14,33 @@ private enum SnipListScrollTarget {
     case top
 }
 
+private enum SnipListRow: Identifiable {
+    private static let doneHeaderID = UUID()
+    private static let doneFooterID = UUID()
+
+    case snip(Snip)
+    case doneHeader(SnipDoneSection)
+    case doneFooter(SnipDoneSection)
+
+    /// A snip keeps its own ID, which is how the list scrolls to a row it hasn't built yet.
+    var id: UUID {
+        switch self {
+        case .snip(let snip): snip.id
+        case .doneHeader: Self.doneHeaderID
+        case .doneFooter: Self.doneFooterID
+        }
+    }
+
+    /// Splits by status, not position: a drag preview may order a Done row above open ones.
+    static func rows(_ snips: [Snip], doneSection: SnipDoneSection?) -> [SnipListRow] {
+        guard let doneSection else { return snips.map(SnipListRow.snip) }
+        return snips.filter { !$0.isDone }.map(SnipListRow.snip)
+            + [.doneHeader(doneSection)]
+            + snips.filter(\.isDone).map(SnipListRow.snip)
+            + (doneSection.hiddenCount > 0 ? [.doneFooter(doneSection)] : [])
+    }
+}
+
 struct SnipListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -99,34 +126,27 @@ struct SnipListView: View {
                     } else if showsActiveListHeader {
                         let displayedSnips = displayedSnips(in: snapshot)
                         let doneSection = model.doneSection(in: displayedListID)
-                        // Split by status, not position: a drag preview may order a Done row above open ones.
-                        let openSnips = doneSection == nil ? displayedSnips : displayedSnips.filter { !$0.isDone }
                         Section {
                             sectionContentTopSpacer
-                            ForEach(openSnips) { snip in
-                                reorderableSnipCard(
-                                    snip,
-                                    snapshot: snapshot,
-                                    listID: displayedListID,
-                                    snips: displayedSnips
-                                )
-                            }
-                            if let doneSection {
-                                MacDoneSectionHeader(section: doneSection) {
-                                    animateIfAllowed(.snappy(duration: 0.18)) {
-                                        model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
-                                    }
-                                }
-                                .disabled(model.editingID != nil)
-                                ForEach(displayedSnips.filter(\.isDone)) { snip in
+                            // One loop keeps a snip's row when it moves in or out of the Done section.
+                            // With a loop per section, the lazy stack kept the old row and its actions.
+                            ForEach(SnipListRow.rows(displayedSnips, doneSection: doneSection)) { row in
+                                switch row {
+                                case .snip(let snip):
                                     reorderableSnipCard(
                                         snip,
                                         snapshot: snapshot,
                                         listID: displayedListID,
                                         snips: displayedSnips
                                     )
-                                }
-                                if doneSection.hiddenCount > 0 {
+                                case .doneHeader(let doneSection):
+                                    MacDoneSectionHeader(section: doneSection) {
+                                        animateIfAllowed(.snappy(duration: 0.18)) {
+                                            model.setDoneSectionCollapsed(!doneSection.isCollapsed, in: displayedListID)
+                                        }
+                                    }
+                                    .disabled(model.editingID != nil)
+                                case .doneFooter(let doneSection):
                                     MacDoneSectionFooter(section: doneSection, tint: displayedList.accent.controlTint) {
                                         animateIfAllowed(.snappy(duration: 0.18)) {
                                             model.revealHiddenDone(in: displayedListID)

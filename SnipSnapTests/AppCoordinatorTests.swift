@@ -117,6 +117,18 @@ struct MountedAccessibility {
 
 @MainActor
 extension MountedAccessibility {
+    /// Every button in the window with this label, in accessibility order.
+    func buttons(label: String) -> [AXUIElement] {
+        root.layoutSubtreeIfNeeded()
+        func matches(in element: AXUIElement) -> [AXUIElement] {
+            let isMatch = Self.attribute(kAXRoleAttribute, of: element) as? String == kAXButtonRole
+                && Self.attribute(kAXDescriptionAttribute, of: element) as? String == label
+            let children = Self.attribute(kAXChildrenAttribute, of: element) as? [AXUIElement] ?? []
+            return (isMatch ? [element] : []) + children.flatMap(matches)
+        }
+        return matches(in: window)
+    }
+
     func value(of element: AXUIElement) -> String? {
         (Self.attribute(kAXValueAttribute, of: element) as? String)
             ?? (Self.attribute(kAXValueDescriptionAttribute, of: element) as? String)
