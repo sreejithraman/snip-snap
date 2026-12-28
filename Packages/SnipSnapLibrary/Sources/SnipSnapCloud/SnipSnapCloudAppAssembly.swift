@@ -7,29 +7,17 @@ import SnipSnapPersistence
 public struct SnipSnapCloudAppServices {
   public let syncedContentSettings: SyncedContentSettingsModel
   public let syncSession: SnipSnapCloudSyncSession?
-  package typealias SyncHandlerFactory = @MainActor (
-    SnipSnapCloudSyncHandler.SyncAction?,
-    SnipSnapCloudSyncHandler.SyncAction?,
-    SnipSnapCloudSyncHandler.SyncAction?
-  ) -> SnipSnapCloudSyncHandler
-  private let syncHandlerFactory: SyncHandlerFactory?
+  /// Shares the sync session's operation gate. Nil when this build has no iCloud attachments.
+  public let attachmentHandler: SnipSnapCloudAttachmentHandler?
 
   package init(
     syncedContentSettings: SyncedContentSettingsModel,
     syncSession: SnipSnapCloudSyncSession?,
-    syncHandlerFactory: SyncHandlerFactory? = nil
+    attachmentHandler: SnipSnapCloudAttachmentHandler? = nil
   ) {
     self.syncedContentSettings = syncedContentSettings
     self.syncSession = syncSession
-    self.syncHandlerFactory = syncHandlerFactory
-  }
-
-  public func makeCloudSyncHandler(
-    syncWhenPossible: @escaping SnipSnapCloudSyncHandler.SyncAction,
-    retrySyncWhenPossible: @escaping SnipSnapCloudSyncHandler.SyncAction,
-    scheduleSyncAfterLocalChange: @escaping SnipSnapCloudSyncHandler.SyncAction
-  ) -> SnipSnapCloudSyncHandler? {
-    syncHandlerFactory?(syncWhenPossible, retrySyncWhenPossible, scheduleSyncAfterLocalChange)
+    self.attachmentHandler = attachmentHandler
   }
 }
 
@@ -107,11 +95,6 @@ public enum SnipSnapCloudAppAssembly {
         automaticResults.continuation.yield(automaticSyncResult(for: error))
       }
     )
-    let syncHandlerFactory: SnipSnapCloudAppServices.SyncHandlerFactory = { sync, retry, schedule in
-      lifecycle.makeCloudSyncHandler(operationGate: appOperationGate,
-        syncWhenPossible: sync, retrySyncWhenPossible: retry,
-        scheduleSyncAfterLocalChange: schedule)
-    }
     return SnipSnapCloudAppServices(
       syncedContentSettings: SyncedContentSettingsModel(
         mode: settingsStartup.mode,
@@ -123,7 +106,7 @@ public enum SnipSnapCloudAppAssembly {
         disableAction: { choice in try await session.disableICloudSync(choice) }
       ),
       syncSession: session,
-      syncHandlerFactory: syncHandlerFactory
+      attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
     )
   }
 
@@ -255,11 +238,7 @@ public enum SnipSnapCloudAppAssembly {
         disableAction: { choice in try await session.disableICloudSync(choice) }
       ),
       syncSession: session,
-      syncHandlerFactory: { sync, retry, schedule in
-        lifecycle.makeCloudSyncHandler(operationGate: appOperationGate,
-          syncWhenPossible: sync, retrySyncWhenPossible: retry,
-          scheduleSyncAfterLocalChange: schedule)
-      }
+      attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
     )
   }
 #endif

@@ -91,6 +91,8 @@ public enum ClipboardSyncResult: Sendable {
     case updated(ClipboardHistoryState)
     /// Neither the stored history nor iCloud changed since the last result, so nothing was read.
     case unchanged
+    /// Sync was off before the run began, so this local history wasn't compared with iCloud.
+    case skipped(ClipboardHistoryState)
 }
 
 /// How the stored binding relates to the generation a sync asks for.
@@ -234,7 +236,7 @@ package enum ClipboardBindingResetStep: Sendable {
         isEnabled: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> ClipboardHistoryState {
         switch try await synchronizeChanges(generation: generation, isEnabled: isEnabled) {
-        case .updated(let history): history
+        case .updated(let history), .skipped(let history): history
         case .unchanged: try await store.load()
         }
     }
@@ -245,10 +247,10 @@ package enum ClipboardBindingResetStep: Sendable {
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> ClipboardSyncResult {
-        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
+        guard isEnabled() else { return .skipped(try await stopAndLoadLocalHistory()) }
         try await waitForStoppedRun()
         try await checkAccountBeforeRun(generation)
-        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
+        guard isEnabled() else { return .skipped(try await stopAndLoadLocalHistory()) }
         let (run, transport) = try beginRun(generation: generation)
         let runID = run.id
         let optInWatch = Task { [weak self] in
@@ -259,6 +261,23 @@ package enum ClipboardBindingResetStep: Sendable {
         }
         defer { optInWatch.cancel() }
         return try await performRun(run, using: transport, generation: generation, isEnabled: isEnabled)
+    }
+
+    /// Syncs, following the bound account to a new sync generation. `settingAside` runs first there
+    /// and must finish `resetAccountBinding()`, so history from the old generation never uploads
+    /// into the new one. It throws `CancellationError` when the caller's run ended meanwhile.
+    public func synchronizeChanges(
+        generation: String,
+        isEnabled: @escaping @MainActor @Sendable () -> Bool,
+        settingAside: @MainActor () async throws -> Void
+    ) async throws -> ClipboardSyncResult {
+        do {
+            return try await synchronizeChanges(generation: generation, isEnabled: isEnabled)
+        } catch ClipboardCloudError.syncGenerationChanged {
+            try await settingAside()
+            guard isEnabled() else { throw CancellationError() }
+            return try await synchronizeChanges(generation: generation, isEnabled: isEnabled)
+        }
     }
 
     /// Holds an admission across the account check, so a `stop()` or unbinding during it ends this
@@ -374,10 +393,11 @@ package enum ClipboardBindingResetStep: Sendable {
                 }
                 _ = try await store.merge(ClipboardHistoryState(entries: acknowledgments))
                 let (latest, latestRevision) = try await store.loadWithRevision()
+                try checkCurrentRun(run.id, isEnabled: isEnabled)
                 var acknowledgedLocal = local
                 acknowledgedLocal.merge(ClipboardHistoryState(entries: acknowledgments))
                 if latest != acknowledgedLocal { continue }
-                if !uploaded, let latestRevision, latestRevision == startingRevision, isCurrentRun(run.id) {
+                if !uploaded, let latestRevision, latestRevision == startingRevision {
                     settled = ClipboardSettledSync(revision: latestRevision, remote: remote,
                                                    sharedFiles: shared.entries.flatMap(\.ownedFiles))
                 }

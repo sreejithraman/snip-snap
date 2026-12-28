@@ -77,7 +77,7 @@ final class AppModelCLITests: StoreBackedTestCase {
         let library = InMemorySnipLibrary(snips: [snip])
         let scheduled = expectation(description: "Cloud sync scheduled after committed update")
         let cloud = MacOptionalCloudSyncHandlerProbe(onSchedule: { scheduled.fulfill() })
-        let model = AppModel(library: library, defaults: defaults(), cloudSyncHandler: cloud)
+        let model = AppModel(library: library, defaults: defaults(), librarySync: cloud, attachmentHandler: cloud)
         await model.reload()
         await library.failAfterNextWrite()
 
@@ -103,7 +103,7 @@ final class AppModelCLITests: StoreBackedTestCase {
         let library = InMemorySnipLibrary(snips: [])
         let scheduled = expectation(description: "Cloud sync scheduled after committed add")
         let cloud = MacOptionalCloudSyncHandlerProbe(onSchedule: { scheduled.fulfill() })
-        let model = AppModel(library: library, defaults: defaults(), cloudSyncHandler: cloud)
+        let model = AppModel(library: library, defaults: defaults(), librarySync: cloud, attachmentHandler: cloud)
         let request = SnipCLIRequest(
             action: .add(content: "  Committed add  ", list: nil, agentContext: nil),
             scopeToken: model.cliScopeToken

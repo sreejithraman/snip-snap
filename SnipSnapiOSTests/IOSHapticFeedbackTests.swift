@@ -235,8 +235,8 @@ final class IOSHapticFeedbackTests: XCTestCase {
             let session = IOSAppSession(
                 library: library,
                 syncedContentSettings: SyncedContentSettingsModel(mode: .iCloudSync),
-                cloudSyncSession: IOSCloudSyncSessionProbe(result: .noChange, activeLibrary: library),
-                cloudSyncHandler: handler,
+                cloudSyncSession: IOSCloudSyncSessionProbe(result: .noChange, activeLibrary: library).makeSession(),
+                attachmentHandler: handler,
                 haptics: feedback
             )
             let model = session.model

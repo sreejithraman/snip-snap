@@ -15,7 +15,7 @@ final class CloudLibraryReadCountTests: XCTestCase {
     let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
     try await persistence.seedEmptyActiveStore(
       namespace: descriptor.namespace(cloudScope: "private", accountLineage: "account").binding)
-    let handler = SnipSnapCloudSyncHandler(
+    let handler = SnipSnapCloudAttachmentHandler(
       persistence: { persistence },
       controlTransport: FakeCloudControlTransport(server: FakeCloudServer()),
       accountStateSource: nil,

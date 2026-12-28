@@ -680,21 +680,20 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: snips),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         return (snips, handler, model)
     }
 }
 
-private actor GatedMacAttachmentHandler: OptionalCloudSyncHandling {
+private actor GatedMacAttachmentHandler: SyncedAttachmentHandling {
     private let url: URL
     private var preparationCount = 0
     private var preparationContinuations: [CheckedContinuation<URL, Error>] = []
 
     init(url: URL) { self.url = url }
 
-    func syncWhenPossible() async {}
     func isCloudSyncActive() async throws -> Bool { true }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { [:] }
 

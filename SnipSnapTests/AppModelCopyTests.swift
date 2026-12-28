@@ -145,7 +145,7 @@ extension AppModelTests {
         let model = AppModel(
             library: library,
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         model.selection = [snip.id]
@@ -715,7 +715,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [snip]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         model.selection = [snip.id]

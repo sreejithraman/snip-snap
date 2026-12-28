@@ -162,8 +162,8 @@ extension IOSAppModel {
                 if let fallbackLocalURL, isAvailablePreparedAttachment(fallbackLocalURL) {
                     return fallbackLocalURL
                 }
-                guard let cloudSyncHandler else { return nil }
-                let url = try await cloudSyncHandler.prepareSyncedAttachment(attachmentID, for: .copy)
+                guard let attachmentHandler else { return nil }
+                let url = try await attachmentHandler.prepareSyncedAttachment(attachmentID, for: .copy)
                 guard attachmentSourceRevision == sourceRevision, !Task.isCancelled else { return nil }
                 return url
             } catch {
@@ -183,7 +183,7 @@ extension IOSAppModel {
         let localURL = [fallbackLocalURL, attachmentURLs[attachmentID]]
             .compactMap { $0 }
             .first(where: isAvailablePreparedAttachment)
-        guard let cloudSyncHandler else { return localURL }
+        guard let attachmentHandler else { return localURL }
         let source = cloudAttachmentKnowledge.source
         if source == .libraryFiles {
             return localURL
@@ -202,7 +202,7 @@ extension IOSAppModel {
         attachmentTransferStates[attachmentID] = .syncing
         let identity = preparedAttachmentIdentity(for: attachmentID)
         do {
-            let url = try await cloudSyncHandler.prepareSyncedAttachment(attachmentID, for: use)
+            let url = try await attachmentHandler.prepareSyncedAttachment(attachmentID, for: use)
             guard attachmentSourceRevision == sourceRevision else { return nil }
             let currentIdentity = preparedAttachmentIdentity(for: attachmentID)
             if let identity, let currentIdentity, identity != currentIdentity {
@@ -327,7 +327,7 @@ extension IOSAppModel {
 
     func refreshAttachmentTransferStates() async {
         guard let revision = attachmentSourceRevision else { return }
-        guard let cloudSyncHandler else {
+        guard let attachmentHandler else {
             cloudAttachmentKnowledge = .known(.libraryFiles)
             replaceAttachmentTransferStates(with: Dictionary(uniqueKeysWithValues:
                 attachmentURLs.keys.map { ($0, .available) }
@@ -340,7 +340,7 @@ extension IOSAppModel {
         // A failed read keeps the last known states while iCloud is unavailable.
         let isActive: Bool
         do {
-            isActive = try await cloudSyncHandler.isCloudSyncActive()
+            isActive = try await attachmentHandler.isCloudSyncActive()
         } catch {
             guard attachmentSourceRevision == revision, cloudAttachmentKnowledge.refresh == refresh else { return }
             if case .iCloudSync = lastKnown {
@@ -370,7 +370,7 @@ extension IOSAppModel {
         )
         let states: [UUID: SyncedAttachmentTransferState]
         do {
-            states = try await cloudSyncHandler.syncedAttachmentStates()
+            states = try await attachmentHandler.syncedAttachmentStates()
         } catch {
             guard attachmentSourceRevision == revision, cloudAttachmentKnowledge.refresh == refresh else { return }
             cloudAttachmentKnowledge = .known(.iCloudSync(statesAreCurrent: false))

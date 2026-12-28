@@ -7,7 +7,7 @@ import SnipSnapPersistence
 /// One connected library. All callbacks, including late downloads and sync
 /// completions, stay bound to this instance even when another library is shown.
 @MainActor @Observable
-public final class LibraryAccount: Identifiable {
+public final class LibraryAccount: Identifiable, LibrarySyncing {
   public nonisolated let id: UUID
   public internal(set) var name: String
   public let rootURL: URL
@@ -19,7 +19,7 @@ public final class LibraryAccount: Identifiable {
   public private(set) var recoveryScope: SnipRecoveryScope?
   public let shareImports: ShareImportStore?
   public let settings: SyncedContentSettingsModel
-  public private(set) var syncHandler: (any OptionalCloudSyncHandling)?
+  public private(set) var attachmentHandler: (any SyncedAttachmentHandling)?
   @ObservationIgnored public var onReload: (@MainActor @Sendable (SnipSnapCloudActiveLibrary?) async -> Void)?
 
   let client: CloudWebSession?
@@ -110,11 +110,7 @@ public final class LibraryAccount: Identifiable {
     settings.setEnableCompletionAction { [weak self] in
       try await self?.reloadStore()
     }
-    syncHandler = lifecycle.makeCloudSyncHandler(
-      operationGate: operationGate, syncWhenPossible: { [weak self] in await self?.refresh() },
-      retrySyncWhenPossible: { [weak self] in await self?.retry() },
-      scheduleSyncAfterLocalChange: { [weak self] in self?.schedule() }
-    )
+    attachmentHandler = lifecycle.makeAttachmentHandler(operationGate: operationGate)
   }
 
   private nonisolated static func issue(for error: any Error) -> SyncedContentSyncIssue {
@@ -134,6 +130,11 @@ public final class LibraryAccount: Identifiable {
     recoveryScope = active.recoveryScope
     await onReload?(active)
   }
+
+  /// Nil when this device can't connect the account.
+  public var librarySync: (any LibrarySyncing)? { session == nil ? nil : self }
+
+  public func scheduleAfterLocalChange() async { schedule() }
 
   /// Coalesce local edits without keeping the editor waiting for the network.
   func schedule() {

@@ -24,11 +24,16 @@ public struct SyncedAttachmentCacheSnapshot: Equatable, Sendable {
     }
 }
 
-/// One main-app owner for optional sync and verified, on-demand attachment files.
-public protocol OptionalCloudSyncHandling: Sendable {
-    func syncWhenPossible() async
-    func retrySyncWhenPossible() async
-    func scheduleSyncAfterLocalChange() async
+/// Asks one library to sync. This device's library and each additional account sync differently.
+public protocol LibrarySyncing: AnyObject, Sendable {
+    /// The user's Try Again: waits for a full pass.
+    func retry() async
+    /// Returns without waiting for the network.
+    func scheduleAfterLocalChange() async
+}
+
+/// Verified, on-demand attachment files for one synced library.
+public protocol SyncedAttachmentHandling: Sendable {
     func isCloudSyncActive() async throws -> Bool
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState]
     func prepareSyncedAttachment(_ id: UUID, for use: SyncedAttachmentUse) async throws -> URL
@@ -36,21 +41,13 @@ public protocol OptionalCloudSyncHandling: Sendable {
     func clearDownloadedFiles(ifRevision revision: String, in scope: SnipRecoveryScope) async throws -> Bool
 }
 
-public extension OptionalCloudSyncHandling {
+public extension SyncedAttachmentHandling {
     func downloadedAttachmentCache(in scope: SnipRecoveryScope) async throws -> SyncedAttachmentCacheSnapshot {
         throw SnipLibraryError.transferUnsupported
     }
 
     func clearDownloadedFiles(ifRevision revision: String, in scope: SnipRecoveryScope) async throws -> Bool {
         throw SnipLibraryError.transferUnsupported
-    }
-
-    func retrySyncWhenPossible() async {
-        await syncWhenPossible()
-    }
-
-    func scheduleSyncAfterLocalChange() async {
-        await syncWhenPossible()
     }
 }
 

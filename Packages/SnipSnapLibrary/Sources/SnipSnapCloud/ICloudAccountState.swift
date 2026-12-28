@@ -33,9 +33,8 @@ package struct FixedICloudAccountStateSource: ICloudAccountStateSource {
     }
 }
 
-/// App sync actions and on-demand attachment access for the active library.
-public actor SnipSnapCloudSyncHandler: OptionalCloudSyncHandling {
-    public typealias SyncAction = @MainActor @Sendable () async -> Void
+/// On-demand attachment access for the active library.
+public actor SnipSnapCloudAttachmentHandler: SyncedAttachmentHandling {
     package typealias AttachmentCoordinatorFactory = @Sendable (
         SwiftDataSnipLibrary,
         CloudSyncNamespace,
@@ -48,9 +47,6 @@ public actor SnipSnapCloudSyncHandler: OptionalCloudSyncHandling {
     private let ownerName: String
     private let reservedZones: Set<CloudZoneID>
     private let operationGate: AsyncOperationGate
-    private let syncAction: SyncAction?
-    private let retryAction: SyncAction?
-    private let scheduleAction: SyncAction?
 
     private struct AttachmentBinding {
         let storeID: UUID
@@ -67,10 +63,7 @@ public actor SnipSnapCloudSyncHandler: OptionalCloudSyncHandling {
         makeAttachmentCoordinator: @escaping AttachmentCoordinatorFactory,
         ownerName: String = CKCurrentUserDefaultName,
         reservedZones: Set<CloudZoneID> = [CloudCollectionAssembly.productionControlID.zone],
-        operationGate: AsyncOperationGate = AsyncOperationGate(),
-        syncWhenPossible: SyncAction? = nil,
-        retrySyncWhenPossible: SyncAction? = nil,
-        scheduleSyncAfterLocalChange: SyncAction? = nil
+        operationGate: AsyncOperationGate = AsyncOperationGate()
     ) {
         self.persistence = persistence
         self.controlTransport = controlTransport
@@ -79,16 +72,7 @@ public actor SnipSnapCloudSyncHandler: OptionalCloudSyncHandling {
         self.ownerName = ownerName
         self.reservedZones = reservedZones
         self.operationGate = operationGate
-        syncAction = syncWhenPossible
-        retryAction = retrySyncWhenPossible
-        scheduleAction = scheduleSyncAfterLocalChange
     }
-
-    public func syncWhenPossible() async { await syncAction?() }
-
-    public func retrySyncWhenPossible() async { await (retryAction ?? syncAction)?() }
-
-    public func scheduleSyncAfterLocalChange() async { await (scheduleAction ?? syncAction)?() }
 
     public func isCloudSyncActive() async throws -> Bool {
         try await operationGate.withLease { try await self.cloudSyncIsActive() }

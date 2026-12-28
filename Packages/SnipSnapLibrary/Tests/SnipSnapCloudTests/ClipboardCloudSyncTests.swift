@@ -210,10 +210,11 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     init(retry: CloudKitOperationRetry = CloudKitOperationRetry(),
          resetStep: @escaping @MainActor (ClipboardBindingResetStep) async throws -> Void = { _ in },
          accountState: (any ICloudAccountStateSource)? = nil,
+         onStoreStep: @escaping @Sendable (ClipboardHistoryStep) throws -> Void = { _ in },
          makeTransport: @escaping @Sendable (String) -> any ClipboardCloudTransport) {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         files = ClipboardFileStore(rootURL: root.appendingPathComponent("ClipboardFiles"))
-        store = ClipboardHistoryStore(url: root.appendingPathComponent("clipboard.json"), fileStore: files)
+        store = ClipboardHistoryStore(url: root.appendingPathComponent("clipboard.json"), fileStore: files, onStep: onStoreStep)
         sync = ClipboardCloudSyncService(store: store, syncRootURL: root, makeTransport: makeTransport,
                                          accountState: accountState, retry: retry, resetStep: resetStep)
     }
@@ -238,7 +239,7 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     /// One pass as the Mac app runs it: the history it returned, or nil when nothing changed.
     func runForChanges(scope: String = "account-generation-A") async throws -> ClipboardHistoryState? {
         switch try await sync.synchronizeChanges(generation: scope, isEnabled: { true }) {
-        case .updated(let history): history
+        case .updated(let history), .skipped(let history): history
         case .unchanged: nil
         }
     }
@@ -629,6 +630,59 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         try await client.store.insert(newer); try await client.run(scope: second)
         #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
         #expect(try Data(contentsOf: bindingURL) == JSONEncoder().encode(second))
+    }
+    @Test func syncFollowsANewGenerationAfterItsCallerSetsHistoryAside() async throws {
+        let first = namespaceKey(account: "account-A", generation: UUID())
+        let second = namespaceKey(account: "account-A", generation: UUID())
+        let firstCloud = ClipboardTestCloud(); let secondCloud = ClipboardTestCloud()
+        let client = ClipboardClient(makeTransport: { $0 == first ? firstCloud : secondCloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let older = entry("first generation"); let newer = entry("second generation")
+        try await client.store.insert(older); try await client.run(scope: first)
+        var setAsides = 0
+        var settled = false
+
+        let result = try await client.sync.synchronizeChanges(generation: second, isEnabled: { true }, settingAside: {
+            setAsides += 1
+            try await client.sync.resetAccountBinding()
+            try await client.store.insert(newer)
+        })
+
+        #expect(setAsides == 1)
+        guard case .updated(let synced) = result else { Issue.record("\(result)"); return }
+        #expect(synced.entries.map(\.id) == [newer.id])
+        #expect(try await setAsideEntryIDs(in: client.root) == [[older.id]])
+        #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
+
+        // The next pass settles what the upload changed; the one after has nothing to report.
+        for _ in 0..<2 {
+            let later = try await client.sync.synchronizeChanges(
+                generation: second, isEnabled: { true }, settingAside: { setAsides += 1 }
+            )
+            settled = if case .unchanged = later { true } else { false }
+        }
+        #expect(settled)
+        #expect(setAsides == 1)
+    }
+    @Test func turningSyncOffWhileHistoryIsSetAsideEndsTheRunBeforeItUploads() async throws {
+        let first = namespaceKey(account: "account-A", generation: UUID())
+        let second = namespaceKey(account: "account-A", generation: UUID())
+        let firstCloud = ClipboardTestCloud(); let secondCloud = ClipboardTestCloud()
+        let client = ClipboardClient(makeTransport: { $0 == first ? firstCloud : secondCloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        try await client.store.insert(entry("first generation")); try await client.run(scope: first)
+        let optIn = ClipboardUnobservedOptIn()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await client.sync.synchronizeChanges(generation: second, isEnabled: { optIn.isOn }, settingAside: {
+                try await client.sync.resetAccountBinding()
+                try await client.store.insert(entry("waiting copy"))
+                optIn.isOn = false
+            })
+        }
+
+        #expect(await secondCloud.fetchCount() == 0)
+        #expect(try await client.store.load().entries.count == 1)
     }
     /// Another copy of the Mac app can be inside its first save, with no history file there yet.
     @Test func aFirstSaveInAnotherAppCopyIsSetAsideByAReset() async throws {
@@ -1187,6 +1241,25 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let stored = try await client.store.load().entries
         #expect(stored.count == 1)
         #expect(stored.allSatisfy { !$0.hasBeenShared })
+    }
+
+    @Test func runStoppedDuringItsLastLocalWriteReportsNoUpdate() async throws {
+        let cloud = ClipboardTestCloud()
+        let isOn = Mutex(true)
+        let stopsAtNextWrite = Mutex(false)
+        let client = ClipboardClient(onStoreStep: { step in
+            guard step == .indexReplaced, stopsAtNextWrite.withLock({ $0 }) else { return }
+            isOn.withLock { $0 = false }
+        }, makeTransport: { _ in cloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let clip = entry("uploaded as sync turned off")
+        try await client.store.insert(clip)
+        stopsAtNextWrite.withLock { $0 = true }
+
+        await #expect(throws: CancellationError.self) { try await client.run(isEnabled: { isOn.withLock { $0 } }) }
+
+        #expect(Set(try await cloud.fetch().entries.keys) == [clip.id])
+        #expect(try await client.store.load().entries.map(\.hasBeenShared) == [true])
     }
 
     @Test func finishedRunStopsWatchingItsOptIn() async throws {

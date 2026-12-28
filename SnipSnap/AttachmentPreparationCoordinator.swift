@@ -4,14 +4,14 @@ import SnipSnapCore
 @MainActor
 final class AttachmentPreparationCoordinator {
     private var cachedURLs: [UUID: URL] = [:]
-    private var cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private var attachmentHandler: (any SyncedAttachmentHandling)?
 
-    init(cloudSyncHandler: (any OptionalCloudSyncHandling)?) {
-        self.cloudSyncHandler = cloudSyncHandler
+    init(attachmentHandler: (any SyncedAttachmentHandling)?) {
+        self.attachmentHandler = attachmentHandler
     }
 
-    func setCloudSyncHandler(_ handler: (any OptionalCloudSyncHandling)?) {
-        cloudSyncHandler = handler
+    func setAttachmentHandler(_ handler: (any SyncedAttachmentHandling)?) {
+        attachmentHandler = handler
     }
 
     func cachedURL(for attachment: SnipAttachment) -> URL? {
@@ -40,10 +40,10 @@ final class AttachmentPreparationCoordinator {
                 prepared[attachment.id] = fallback
                 continue
             }
-            guard let cloudSyncHandler else {
+            guard let attachmentHandler else {
                 throw SnipLibraryError.attachmentCopyFailed
             }
-            let url = try await cloudSyncHandler.prepareSyncedAttachment(
+            let url = try await attachmentHandler.prepareSyncedAttachment(
                 attachment.id,
                 for: use
             )

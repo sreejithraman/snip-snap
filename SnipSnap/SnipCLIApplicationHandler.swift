@@ -20,7 +20,8 @@ final class SnipCLIApplicationHandler {
     private let syncedContentSettings: SyncedContentSettingsModel
     private let clipboardSyncSettings: SyncedContentSettingsModel
     private let updates: SnipCLIApplicationUpdates
-    private let cloudSyncHandler: (any OptionalCloudSyncHandling)?
+    private let librarySync: (any LibrarySyncing)?
+    private let attachmentHandler: (any SyncedAttachmentHandling)?
     private let activeScopeToken: @MainActor () async throws -> String
     private let panel: @MainActor () -> NSWindow?
 
@@ -30,7 +31,8 @@ final class SnipCLIApplicationHandler {
         syncedContentSettings: SyncedContentSettingsModel,
         clipboardSyncSettings: SyncedContentSettingsModel? = nil,
         updates: SnipCLIApplicationUpdates,
-        cloudSyncHandler: (any OptionalCloudSyncHandling)?,
+        librarySync: (any LibrarySyncing)?,
+        attachmentHandler: (any SyncedAttachmentHandling)?,
         activeScopeToken: @escaping @MainActor () async throws -> String,
         panel: @escaping @MainActor () -> NSWindow?
     ) {
@@ -39,7 +41,8 @@ final class SnipCLIApplicationHandler {
         self.syncedContentSettings = syncedContentSettings
         self.clipboardSyncSettings = clipboardSyncSettings ?? syncedContentSettings
         self.updates = updates
-        self.cloudSyncHandler = cloudSyncHandler
+        self.librarySync = librarySync
+        self.attachmentHandler = attachmentHandler
         self.activeScopeToken = activeScopeToken
         self.panel = panel
     }
@@ -126,10 +129,10 @@ final class SnipCLIApplicationHandler {
                 await syncedContentSettings.enableICloudSync()
             } else {
                 guard syncedContentSettings.canSyncNow || syncedContentSettings.canEnable,
-                      let cloudSyncHandler else {
+                      let librarySync else {
                     throw cliApplicationError("iCloud sync is busy or unavailable. Check sync status.")
                 }
-                await cloudSyncHandler.retrySyncWhenPossible()
+                await librarySync.retry()
             }
             return try await syncTransitionReceipt(request)
         case .clipboardSyncStatus: return receipt(cliClipboardSyncResult())
@@ -192,9 +195,9 @@ final class SnipCLIApplicationHandler {
         case .clearAttachmentCache(let revision, let confirmed):
             guard confirmed else { throw cliApplicationError("Clearing the attachment cache requires --yes.") }
             try validateCLIApplicationScope(request)
-            guard let cloudSyncHandler else { throw cliApplicationError("The iCloud attachment cache is unavailable.") }
+            guard let attachmentHandler else { throw cliApplicationError("The iCloud attachment cache is unavailable.") }
             let sourceScope = model.attachmentSourceScope
-            guard try await cloudSyncHandler.clearDownloadedFiles(ifRevision: revision, in: sourceScope) else {
+            guard try await attachmentHandler.clearDownloadedFiles(ifRevision: revision, in: sourceScope) else {
                 throw cliApplicationError("The state changed. Read its status again and use the latest revision with a new request ID.")
             }
             return receipt(try await cliAttachmentCacheResult(request), message: "Cleared downloaded attachments.")
@@ -435,9 +438,9 @@ final class SnipCLIApplicationHandler {
     private func cliAttachmentCacheResult(_ request: SnipCLIRequest) async throws -> SnipCLIApplicationResult {
         try validateCLIApplicationScope(request)
         let sourceScope = model.attachmentSourceScope
-        let snapshot = try await cloudSyncHandler?.downloadedAttachmentCache(in: sourceScope)
+        let snapshot = try await attachmentHandler?.downloadedAttachmentCache(in: sourceScope)
         try validateCLIApplicationScope(request)
-        var values = ["available": String(cloudSyncHandler != nil), "scope": model.cliScopeToken]
+        var values = ["available": String(attachmentHandler != nil), "scope": model.cliScopeToken]
         for (id, state) in snapshot?.states ?? [:] {
             values["attachment.\(id.uuidString)"] = String(describing: state)
         }

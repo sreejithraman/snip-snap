@@ -17,7 +17,7 @@ extension AppModelTests {
             let added = try await repository.add(content: "Captured text", origin: .quickEntry, attachmentURLs: files)
             let snip = try XCTUnwrap(added)
             let handler = MacHeldAttachmentStatusHandler()
-            let model = AppModel(library: repository, defaults: defaults(), cloudSyncHandler: handler)
+            let model = AppModel(library: repository, defaults: defaults(), librarySync: handler, attachmentHandler: handler)
             await model.waitForInitialLoad()
             let reading = Task { try await handler.syncedAttachmentStates() }
             let deadline = ContinuousClock.now + .seconds(2)
@@ -179,7 +179,7 @@ extension AppModelTests {
         let model = AppModel(
             library: repository,
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -198,7 +198,8 @@ extension AppModelTests {
         let model = AppModel(
             library: repository,
             defaults: defaults(),
-            cloudSyncHandler: handler
+            librarySync: handler,
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -249,7 +250,7 @@ extension AppModelTests {
                 attachmentURLs: [first.id: directory, second.id: symlink]
             ),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -288,7 +289,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [snip]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -329,7 +330,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [try XCTUnwrap(added)]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -368,7 +369,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [try XCTUnwrap(added)]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
 
@@ -407,7 +408,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [added]),
             defaults: defaults(),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.reload()
@@ -456,7 +457,7 @@ extension AppModelTests {
         let model = AppModel(
             library: InMemorySnipLibrary(snips: [first, second]),
             defaults: defaults(),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.reload()
         model.selection = [first.id, second.id]

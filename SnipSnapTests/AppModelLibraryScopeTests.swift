@@ -772,7 +772,7 @@ extension AppModelTests {
         let syncRequested = expectation(description: "The saved choice requests one sync")
         let model = AppModel(
             library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("cloud"),
-            cloudSyncHandler: MacOptionalCloudSyncHandlerProbe(onSchedule: { syncRequested.fulfill() })
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { syncRequested.fulfill() })
         )
         await model.waitForInitialLoad()
         await library.failNextCheckedRead()

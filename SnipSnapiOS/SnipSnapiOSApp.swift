@@ -67,14 +67,6 @@ struct SnipSnapiOSApp: App {
             ) as? String
         )
 #endif
-        let syncActionBridge = IOSCloudSyncActionBridge()
-        let productionCloudSyncHandler = cloudServices.makeCloudSyncHandler(
-            syncWhenPossible: { await syncActionBridge.syncWhenPossible() },
-            retrySyncWhenPossible: { await syncActionBridge.retrySyncWhenPossible() },
-            scheduleSyncAfterLocalChange: {
-                await syncActionBridge.scheduleSyncAfterLocalChange()
-            }
-        )
         let device = IOSAppSession(
             library: startup.library,
             previewBackupImport: startup.previewBackupImport,
@@ -83,12 +75,11 @@ struct SnipSnapiOSApp: App {
             startupError: startup.error,
             syncedContentSettings: cloudServices.syncedContentSettings,
             cloudSyncSession: cloudServices.syncSession,
-            cloudSyncHandler: productionCloudSyncHandler,
+            attachmentHandler: cloudServices.attachmentHandler,
             clipboardRootURL: startup.clipboardRootURL,
             clipboardSyncRootURL: startup.syncModeRootURL,
             clipboardContainerIdentifier: Bundle.main.object(forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier") as? String
         )
-        syncActionBridge.session = device
         let accounts = LibraryAccounts(
             libraryRootURL: startup.libraryRootURL,
             attachmentCacheRootURL: startup.attachmentCacheRootURL,

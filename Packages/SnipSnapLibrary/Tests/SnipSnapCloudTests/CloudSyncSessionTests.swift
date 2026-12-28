@@ -272,11 +272,7 @@ final class CloudSyncSessionTests: XCTestCase {
       sourceLibrary: PausingSourceLibrary(base: local, probe: probe)
     )
     let session = try XCTUnwrap(services.syncSession)
-    let handler = try XCTUnwrap(services.makeCloudSyncHandler(
-      syncWhenPossible: {},
-      retrySyncWhenPossible: {},
-      scheduleSyncAfterLocalChange: {}
-    ))
+    let handler = try XCTUnwrap(services.attachmentHandler)
     let enable = Task {
       do {
         let outcome = try await session.enableICloudSync()

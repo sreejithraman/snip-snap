@@ -490,6 +490,71 @@ extension ClipboardHistoryTests {
         XCTAssertFalse(uploaded.contains(older.id))
     }
 
+    func testTurningSyncOffDuringTheSetAsideKeepsTheNewCopyWaitingToSync() async throws {
+        let copiedText = "copied during the set-aside"
+        let gate = ClipboardBindingResetGate(holding: .historyCleared)
+        let (fixture, run) = try await syncHeldAtHistoryCleared(
+            syncing: [clipboardEntry("first generation")], gate: gate
+        )
+        let history = fixture.history
+
+        writeText(copiedText, to: fixture.pasteboard)
+        history.poll()
+        fixture.mainSync.isOn = false
+        await finishHeldSync(run, releasing: gate, history: history)
+
+        let copy = try XCTUnwrap(history.entries.first { $0.text == copiedText })
+        XCTAssertTrue(history.pendingUploadIDs.contains(copy.id))
+        let uploaded = await fixture.secondCloud.uploadedEntryIDs
+        XCTAssertEqual(uploaded, [])
+    }
+
+    func testTurningSyncOffBeforeTheRunStartsKeepsEntriesWaitingToSync() async throws {
+        let context = try makeContext()
+        let history = context.history
+        // Sync is off only as the run starts, like a turn-off that then fails.
+        let mainSync = ClipboardMainSyncSwitch()
+        let cloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
+        var turnsOffAsTheRunStarts = true
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: context.storeURL.deletingLastPathComponent()
+                .appendingPathComponent("SyncMode", isDirectory: true),
+            mainEnabled: {
+                defer { mainSync.isOn = true }
+                return mainSync.isOn
+            },
+            generation: {
+                if turnsOffAsTheRunStarts { await MainActor.run { mainSync.isOn = false } }
+                return "account-generation-A"
+            },
+            makeCloudService: { store, _, rootURL in
+                ClipboardCloudSyncService(store: store, syncRootURL: rootURL, makeTransport: { _ in cloud })
+            }
+        )
+        writeText("not uploaded yet", to: context.pasteboard)
+        history.poll()
+        await history.flushPersistence()
+        history.setSyncEnabled(true)
+        history.stopSync()
+        let entry = try XCTUnwrap(history.entries.first)
+        XCTAssertTrue(history.pendingUploadIDs.contains(entry.id))
+
+        await history.syncNow()
+
+        XCTAssertTrue(history.pendingUploadIDs.contains(entry.id))
+        XCTAssertNil(history.syncError)
+        let uploadedWhileOff = await cloud.uploadedEntryIDs
+        XCTAssertEqual(uploadedWhileOff, [])
+
+        turnsOffAsTheRunStarts = false
+        await history.syncNow()
+
+        let uploaded = await cloud.uploadedEntryIDs
+        XCTAssertEqual(uploaded, [entry.id])
+        XCTAssertFalse(history.pendingUploadIDs.contains(entry.id))
+    }
+
     func testCopyOfASetAsideEntryDuringTheSetAsideIsNotRecapturedIntoTheNewHistory() async throws {
         let olderText = "first generation"
         let older = clipboardEntry(olderText)

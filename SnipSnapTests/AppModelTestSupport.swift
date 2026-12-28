@@ -254,7 +254,7 @@ enum MacAttachmentPreparationError: Error {
     case unavailable
 }
 
-actor MacOptionalCloudSyncHandlerProbe: OptionalCloudSyncHandling {
+actor MacOptionalCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
     private var requests: [MacAttachmentPreparationRequest] = []
     private let urls: [UUID: URL]
     private var failuresRemaining: Int
@@ -272,8 +272,8 @@ actor MacOptionalCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         self.onSchedule = onSchedule
     }
 
-    func syncWhenPossible() async { syncCalls += 1 }
-    func scheduleSyncAfterLocalChange() async {
+    func retry() async { syncCalls += 1 }
+    func scheduleAfterLocalChange() async {
         scheduleCalls += 1
         onSchedule?()
     }
@@ -298,12 +298,12 @@ actor MacOptionalCloudSyncHandlerProbe: OptionalCloudSyncHandling {
     func preparationRequests() -> [MacAttachmentPreparationRequest] { requests }
 }
 
-actor MacHeldAttachmentStatusHandler: OptionalCloudSyncHandling {
+actor MacHeldAttachmentStatusHandler: SyncedAttachmentHandling, LibrarySyncing {
     private var release: CheckedContinuation<Void, Never>?
     private(set) var isReadHeld = false
     private(set) var explicitSyncs = 0
-    func syncWhenPossible() async { explicitSyncs += 1 }
-    func scheduleSyncAfterLocalChange() async {}
+    func retry() async { explicitSyncs += 1 }
+    func scheduleAfterLocalChange() async {}
     func isCloudSyncActive() async throws -> Bool { true }
     func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] {
         isReadHeld = true

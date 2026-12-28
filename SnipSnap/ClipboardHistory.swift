@@ -301,13 +301,6 @@ private struct ClipboardCaptureAttempt {
     }
 }
 
-/// Only the current run can change history or report an error.
-private enum ClipboardSyncPhase: Equatable {
-    case disabled
-    case idle
-    case syncing(id: UUID)
-}
-
 /// A set-aside is queued or running. Captures wait for the history that follows it, and
 /// retired history takes no edit.
 private enum ClipboardHistoryHandoff: Equatable {
@@ -368,9 +361,7 @@ final class ClipboardHistory: ObservableObject {
     private static let exclusionsKey = "clipboardExcludedApplications"
     @Published private(set) var persistenceError: String?
     var clipboardSyncEnabled: Bool { syncPhase != .disabled }
-    var isSyncing: Bool {
-        if case .syncing = syncPhase { true } else { false }
-    }
+    var isSyncing: Bool { syncPhase.isSyncing }
     @Published private(set) var filePreviewRevision = 0
     @Published private(set) var syncError: String?
     @Published private(set) var pendingUploadIDs: Set<UUID> = [] {
@@ -667,25 +658,24 @@ final class ClipboardHistory: ObservableObject {
             await flushPersistence()
             guard syncPhase == run, let generation = try await syncGeneration?(),
                   syncPhase == run else { return }
-            func synchronizeHistory() async throws -> ClipboardSyncResult {
-                try await cloudService.synchronizeChanges(
-                    generation: generation,
-                    isEnabled: { [self] in syncIsActive }
-                )
-            }
-            let result: ClipboardSyncResult
-            do {
-                result = try await synchronizeHistory()
-            } catch ClipboardCloudError.syncGenerationChanged {
-                // Set-aside history never uploads into the new sync generation.
-                try await setAsideCloudHistory()
-                guard syncPhase == run else { return }
-                result = try await synchronizeHistory()
-            }
+            let result = try await cloudService.synchronizeChanges(
+                generation: generation,
+                isEnabled: { [self] in syncIsActive },
+                settingAside: {
+                    try await setAsideCloudHistory()
+                    guard syncPhase == run else { throw CancellationError() }
+                }
+            )
             guard syncPhase == run else { return }
-            if case .updated(let updated) = result {
+            switch result {
+            case .skipped(let local):
+                mergeCommittedHistory(local)
+                return
+            case .updated(let updated):
                 mergeCommittedHistory(updated)
                 syncedEntryIDs = Set(updated.entries.map(\.id))
+            case .unchanged:
+                break
             }
             // Setting these redraws every clipboard view, so an idle pass leaves them alone.
             if !pendingUploadIDs.isDisjoint(with: syncedEntryIDs) { pendingUploadIDs.subtract(syncedEntryIDs) }

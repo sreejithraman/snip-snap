@@ -22,7 +22,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let second = Snip(content: "Second copy", origin: .quickEntry, attachments: [attachment])
         let library = ModelTestLibrary(snips: [first, second], attachmentURLs: [attachment.id: file])
         let handler = HeldAttachmentStatusHandler()
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, attachmentHandler: handler)
         await model.load()
         await handler.holdNextRead(queuesActiveReads: true)
         let pasteboard = RecordingPasteboard()
@@ -81,7 +81,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let attachments = snip.attachments
         let handler = IOSCloudSyncHandlerProbe(states: Dictionary(uniqueKeysWithValues:
             attachments.map { ($0.id, .waiting) }))
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, attachmentHandler: handler)
         await model.load()
         // The Simulator's pasteboard service sometimes can't open what it stored, so read the providers directly.
         let pasteboard = SilentItemProviderPasteboard()
@@ -152,7 +152,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             let library = ModelTestLibrary(snips: [snip])
             let handler = IOSCloudSyncHandlerProbe(states: Dictionary(uniqueKeysWithValues:
                 attachments.map { ($0.id, .waiting) }))
-            let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+            let model = IOSAppModel(library: library, attachmentHandler: handler)
             await model.load()
             let pasteboard = RecordingPasteboard()
             let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -203,7 +203,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let attachment = try testAttachment(id: UUID(), fileName: "new.txt")
         let current = Snip(content: "New source", origin: .quickEntry, attachments: [attachment])
         let handler = HeldAttachmentStatusHandler(states: [attachment.id: .waiting], urls: [attachment.id: file])
-        let model = IOSAppModel(library: ModelTestLibrary(), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(), attachmentHandler: handler)
         await model.load()
         await handler.holdNextRead()
         let replacing = Task { await model.replaceLibrary(ModelTestLibrary(snips: [current]), recoveryScope: nil) }
@@ -252,7 +252,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let library = ModelTestLibrary(snips: [snip])
         let handler = IOSCloudSyncHandlerProbe(states: Dictionary(uniqueKeysWithValues:
             attachments.map { ($0.id, .waiting) }))
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, attachmentHandler: handler)
         await model.load()
         let pasteboard = RecordingPasteboard()
         let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -311,7 +311,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let attachment = try testAttachment(id: UUID(), fileName: "previous.txt")
         let snip = Snip(content: "Previous snapshot", origin: .quickEntry, attachments: [attachment])
         let handler = IOSCloudSyncHandlerProbe(states: [attachment.id: .waiting])
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         // Keep matching IDs and versions so a source check must distinguish the replacement.
         let replacement = ModelTestLibrary(snips: [snip])
@@ -351,7 +351,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             let snip = Snip(content: "Retired copy", origin: .quickEntry, attachments: attachments)
             let handler = IOSCloudSyncHandlerProbe(states: Dictionary(uniqueKeysWithValues:
                 attachments.map { ($0.id, .waiting) }))
-            let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+            let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
             await model.load()
             let pasteboard = RecordingPasteboard()
             let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -397,7 +397,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let snapshot = try await library.checkedSnapshot(sortedBy: .manual)
         let snip = try XCTUnwrap(snapshot.snips.first)
         let handler = HeldAttachmentStatusHandler()
-        let model = IOSAppModel(library: library, cloudSyncHandler: handler)
+        let model = IOSAppModel(library: library, librarySync: handler, attachmentHandler: handler)
         await model.load()
         await handler.holdNextRead()
         let pasteboard = RecordingPasteboard()
@@ -680,7 +680,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [attachment.id: .waiting])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [older, newer]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let pasteboard = RecordingPasteboard()
@@ -710,7 +710,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [attachment.id: .waiting])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [older, newer]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let coordinator = IOSCopyShareCoordinator(pasteboard: RecordingPasteboard())
@@ -741,7 +741,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         ])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [older, newer]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let diagnostics = IOSDiagnosticRecorderProbe()
@@ -864,7 +864,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [attachment.id: .waiting])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let pasteboard = RecordingPasteboard()
@@ -921,7 +921,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let handler = IOSCloudSyncHandlerProbe(states: [attachment.id: .waiting])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let coordinator = IOSCopyShareCoordinator(pasteboard: RecordingPasteboard())
@@ -958,7 +958,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         )
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [first, second]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let pasteboard = RecordingPasteboard()
@@ -1005,7 +1005,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             states: [firstID: .waiting, secondID: .waiting],
             results: [.failure(SnipLibraryError.attachmentCopyFailed), .success(secondURL)]
         )
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         let coordinator = IOSCopyShareCoordinator(pasteboard: RecordingPasteboard())
 
@@ -1033,7 +1033,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             states: [attachmentID: .waiting],
             results: [.failure(SnipLibraryError.attachmentCopyFailed), .success(preparedURL)]
         )
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         let pasteboard = RecordingPasteboard()
         let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -1062,7 +1062,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         )
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip]),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -1147,7 +1147,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         )
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip]),
-            cloudSyncHandler: handler,
+            attachmentHandler: handler,
             diagnostics: diagnostics.recorder
         )
         await model.load()
@@ -1174,7 +1174,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         )
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let pasteboard = RecordingPasteboard()
@@ -1199,7 +1199,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             states: [attachmentID: .waiting],
             results: []
         )
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         let pasteboard = RecordingPasteboard()
         let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)
@@ -1224,7 +1224,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         let handler = IOSCopyShareActionHandlerProbe(states: [:], results: [])
         let model = IOSAppModel(
             library: ModelTestLibrary(snips: [snip], attachmentURLs: [attachmentID: cachedURL]),
-            cloudSyncHandler: handler
+            attachmentHandler: handler
         )
         await model.load()
         let pasteboard = RecordingPasteboard()
@@ -1256,7 +1256,7 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             states: [attachmentID: .available],
             results: [.success(cachedURL)]
         )
-        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), cloudSyncHandler: handler)
+        let model = IOSAppModel(library: ModelTestLibrary(snips: [snip]), attachmentHandler: handler)
         await model.load()
         let pasteboard = RecordingPasteboard()
         let coordinator = IOSCopyShareCoordinator(pasteboard: pasteboard)

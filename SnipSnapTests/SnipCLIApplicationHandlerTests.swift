@@ -192,27 +192,6 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     }
 
     @MainActor
-    func testRetryThroughTheSimulatedHandlerRunsOnlyTheAppRetry() async throws {
-        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
-        await model.waitForInitialLoad()
-        let retries = ApplicationCLIRetryCounter()
-        let otherSyncs = ApplicationCLIRetryCounter()
-        let settings = SyncedContentSettingsModel(mode: .iCloudSync)
-        let cloud = SimulatedCloudSyncHandler(
-            syncWhenPossible: { otherSyncs.record() },
-            retrySyncWhenPossible: { retries.record() },
-            scheduleSyncAfterLocalChange: { otherSyncs.record() }
-        )
-        let handler = makeHandler(model: model, cloud: cloud, syncSettings: settings)
-
-        let receipt = try await handle(.retrySync, using: handler, model: model)
-
-        XCTAssertEqual(retries.count, 1)
-        XCTAssertEqual(otherSyncs.count, 0)
-        XCTAssertEqual(receipt.status, .success)
-    }
-
-    @MainActor
     func testHideLeavesAnEditListFormOpen() async throws {
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
         let coordinator = AppCoordinator(
@@ -386,7 +365,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     @MainActor
     private func makeHandler(
         model: AppModel,
-        cloud: (any OptionalCloudSyncHandling)? = nil,
+        cloud: (any LibrarySyncing)? = nil,
         syncSettings: SyncedContentSettingsModel? = nil,
         clipboardSyncSettings: SyncedContentSettingsModel? = nil,
         coordinator: AppCoordinator? = nil,
@@ -402,7 +381,8 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
             syncedContentSettings: syncSettings ?? SyncedContentSettingsModel(mode: .iCloudSync),
             clipboardSyncSettings: clipboardSyncSettings,
             updates: SnipCLIApplicationUpdates(settings: UpdateChannelSettings(defaults: defaults())),
-            cloudSyncHandler: cloud,
+            librarySync: cloud,
+            attachmentHandler: nil,
             activeScopeToken: activeScopeToken ?? { model.cliScopeToken },
             panel: { panel }
         )
@@ -469,16 +449,11 @@ private final class ApplicationCLIRetryCounter {
 }
 
 @MainActor
-private final class ApplicationCLICloudEffects: OptionalCloudSyncHandling {
-    let retry: @MainActor () async -> Void
+private final class ApplicationCLICloudEffects: LibrarySyncing {
+    private let onRetry: @MainActor () async -> Void
 
-    init(retry: @escaping @MainActor () async -> Void) { self.retry = retry }
+    init(retry: @escaping @MainActor () async -> Void) { onRetry = retry }
 
-    func syncWhenPossible() async {}
-    func retrySyncWhenPossible() async { await retry() }
-    func isCloudSyncActive() async throws -> Bool { true }
-    func syncedAttachmentStates() async throws -> [UUID: SyncedAttachmentTransferState] { [:] }
-    func prepareSyncedAttachment(_ id: UUID, for use: SyncedAttachmentUse) async throws -> URL {
-        throw SnipLibraryError.attachmentCopyFailed
-    }
+    func retry() async { await onRetry() }
+    func scheduleAfterLocalChange() async {}
 }
