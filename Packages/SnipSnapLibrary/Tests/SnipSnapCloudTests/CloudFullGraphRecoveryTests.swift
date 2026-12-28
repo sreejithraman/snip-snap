@@ -692,12 +692,17 @@ extension CloudFullSyncPersistenceTests {
     try await assertInitialFetchRepairsEarlierOrphan(earlierFailure: true)
   }
 
+  func testDeferredInitialFetchFailureNeedsFreshRetryBeforeOrphanRepair() async throws {
+    try await assertInitialFetchRepairsEarlierOrphan(deferredFailure: .networkUnavailable)
+  }
+
   func testLegacyResumedInitialFetchNeedsFreshRetryBeforeOrphanRepair() async throws {
     try await assertInitialFetchRepairsEarlierOrphan(legacyState: true)
   }
 
   private func assertInitialFetchRepairsEarlierOrphan(
     earlierFailure: Bool = false,
+    deferredFailure: CloudOperationFailure? = nil,
     legacyState: Bool = false
   ) async throws {
     let root = FileManager.default.temporaryDirectory
@@ -721,7 +726,7 @@ extension CloudFullSyncPersistenceTests {
     }
     let earlier = CloudFetchedBatch(
       id: UUID(), items: [.record(snapshot)] + (earlierFailure ? [.failed(nil, .networkUnavailable)] : []),
-      engineState: nil, isInitialFetch: true
+      engineState: nil, isInitialFetch: true, deferredFailure: deferredFailure
     )
     try await persistence.stage(.fetched(earlier))
     try await persistence.applyStaged(earlier.id)
@@ -735,7 +740,7 @@ extension CloudFullSyncPersistenceTests {
     )
     try await persistence.stage(.fetched(complete))
     try await persistence.applyStaged(complete.id)
-    if earlierFailure || legacyState {
+    if earlierFailure || deferredFailure != nil || legacyState {
       let withheld = await library.snapshot(sortedBy: .manual)
       XCTAssertFalse(withheld.snips.contains { $0.id == snip.id })
       let needsReset = try await persistence.prepareManualRetry()

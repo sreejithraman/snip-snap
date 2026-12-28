@@ -274,6 +274,8 @@ final class IOSAppSession {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.load()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:

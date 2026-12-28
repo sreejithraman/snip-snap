@@ -587,11 +587,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard mainPanel != nil else { return }
         accounts.foreground()
-        Task {
-            await self.reloadActiveLibrary()
-            guard !isFlushingBeforeTermination else { return }
-            await cloudSyncSession?.requestRemoteChanges()
-        }
+        // A finished reload runs the lifecycle hook, which asks for remote changes.
+        Task { await self.reloadActiveLibrary() }
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -650,6 +647,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.reload()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:

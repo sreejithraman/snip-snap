@@ -139,8 +139,10 @@ during an older fetch, such as one that iOS suspended, adds one follow-up. The
 fetch waits for the latest retry time CloudKit gave any fetch, then retries a
 transient failure up to twice. It logs a transient failure and leaves Settings
 alone. The unfetched zone does not count as fetched, so a first fetch stays
-open. Local backoff ends with the request, so opening the app offline does not
-delay the next open.
+open. A partial batch still records the failure, so it cannot prove that a record
+is gone or clear an earlier fetch failure. A failed fetch that delivered nothing
+leaves nothing to apply. A reset stops the retries. Local backoff ends with the
+request, so opening the app offline does not delay the next open.
 
 Scheduling work does not mean it reached iCloud. Settings clears a prior sync failure only after the record module reports settled work. A sync, retry, or engine batch that finds another generation stops with the keep-local result of ADR 0024. The account check, the sync generation check ([ADR 0018](0018-use-a-generation-marker-for-cloud-resets.md)), and the keep-local rules in ADR 0015 and ADR 0024 still govern every apply and send.
 

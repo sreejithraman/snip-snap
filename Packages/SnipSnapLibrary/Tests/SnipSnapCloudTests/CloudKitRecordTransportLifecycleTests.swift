@@ -1133,10 +1133,10 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         XCTAssertEqual(arrived, ["Saved on another device"])
         XCTAssertEqual(engine.fetchOptions.count, 1)
         // The reload signal the app waits for must follow the commit.
-        var results = updates.stream.makeAsyncIterator()
-        while let result = await results.next() {
-            if result == .contentUpdated || result == .syncCompleted { break }
-        }
+        try await value(of: Task {
+            for await result in updates.stream where result == .contentUpdated || result == .syncCompleted { return }
+            throw TransferTimeout()
+        })
     }
 
     func testQuickRequestsShareOneFetchAndALaterReturnFetchesAgain() async throws {
@@ -1194,8 +1194,10 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         engine.onFetch { engine, _ in
             let attempt = starts.withLock { $0.append(clock.elapsed); return $0.count }
             let error = attempt == 1 ? ckError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30]) : nil
+            let deletions = attempt == 1 ? [CKRecord.ID(recordName: "gone", zoneID: zone)] : []
             await transport.emit(
-                .willFetchChanges, .didFetchRecordZoneChanges(zoneID: zone, error: error), .didFetchChanges,
+                .willFetchChanges, .fetchedRecordZoneChanges(modifications: [], deletions: deletions),
+                .didFetchRecordZoneChanges(zoneID: zone, error: error), .didFetchChanges,
                 from: engine
             )
         }
@@ -1206,6 +1208,93 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         let batches = try await transport.confirmAllEvents().compactMap(\.fetchedBatch)
         XCTAssertTrue(batches.allSatisfy { CloudSyncIssueError.issue(in: .fetched($0)) == nil })
         XCTAssertEqual(batches.first?.zoneEvents, [], "An unfetched zone can't complete the first fetch")
+        XCTAssertEqual(batches.map(\.deferredFailure), [.rateLimited, nil], "Apply must know the first fetch was partial")
+    }
+
+    func testRequestedFetchThatDeliversNothingLeavesNothingToApply() async throws {
+        let fixture = makeFixture()
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        let zone = CloudKitRecordMapper.zoneID(for: fixture.zones[0])
+        engine.onFetch { engine, _ in
+            await transport.emit(
+                .willFetchChanges,
+                .didFetchRecordZoneChanges(zoneID: zone, error: ckError(.networkUnavailable)),
+                .didFetchChanges,
+                from: engine
+            )
+        }
+
+        await transport.requestFetch()
+
+        _ = try await waitForValue { engine.fetchOptions.count == 3 ? true : nil }
+        try await Task.sleep(for: .milliseconds(20))
+        // Applying an event checks iCloud first. Offline, that check would put an error in Settings.
+        let queued = await transport.headEvent()
+        XCTAssertNil(queued)
+    }
+
+    func testCloudResetStopsARequestedFetchFromRetrying() async throws {
+        let fixture = makeFixture()
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        let zone = CloudKitRecordMapper.zoneID(for: fixture.zones[0])
+        engine.onFetch { engine, _ in
+            await transport.emit(
+                .willFetchChanges,
+                .didFetchRecordZoneChanges(
+                    zoneID: zone, error: ckError(.zoneNotFound, userInfo: [CKErrorUserDidResetEncryptedDataKey: true])
+                ),
+                .didFetchChanges,
+                from: engine
+            )
+            throw ckError(.networkUnavailable)
+        }
+
+        await transport.requestFetch()
+
+        _ = try await waitForValue { engine.fetchOptions.isEmpty ? nil : true }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(engine.fetchOptions.count, 1)
+    }
+
+    func testRequestedFetchFailureDuringAnExplicitSendIsNotASyncIssue() async throws {
+        let fixture = makeFixture()
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        await transport.emit(.willFetchChanges, fixture.zoneFetched(0), .didFetchChanges, from: engine)
+        try await transport.confirmAllEvents()
+        let zone = CloudKitRecordMapper.zoneID(for: fixture.zones[0])
+        let fetchFailed = AsyncOpenGate()
+        defer { fetchFailed.open() }
+        engine.onFetch { engine, _ in
+            await transport.emit(
+                .willFetchChanges,
+                .fetchedRecordZoneChanges(
+                    modifications: [], deletions: [CKRecord.ID(recordName: "gone", zoneID: zone)]
+                ),
+                .didFetchRecordZoneChanges(zoneID: zone, error: ckError(.networkUnavailable)),
+                .didFetchChanges,
+                from: engine
+            )
+            fetchFailed.open()
+        }
+        engine.onSend { engine, _ in
+            await transport.requestFetch()
+            await fetchFailed.wait()
+            await transport.emit(.willSendChanges, .didSendChanges, from: engine)
+        }
+
+        _ = try await transport.send(CloudOutboundBatch(
+            operations: [.save(makeDraft(fixture.recordID("edit"), "body"))]
+        ))
+
+        let fetched = try await transport.confirmAllEvents().compactMap(\.fetchedBatch)
+        XCTAssertEqual(fetched.first?.deferredFailure, .networkUnavailable)
+        XCTAssertTrue(fetched.allSatisfy { CloudSyncIssueError.issue(in: .fetched($0)) == nil })
     }
 
     func testRequestedFetchHonorsADeadlineFromTryAgain() async throws {

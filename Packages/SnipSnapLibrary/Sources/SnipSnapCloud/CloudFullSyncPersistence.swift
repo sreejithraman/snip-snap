@@ -42,6 +42,7 @@ package struct CloudFullSyncOutcome: Sendable {
 package actor CloudFullSyncCoordinator {
   private struct RunState {
     var fetched = false
+    var fetchDeferred = false
     var processedEvents = false
     var fetchIssue: SyncedContentSyncIssue?
     var sendIssue: SyncedContentSyncIssue?
@@ -409,8 +410,9 @@ package actor CloudFullSyncCoordinator {
     }
     let issue = CloudSyncIssueError.issue(in: batch)
     switch batch {
-    case .fetched:
+    case .fetched(let fetched):
       state.fetched = true
+      state.fetchDeferred = fetched.deferredFailure != nil
       state.fetchIssue = issue
       if !CloudSyncIssueError.blocksOutbound(in: batch), batch.engineState?.requiresInitialFetch == false {
         session.completeInitialFetch()
@@ -443,8 +445,9 @@ package actor CloudFullSyncCoordinator {
     let issue = CloudSyncIssueError.issue(in: batch)
     if let issue {
       diagnostics.record(.failure(operation: operation, errorCode: issue.diagnosticCode, visibility: .background))
-    } else if case .fetched = batch {
-      diagnostics.record(.succeeded(operation: operation))
+    } else if case .fetched(let fetched) = batch {
+      // The transport already logged a deferred failure.
+      if fetched.deferredFailure == nil { diagnostics.record(.succeeded(operation: operation)) }
     } else if case .sent(let sent) = batch, sent.hasResults {
       diagnostics.record(.succeeded(operation: operation))
     }
@@ -484,7 +487,7 @@ package actor CloudFullSyncCoordinator {
       issue = state.issue
       if let issue {
         result = .syncIssue(issue)
-      } else if case .settled = stored, !requiresInitialFetch {
+      } else if case .settled = stored, !requiresInitialFetch, !state.fetchDeferred {
         result = .syncCompleted
       } else if state.fetched {
         result = .contentUpdated
@@ -685,7 +688,9 @@ extension CloudFullSyncPersistence {
       Self.destructiveResetReason(raw.batch) == nil
     else { return }
     switch raw.batch {
-    case .fetched: _ = try await clearRetryableRecoveryEvents(kind: .retryableFetch)
+    case .fetched(let fetched):
+      guard fetched.deferredFailure == nil else { return }
+      _ = try await clearRetryableRecoveryEvents(kind: .retryableFetch)
     case .sent(let sent):
       if sent.hasResults { _ = try await clearRetryableRecoveryEvents(kind: .retryableSend) }
     }

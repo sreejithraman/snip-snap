@@ -138,6 +138,26 @@ final class CloudAutomaticSyncCoordinatorTests: XCTestCase {
     XCTAssertEqual(saved, completed)
   }
 
+  func testPartialRequestedFetchDoesNotReportCompletedSync() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    for (deferred, expected) in [
+      (CloudOperationFailure.rateLimited, SnipSnapCloudSyncResult.contentUpdated), (nil, .syncCompleted),
+    ] {
+      let transport = AutomaticSyncTransportProbe()
+      let coordinator = CloudFullSyncCoordinator(
+        store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport)
+      try await coordinator.prepareAutomaticSync()
+      await transport.enqueue(.batch(CloudPendingBatch(batch: .fetched(CloudFetchedBatch(
+        id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+        engineState: completedFetchState(), deferredFailure: deferred
+      )), outbound: nil)))
+
+      let outcome = try await coordinator.processAutomaticChanges()
+
+      XCTAssertEqual(outcome.result, expected)
+    }
+  }
+
   func testPreparingAutomaticSyncRecoversStagedEngineStateBeforeStarting() async throws {
     let stagedID = UUID()
     let nextState = CloudEngineStateEnvelope(

@@ -376,10 +376,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
                 keepFetchDeadline(from: error)
                 if Self.isEncryptedDataReset(error) {
                     running.fetchedBatch.databaseEvents.append(.zoneDeleted(zone, reason: .encryptedDataReset))
-                } else if running.requestedFetch.isFetching, case .idle = running.explicitTransfer,
+                } else if running.requestedFetch.isFetching, !running.explicitTransfer.isFetching,
                           CloudKitRetryPolicy.isTransient(error) {
-                    // The request retries this itself. The zone stays unfetched, so a first fetch stays open.
+                    // The request retries this itself. The batch keeps it, so apply can't trust a partial fetch.
                     running.requestedFetch.failure = error
+                    running.fetchedBatch.deferredFailure = Self.failure(error)
                 } else {
                     running.fetchedBatch.zoneEvents.append(.failed(zone, Self.failure(error)))
                 }
@@ -446,6 +447,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         case .willFetchChanges:
             diagnostics.record(.started(operation: "sync.fetch"))
             running.cycles.begin(.fetch)
+            running.requestedFetch.failure = nil
             running.fetchedBatch.isInitialFetch = running.initialFetch == .required
         case .didFetchChanges:
             running.cycles.end(.fetch)
@@ -650,9 +652,15 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             id: draft.id, items: draft.items, databaseEvents: draft.databaseEvents,
             zoneEvents: draft.zoneEvents,
             engineState: running.cycles.isRunning(.send) ? nil : envelope(of: running),
-            isInitialFetch: draft.isInitialFetch
+            isInitialFetch: draft.isInitialFetch, deferredFailure: draft.deferredFailure
         )
         running.fetchedBatch = FetchedBatchDraft()
+        // Applying a batch checks iCloud first, which would report the outage this request keeps quiet.
+        // A fetch that delivered nothing has nothing to apply. The next event carries its checkpoint.
+        if draft.deferredFailure != nil, draft.items.isEmpty, draft.databaseEvents.isEmpty, draft.zoneEvents.isEmpty {
+            recordDiagnosticSnapshot()
+            return batch
+        }
         mailbox.append(.batch(CloudPendingBatch(batch: .fetched(batch), outbound: nil)))
         running.explicitTransfer.recordFinished(batch)
         recordDiagnosticSnapshot()
@@ -772,8 +780,10 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         while let deadline = fetchDeadline, deadline > now() {
             try await sleep(now().duration(to: deadline))
         }
-        guard let running = session(for: engine) else { throw CancellationError() }
+        guard let running = session(for: engine), !outboundQueue.admission.blocksAll else { throw CancellationError() }
         running.requestedFetch.isWanted = false
+        // Try Again is already fetching the same zones.
+        if running.explicitTransfer.isFetching { return }
         running.requestedFetch.lastStart = now()
         running.requestedFetch.failure = nil
         running.requestedFetch.isFetching = true
@@ -933,6 +943,8 @@ private enum ExplicitTransfer {
         return zones
     }
 
+    var isFetching: Bool { fetchZones != nil }
+
     var fetchedResult: CloudFetchedBatch? {
         guard case .fetching(_, let result) = self else { return nil }
         return result
@@ -960,6 +972,7 @@ private struct FetchedBatchDraft {
     var items: [CloudFetchItemResult] = []
     var databaseEvents: [CloudDatabaseEvent] = []
     var zoneEvents: [CloudZoneEvent] = []
+    var deferredFailure: CloudOperationFailure?
 }
 
 private struct SentBatchDraft {
