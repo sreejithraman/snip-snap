@@ -210,10 +210,11 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     init(retry: CloudKitOperationRetry = CloudKitOperationRetry(),
          resetStep: @escaping @MainActor (ClipboardBindingResetStep) async throws -> Void = { _ in },
          accountState: (any ICloudAccountStateSource)? = nil,
+         onStoreStep: @escaping @Sendable (ClipboardHistoryStep) throws -> Void = { _ in },
          makeTransport: @escaping @Sendable (String) -> any ClipboardCloudTransport) {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         files = ClipboardFileStore(rootURL: root.appendingPathComponent("ClipboardFiles"))
-        store = ClipboardHistoryStore(url: root.appendingPathComponent("clipboard.json"), fileStore: files)
+        store = ClipboardHistoryStore(url: root.appendingPathComponent("clipboard.json"), fileStore: files, onStep: onStoreStep)
         sync = ClipboardCloudSyncService(store: store, syncRootURL: root, makeTransport: makeTransport,
                                          accountState: accountState, retry: retry, resetStep: resetStep)
     }
@@ -1240,6 +1241,25 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let stored = try await client.store.load().entries
         #expect(stored.count == 1)
         #expect(stored.allSatisfy { !$0.hasBeenShared })
+    }
+
+    @Test func runStoppedDuringItsLastLocalWriteReportsNoUpdate() async throws {
+        let cloud = ClipboardTestCloud()
+        let isOn = Mutex(true)
+        let stopsAtNextWrite = Mutex(false)
+        let client = ClipboardClient(onStoreStep: { step in
+            guard step == .indexReplaced, stopsAtNextWrite.withLock({ $0 }) else { return }
+            isOn.withLock { $0 = false }
+        }, makeTransport: { _ in cloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let clip = entry("uploaded as sync turned off")
+        try await client.store.insert(clip)
+        stopsAtNextWrite.withLock { $0 = true }
+
+        await #expect(throws: CancellationError.self) { try await client.run(isEnabled: { isOn.withLock { $0 } }) }
+
+        #expect(Set(try await cloud.fetch().entries.keys) == [clip.id])
+        #expect(try await client.store.load().entries.map(\.hasBeenShared) == [true])
     }
 
     @Test func finishedRunStopsWatchingItsOptIn() async throws {

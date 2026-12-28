@@ -393,10 +393,11 @@ package enum ClipboardBindingResetStep: Sendable {
                 }
                 _ = try await store.merge(ClipboardHistoryState(entries: acknowledgments))
                 let (latest, latestRevision) = try await store.loadWithRevision()
+                try checkCurrentRun(run.id, isEnabled: isEnabled)
                 var acknowledgedLocal = local
                 acknowledgedLocal.merge(ClipboardHistoryState(entries: acknowledgments))
                 if latest != acknowledgedLocal { continue }
-                if !uploaded, let latestRevision, latestRevision == startingRevision, isCurrentRun(run.id) {
+                if !uploaded, let latestRevision, latestRevision == startingRevision {
                     settled = ClipboardSettledSync(revision: latestRevision, remote: remote,
                                                    sharedFiles: shared.entries.flatMap(\.ownedFiles))
                 }
