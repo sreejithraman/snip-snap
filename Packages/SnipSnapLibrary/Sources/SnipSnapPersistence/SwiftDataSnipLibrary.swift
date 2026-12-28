@@ -60,6 +60,15 @@ final class SnipStoreFileLock {
   }
 }
 
+/// What a snip store was asked to do. Tests count these for work their own task starts.
+enum SnipStoreUse {
+  case open, fullRead
+  /// A read of every record iCloud has accepted.
+  case acceptedRead
+
+  @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
+}
+
 /// A durable local snip library backed by record-based SwiftData storage.
 public actor SwiftDataSnipLibrary: SnipLibrary {
   struct LoadedStore {
@@ -387,6 +396,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   }
 
   private static func makeContainer(storeURL: URL) throws -> ModelContainer {
+    SnipStoreUse.observer?(.open)
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let configuration = ModelConfiguration(
       "SnipSnapLocal",
@@ -401,7 +411,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
-  private func makeSnapshot(
+  func makeSnapshot(
     state: SnipLibraryState,
     sortedBy sortMode: SnipSortMode
   ) -> SnipLibrarySnapshot {
@@ -530,6 +540,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     context: ModelContext,
     seenRequestIDs: Set<UUID>
   ) throws -> LoadedStore {
+    SnipStoreUse.observer?(.fullRead)
     let storedSnips = try context.fetch(FetchDescriptor<StoredSnipRecord>())
     let storedLists = try context.fetch(FetchDescriptor<StoredListRecord>())
     let storedAttachments = try context.fetch(FetchDescriptor<StoredAttachmentRecord>())
