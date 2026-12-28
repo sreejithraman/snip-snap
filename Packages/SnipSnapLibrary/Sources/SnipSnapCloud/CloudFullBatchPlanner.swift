@@ -81,6 +81,9 @@ struct CloudFullBatchPlanner {
     let byIdentity = Dictionary(uniqueKeysWithValues: allAccepted.map { ($0.identity, $0) })
     var items: [CloudFullBatchItem] = []
     let normalized = try normalize(batch, outbound: outbound, rawBatchData: rawBatchData)
+    let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
+      ($0.metadata.attachmentID, $0)
+    })
     let attachmentPlanner = CloudFullAttachmentBatchPlanner(
       dataZone: dataZone,
       payloadZone: payloadZone,
@@ -94,7 +97,11 @@ struct CloudFullBatchPlanner {
           let record = try? CloudFullSyncPersistence.snipRecord(accepted),
           let acceptedFields = try? CloudFullSyncPersistence.snipFields(record)
         else { return true }
-        return !CloudFullSyncPersistence.sameSnipFields(
+        let hasUnsentFile = snip.attachments.contains { attachment in
+          guard let file = publications[attachment.id] else { return true }
+          return !file.payloadAccepted || file.metadataShadowData == nil || file.priorPayloadIdentity != nil
+        }
+        return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
       }
     )
@@ -171,9 +178,6 @@ struct CloudFullBatchPlanner {
         return false
       }
     }
-    let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
-      ($0.metadata.attachmentID, $0)
-    })
     let deletedMetadata = Set(attachmentTransitions.compactMap { transition -> CloudTextStorageIdentity? in
       if case .remoteMetadataDeleted(let identity, _) = transition { return identity }
       return nil

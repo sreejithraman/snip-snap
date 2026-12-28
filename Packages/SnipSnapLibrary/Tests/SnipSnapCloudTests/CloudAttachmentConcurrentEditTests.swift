@@ -168,30 +168,42 @@ extension CloudAttachmentTransferTests {
 
   /// The new file brings the snip back, so the attachment that only shifted comes back too.
   func testSnipWithANewFileDeletedByAPeerKeepsTheAttachmentThatOnlyShifted() async throws {
-    let (owner, peer, _, second) = try await makeSyncedPairWithTwoAttachments()
-    defer { try? FileManager.default.removeItem(at: owner.root) }
-    let added = owner.root.appendingPathComponent("c.txt")
-    try Data("c".utf8).write(to: added)
-    let local = try await owner.library.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first)
-    _ = try await owner.library.perform(
-      .editAttachments(
-        snipID: snip.id,
-        content: snip.content,
-        edits: [.existing(attachmentID: second.metadata.attachmentID), .added(sourceURL: added)],
-        expectedUpdatedAt: snip.updatedAt,
-        now: Date(timeIntervalSince1970: 2)
-      ),
-      sortedBy: .manual
-    )
-    _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
-    try await peer.sync.sendPendingUntilSettled()
-    try await owner.sync.sendOneBatch()
-    for client in [owner, peer, owner] { try await client.sync.fetchThenSend() }
-    try await owner.sync.sendPendingUntilSettled()
-    try await peer.sync.fetchRemote()
+    for addsWhileSending in [false, true] {
+      let label = "addsWhileSending=\(addsWhileSending)"
+      let (owner, peer, _, second) = try await makeSyncedPairWithTwoAttachments()
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      let added = owner.root.appendingPathComponent("c.txt")
+      try Data("c".utf8).write(to: added)
+      let addFile = {
+        let local = try await owner.library.checkedSnapshot(sortedBy: .manual)
+        let snip = try XCTUnwrap(local.snips.first)
+        _ = try await owner.library.perform(
+          .editAttachments(
+            snipID: snip.id,
+            content: snip.content,
+            edits: [.existing(attachmentID: second.metadata.attachmentID), .added(sourceURL: added)],
+            expectedUpdatedAt: snip.updatedAt,
+            now: Date(timeIntervalSince1970: 3)
+          ),
+          sortedBy: .manual
+        )
+      }
+      try await keepAttachments([second.metadata.attachmentID], ofSnip: owner.snipID, in: owner.library)
+      if !addsWhileSending { try await addFile() }
+      _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
+      try await peer.sync.sendPendingUntilSettled()
+      let outbound = try await owner.store.pendingChanges()
+      let sent = try await owner.transport.send(outbound)
+      if addsWhileSending { try await addFile() }
+      try await owner.store.stage(.sent(sent), outbound: outbound)
+      try await owner.store.applyStaged(sent.id)
+      try await owner.transport.confirmApplied(sent.id)
+      for client in [owner, peer, owner] { try await client.sync.fetchThenSend() }
+      try await owner.sync.sendPendingUntilSettled()
+      try await peer.sync.fetchRemote()
 
-    try await assertAttachments(["b.txt", "c.txt"], on: [owner, peer])
+      try await assertAttachments(["b.txt", "c.txt"], on: [owner, peer], label)
+    }
   }
 
   /// The file changes on disk after its position save leaves, before sync next reads the file.

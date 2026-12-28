@@ -16,7 +16,6 @@ struct CloudFullAttachmentBatchPlanner {
   private let publicationByPayloadIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
-  private let snipsWithUnsentFiles: Set<UUID>
 
   init(
     dataZone: CloudZoneID,
@@ -28,10 +27,6 @@ struct CloudFullAttachmentBatchPlanner {
     snipHasUnsentEdit: @escaping (UUID) -> Bool
   ) {
     self.snipHasUnsentEdit = snipHasUnsentEdit
-    snipsWithUnsentFiles = Set(storage.publications.filter {
-      $0.isLocallyPresent
-        && (!$0.payloadAccepted || $0.metadataShadowData == nil || $0.priorPayloadIdentity != nil)
-    }.map(\.metadata.snipID))
     self.dataZone = dataZone
     self.payloadZone = payloadZone
     self.outboundOperations = outboundOperations
@@ -233,7 +228,7 @@ struct CloudFullAttachmentBatchPlanner {
   private func snipMayComeBack(_ snipID: UUID) -> Bool {
     switch sentItemResults[.snip(snipID, in: dataZone)] {
     case .saved, .conflict: false
-    default: snipHasUnsentEdit(snipID) || snipsWithUnsentFiles.contains(snipID)
+    default: snipHasUnsentEdit(snipID)
     }
   }
 
