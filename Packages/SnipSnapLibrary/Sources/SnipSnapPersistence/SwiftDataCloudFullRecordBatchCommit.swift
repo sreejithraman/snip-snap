@@ -157,6 +157,8 @@ extension SwiftDataSnipLibrary {
     guard settledDeleteKeys.isSubset(of: removedIdentityKeys.union(restoredIdentityKeys)) else {
       throw CloudFullStorageError.invalidBatchReplay
     }
+    let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
+    try rows.load(for: batch)
     var acceptedItems: [CloudFullBatchItem] = []
     var quarantineItems: [CloudQuarantineInput] = []
     for item in batch.items {
@@ -165,7 +167,7 @@ extension SwiftDataSnipLibrary {
         item.localMutation,
         precondition: item.localPrecondition,
         for: item.accepted,
-        context: context
+        rows: rows
       )
       if let conflict = item.conflict {
         guard conflict.reference == item.accepted.reference,
@@ -260,9 +262,9 @@ extension SwiftDataSnipLibrary {
     do {
       var newSnipIDs: Set<UUID> = []
       var snipDeletions: [CloudFullLocalMutation] = []
-      for change in batch.recoveryChanges {
+      for changes in Dictionary(grouping: batch.recoveryChanges, by: \.expected.batchID).values {
         try lock.check()
-        try Self.applyFullRecoveryChange(change, namespaceKey: batch.namespaceKey, context: context)
+        try Self.applyFullRecoveryChanges(changes, rows: rows)
       }
       for recovery in batch.recoveryInputs {
         try lock.check()
@@ -270,15 +272,14 @@ extension SwiftDataSnipLibrary {
           recovery.batchID == batch.batchID,
           recovery.storageVersion == 1
         else { throw CloudFullStorageError.invalidBatchReplay }
-        try Self.insertFullRecoveryIfNeeded(recovery, context: context)
+        try Self.insertFullRecoveryIfNeeded(recovery, rows: rows)
       }
       for review in batch.recoveryReviews {
         try lock.check()
         try Self.insertRecoveryReviewIfNeeded(
           review.recovery,
-          namespaceKey: batch.namespaceKey,
           conflictKey: review.conflictKey,
-          context: context
+          rows: rows
         )
       }
       for record in try Self.cloudPendingDeletes(
@@ -290,11 +291,7 @@ extension SwiftDataSnipLibrary {
       }
       for quarantine in quarantineItems {
         try lock.check()
-        try Self.insertQuarantineIfNeeded(
-          quarantine,
-          namespaceKey: batch.namespaceKey,
-          context: context
-        )
+        try Self.insertQuarantineIfNeeded(quarantine, rows: rows)
       }
       for item in acceptedItems {
         try lock.check()
@@ -309,21 +306,15 @@ extension SwiftDataSnipLibrary {
           }
           context.delete(current)
           if let conflict = item.conflict {
-            try Self.insertConflictIfNeeded(
-              conflict,
-              namespaceKey: batch.namespaceKey,
-              context: context
-            )
+            try Self.insertConflictIfNeeded(conflict, rows: rows)
           } else {
-            try Self.retireDeleteConflicts(
-              for: value.reference, namespaceKey: batch.namespaceKey, context: context
-            )
+            try Self.retireDeleteConflicts(for: value.reference, rows: rows)
           }
           switch item.localMutation {
           case .removeSnip, .recoverDeletedSnip:
             snipDeletions.append(item.localMutation)
           default:
-            try Self.applyLocalMutation(item.localMutation, context: context)
+            try Self.applyLocalMutation(item.localMutation, rows: rows)
           }
           continue
         }
@@ -389,32 +380,24 @@ extension SwiftDataSnipLibrary {
           byDomain[domainKey] = record
         }
         if let conflict = item.conflict {
-          try Self.insertConflictIfNeeded(
-            conflict,
-            namespaceKey: batch.namespaceKey,
-            context: context
-          )
+          try Self.insertConflictIfNeeded(conflict, rows: rows)
         }
         if !deferred {
-          try Self.applyLocalMutation(item.localMutation, context: context)
+          try Self.applyLocalMutation(item.localMutation, rows: rows)
           if case .upsertSnip(let snip) = item.localMutation, item.localPrecondition == .requireMissing {
             newSnipIDs.insert(snip.snipID)
-            try Self.restoreRemovedCloudAttachments(
-              ofSnip: snip.snipID, namespaceKey: batch.namespaceKey, context: context
-            )
+            try Self.restoreRemovedCloudAttachments(ofSnip: snip.snipID, rows: rows)
           }
           switch item.localMutation {
           case .upsertSnip, .upsertList:
-            try Self.retireDeleteConflicts(
-              for: value.reference, namespaceKey: batch.namespaceKey, context: context
-            )
+            try Self.retireDeleteConflicts(for: value.reference, rows: rows)
           default:
             break
           }
         }
       }
       try Self.retireOrphanedDeleteConflicts(
-        namespaceKey: batch.namespaceKey, acceptedDomainKeys: Set(byDomain.keys), context: context
+        acceptedDomainKeys: Set(byDomain.keys), rows: rows
       )
       if !movedSnips.isEmpty {
         for record in byDomain.values where record.isDeferred {
@@ -484,9 +467,9 @@ extension SwiftDataSnipLibrary {
           .upsertSnip(repaired),
           precondition: repairPrecondition,
           for: accepted,
-          context: context
+          rows: rows
         )
-        try Self.applyLocalMutation(.upsertSnip(repaired), context: context)
+        try Self.applyLocalMutation(.upsertSnip(repaired), rows: rows)
         if repairPrecondition == .requireMissing { newSnipIDs.insert(snipID) }
         record.isDeferred = false
         record.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
@@ -505,9 +488,13 @@ extension SwiftDataSnipLibrary {
         resolveMetadata: resolveAttachmentMetadata,
         context: context
       )
+      try rows.reloadAttachments(ofSnips: snipDeletions.compactMap { mutation -> UUID? in
+        guard case .removeSnip(let id) = mutation else { return nil }
+        return id
+      })
       for mutation in snipDeletions {
         try lock.check()
-        try Self.applyLocalMutation(mutation, context: context)
+        try Self.applyLocalMutation(mutation, rows: rows)
       }
       try lock.check()
       try materializeFetchedAttachments(

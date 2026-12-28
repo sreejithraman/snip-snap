@@ -5,7 +5,14 @@ import SwiftData
 
 extension SwiftDataSnipLibrary {
   public func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot {
+    try transferSnapshot(revision: revision, validate: { _ in })
+  }
+
+  func transferSnapshot(
+    revision: UInt64, validate: (SnipLibrarySnapshot) throws -> Void
+  ) throws -> SnipLibraryTransferSnapshot {
     let current = try checkedSnapshot(sortedBy: .manual)
+    try validate(current)
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
@@ -176,11 +183,12 @@ extension SwiftDataSnipLibrary {
       try Self.applyChanges(from: loaded, to: state, context: context)
       try Self.replaceDormantBases(with: plan.opaqueSyncStatePayload, context: context)
       if let reenable {
+        let rows = CloudFullBatchRows(context: context, namespaceKey: reenable.namespaceKey)
         for conflict in reenable.conflicts {
-          try Self.insertConflictIfNeeded(conflict, namespaceKey: reenable.namespaceKey, context: context)
+          try Self.insertConflictIfNeeded(conflict, rows: rows)
         }
         for recovery in reenable.recoveryInputs {
-          try Self.insertFullRecoveryIfNeeded(recovery, context: context)
+          try Self.insertFullRecoveryIfNeeded(recovery, rows: rows)
         }
       }
       try afterMutationBeforeSave()
