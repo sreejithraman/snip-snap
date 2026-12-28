@@ -328,7 +328,21 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()
+#if DEBUG
+        if BackgroundPanelLaunch.requestedDisplayID() != nil {
+            // The user's own shortcuts must not reach this copy.
+            coordinator = AppCoordinator(
+                model: model,
+                shortcutSettings: shortcutSettings,
+                makeHotKeyManager: { _ in InactiveHotKeyManager() },
+                applicationFocus: .neverMoving
+            )
+        } else {
+            coordinator = AppCoordinator(model: model, shortcutSettings: shortcutSettings)
+        }
+#else
         coordinator = AppCoordinator(model: model, shortcutSettings: shortcutSettings)
+#endif
         let libraries = coordinator.libraries
         self.shareListCatalogPublisher = shareListCatalogPublisher
         self.shortcutSettings = shortcutSettings
@@ -378,11 +392,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         // As a test host the app runs in the background, so tests that show panels never take focus.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             NSApp.setActivationPolicy(.prohibited)
-            var testHostFocus = ApplicationFocus.system
-            testHostFocus.activateSnipSnap = {}
-            testHostFocus.activate = { _ in }
-            testHostFocus.postPaste = { _ in false }
-            AppCoordinator.defaultApplicationFocus = testHostFocus
+            AppCoordinator.defaultApplicationFocus = .neverMoving
         }
     }
 
@@ -415,6 +425,21 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             contentViewController: hostingController,
             frameAutosaveName: AppWindowDefaults.frameAutosaveName
         )
+#if DEBUG
+        let backgroundDisplayID = BackgroundPanelLaunch.requestedDisplayID()
+        let isBackgroundLaunch = backgroundDisplayID != nil
+        // Before start(), which can show the panel. Without the display, quit instead of opening
+        // where someone is working.
+        if let displayID = backgroundDisplayID {
+            guard let frame = BackgroundPanelLaunch.panelFrame(size: panel.frame.size, displayID: displayID) else {
+                NSApp.terminate(nil)
+                return
+            }
+            panel.setFrame(frame, display: false)
+        }
+#else
+        let isBackgroundLaunch = false
+#endif
         coordinator.attachPanelWindow(panel)
         coordinator.start()
         accounts.foreground()
@@ -485,12 +510,14 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 await self.restoreCLIAvailabilityIfNeeded()
             }
         }
-        if !panel.restoredSavedFrame {
+        if !panel.restoredSavedFrame && !isBackgroundLaunch {
             panel.center()
         }
         mainPanel = panel
 #if DEBUG
-        if ProcessInfo.processInfo.environment["SNIP_SNAP_SHOW_PANEL_ON_LAUNCH"] == "1" {
+        if isBackgroundLaunch {
+            panel.orderFrontRegardless()
+        } else if ProcessInfo.processInfo.environment["SNIP_SNAP_SHOW_PANEL_ON_LAUNCH"] == "1" {
             panel.makeKeyAndOrderFront(nil)
         }
 #endif

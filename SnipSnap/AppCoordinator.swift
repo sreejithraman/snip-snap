@@ -96,6 +96,15 @@ struct ApplicationFocus: Sendable {
         pasteModifiersReleased: { ClipboardPasteDelivery.modifiersReleased() },
         postPaste: { ApplicationCommandKey.postPaste(to: $0) }
     )
+
+    /// Keeps the user's app in front, for the test host and background Dev launches.
+    static let neverMoving: ApplicationFocus = {
+        var focus = ApplicationFocus.system
+        focus.activateSnipSnap = {}
+        focus.activate = { _ in }
+        focus.postPaste = { _ in false }
+        return focus
+    }()
 }
 
 @MainActor

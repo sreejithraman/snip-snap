@@ -15,3 +15,44 @@ enum AppWindowDefaults {
         )
     }
 }
+
+#if DEBUG
+/// Registers no global shortcuts.
+@MainActor
+final class InactiveHotKeyManager: GlobalHotKeyManaging {
+    func register(configuration: GlobalShortcutConfiguration) {}
+    func unregister() {}
+}
+
+/// Opens a Dev build's panel on one chosen display without taking focus.
+@MainActor
+enum BackgroundPanelLaunch {
+    static func requestedDisplayID(
+        in environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> CGDirectDisplayID? {
+        environment["SNIP_SNAP_BACKGROUND_DISPLAY_ID"].map { CGDirectDisplayID($0) ?? kCGNullDirectDisplay }
+    }
+
+    static func panelFrame(
+        size: CGSize,
+        displayID: CGDirectDisplayID,
+        visibleFrames: [CGDirectDisplayID: CGRect] = connectedVisibleFrames()
+    ) -> CGRect? {
+        guard let bounds = visibleFrames[displayID] else { return nil }
+        return CGRect(
+            x: bounds.midX - size.width / 2,
+            y: bounds.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func connectedVisibleFrames() -> [CGDirectDisplayID: CGRect] {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return NSScreen.screens.reduce(into: [:]) { frames, screen in
+            guard let id = screen.deviceDescription[key] as? CGDirectDisplayID else { return }
+            frames[id] = screen.visibleFrame
+        }
+    }
+}
+#endif

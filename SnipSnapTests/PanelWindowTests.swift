@@ -47,6 +47,30 @@ extension PanelTests {
     }
 
     @MainActor
+    func testBackgroundLaunchPlacesThePanelOnlyOnTheRequestedDisplay() {
+        XCTAssertNil(BackgroundPanelLaunch.requestedDisplayID(in: [:]))
+        XCTAssertEqual(
+            BackgroundPanelLaunch.requestedDisplayID(in: ["SNIP_SNAP_BACKGROUND_DISPLAY_ID": "7"]), 7
+        )
+        // A malformed ID still asks for the background, on no display, so nothing takes focus.
+        XCTAssertEqual(
+            BackgroundPanelLaunch.requestedDisplayID(in: ["SNIP_SNAP_BACKGROUND_DISPLAY_ID": "main"]),
+            kCGNullDirectDisplay
+        )
+
+        let frames: [CGDirectDisplayID: CGRect] = [
+            2: CGRect(x: 0, y: 0, width: 2048, height: 2304),
+            7: CGRect(x: 2048, y: 100, width: 1600, height: 900)
+        ]
+        let size = CGSize(width: 430, height: 500)
+        XCTAssertEqual(
+            BackgroundPanelLaunch.panelFrame(size: size, displayID: 7, visibleFrames: frames),
+            CGRect(x: 2633, y: 300, width: 430, height: 500)
+        )
+        XCTAssertNil(BackgroundPanelLaunch.panelFrame(size: size, displayID: 9, visibleFrames: frames))
+    }
+
+    @MainActor
     func testSnipSnapPanelKeepsModalWindowEligibleForKeyboardFocus() {
         let panel = SnipSnapPanel.make(
             contentViewController: NSViewController(),
