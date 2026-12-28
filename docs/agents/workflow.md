@@ -18,9 +18,11 @@ The Mac delivery adapter is exposed by `scripts/run.sh describe --json` for
 
 GitHub sometimes gives a Mac job no machine. Ask for as few as you can: keep a PR
 in draft while you iterate, mark at most two ready at a time, and run benchmarks
-locally. Drafts skip the Mac and iOS jobs and can't merge until those have run.
+locally. Drafts skip the Mac and iOS jobs and, unless they only change docs, can't
+merge until those have run.
 
-If a ready PR still gets no Mac, the repository owner can run its checks locally:
+If a ready PR still gets no Mac, the repository owner can run its checks locally
+and record the pass on GitHub:
 
 ```sh
 scripts/record-local-pass.rb PR
