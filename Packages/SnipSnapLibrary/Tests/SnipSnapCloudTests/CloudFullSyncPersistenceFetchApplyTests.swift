@@ -471,6 +471,7 @@ extension CloudFullSyncPersistenceTests {
         try await persistence.applyStaged(later.id)
         let remaining = try await persistence.enrollmentEvidence()
         XCTAssertEqual(remaining.retryableEventKeys.isEmpty, !retryable || deferred == nil)
+        XCTAssertEqual(remaining.phase, deferred == nil ? .remoteChecked : .notEnrolled)
       }
     }
   }
