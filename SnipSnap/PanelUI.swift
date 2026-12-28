@@ -153,18 +153,27 @@ private enum PanelListHeaderMetrics {
     static let compactTitleSize = NSFont.preferredFont(forTextStyle: .headline).pointSize
 }
 
-/// Resizes one title in place; switching between two texts would crossfade them.
-private struct PanelListTitleSize: ViewModifier, Animatable {
-    var size: CGFloat
+/// Resizes and recolors one title in place; switching between two texts would crossfade them.
+nonisolated private struct PanelListTitleStyle: ViewModifier, Animatable {
+    /// 0 is the compact title, 1 the large one.
+    var progress: CGFloat
+    let compactSize: CGFloat
+    let largeSize: CGFloat
+    let largeColor: Color
 
     var animatableData: CGFloat {
-        get { size }
-        set { size = newValue }
+        get { progress }
+        set { progress = newValue }
     }
 
     func body(content: Content) -> some View {
+        let size = compactSize + (largeSize - compactSize) * progress
         // Half points keep the shared font cache small.
-        content.font(AppTypography.font(size: (size * 2).rounded() / 2, weight: .bold))
+        content
+            .font(AppTypography.font(size: (size * 2).rounded() / 2, weight: .bold))
+            .foregroundStyle(Color.primary.mix(with: largeColor, by: progress))
+            // Otherwise each font change crossfades the old and new text.
+            .contentTransition(.identity)
     }
 }
 
@@ -201,10 +210,12 @@ struct PanelListHeader<Actions: View>: View {
         let showsPinnedSurface = hasScrolledFromTop
         HStack(spacing: SnipSnapSpacing.relatedContent) {
             Text(title)
-                .modifier(PanelListTitleSize(
-                    size: isLarge ? PanelListHeaderMetrics.largeTitleSize : PanelListHeaderMetrics.compactTitleSize
+                .modifier(PanelListTitleStyle(
+                    progress: isLarge ? 1 : 0,
+                    compactSize: PanelListHeaderMetrics.compactTitleSize,
+                    largeSize: PanelListHeaderMetrics.largeTitleSize,
+                    largeColor: pageColor
                 ))
-                .foregroundStyle(titleColor)
                 .lineLimit(1)
             Spacer(minLength: SnipSnapSpacing.relatedContent)
             actions
@@ -253,8 +264,8 @@ struct PanelListHeader<Actions: View>: View {
         return nil
     }
 
-    private var titleColor: Color {
-        if case .page(let color) = style, isLarge { return color }
+    private var pageColor: Color {
+        if case .page(let color) = style { return color }
         return .primary
     }
 }
