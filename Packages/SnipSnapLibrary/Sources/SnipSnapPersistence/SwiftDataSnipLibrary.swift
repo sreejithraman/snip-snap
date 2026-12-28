@@ -9,7 +9,7 @@ final class SnipStoreFileLock {
   private let backgroundActivity: SnipStoreBackgroundActivity?
   private let trace: RuntimeTrace.Span
 
-  init(url: URL, runtimeTrace: RuntimeTrace = .live) throws {
+  init(url: URL, runtimeTrace: RuntimeTrace = .live, wait: SnipStoreLockWait? = nil) throws {
     let trace = runtimeTrace.span(.database)
     self.trace = trace
     var activity: SnipStoreBackgroundActivity?
@@ -28,6 +28,8 @@ final class SnipStoreFileLock {
           try activity.check()
           Thread.sleep(forTimeInterval: 0.01)
         }
+      } else if let wait {
+        try wait.lock(opened)
       } else {
         guard flock(opened, LOCK_EX) == 0 else { throw SnipLibraryError.storeUnavailable }
       }
