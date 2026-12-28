@@ -1,6 +1,7 @@
 import Foundation
 import SnipSnapCore
 import SnipSnapPersistence
+import SnipSnapTestSupport
 import XCTest
 @testable import SnipSnapCloud
 
@@ -42,6 +43,70 @@ extension CloudFullSyncPersistenceTests {
     let recovery = try await reopened.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
     XCTAssertEqual(local.snips.map(\.content), [snip.content])
     XCTAssertTrue(try CloudFullSyncPersistence.failedFetchRecordIDs(recovery).isEmpty)
+  }
+
+  func testAGoodRefetchClearsAFailedFetchWhoseStoredIDIsDamaged() async throws {
+    try await checkGoodRefetch(removals: 1) { url in
+      try StoreDump.execute(url, ["UPDATE ZSTOREDCLOUDRECOVERYEVENT SET ZID = 'damaged'"])
+    }
+  }
+
+  func testAGoodRefetchClearsBothIdenticalCopiesOfAFailedFetch() async throws {
+    try await checkGoodRefetch(removals: 2) { url in
+      let indexes = try StoreDump.strings(url, """
+        SELECT name FROM sqlite_master
+        WHERE type = 'index' AND tbl_name = 'ZSTOREDCLOUDRECOVERYEVENT' AND sql IS NOT NULL
+        """)
+      XCTAssertFalse(indexes.isEmpty)
+      try StoreDump.execute(url, indexes.map { "DROP INDEX \"\($0)\"" } + [
+        "CREATE TEMP TABLE copies AS SELECT * FROM ZSTOREDCLOUDRECOVERYEVENT",
+        "UPDATE copies SET Z_PK = Z_PK + 1000",
+        "INSERT INTO ZSTOREDCLOUDRECOVERYEVENT SELECT * FROM copies",
+      ])
+    }
+  }
+
+  /// Fails one fetch, damages its stored event, then fetches that snip and an unrelated one.
+  private func checkGoodRefetch(removals: Int, damage: (URL) throws -> Void) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("FetchRecoveryDamage-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("store")
+    let namespace = makeNamespace()
+    let zone = try XCTUnwrap(namespace.zones.first)
+    let failed = Snip(content: "read after failure", origin: .quickEntry)
+    let unrelated = Snip(content: "arrived with it", origin: .quickEntry)
+    let failedID = CloudRecordID.snip(failed.id, in: zone)
+    let library = try SwiftDataSnipLibrary(storeURL: url)
+    let store = CloudFullSyncPersistence(library: library, namespace: namespace, dataZone: zone)
+    let failure = CloudFetchedBatch(id: UUID(), items: [.failed(failedID, .invalidRecord)], engineState: nil)
+    try await store.stage(.fetched(failure))
+    try await store.applyStaged(failure.id)
+    let blocked = try await library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+    XCTAssertEqual(try CloudFullSyncPersistence.failedFetchRecordIDs(blocked), [failedID])
+    try damage(url)
+
+    let checkpoint = CloudEngineStateEnvelope(namespace: namespace, serialization: Data("after".utf8))
+    let drafts = [try CloudFullRecordCodec.listDraft(.inbox, updatedAt: .distantPast, in: zone),
+      try CloudFullRecordCodec.snipDraft(failed, in: zone), try CloudFullRecordCodec.snipDraft(unrelated, in: zone)]
+    let refetch = CloudFetchedBatch(id: UUID(), items: try drafts.map {
+      .record(try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(for: $0)))
+    }, engineState: checkpoint)
+    try await store.stage(.fetched(refetch))
+    let planned = try await store.stagedBatches()
+    XCTAssertEqual(planned.map(\.recoveryChanges.count), [removals])
+    XCTAssertTrue(planned.allSatisfy { $0.recoveryChanges.allSatisfy { $0.replacement == nil } })
+    try await store.applyStaged(refetch.id)
+
+    let reopened = try SwiftDataSnipLibrary(storeURL: url)
+    let reopenedStore = CloudFullSyncPersistence(library: reopened, namespace: namespace, dataZone: zone)
+    let local = await reopened.snapshot(sortedBy: .manual)
+    let recovery = try await reopened.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+    let staged = try await reopened.stagedCloudFullBatches(namespaceKey: namespace.namespaceKey)
+    let savedCheckpoint = try await reopenedStore.loadEngineState()
+    XCTAssertEqual(Set(local.snips.map(\.content)), [failed.content, unrelated.content])
+    XCTAssertEqual(recovery, [])
+    XCTAssertEqual(staged, [])
+    XCTAssertEqual(savedCheckpoint, checkpoint)
   }
 
   private func checkFailedFetchSafety(_ failure: CloudOperationFailure) async throws {

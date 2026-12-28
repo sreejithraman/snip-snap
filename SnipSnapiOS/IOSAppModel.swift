@@ -629,6 +629,11 @@ final class IOSAppModel {
         return !section.isCollapsed && section.hiddenCount == 0
     }
 
+    /// The lists the library holds, or nil when it can't be read.
+    func savedListIDs() async -> Set<UUID>? {
+        try? await Set(session.checkedSnapshot(sortedBy: sortMode).lists.map(\.id))
+    }
+
     func load() async {
         await session.withExclusiveAccess { _ in await loadUnlocked() }
         await refreshAttachmentTransferStates()

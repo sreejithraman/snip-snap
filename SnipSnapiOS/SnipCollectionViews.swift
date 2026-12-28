@@ -419,7 +419,8 @@ struct SnipCollectionView: View {
             onPreviewAttachment: previewAttachment,
             onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
             onToggleDone: {
-                await copyShare.toggleDone(snip: snip, model: model)
+                guard closeUnchangedEdit(of: snip) else { return false }
+                return await copyShare.toggleDone(snip: snip, model: model)
             }
         )
         .contentShape(Rectangle())
@@ -433,9 +434,11 @@ struct SnipCollectionView: View {
             beginEditing(snip)
         }
         .accessibilityAction(named: Text(snip.isPinned ? "Unpin" : "Pin")) {
+            guard closeUnchangedEdit(of: snip) else { return }
             Task { await model.togglePinned(id: snip.id) }
         }
         .accessibilityAction(named: "Delete") {
+            guard closeUnchangedEdit(of: snip) else { return }
             Task { await model.deleteSnip(id: snip.id) }
         }
         .accessibilityActions {
@@ -445,11 +448,18 @@ struct SnipCollectionView: View {
                 }
             } else {
                 Button(SnipCompletionLanguage.actionTitle(isDone: snip.isDone)) {
+                    guard closeUnchangedEdit(of: snip) else { return }
                     Task { await copyShare.toggleDone(snip: snip, model: model) }
                 }
             }
         }
         .accessibilityIdentifier("snip-\(snip.id)")
+    }
+
+    /// Changing a snip leaves an open edit of it out of date, so its next save would fail.
+    /// False while an edit of this snip has changes to keep.
+    private func closeUnchangedEdit(of snip: Snip) -> Bool {
+        inlineEditDraft?.original.id != snip.id || model.yieldUnchangedSnipEdit()
     }
 
     /// The keyboard and the editing composer rise together; reveal the row once they settle.
@@ -533,7 +543,9 @@ struct SnipCollectionView: View {
             snips: [snip],
             model: model,
             coordinator: copyShare,
-            identifierSuffix: "snip"
+            identifierSuffix: "snip",
+            // Copying marks the snip Done, which would leave an open edit out of date.
+            beforeAction: { model.yieldUnchangedSnipEdit() }
         )
         Divider()
         Button("Edit", systemImage: "pencil") {
@@ -541,19 +553,19 @@ struct SnipCollectionView: View {
         }
         .accessibilityIdentifier("edit-snip")
         Button(snip.isPinned ? "Unpin" : "Pin", systemImage: snip.isPinned ? "pin.slash" : "pin") {
-            Task { await model.togglePinned(id: snip.id) }
+            performMenuAction { await model.togglePinned(id: snip.id) }
         }
         if !snip.isPinned {
         Button(
             SnipCompletionLanguage.menuActionTitle(isDone: snip.isDone),
             systemImage: snip.isDone ? "arrow.uturn.backward" : "checkmark"
         ) {
-            Task { await copyShare.toggleDone(snip: snip, model: model) }
+            performMenuAction { await copyShare.toggleDone(snip: snip, model: model) }
         }
         }
         Divider()
         Button("Select", systemImage: "square.stack") {
-            guard inlineEditDraft == nil else { return }
+            guard model.yieldUnchangedSnipEdit() else { return }
             let sourceIsSelecting = isSelecting
             dismissComposerKeyboard()
             editMode = .active
@@ -563,7 +575,7 @@ struct SnipCollectionView: View {
         MoveSnipMenu(model: model, snip: snip)
         Divider()
         Button(role: .destructive) {
-            Task { await model.deleteSnip(id: snip.id) }
+            performMenuAction { await model.deleteSnip(id: snip.id) }
         } label: {
             Label {
                 Text("Delete")
@@ -575,6 +587,12 @@ struct SnipCollectionView: View {
         }
         .tint(.red)
         .accessibilityIdentifier("delete-context-snip")
+    }
+
+    /// The menu shows only over an unchanged edit, which closes so it can't go stale.
+    private func performMenuAction(_ action: @escaping @MainActor () async -> Bool) {
+        guard model.yieldUnchangedSnipEdit() else { return }
+        Task { _ = await action() }
     }
 
     @ViewBuilder
@@ -615,7 +633,7 @@ struct SnipCollectionView: View {
         .tag(snip.id)
         .listRowSeparator(.hidden)
         .contextMenu {
-            if inlineEditDraft == nil { itemContextActions(for: snip) }
+            if !model.holdsSnipEdit { itemContextActions(for: snip) }
         }
         .moveDisabled(reorderLocked || snip.isPinned)
     }
@@ -793,6 +811,7 @@ struct LibrarySearchView: View {
         SnipMarkdownContent(source: snip.content) { text in
             IOSItemRow {
                 SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
+                    model.yieldUnchangedSnipEdit()
                     Task { await copyShare.copy(snips: [snip], model: model) }
                 }
                 .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
@@ -821,10 +840,11 @@ struct LibrarySearchView: View {
         }
         .listRowSeparator(.hidden)
         .contextMenu {
-            if inlineEditDraft == nil {
+            if !model.holdsSnipEdit {
                 Button("Edit", systemImage: "pencil") { beginEditing(snip) }
                     .accessibilityIdentifier("edit-snip")
                 Button("Copy", systemImage: "doc.on.doc") {
+                    model.yieldUnchangedSnipEdit()
                     Task { await copyShare.copy(snips: [snip], model: model) }
                 }
                 MoveSnipMenu(model: model, snip: snip)
