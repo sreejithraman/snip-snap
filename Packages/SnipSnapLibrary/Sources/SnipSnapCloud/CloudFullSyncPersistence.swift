@@ -333,6 +333,7 @@ package actor CloudFullSyncCoordinator {
       }
       if let observed {
         recordCommittedBatch(observed)
+        await reportDownload(in: observed)
       }
     }
     if let state = try await store.loadEngineState() {
@@ -401,10 +402,7 @@ package actor CloudFullSyncCoordinator {
       throw error
     }
     recordCommittedBatch(batch)
-    // Later events and uploads can be slow, fail, or wait while iOS suspends the app.
-    if case .fetched(let fetched) = batch, !fetched.items.isEmpty {
-      try? await reportResult(.contentUpdated)
-    }
+    await reportDownload(in: batch)
     if CloudSyncIssueError.requiresEngineReset(batch) {
       try await store.clearEngineState()
       await transport.reset()
@@ -426,6 +424,14 @@ package actor CloudFullSyncCoordinator {
       if sent.hasResults { state.sendIssue = issue }
     }
     state.blocksOutbound = state.blocksOutbound || CloudSyncIssueError.blocksOutbound(in: batch)
+  }
+
+  /// Reports at commit: later events and uploads can be slow, fail, or wait while iOS suspends the app.
+  private func reportDownload(in batch: CloudSyncBatch) async {
+    guard case .fetched(let fetched) = batch,
+      fetched.items.contains(where: { if case .failed = $0 { false } else { true } })
+    else { return }
+    try? await reportResult(.contentUpdated)
   }
 
   private func diagnosticBatch(in commit: CloudFullBatchCommit) -> CloudSyncBatch? {

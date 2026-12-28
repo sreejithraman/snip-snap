@@ -41,6 +41,7 @@ final class CloudAccountChangeTests: XCTestCase {
       let library = try await fixture.persistence.activeLibrary()
       _ = try await add("original library", to: library)
       _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
       let original = try await fixture.persistence.snapshot().activeStore
       let added = try await add("unsent", to: library)
       let unsent = try XCTUnwrap(added.snapshot.snips.first { $0.content == "unsent" })
@@ -60,8 +61,7 @@ final class CloudAccountChangeTests: XCTestCase {
       for case .sent in events.dropFirst(before) {
         XCTFail("The old account must not send after the switch")
       }
-      // Downloads before the switch only ask the app to reload.
-      XCTAssertEqual(results.withLock { $0.filter { $0 != .contentUpdated } }, [.iCloudAccountChanged])
+      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
       let kept = try await fixture.persistence.snapshot()
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.kind, .localOnly)
@@ -84,6 +84,7 @@ final class CloudAccountChangeTests: XCTestCase {
       defer { try? FileManager.default.removeItem(at: fixture.root) }
       _ = try await add("original", to: fixture.persistence.activeLibrary())
       _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
       let original = try await fixture.persistence.snapshot().activeStore
       armed.withLock { $0 = true }
       try await fixture.lifecycle.disableICloudSync(choice)
@@ -91,8 +92,7 @@ final class CloudAccountChangeTests: XCTestCase {
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
       XCTAssertNil(kept.transition)
-      // Downloads before the switch only ask the app to reload.
-      XCTAssertEqual(results.withLock { $0.filter { $0 != .contentUpdated } }, [.iCloudAccountChanged])
+      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
       do {
         _ = try await fixture.lifecycle.enableICloudSync()
         XCTFail("Another account must not enroll the kept library")

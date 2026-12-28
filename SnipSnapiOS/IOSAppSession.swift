@@ -254,9 +254,9 @@ final class IOSAppSession {
     private func handleAutomaticSyncResult(_ result: SnipSnapCloudSyncResult) async {
         switch result {
         case .contentUpdated:
-            await model.load()
+            await model.loadDuringSync()
         case .syncCompleted:
-            await model.load()
+            await model.loadDuringSync()
             syncedContentSettings.recordOutstandingSyncRecovered()
         case .syncScheduled:
             break
@@ -275,7 +275,7 @@ final class IOSAppSession {
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
             // An unresolved issue can arrive with downloaded snips.
-            await model.load()
+            await model.loadDuringSync()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:
