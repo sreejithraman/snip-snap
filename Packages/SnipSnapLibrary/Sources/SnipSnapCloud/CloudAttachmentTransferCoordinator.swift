@@ -229,10 +229,8 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
   }
 
   /// Promotes every attachment into durable local storage, downloading cache misses first.
-  /// Returns whether any missing bytes had to be recovered from CloudKit.
-  package func preserveAllAttachmentsForLocalCopy() async throws -> Bool {
+  package func preserveAllAttachmentsForLocalCopy() async throws {
     let snapshot = try await library.checkedSnapshot(sortedBy: .manual)
-    var recoveredMissingBytes = false
     for attachment in snapshot.snips.flatMap(\.attachments) {
       // Metadata carried from a retired generation cannot trigger an old-zone download.
       if attachment.relativePath.hasPrefix("CloudDownloads/"),
@@ -245,7 +243,6 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
         attachmentID: attachmentID
       )
       if !isReady {
-        recoveredMissingBytes = true
         _ = try await download(attachmentID: attachmentID)
         guard try await library.materializeCloudAttachmentForLocalCopy(
           namespaceKey: namespaceKey,
@@ -253,7 +250,6 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
         ) else { throw SnipLibraryError.attachmentCopyFailed }
       }
     }
-    return recoveredMissingBytes
   }
 
   package func clearDownloads() async throws {

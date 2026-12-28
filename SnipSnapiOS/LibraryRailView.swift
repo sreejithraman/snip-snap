@@ -206,6 +206,7 @@ struct LibraryRailView: View {
     @Environment(\.glassMenuPresentation) private var glassMenuPresentation
     @AppStorage private var prefersExpanded: Bool
     @AppStorage private var expandedWidth: LibrarySidebarExpandedWidth
+    @State private var railWindow = RailWindowReference()
     @State private var dragTravel: CGFloat?
     @State private var lastDragDetent: LibrarySidebarSizing.DragDetent?
     @State private var scrollPosition = ScrollPosition()
@@ -355,6 +356,7 @@ struct LibraryRailView: View {
                 onPan: handlePan
             )
         }
+        .background { RailWindowReader(reference: railWindow) }
         .onChange(of: sizing.allowsExpansion) { _, allowsExpansion in
             if !allowsExpansion {
                 dragTravel = nil
@@ -379,8 +381,10 @@ struct LibraryRailView: View {
             || model.newListMoveRequest != nil
     }
 
+    /// Arrow keys reach the rail even under a presented view, such as an attachment preview.
     private func selectAdjacentPage(by offset: Int) {
-        guard let page = model.pages.page(offset, from: model.selectedPage) else { return }
+        guard railWindow.window?.rootViewController?.presentedViewController == nil,
+              let page = model.pages.page(offset, from: model.selectedPage) else { return }
         model.selectPage(page)
         scrollPosition.scrollTo(id: page)
     }
@@ -627,6 +631,22 @@ private struct RailIcon: View {
             .font(.system(size: 22, weight: .medium))
             .foregroundStyle(color)
     }
+}
+
+private final class RailWindowReference {
+    weak var window: UIWindow?
+}
+
+private struct RailWindowReader: UIViewRepresentable {
+    let reference: RailWindowReference
+
+    func makeUIView(context: Context) -> LibrarySidebarPanObserver.AttachmentView {
+        let view = LibrarySidebarPanObserver.AttachmentView()
+        view.onWindowChange = { [reference] in reference.window = $0 }
+        return view
+    }
+
+    func updateUIView(_ view: LibrarySidebarPanObserver.AttachmentView, context: Context) {}
 }
 
 /// Recognizes horizontal resize drags starting anywhere on the library sidebar (or just across

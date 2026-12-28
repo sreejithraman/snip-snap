@@ -692,12 +692,17 @@ extension CloudFullSyncPersistenceTests {
     try await assertInitialFetchRepairsEarlierOrphan(earlierFailure: true)
   }
 
+  func testDeferredInitialFetchFailureNeedsFreshRetryBeforeOrphanRepair() async throws {
+    try await assertInitialFetchRepairsEarlierOrphan(deferredFailure: .networkUnavailable)
+  }
+
   func testLegacyResumedInitialFetchNeedsFreshRetryBeforeOrphanRepair() async throws {
     try await assertInitialFetchRepairsEarlierOrphan(legacyState: true)
   }
 
   private func assertInitialFetchRepairsEarlierOrphan(
     earlierFailure: Bool = false,
+    deferredFailure: CloudOperationFailure? = nil,
     legacyState: Bool = false
   ) async throws {
     let root = FileManager.default.temporaryDirectory
@@ -721,7 +726,7 @@ extension CloudFullSyncPersistenceTests {
     }
     let earlier = CloudFetchedBatch(
       id: UUID(), items: [.record(snapshot)] + (earlierFailure ? [.failed(nil, .networkUnavailable)] : []),
-      engineState: nil, isInitialFetch: true
+      engineState: nil, isInitialFetch: true, deferredFailure: deferredFailure
     )
     try await persistence.stage(.fetched(earlier))
     try await persistence.applyStaged(earlier.id)
@@ -735,7 +740,7 @@ extension CloudFullSyncPersistenceTests {
     )
     try await persistence.stage(.fetched(complete))
     try await persistence.applyStaged(complete.id)
-    if earlierFailure || legacyState {
+    if earlierFailure || deferredFailure != nil || legacyState {
       let withheld = await library.snapshot(sortedBy: .manual)
       XCTAssertFalse(withheld.snips.contains { $0.id == snip.id })
       let needsReset = try await persistence.prepareManualRetry()
@@ -779,7 +784,7 @@ extension CloudFullSyncPersistenceTests {
     let stillIncomplete = CloudFetchedBatch(id: UUID(), items: [], engineState: nil)
     try await persistence.stage(.fetched(stillIncomplete))
     try await persistence.applyStaged(stillIncomplete.id)
-    let waiting = try await persistence.isReenableReady()
+    let waiting = try await persistence.enrollmentEvidence().canPrepareModeMerge
     XCTAssertFalse(waiting)
 
     let complete = CloudFetchedBatch(
@@ -795,7 +800,7 @@ extension CloudFullSyncPersistenceTests {
     let local = await library.snapshot(sortedBy: .manual)
     XCTAssertFalse(local.snips.contains { $0.id == readySnip.id })
     XCTAssertFalse(stored.readyEntities.contains { $0.reference.domainID == readySnip.id })
-    let ready = try await persistence.isReenableReady()
+    let ready = try await persistence.enrollmentEvidence().canPrepareModeMerge
     XCTAssertTrue(ready)
     let pending = try await persistence.pendingChanges()
     XCTAssertFalse(pending.operations.contains { $0.id == snapshot.id })

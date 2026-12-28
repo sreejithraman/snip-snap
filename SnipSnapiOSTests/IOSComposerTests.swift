@@ -234,6 +234,31 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(draft.attachments, [])
         XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
         XCTAssertEqual(try pendingFolders(storage), [])
+        XCTAssertEqual(model.inlineFailure?.message, "Couldn’t restore gone.txt. Add it again.")
+    }
+
+    func testPuttingASnipBackClosesAnUnchangedEditAndWaitsForAChangedOne() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        storage.draftStore.setText("Unsaved", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        let saved = try XCTUnwrap(model.snips.first)
+        XCTAssertTrue(model.beginInlineSnipEdit(saved))
+        let edit = try XCTUnwrap(model.snipEditorDraft)
+        edit.content = "Changed"
+        XCTAssertFalse(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.requestID), [failed.requestID], "The snip waits")
+
+        edit.content = "Saved"
+        storage.restore(failed, model: model)
+        XCTAssertNil(model.snipEditorDraft, "The composer shows what came back")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Unsaved")
     }
 
     func testPuttingASnipBackTwiceAddsItOnce() async throws {
@@ -421,6 +446,45 @@ final class IOSComposerTests: IOSModelTestCase {
         let saved = try XCTUnwrap(model.snips.first)
         XCTAssertEqual(saved.content, "Again")
         XCTAssertGreaterThan(saved.createdAt, failed.createdAt)
+    }
+
+    func testRelaunchSavesToInboxWhenTheSnipsListIsGone() async throws {
+        let library = ModelTestLibrary()
+        let directory = makePendingDirectory()
+        let (quitting, _) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        let requestID = try quitting.pendingSnips.add(content: "Packing list", attachments: [], to: UUID())
+
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        await library.suspendNextCommand()
+        let resuming = Task { await relaunched.resumePendingSnips(model: model) }
+        await library.waitUntilFirstCommandStarts()
+        XCTAssertEqual(relaunched.pendingSnips.snips.map(\.listID), [SnipList.inboxID])
+        await library.resumeFirstCommand()
+        await resuming.value
+
+        XCTAssertEqual(model.snips.map(\.requestID), [requestID])
+        XCTAssertEqual(model.snips.map(\.listID), [SnipList.inboxID])
+        XCTAssertNil(model.latestFailure)
+    }
+
+    func testRelaunchKeepsTheSnipsListWhenTheLibraryCannotBeRead() async throws {
+        let library = ModelTestLibrary()
+        let directory = makePendingDirectory()
+        let (quitting, first) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        let trip = try await makeList("Trip", in: first)
+        _ = try quitting.pendingSnips.add(content: "Packing list", attachments: [], to: trip.id)
+
+        await library.setUnreadable(true)
+        let (relaunched, model) = try await makeComposer(library: library, pendingDirectory: directory) { _, _, _ in [] }
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID])
+        await relaunched.resumePendingSnips(model: model)
+        let failed = try XCTUnwrap(relaunched.pendingSnips.snips.first)
+        XCTAssertEqual(failed.phase, .failed)
+        XCTAssertEqual(failed.listID, trip.id)
+
+        await library.setUnreadable(false)
+        await relaunched.pendingSnips.retry(failed.requestID, using: model)
+        XCTAssertEqual(model.snips.map(\.listID), [trip.id])
     }
 
     func testLaunchResumeLeavesASendFromBeforeTheLibraryLoadedToItsOwnSave() async throws {
