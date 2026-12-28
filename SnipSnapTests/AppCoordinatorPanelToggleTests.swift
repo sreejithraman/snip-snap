@@ -94,6 +94,18 @@ extension AppCoordinatorTests {
         coordinator.reopenPanel()
         XCTAssertTrue(panel.isVisible)
         XCTAssertTrue(model.isShowingClipboard)
+
+        coordinator.hidePanel()
+        coordinator.reopenPanel()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(model.isShowingClipboard)
+
+        model.enterSearch()
+        model.query = "receipt"
+        coordinator.hidePanel()
+        coordinator.reopenPanel()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(model.query, "receipt")
     }
 
     @MainActor

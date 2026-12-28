@@ -293,10 +293,10 @@ final class AppCoordinator {
         return session.panel.isKeyWindow
     }
 
-    /// Opens the panel as its shortcut does, but never hides it or changes what it's showing.
+    /// Unlike the shortcut, never hides the panel or changes what it's showing.
     func reopenPanel() {
         guard let panelWindow, !togglingHides(panelWindow) else { return }
-        togglePanel()
+        showPanel(panelWindow, focusing: nil)
     }
 
     private func togglingHides(_ panelWindow: NSWindow) -> Bool {

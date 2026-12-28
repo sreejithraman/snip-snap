@@ -141,13 +141,14 @@ struct SnipCLIApplicationLocation {
       guard let path = applicationURL?.resolvingSymlinksInPath().standardizedFileURL.path else { return !applications.isEmpty }
       return applications.contains { $0.applicationURL.resolvingSymlinksInPath().standardizedFileURL.path == path }
     }
-    var didLaunch = false
+    // Held until the app is ready, so commands started together open it only once.
+    var claim: SnipCLILaunchClaim?
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while ContinuousClock.now < deadline {
       // The app may be quitting, so check again until it's gone.
-      if !didLaunch, await !isRunning() {
+      if claim == nil, await !isRunning(), let acquired = try await store.claimLaunch(), await !isRunning() {
+        claim = acquired
         try await runtime.launch(applicationURL, bundleID)
-        didLaunch = true
       }
       if let ready = try await currentReadiness() { return ready }
       try await runtime.wait()
