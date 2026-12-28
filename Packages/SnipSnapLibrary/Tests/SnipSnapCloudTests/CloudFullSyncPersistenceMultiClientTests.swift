@@ -573,6 +573,7 @@ extension CloudFullSyncPersistenceTests {
     XCTAssertEqual(receivedList.desiredName, "Work")
     XCTAssertEqual(receivedList.systemImage, "briefcase")
     XCTAssertEqual(receivedSnip.content, "full record")
+    XCTAssertEqual(receivedSnip.createdAt, Date(timeIntervalSince1970: 10), "Syncing later keeps the created date")
     XCTAssertEqual(receivedSnip.origin, .clipboard)
     XCTAssertEqual(receivedSnip.source?.applicationName, "Notes")
     XCTAssertEqual(receivedSnip.source?.windowTitle, "Draft")

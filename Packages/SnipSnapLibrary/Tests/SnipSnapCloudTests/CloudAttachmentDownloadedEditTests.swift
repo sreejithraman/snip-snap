@@ -115,21 +115,32 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(senderSnip.attachments.map(\.id), [moved.id])
   }
 
-  // 7a through Keep Local Copy: the durable copy recovers evicted bytes from the accepted
-  // payload while a metadata edit is still pending.
   func testKeepingALocalCopyRecoversEvictedDownloadsWhileAMetadataEditIsPending() async throws {
+    try await checkLocalCopy(corrupt: false)
+  }
+
+  func testKeepingALocalCopyReplacesCorruptDownloadsWhileAMetadataEditIsPending() async throws {
+    try await checkLocalCopy(corrupt: true)
+  }
+
+  private func checkLocalCopy(corrupt: Bool) async throws {
     let pair = try await makeDownloadedAttachmentPair()
     defer { try? FileManager.default.removeItem(at: pair.root) }
     try await editDownloadedAttachments(pair, keeping: [pair.second.id, pair.first.id])
     _ = try await pair.receiverStore.pendingChanges()
     let pending = try await snapshot(pair.receiverLibrary, pair.namespace)
     XCTAssertFalse(pending.publications.contains(where: \.metadataAccepted))
-    try await pair.downloads.clearDownloads()
+    if corrupt {
+      for attachment in [pair.first, pair.second] {
+        try Data(repeating: 0xA5, count: attachment.bytes.count).write(to: attachment.cachedURL)
+      }
+    } else {
+      try await pair.downloads.clearDownloads()
+    }
     let fetchesBefore = await pair.assetFetches.count
 
-    let recoveredMissingBytes = try await pair.downloads.preserveAllAttachmentsForLocalCopy()
+    try await pair.downloads.preserveAllAttachmentsForLocalCopy()
 
-    XCTAssertTrue(recoveredMissingBytes)
     let fetchesAfter = await pair.assetFetches.count
     XCTAssertEqual(fetchesAfter, fetchesBefore + 2)
     let local = try await pair.receiverLibrary.checkedSnapshot(sortedBy: .manual)
@@ -140,48 +151,6 @@ extension CloudAttachmentTransferTests {
       XCTAssertFalse(kept.relativePath.hasPrefix("CloudDownloads/"), attachment.fileName)
       let keptURL = try XCTUnwrap(local.attachmentURLs[attachment.id])
       XCTAssertEqual(try Data(contentsOf: keptURL), attachment.bytes)
-    }
-  }
-
-  // 7a through Keep Local Copy with corrupt downloads: the durable copy rejects the cached
-  // bytes and recovers the originals from the accepted payload while a metadata edit is pending.
-  func testKeepingALocalCopyReplacesCorruptDownloadsWhileAMetadataEditIsPending() async throws {
-    let pair = try await makeDownloadedAttachmentPair()
-    defer { try? FileManager.default.removeItem(at: pair.root) }
-    try await editDownloadedAttachments(pair, keeping: [pair.second.id, pair.first.id])
-    _ = try await pair.receiverStore.pendingChanges()
-    let pending = try await snapshot(pair.receiverLibrary, pair.namespace)
-    XCTAssertFalse(
-      pending.publications.contains(where: \.metadataAccepted),
-      "The edit must still wait to sync."
-    )
-    for attachment in [pair.first, pair.second] {
-      try Data(repeating: 0xA5, count: attachment.bytes.count).write(to: attachment.cachedURL)
-    }
-    let fetchesBefore = await pair.assetFetches.count
-
-    let recoveredMissingBytes = try await pair.downloads.preserveAllAttachmentsForLocalCopy()
-
-    XCTAssertTrue(recoveredMissingBytes, "Corrupt downloads must be recovered from CloudKit.")
-    let fetchesAfter = await pair.assetFetches.count
-    XCTAssertEqual(fetchesAfter, fetchesBefore + 2, "Each corrupt download must be fetched again.")
-    let local = try await pair.receiverLibrary.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first(where: { $0.id == pair.snipID }))
-    for attachment in [pair.first, pair.second] {
-      let kept = try XCTUnwrap(
-        snip.attachments.first(where: { $0.id == attachment.id }),
-        attachment.fileName
-      )
-      XCTAssertFalse(
-        kept.relativePath.hasPrefix("CloudDownloads/"),
-        "\(attachment.fileName) must move to durable storage."
-      )
-      let keptURL = try XCTUnwrap(local.attachmentURLs[attachment.id], attachment.fileName)
-      XCTAssertEqual(
-        try Data(contentsOf: keptURL),
-        attachment.bytes,
-        "\(attachment.fileName) must keep the original server bytes."
-      )
     }
   }
 

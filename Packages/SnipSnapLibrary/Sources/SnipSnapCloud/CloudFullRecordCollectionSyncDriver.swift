@@ -69,6 +69,11 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
     if outcome.result == .iCloudDataReset { try await deliver(outcome.result, from: owner.context) }
   }
 
+  package func requestFetch(_ context: CloudCollectionSyncContext) async {
+    guard let active, active.context.collection == context else { return }
+    await (active.transport as? any CloudAutomaticSyncScheduling)?.requestFetch()
+  }
+
   package func send(_ context: CloudCollectionSyncContext) async throws -> CloudCollectionSendResult {
     let owner = try await recordOwner(context)
     let outcome = try await owner.coordinator.sendPendingUntilSettled(
