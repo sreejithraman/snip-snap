@@ -130,7 +130,7 @@ class RecordLocalPassTest < Minitest::Test
     git('init', '-q', '--initial-branch=main')
     git('config', 'uploadpack.allowAnySHA1InWant', 'true')
     git('config', 'maintenance.auto', 'false')
-    %w[record-local-pass.rb lost-mac-jobs.rb].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(@repo, 'scripts')) }
+    %w[record-local-pass.rb lost-mac-jobs.rb local-xcode.rb].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(@repo, 'scripts')) }
     File.write(File.join(@repo, 'scripts/test.sh'), FAKE_TESTS)
     File.chmod(0o755, File.join(@repo, 'scripts/test.sh'))
     File.write(File.join(@repo, '.fixture'), @bin)

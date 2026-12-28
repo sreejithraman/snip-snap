@@ -11,6 +11,8 @@ require_relative 'ci-changes'
 
 class CIChangesTest < Minitest::Test
   SCRIPT = File.expand_path('ci-changes.rb', __dir__)
+  DELIVERY_SCRIPTS = %w[ci-changes.rb release-build-number.sh release-automation.sh local-testflight.rb local-xcode.rb
+                        lost-mac-jobs.rb testflight-notes.rb].freeze
   PROJECT = File.expand_path('..', __dir__)
   ALL = %w[mac=true mac_tests=true ios=true].freeze
   NONE = %w[mac=false mac_tests=false ios=false].freeze
@@ -159,8 +161,7 @@ class CIChangesTest < Minitest::Test
 
   def test_delivery_step_uses_fetched_main_and_preserves_tested_checkout
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
-    FileUtils.cp([SCRIPT, File.join(__dir__, 'release-build-number.sh'), File.join(__dir__, 'release-automation.sh')],
-                 File.join(@repo, 'scripts'))
+    FileUtils.cp(DELIVERY_SCRIPTS.map { |name| File.join(__dir__, name) }, File.join(@repo, 'scripts'))
     git('add', '.')
     git('commit', '-qm', 'CI tools')
     source = git('rev-parse', 'HEAD')
@@ -200,8 +201,7 @@ class CIChangesTest < Minitest::Test
   # delivers second must not ship the commit again; a dispatch after the beta shipped still may.
   def test_delivery_skips_a_beta_another_candidate_shipped_while_this_one_tested
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
-    FileUtils.cp([SCRIPT, File.join(__dir__, 'release-build-number.sh'), File.join(__dir__, 'release-automation.sh')],
-                 File.join(@repo, 'scripts'))
+    FileUtils.cp(DELIVERY_SCRIPTS.map { |name| File.join(__dir__, name) }, File.join(@repo, 'scripts'))
     git('add', '.')
     git('commit', '-qm', 'CI tools')
     source = git('rev-parse', 'HEAD')
@@ -262,6 +262,13 @@ class CIChangesTest < Minitest::Test
       git('push', '-q', 'origin', ':refs/tags/v0.6.1-beta.140')
       git('tag', '-d', 'v0.6.1-beta.140')
     end
+
+    git('push', '-q', 'origin', "#{source}:refs/tags/local-testflight-149")
+    passed, output, summary, log = run.call
+    assert passed, log
+    assert_equal 'current=false', output
+    assert_includes summary, 'Build 149 of this commit was already delivered locally.'
+    git('push', '-q', 'origin', ':refs/tags/local-testflight-149')
 
     # A rerun of this delivery isn't stopped by the beta its earlier attempt published.
     git('tag', 'v0.6.1-beta.150', source)

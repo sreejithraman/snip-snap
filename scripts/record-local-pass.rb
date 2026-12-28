@@ -5,7 +5,7 @@
 require 'erb'
 require 'fileutils'
 require 'tmpdir'
-require_relative 'lost-mac-jobs'
+require_relative 'local-xcode'
 
 class RecordLocalPass
   IPHONE = 'iPhone 18 Pro'.freeze
@@ -116,20 +116,9 @@ class RecordLocalPass
       status.success? && merged.strip == here('rev-parse', "#{@commit}^{tree}")
   end
 
-  # A stable Xcode of the major version CI pins, and no older. A release candidate can differ from the
-  # release yet names itself the same, so only a copy from the App Store, which has no others, counts.
   def require_xcode
-    pins = here('show', "#{@commit}:.github/actions/xcode/action.yml").scan(%r{/Xcode_(\d+(?:\.\d+)*)\.app/}).flatten.uniq
-    refuse 'CI does not pin one Xcode version.' unless pins.length == 1
-
-    @developer = ENV['DEVELOPER_DIR'] = capture('xcode-select', '-p')
-    version = capture('xcodebuild', '-version')[/\AXcode (\d+(?:\.\d+)*)$/, 1]
-    refuse "Select Xcode #{pins.first} or a later release of the same major version." unless
-      version && version.to_i == pins.first.to_i && Gem::Version.new(version) >= Gem::Version.new(pins.first)
-    refuse 'Select an Xcode from the App Store. Betas and release candidates do not count.' unless
-      @developer.end_with?('.app/Contents/Developer') && File.file?(File.join(@developer, '../_MASReceipt/receipt'))
-
-    @xcode = "Xcode #{version}"
+    @xcode = LocalXcode.select(here('show', "#{@commit}:.github/actions/xcode/action.yml"))
+    @developer = ENV.fetch('DEVELOPER_DIR')
   end
 
   def here(*arguments)

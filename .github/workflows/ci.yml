@@ -36,6 +36,7 @@ jobs:
         run: |
           /usr/bin/ruby scripts/lost-mac-jobs-tests.rb
           /usr/bin/ruby scripts/record-local-pass-tests.rb
+          /usr/bin/ruby scripts/local-testflight-tests.rb
 
       - name: Select affected platforms
         id: select

@@ -99,6 +99,13 @@ module TestFlightNotes
       puts "TestFlight What's New updated for iOS #{version} (#{build_number})."
     end
 
+    # The highest build number Apple lists for the iOS app, in any version.
+    def highest_build(bundle_id:)
+      app = resolve_app(bundle_id)
+      params = { 'filter[app]' => app.fetch("id"), 'filter[preReleaseVersion.platform]' => 'IOS', 'fields[builds]' => 'version', 'limit' => '200' }
+      get_collection("/v1/builds?#{query(params)}").map { |build| build.fetch("attributes").fetch("version").to_i }.max || 0
+    end
+
     private
 
     def validate_notes(notes)
