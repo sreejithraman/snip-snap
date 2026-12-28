@@ -242,6 +242,21 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
         case .unchanged: nil
         }
     }
+    /// Pins a clip of new files, one for each text.
+    func pinFiles(_ texts: [String]) async throws -> ClipboardEntry {
+        let folder = root.appendingPathComponent("source-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let clip = ClipboardEntry(items: try texts.enumerated().map { index, text in
+            let source = folder.appendingPathComponent("\(index).txt")
+            try Data(text.utf8).write(to: source)
+            return ClipboardPayloadItem(representations: [
+                ClipboardRepresentation(type: "public.file-url", data: Data(source.absoluteString.utf8))
+            ])
+        })
+        try await store.insert(clip)
+        try await store.setPinned(true, id: clip.id)
+        return clip
+    }
     /// Syncs until a pass changes nothing.
     func settle() async throws {
         for _ in 0..<6 where try await runForChanges() == nil { return }
@@ -252,6 +267,12 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     func startRun(isEnabled: @escaping @MainActor @Sendable () -> Bool = { true }) -> Task<ClipboardHistoryState, any Error> {
         Task.immediate { try await self.run(isEnabled: isEnabled) }
     }
+}
+
+/// The payload as every build before this one encodes and decodes it.
+private struct OlderClipboardPayload: Codable {
+    var entry: ClipboardEntry
+    var files: [UUID: Data]
 }
 
 @MainActor @Observable private final class ClipboardOptIn {
@@ -1590,6 +1611,146 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(await worker.encodeCount == encodes)
         #expect(await worker.importCount == imports)
         #expect(try Data(contentsOf: client.files.url(for: file)) == Data("sample".utf8))
+    }
+
+    @Test func twoDevicesStopUploadingAClipWithSeveralFiles() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        let clip = try await a.pinFiles(["one", "two", "three", "four", "five"])
+        try await a.run(); try await b.run()
+        let settled = await cloud.serial
+        for _ in 0..<20 { try await a.run(); try await b.run() }
+        #expect(await cloud.serial == settled, "No pass after the first exchange may upload")
+        let received = try #require(try await b.store.load().entries.first { $0.id == clip.id })
+        #expect(try b.files.resolvedFileURLs(for: received).map { try String(contentsOf: $0, encoding: .utf8) }
+            == ["one", "two", "three", "four", "five"])
+    }
+
+    @Test func equalPayloadsEncodeAlikeInTheFormatOlderBuildsRead() throws {
+        let files = Dictionary(uniqueKeysWithValues: (0..<6).map { (UUID(), Data("file \($0)".utf8)) })
+        let clip = entry("several files", pinned: true)
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let encodings = try Set((0..<20).map { _ in
+            let copy = Dictionary(uniqueKeysWithValues: files.shuffled().map { ($0.key, $0.value) })
+            return try encoder.encode(ClipboardCloudPayload(entry: clip, files: copy))
+        })
+        #expect(encodings.count == 1)
+        let older = try JSONDecoder().decode(OlderClipboardPayload.self, from: try #require(encodings.first))
+        #expect(older.files == files)
+        #expect(older.entry == clip)
+        let read = try JSONDecoder().decode(ClipboardCloudPayload.self, from: try encoder.encode(older))
+        #expect(read.files == files)
+    }
+
+    /// Bytes this build would write differently stay as they are, along with any field it doesn't know.
+    @Test func aPayloadAnotherBuildWroteIsNotUploadedAgain() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        let clip = try await a.pinFiles(["one", "two"])
+        try await a.run()
+        var rewritten = try await cloud.fetch()
+        let ours = try #require(rewritten.entries[clip.id])
+        var object = try #require(try JSONSerialization.jsonObject(with: ours) as? [String: Any])
+        let files = try #require(object["files"] as? [String])
+        try #require(files.count == 4)
+        object["files"] = [files[2], files[3], files[0], files[1]]
+        object["addedByANewerBuild"] = true
+        let theirs = try JSONSerialization.data(withJSONObject: object)
+        rewritten.entries[clip.id] = theirs
+        try await cloud.save(rewritten, cancellation: ClipboardCloudCancellation())
+        let version = await cloud.serial
+        for _ in 0..<3 { try await a.run(); try await b.run() }
+        #expect(await cloud.serial == version)
+        #expect(try await cloud.fetch().entries[clip.id] == theirs)
+
+        // A real change still goes out over the other build's bytes.
+        let unpinned = try await b.store.setPinned(false, id: clip.id)
+        try await b.run()
+        #expect(await cloud.serial == version + 1)
+        #expect(try await a.run().entries.map(\.modifiedAt) == unpinned.entries.map(\.modifiedAt))
+    }
+
+    @Test func aSharedFileTheUserCannotCopyIsRestoredByTheNextFullPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root); try? FileManager.default.removeItem(at: b.root) }
+        _ = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let file = try #require(try await b.store.load().entries.first?.ownedFiles.first)
+        let copy = try b.files.url(for: file)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: copy.path)
+        try #require(!FileManager.default.isReadableFile(atPath: copy.path))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+
+        try Data("shared".utf8).write(to: copy)
+        try await b.store.insert(entry("makes the next pass a full one"))
+        try await b.run()
+        #expect(try Data(contentsOf: copy) == Data("shared bytes".utf8))
+    }
+
+    @Test func anIntactFileThatCannotBeWrittenHoldsBackNoUpload() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        let fresh = ClipboardClient(cloud)
+        defer { for client in [a, b, fresh] { try? FileManager.default.removeItem(at: client.root) } }
+        _ = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let copy = try b.files.url(for: try #require(try await b.store.load().entries.first?.ownedFiles.first))
+        let folder = copy.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+
+        let reopened = ClipboardClient(reopening: b, cloud)
+        let text = entry("new text")
+        try await reopened.store.insert(text)
+        try await reopened.run()
+        #expect(try await fresh.run().entries.contains { $0.id == text.id })
+    }
+
+    @Test func aSharedScriptStaysExecutable() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud)
+        defer { try? FileManager.default.removeItem(at: a.root) }
+        let script = a.root.appendingPathComponent("script.sh")
+        try FileManager.default.createDirectory(at: a.root, withIntermediateDirectories: true)
+        try Data("echo hi".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let clip = ClipboardEntry(items: [.init(representations: [
+            .init(type: "public.file-url", data: Data(script.absoluteString.utf8))
+        ])])
+        try await a.store.insert(clip); try await a.store.setPinned(true, id: clip.id)
+        let copy = try a.files.url(for: try #require(try await a.store.load().entries.first?.ownedFiles.first))
+        try await a.settle()
+        for contents in ["echo hi", "ECHO HI"] {
+            try Data(contents.utf8).write(to: copy)
+            try await ClipboardClient(reopening: a, cloud).run()
+            #expect(try Data(contentsOf: copy) == Data("echo hi".utf8))
+            let mode = try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? Int
+            #expect(mode == 0o755)
+        }
+    }
+
+    @Test func aDamagedFileWhoseRestoreFailedIsRestoredByTheNextPass() async throws {
+        let cloud = ClipboardTestCloud(); let a = ClipboardClient(cloud); let b = ClipboardClient(cloud)
+        let fresh = ClipboardClient(cloud)
+        defer { for client in [a, b, fresh] { try? FileManager.default.removeItem(at: client.root) } }
+        let clip = try await a.pinFiles(["shared bytes"])
+        try await a.run(); try await b.settle()
+        let copy = try b.files.url(for: try #require(try await b.store.load().entries.first?.ownedFiles.first))
+        let folder = copy.deletingLastPathComponent().path
+        try Data("SHARED BYTES".utf8).write(to: copy)
+
+        let reopened = ClipboardClient(reopening: b, cloud)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        await #expect(throws: (any Error).self) { try await reopened.run() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        try await reopened.run()
+        try await reopened.store.setPinned(false, id: clip.id)
+        try await reopened.run()
+
+        let received = try #require(try await fresh.run().entries.first)
+        #expect(!received.isPinned)
+        let file = try fresh.files.url(for: try #require(received.ownedFiles.first))
+        #expect(try Data(contentsOf: file) == Data("shared bytes".utf8))
     }
 
     @Test func localFileReferencesDoNotEvictSharedHistory() async throws {
