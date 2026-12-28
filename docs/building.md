@@ -88,6 +88,8 @@ app builds. After merge, Beta candidate runs all tests and the full build matrix
 once, including the separate iPhone and iPad builds and their extra simulator
 architecture coverage. See [release automation](release-automation-plan.md) for
 delivery and rapid-merge behavior.
+Draft PRs skip both groups and fail that check. See
+[Sparing GitHub's Macs](agents/workflow.md#sparing-githubs-macs) for jobs GitHub loses.
 
 Run the same release tests on an iPhone and iPad Simulator:
 

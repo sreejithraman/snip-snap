@@ -410,7 +410,8 @@ extension SnipLibraryBehaviorTests {
   }
 
   func testV4OrderBackfillRetriesBeforeAndAfterItsDurableSave() async throws {
-    for crashPoint in LibraryMetadataBackfillPoint.allCases {
+    let cases = LibraryMetadataBackfillPoint.allCases.flatMap { [($0, true), ($0, false)] }
+    for (crashPoint, readsOnOpen) in cases {
       let directory = temporaryDirectory()
       defer { try? FileManager.default.removeItem(at: directory) }
       let storeURL = directory.appendingPathComponent("snips.store")
@@ -419,14 +420,18 @@ extension SnipLibraryBehaviorTests {
       let second = Snip(content: "Second", origin: .quickEntry, listID: list.id, manualPosition: 7)
       try makeV4LibraryStore(at: storeURL, lists: [.inbox, list], snips: [second, first])
 
-      XCTAssertThrowsError(
-        try SwiftDataSnipLibrary(
+      do {
+        let library = try SwiftDataSnipLibrary(
           storeURL: storeURL,
+          readsOnOpen: readsOnOpen,
           metadataBackfillHook: { point in
             if point == crashPoint { throw BackfillCrash.injected }
           }
         )
-      )
+        XCTAssertFalse(readsOnOpen)
+        _ = try await library.checkedSnapshot(sortedBy: .manual)
+        XCTFail("The first read must reach \(crashPoint)")
+      } catch {}
 
       let reopened = try SwiftDataSnipLibrary(storeURL: storeURL)
       let snapshot = await reopened.snapshot(sortedBy: .manual)

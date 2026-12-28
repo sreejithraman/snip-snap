@@ -11,7 +11,8 @@ public enum DeviceLibrarySyncMoment: Equatable, Sendable {
 /// What `DeviceLibrarySync` needs each app to do. It decides when and in what order.
 @MainActor
 public protocol DeviceLibrarySyncHost: AnyObject {
-  func reloadLibraryContents() async
+  /// `duringSync` is true for an automatic result, which can arrive before its sync ends.
+  func reloadLibraryContents(duringSync: Bool) async
 
   /// Shows the library sync mode uses now, which can be a different store.
   func adoptActiveLibrary() async throws
@@ -85,6 +86,11 @@ public final class DeviceLibrarySync: LibrarySyncing {
     await session.scheduleAutomaticSync()
   }
 
+  /// For launch and return to the front, since a push can be late or missed.
+  public func requestRemoteChanges() async {
+    await session.requestRemoteChanges()
+  }
+
   private func run(
     includingClipboard: Bool,
     _ transfer: (SnipSnapCloudSyncSession) async throws -> SnipSnapCloudSyncResult
@@ -108,9 +114,9 @@ public final class DeviceLibrarySync: LibrarySyncing {
       case .noChange, .syncScheduled:
         break
       case .contentUpdated:
-        await host.reloadLibraryContents()
+        await host.reloadLibraryContents(duringSync: false)
       case .syncCompleted:
-        await host.reloadLibraryContents()
+        await host.reloadLibraryContents(duringSync: false)
         settings.recordOutstandingSyncRecovered()
       case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
         let issue = result.syncStopIssue ?? .iCloudAccountChanged
@@ -140,9 +146,9 @@ public final class DeviceLibrarySync: LibrarySyncing {
     guard let host else { return }
     switch result {
     case .contentUpdated:
-      await host.reloadLibraryContents()
+      await host.reloadLibraryContents(duringSync: true)
     case .syncCompleted:
-      await host.reloadLibraryContents()
+      await host.reloadLibraryContents(duringSync: true)
       settings.recordOutstandingSyncRecovered()
       await host.syncClipboard(at: .automaticSyncSettled)
     case .iCloudDataReset, .iCloudSignedOut, .iCloudAccountChanged:
@@ -154,6 +160,8 @@ public final class DeviceLibrarySync: LibrarySyncing {
       }
       settings.recordSyncStopped(result.syncStopIssue ?? .iCloudAccountChanged)
     case .syncIssue(let issue):
+      // An unresolved issue can arrive with downloaded snips.
+      await host.reloadLibraryContents(duringSync: true)
       settings.recordSyncFailure(issue)
     case .noChange, .syncScheduled, .iCloudSyncSettingUp, .iCloudSyncEnabled:
       break

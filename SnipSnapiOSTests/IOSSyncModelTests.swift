@@ -272,6 +272,54 @@ final class IOSSyncModelTests: IOSModelTestCase {
         XCTAssertTrue(settled)
     }
 
+    func testDownloadedSnipAppearsWhileAnotherSyncIssueRemains() async {
+        let settings = SyncedContentSettingsModel(mode: .iCloudSync)
+        let automatic = AsyncStream.makeStream(of: SnipSnapCloudSyncResult.self)
+        let library = ModelTestLibrary(snips: [Snip(content: "Downloaded", origin: .quickEntry)])
+        let session = IOSAppSession(
+            library: library,
+            syncedContentSettings: settings,
+            cloudSyncSession: IOSCloudSyncSessionProbe(
+                result: .noChange, activeLibrary: library, automaticSyncResults: automatic.stream
+            ).makeSession()
+        )
+
+        automatic.continuation.yield(.syncIssue(.attachmentUnavailable))
+
+        let shown = await TestReadiness.wait {
+            session.model.snips.map(\.content) == ["Downloaded"]
+                && settings.state == .failed(.attachmentUnavailable)
+        }
+        XCTAssertTrue(shown)
+    }
+
+    /// Attachment states wait for a running sync, so they can't hold back the snips it downloads.
+    func testEachDownloadAppearsWhileARunningSyncHoldsAttachmentStates() async {
+        let snip = Snip(content: "First download", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let automatic = AsyncStream.makeStream(of: SnipSnapCloudSyncResult.self)
+        let runningSync = Task { _ = try? await Task.sleep(for: .seconds(60)) }
+        defer { runningSync.cancel() }
+        let session = IOSAppSession(
+            library: library,
+            cloudSyncSession: IOSCloudSyncSessionProbe(
+                result: .noChange, activeLibrary: library, automaticSyncResults: automatic.stream
+            ).makeSession(),
+            attachmentHandler: IOSCloudSyncHandlerProbe(
+                states: [:], beforeActiveRead: { await runningSync.value }
+            )
+        )
+
+        automatic.continuation.yield(.contentUpdated)
+        let first = await TestReadiness.wait { session.model.snips.map(\.content) == ["First download"] }
+        XCTAssertTrue(first)
+        await library.replaceText("Second download", for: snip.id)
+        automatic.continuation.yield(.contentUpdated)
+
+        let second = await TestReadiness.wait { session.model.snips.map(\.content) == ["Second download"] }
+        XCTAssertTrue(second)
+    }
+
     func testScheduledSyncEndsItsTransientStatusAndKeepsEarlierFailures() async {
         let settings = SyncedContentSettingsModel(mode: .iCloudSync)
         let fixture = AutomaticSyncFixture(settings: settings, manualResult: .syncScheduled)

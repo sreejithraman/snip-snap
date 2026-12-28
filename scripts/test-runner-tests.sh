@@ -678,7 +678,8 @@ end
 %w[mac ios].each do |group|
   job = jobs.fetch(group)
   abort "#{group} tests must depend only on selection" unless job['needs'] == 'changes'
-  abort "#{group} tests must honor selection" unless job['if'] == "needs.changes.outputs.#{group} == 'true'"
+  abort "#{group} tests must honor selection and skip drafts" unless
+    job['if'] == "needs.changes.outputs.#{group} == 'true' && !github.event.pull_request.draft"
   commands = job.fetch('steps').map { |step| step['run'] }.compact
   expected_commands = []
   expected_commands << 'xcodebuild -downloadComponent MetalToolchain' if group == 'ios'
@@ -725,6 +726,7 @@ abort 'The required check must wait for both jobs' unless gate.fetch('needs').so
 abort 'The required check must run after failures' unless gate['if'] == 'always()'
 step = gate.fetch('steps').find { |entry| entry['run'] }
 abort 'The required check must read both job results' unless step.fetch('env') == {
+  'GH_TOKEN' => '${{ github.token }}',
   'CHANGES_RESULT' => '${{ needs.changes.result }}',
   'MAC_REQUIRED' => '${{ needs.changes.outputs.mac }}',
   'MAC_TESTS_REQUIRED' => '${{ needs.changes.outputs.mac_tests }}',
@@ -732,35 +734,14 @@ abort 'The required check must read both job results' unless step.fetch('env') =
   'MAC_RESULT' => '${{ needs.mac.result }}',
   'IOS_RESULT' => '${{ needs.ios.result }}'
 }
-['true', 'false', ''].repeated_permutation(3) do |mac_required, mac_tests_required, ios_required|
-  %w[success failure cancelled skipped].repeated_permutation(3) do |changes, mac, ios|
-    passed = system(
-      { 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'MAC_TESTS_REQUIRED' => mac_tests_required,
-        'IOS_REQUIRED' => ios_required, 'MAC_RESULT' => mac, 'IOS_RESULT' => ios },
-      '/bin/bash', '--noprofile', '--norc', '-e', '-c', step.fetch('run'),
-      out: File::NULL, err: File::NULL
-    )
-    # Only a docs-only change skips the Mac job, and a missing selection fails.
-    consistent = mac_required == 'true' ? mac_tests_required != '' : mac_tests_required == 'false' && ios_required == 'false'
-    expected = changes == 'success' && consistent &&
-      [mac_required, mac_tests_required, ios_required].none?(&:empty?) &&
-      mac == (mac_required == 'true' ? 'success' : 'skipped') &&
-      ios == (ios_required == 'true' ? 'success' : 'skipped')
-    abort "Wrong required check: #{[changes, mac_required, mac_tests_required, mac, ios_required, ios]}" unless passed == expected
-  end
-end
-%w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].each do |missing|
-  environment = { 'CHANGES_RESULT' => 'success', 'MAC_REQUIRED' => 'true', 'MAC_TESTS_REQUIRED' => 'true', 'IOS_REQUIRED' => 'true',
-                  'MAC_RESULT' => 'success', 'IOS_RESULT' => 'success' }
-  environment[missing] = ''
-  abort 'Missing selection passed the gate' if system(environment, '/bin/bash', '-e', '-c',
-    step.fetch('run'), out: File::NULL, err: File::NULL)
-end
+# scripts/lost-mac-jobs-tests.rb covers every selection and result.
+abort 'The required check must use the tested gate' unless step['run'] == '/usr/bin/ruby scripts/lost-mac-jobs.rb gate'
 workflow = YAML.load_file(ARGV.fetch(0))
 events = workflow.fetch('on', workflow[true])
 abort 'Main must not run duplicate CI' if events.key?('push')
-abort 'PR checks must not be path-filtered at workflow level' unless events.key?('pull_request') &&
-  events['pull_request'].nil?
+abort 'PR checks must not be path-filtered at workflow level' unless events.fetch('pull_request') == {
+  'types' => %w[opened synchronize reopened ready_for_review]
+}
 
 RUBY
 

@@ -212,6 +212,37 @@ enum SnipCLIParser {
 }
 
 enum SnipCLIService {
+  static func store(rootURL: URL) -> SnipCLIRequestStore {
+    SnipCLIRequestStore(rootURL: rootURL, lockWait: SnipStoreLockWait(limit: .seconds(10)))
+  }
+
+  /// Starts the app if needed, then runs the request and confirms its library is still active.
+  static func run(
+    _ request: SnipCLIRequest, at location: SnipCLIApplicationLocation, store: SnipCLIRequestStore
+  ) async throws -> SnipCLIReceipt {
+    let readiness = try await reportingBusyLock(as: .busyBeforeSending) {
+      try await location.launchIfNeeded(store: store)
+    }
+    let receipt = try await execute(request, store: store, readiness: readiness)
+    try await requireActiveLibrary(for: receipt, store: store)
+    return receipt
+  }
+
+  /// A result may be shown only while its library is active.
+  static func requireActiveLibrary(
+    for receipt: SnipCLIReceipt, store: SnipCLIRequestStore
+  ) async throws {
+    try await reportingBusyLock(as: .busyAfterSending(receipt.requestID)) {
+      try await requireActiveScope(receipt.visibleScopeToken, store: store)
+    }
+  }
+
+  private static func reportingBusyLock<Value>(
+    as busyError: SnipSnapCLIError, _ operation: () async throws -> Value
+  ) async throws -> Value {
+    do { return try await operation() } catch is SnipStoreLockTimeout { throw busyError }
+  }
+
   static func execute<WaitClock: Clock<Duration>>(
     _ request: SnipCLIRequest,
     store: SnipCLIRequestStore,
@@ -219,14 +250,30 @@ enum SnipCLIService {
     timeout: Duration = .seconds(5),
     clock: WaitClock = ContinuousClock()
   ) async throws -> SnipCLIReceipt {
+    let (sent, initial) = try await reportingBusyLock(as: .busyBeforeSending) {
+      try await send(request, store: store, readiness: readiness)
+    }
+    return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
+      try await waitForReceipt(sent, initial: initial, store: store, timeout: timeout, clock: clock)
+    }
+  }
+
+  private static func send(
+    _ request: SnipCLIRequest, store: SnipCLIRequestStore, readiness: SnipCLIAppReadiness?
+  ) async throws -> (SnipCLIRequest, SnipCLIRequestState) {
     let activeScope: String?
     if let readiness { activeScope = readiness.scopeToken }
     else { activeScope = try await store.activeScopeToken() }
     let request = request.scopeToken == nil ? request.scoped(to: activeScope) : request
     guard request.scopeToken != nil else { throw SnipSnapCLIError.appUnavailable }
-    let initial: SnipCLIRequestState
-    do { initial = try await store.enqueue(request, readiness: readiness) }
+    do { return (request, try await store.enqueue(request, readiness: readiness)) }
     catch SnipCLIAppReadinessError.unavailable { throw SnipSnapCLIError.appUnavailable }
+  }
+
+  private static func waitForReceipt<WaitClock: Clock<Duration>>(
+    _ request: SnipCLIRequest, initial: SnipCLIRequestState, store: SnipCLIRequestStore,
+    timeout: Duration, clock: WaitClock
+  ) async throws -> SnipCLIReceipt {
     if case .completed(let receipt) = initial {
       return try await matchingCompletion(receipt, request: request, store: store)
     }
@@ -272,14 +319,32 @@ enum SnipCLIService {
   }
 
   static func status(_ id: UUID, store: SnipCLIRequestStore) async throws -> SnipCLIRequestState {
-    try await store.pruneAbandoned()
-    let scope = try await store.activeScopeToken()
-    let state = try await store.state(for: id)
-    try await requireActiveScope(scope, store: store)
-    if case .completed(let receipt) = state, receipt.visibleScopeToken != scope {
-      throw SnipCLIRequestError.scopeChanged
+    try await reportingBusyLock(as: .busyAfterSending(id)) {
+      try await store.pruneAbandoned()
+      let scope = try await store.activeScopeToken()
+      let state = try await store.state(for: id)
+      try await requireActiveScope(scope, store: store)
+      if case .completed(let receipt) = state, receipt.visibleScopeToken != scope {
+        throw SnipCLIRequestError.scopeChanged
+      }
+      return state
     }
-    return state
+  }
+
+  /// Shows what `status` found. A result that could not be shown stays for the next check.
+  static func deliver(
+    _ state: SnipCLIRequestState, requestID: UUID, json: Bool, store: SnipCLIRequestStore
+  ) async throws {
+    if case .completed(let receipt) = state {
+      try await requireActiveLibrary(for: receipt, store: store)
+    }
+    do {
+      try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
+    } catch {
+      if case SnipSnapCLIError.importFailed = error { try? await store.releaseReceipt(requestID) }
+      throw error
+    }
+    if case .completed = state { try? await store.releaseReceipt(requestID) }
   }
 
   static func requireActiveScope(

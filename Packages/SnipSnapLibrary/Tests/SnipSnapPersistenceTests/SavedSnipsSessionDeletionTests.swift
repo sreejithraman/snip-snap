@@ -1,5 +1,6 @@
 import Foundation
 import SnipSnapCore
+import SwiftData
 import XCTest
 
 @testable import SnipSnapPersistence
@@ -124,6 +125,37 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertEqual(try Data(contentsOf: file), Data("Note".utf8))
+  }
+
+  func testAChangeKeepsTheFileOfAnAttachmentWhoseSnipHasNotSyncedYet() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let storeURL = root.appendingPathComponent("snips.store")
+    let library = try SwiftDataSnipLibrary(storeURL: storeURL)
+    let snip = try await add("Other", to: library).snip
+    let waiting = SnipAttachment(
+      id: UUID(), fileName: "note.txt", relativePath: "\(UUID().uuidString)/note.txt",
+      contentType: nil, byteCount: 4
+    )
+    let file = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+      .appendingPathComponent(waiting.relativePath)
+    try FileManager.default.createDirectory(
+      at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try Data("Note".utf8).write(to: file)
+    let container = await library.container
+    let context = SwiftDataSnipLibrary.makeContext(container: try XCTUnwrap(container))
+    context.insert(StoredAttachmentRecord(waiting))
+    try context.save()
+    let session = SavedSnipsSession(library: library)
+
+    let edited = try await session.performWithResult(
+      .update(id: snip.id, content: "Edited", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
+      sortedBy: .manual
+    )
+
+    XCTAssertTrue(edited.didChange)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
   }
 
   func testUnknownAttachmentUseSkipsTheCleanup() async throws {

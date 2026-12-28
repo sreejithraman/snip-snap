@@ -372,6 +372,7 @@ final class AppModel: ObservableObject {
     let preparePasteboardExport: @Sendable (String, [URL]) async throws
         -> SnipPasteboardExport
     private let publishShareDestinations: (([SnipList]) -> Void)?
+    private static let libraryLoad: StaticString = "library.load"
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
@@ -591,38 +592,86 @@ final class AppModel: ObservableObject {
         await withCommandLock { await reloadUnlocked() }
     }
 
+    /// Keeps what is shown and throws when the library can't be read.
+    func reloadIfReadable() async throws {
+        let result: Result<Void, Error> = await withCommandLock { await readLibraryUnlocked() }
+        try result.get()
+    }
+
     func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?
     ) async {
         await withCommandLock {
-            clearPendingUndoToast()
-            selection = []
-            // An additional account retains its own drafts during the first
-            // merge of its local library into iCloud.
-            let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
-            let scopeChanged = composerDrafts.scope != newDraftScope
-            if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
-                closeInlineEditor()
+            let snapshot = try? await library.checkedSnapshot(sortedBy: sortMode)
+            await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+        }
+    }
+
+    /// Keeps the current library and throws when `unread` can't be read.
+    func replaceLibraryIfReadable(_ unread: UnreadSnipLibrary) async throws {
+        let result: Result<Void, Error> = await withCommandLock {
+            do {
+                let read = try await unread.read(sortMode)
+                await replaceLibraryUnlocked(
+                    unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope
+                )
+                return .success(())
+            } catch {
+                return .failure(error)
             }
-            let previousListIDs = Set(lists.map(\.id))
-            let state = await session.replaceLibrary(
-                library,
-                recoveryScope: recoveryScope,
-                sortedBy: sortMode
-            )
-            self.recoveryScope = recoveryScope
-            if scopeChanged {
-                composerDrafts.switchScope(to: newDraftScope)
-            }
-            apply(state)
-            libraryRevision = UUID()
-            let currentListIDs = Set(lists.map(\.id))
-            if scopeChanged {
-                composerRedirection.switchScope(retiring: previousListIDs.subtracting(currentListIDs))
-            }
+        }
+        try result.get()
+    }
+
+    /// The command lock orders this read before any later reload, so it can't replace newer content.
+    private func replaceLibraryUnlocked(
+        _ library: any SnipLibrary,
+        reading snapshot: SnipLibrarySnapshot?,
+        recoveryScope: SnipRecoveryScope?
+    ) async {
+        clearPendingUndoToast()
+        selection = []
+        // An additional account retains its own drafts during the first
+        // merge of its local library into iCloud.
+        let newDraftScope = additionalAccountID?.uuidString ?? Self.draftScope(for: recoveryScope)
+        let scopeChanged = composerDrafts.scope != newDraftScope
+        if (recoveryScope == nil && additionalAccountID == nil) || scopeChanged {
+            closeInlineEditor()
+        }
+        let previousListIDs = Set(lists.map(\.id))
+        await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+        let recovery = await session.refreshRecovery()
+        self.recoveryScope = recoveryScope
+        if scopeChanged {
+            composerDrafts.switchScope(to: newDraftScope)
+        }
+        if let snapshot {
+            apply(snapshot, reconcileOrphanDrafts: false)
+        } else if scopeChanged {
+            showNoSnips()
+        }
+        recoverySnapshot = recovery
+        libraryRevision = UUID()
+        let currentListIDs = Set(lists.map(\.id))
+        if scopeChanged {
+            composerRedirection.switchScope(retiring: previousListIDs.subtracting(currentListIDs))
+        }
+        // Only a checked read may move drafts out of lists that are gone.
+        if let snapshot {
+            apply(snapshot)
+            clearFailure(for: Self.libraryLoad)
+        } else {
             await reloadUnlocked()
         }
+    }
+
+    /// Hides another account's content without telling the share sheet that its lists are gone.
+    private func showNoSnips() {
+        snips = []
+        lists = [.inbox]
+        attachmentPreparation.replaceCachedURLs(with: [:])
+        reconcileSelection()
     }
 
     func createBackup(at url: URL) async throws {
@@ -657,10 +706,34 @@ final class AppModel: ObservableObject {
     }
 
     private func reloadUnlocked() async {
-        if let checked = try? await session.checkedSnapshot(sortedBy: sortMode) {
-            apply(checked)
+        if case .failure(let error) = await readLibraryUnlocked() { presentLibraryFailure(error) }
+    }
+
+    /// Keeps what is shown when the library can't be read.
+    private func readLibraryUnlocked() async -> Result<Void, Error> {
+        var failure: (any Error)?
+        do {
+            apply(try await session.checkedSnapshot(sortedBy: sortMode))
+            clearFailure(for: Self.libraryLoad)
+        } catch {
+            failure = error
         }
         recoverySnapshot = await session.refreshRecovery()
+        return failure.map(Result.failure) ?? .success(())
+    }
+
+    /// Startup, reloads and command-line readiness can all find the same unreadable library.
+    func presentLibraryFailure(_ error: any Error) {
+        guard !Task.isCancelled, !showsLibraryFailure else { return }
+        presentError(
+            AppFailure.unreadableLibraryMessage(for: error),
+            operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
+        )
+    }
+
+    var showsLibraryFailure: Bool {
+        let shown = snackbarAndErrors.presentedFailure?.operation
+        return shown == "app.startup" || shown == "\(Self.libraryLoad)"
     }
 
     var needsAttentionCount: Int {

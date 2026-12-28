@@ -40,6 +40,29 @@ final class CloudSyncSessionTests: XCTestCase {
     XCTAssertEqual(events, ["sync", "schedule"])
   }
 
+  func testRemoteChangeRequestSurvivesNormalSyncButTryAgainAnswersIt() async throws {
+    let probe = SessionWorkProbe()
+    let session = makeSession(probe)
+    let first = Task { try await session.synchronize() }
+    await probe.waitUntilPaused()
+    await session.scheduleAutomaticSync()
+    await session.requestRemoteChanges()
+    await session.requestRemoteChanges()
+    let second = Task { try await session.synchronize() }
+    try await waitForQueuedRequests(4, in: session)
+    await probe.resume()
+    _ = try await first.value
+    _ = try await second.value
+    await probe.waitForEvent("remote")
+    let beforeRetry = await probe.events()
+    XCTAssertEqual(beforeRetry, ["sync", "sync", "remote"])
+
+    await session.requestRemoteChanges()
+    _ = try await session.retrySynchronization()
+    let events = await probe.events()
+    XCTAssertEqual(events.last, "retry")
+  }
+
   func testCancelledCallerDoesNotCancelSharedSyncWork() async throws {
     let probe = SessionWorkProbe()
     let session = makeSession(probe)
@@ -316,6 +339,7 @@ final class CloudSyncSessionTests: XCTestCase {
       synchronize: { try await probe.run("sync"); return .contentUpdated },
       retry: { try await probe.run("retry"); return .contentUpdated },
       scheduleAutomaticSync: { try await probe.run("schedule") },
+      requestRemoteChanges: { try await probe.run("remote") },
       enable: { try await probe.run("enable"); return .enabled },
       disable: { _ in try await probe.run("disable") },
       activeLibrary: { throw SyncModePersistenceError.missingStore },

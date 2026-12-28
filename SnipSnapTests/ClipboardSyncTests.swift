@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SnipSnapCore
 import XCTest
 @testable import SnipSnap
@@ -248,6 +249,122 @@ extension ClipboardHistoryTests {
         let stored = try await history.sharedStore.load()
         XCTAssertFalse(stored.entries.contains { oldIDs.contains($0.id) })
         XCTAssertNil(history.syncError)
+    }
+
+    /// Each published change redraws every view that watches the history.
+    func testIdleSyncPassesPublishOnlyThatASyncIsRunning() async throws {
+        let fixture = try await makeHistoryAdoptingANewSyncGeneration(syncing: [clipboardEntry("one"), clipboardEntry("two")])
+        fixture.generationSource.current = fixture.firstGeneration
+        let history = fixture.history
+        for _ in 0..<3 { await history.syncNow() }
+        await history.flushPersistence()
+
+        var publishes = 0
+        var entryPublishes = 0
+        let previewRevision = history.filePreviewRevision
+        let watches = [
+            history.objectWillChange.sink { publishes += 1 },
+            history.$entries.dropFirst().sink { _ in entryPublishes += 1 }
+        ]
+        for _ in 0..<5 { await history.syncNow() }
+        watches.forEach { $0.cancel() }
+
+        XCTAssertEqual(publishes, 10, "Each pass starts and ends")
+        XCTAssertEqual(entryPublishes, 0)
+        XCTAssertEqual(history.filePreviewRevision, previewRevision)
+        XCTAssertNil(history.syncError)
+    }
+
+    func testAnUnchangedPassClearsUploadsMarkedAgain() async throws {
+        let entry = clipboardEntry("already uploaded")
+        let fixture = try await makeHistoryAdoptingANewSyncGeneration(syncing: [entry])
+        fixture.generationSource.current = fixture.firstGeneration
+        let history = fixture.history
+        for _ in 0..<3 { await history.syncNow() }
+        XCTAssertEqual(history.pendingUploadIDs, [])
+
+        // Turning on a switch that is already on marks every entry without changing the history.
+        history.setSyncEnabled(true)
+        XCTAssertEqual(history.pendingUploadIDs, [entry.id])
+        await history.syncNow()
+
+        XCTAssertEqual(history.pendingUploadIDs, [])
+    }
+
+    func testAnUnchangedPassClearsAnEarlierSyncError() async throws {
+        let context = try makeContext()
+        let history = context.history
+        let root = context.storeURL.deletingLastPathComponent().appendingPathComponent("SyncMode", isDirectory: true)
+        let cloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
+        var failsNextSync = false
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: root,
+            mainEnabled: { true },
+            generation: {
+                if failsNextSync { failsNextSync = false; throw ClipboardSyncTestFailure() }
+                return "account-generation-A"
+            },
+            makeCloudService: { store, _, rootURL in
+                ClipboardCloudSyncService(store: store, syncRootURL: rootURL, makeTransport: { _ in cloud })
+            }
+        )
+        try await history.sharedStore.insert(clipboardEntry("synced"))
+        history.setSyncEnabled(true)
+        history.stopSync()
+        for _ in 0..<3 { await history.syncNow() }
+        failsNextSync = true
+        await history.syncNow()
+        XCTAssertNotNil(history.syncError)
+
+        await history.syncNow()
+
+        XCTAssertNil(history.syncError)
+        XCTAssertEqual(history.entries.map(\.text), ["synced"])
+    }
+
+    func testTheTimerWaitsAfterARefusedUploadAndTryAgainDoesNot() async throws {
+        let context = try makeContext()
+        let history = context.history
+        let root = context.storeURL.deletingLastPathComponent().appendingPathComponent("SyncMode", isDirectory: true)
+        let cloud = ClipboardFullCloud()
+        let (heldGeneration, releaseGeneration) = AsyncStream<Void>.makeStream()
+        var holdsGeneration = false
+        let start = ContinuousClock.now
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: root,
+            mainEnabled: { true },
+            generation: {
+                if holdsGeneration { for await _ in heldGeneration {} }
+                return "account-generation-A"
+            },
+            makeCloudService: { store, _, rootURL in
+                ClipboardCloudSyncService(store: store, syncRootURL: rootURL, makeTransport: { _ in cloud }, now: { start })
+            }
+        )
+        try await history.sharedStore.insert(clipboardEntry("refused"))
+        history.setSyncEnabled(true)
+        try await waitUntil { !history.hasPendingSyncRequest }
+        history.requestSync()
+        try await waitUntil { !history.hasPendingSyncRequest }
+        var tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 1)
+        XCTAssertNotNil(history.syncError)
+
+        await history.syncNow()
+        tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 2)
+
+        // Try Again joins a timer's sync that is already running.
+        holdsGeneration = true
+        history.requestSync()
+        try await waitUntil { history.isSyncing }
+        await history.syncNow()
+        releaseGeneration.finish()
+        try await waitUntil { !history.hasPendingSyncRequest }
+        tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 3)
     }
 
     private func makeSyncedHistory(_ gate: ClipboardSyncGenerationGate) throws -> ClipboardHistory {

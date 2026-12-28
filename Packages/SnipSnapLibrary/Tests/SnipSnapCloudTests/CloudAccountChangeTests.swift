@@ -3,9 +3,249 @@ import SnipSnapCore
 import SnipSnapTestSupport
 @testable import SnipSnapCloud
 @testable import SnipSnapPersistence
+import Synchronization
 import XCTest
 
 final class CloudAccountChangeTests: XCTestCase {
+  func testRefreshThenCopyStopsWhenOneRemoteSnipCannotBeFetched() async throws {
+    let fixture = try await Fixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let initial = try await fixture.persistence.snapshot()
+    let remote = Snip(content: "still in iCloud", origin: .quickEntry)
+    let zone = fixture.descriptor.metadataZone
+    _ = try await fixture.server.send(CloudOutboundBatch(operations: [
+      .save(CloudFullRecordCodec.snipDraft(remote, in: zone))
+    ]), failures: [:])
+    await fixture.records.failNextFetchedItem(.snip(remote.id, in: zone), failure: .networkUnavailable)
+
+    do {
+      try await fixture.lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("A partial refresh must not authorize a local copy")
+    } catch let error as CloudSyncIssueError {
+      XCTAssertEqual(error.issue, .waitingForConnection)
+    }
+    let after = try await fixture.persistence.snapshot()
+    XCTAssertEqual(after.activeStore.id, initial.activeStore.id)
+    XCTAssertEqual(after.activeStore.namespace, fixture.namespace.binding)
+    XCTAssertNil(after.transition)
+    let deletes = await fixture.server.acceptedDeletionCount()
+    XCTAssertEqual(deletes, 0)
+  }
+
+  func testAccountSwitchDuringRefreshKeepsTheOriginalLibraryBoundToItsAccount() async throws {
+    for removeControl in [false, true] {
+      let results = Mutex<[SnipSnapCloudSyncResult]>([])
+      let fixture = try await Fixture.make(onResult: { result in results.withLock { $0.append(result) } })
+      defer { try? FileManager.default.removeItem(at: fixture.root) }
+      let library = try await fixture.persistence.activeLibrary()
+      _ = try await add("original library", to: library)
+      _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
+      let original = try await fixture.persistence.snapshot().activeStore
+      let added = try await add("unsent", to: library)
+      let unsent = try XCTUnwrap(added.snapshot.snips.first { $0.content == "unsent" })
+      let id = CloudRecordID.snip(unsent.id, in: fixture.descriptor.metadataZone)
+      let pending = try await fixture.cloudRecords(for: original.id).pendingChanges()
+      XCTAssertTrue(pending.operations.contains { $0.id == id })
+      await fixture.records.pauseNextFetch()
+      let disable = Task { try await fixture.lifecycle.disableICloudSync(.refreshThenCopy) }
+      await fixture.records.waitUntilFetchPauses()
+      await fixture.account.set(.available(accountLineage: "account-b"))
+      let before = await fixture.records.events().count
+      if removeControl { await fixture.control.removeControl() }
+      await fixture.records.resumeFetch()
+      try await disable.value
+
+      let events = await fixture.records.events()
+      for case .sent in events.dropFirst(before) {
+        XCTFail("The old account must not send after the switch")
+      }
+      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      let kept = try await fixture.persistence.snapshot()
+      XCTAssertEqual(kept.activeStore.id, original.id)
+      XCTAssertEqual(kept.activeStore.kind, .localOnly)
+      XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
+      XCTAssertEqual(kept.attentionReason, .accountChanged)
+      let local = try await library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(Set(local.snips.map(\.content)), ["original library", "unsent"])
+      let uploaded = await fixture.server.fullSnapshot(for: id)
+      XCTAssertNil(uploaded)
+    }
+  }
+
+  func testAccountSwitchDuringCopyKeepsTheOriginalBinding() async throws {
+    for choice: SyncedContentDisableChoice in [.refreshThenCopy, .useCurrentCache] {
+      let results = Mutex<[SnipSnapCloudSyncResult]>([])
+      let armed = Mutex(false)
+      let fixture = try await Fixture.make(onRead: { account in
+        if armed.withLock({ $0 }) { await account.set(.available(accountLineage: "account-b")) }
+      }, onResult: { result in results.withLock { $0.append(result) } })
+      defer { try? FileManager.default.removeItem(at: fixture.root) }
+      _ = try await add("original", to: fixture.persistence.activeLibrary())
+      _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
+      let original = try await fixture.persistence.snapshot().activeStore
+      armed.withLock { $0 = true }
+      try await fixture.lifecycle.disableICloudSync(choice)
+      let kept = try await fixture.persistence.snapshot()
+      XCTAssertEqual(kept.activeStore.id, original.id)
+      XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
+      XCTAssertNil(kept.transition)
+      // The refresh downloads before the copy, where the account switches.
+      XCTAssertEqual(results.withLock { $0 },
+        choice == .refreshThenCopy ? [.contentUpdated, .iCloudAccountChanged] : [.iCloudAccountChanged])
+      do {
+        _ = try await fixture.lifecycle.enableICloudSync()
+        XCTFail("Another account must not enroll the kept library")
+      } catch ICloudAccountGateError.accountChanged {}
+    }
+  }
+
+  func testTemporaryAccountFailureDuringCopyLeavesTheCloudLibraryActive() async throws {
+    let armed = Mutex(false)
+    let fixture = try await Fixture.make(onRead: { account in
+      if armed.withLock({ $0 }) { await account.set(.temporarilyUnavailable) }
+    })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let original = try await fixture.persistence.snapshot().activeStore
+    armed.withLock { $0 = true }
+    do {
+      try await fixture.lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("Do not switch libraries while the account is unknown")
+    } catch CloudSyncRetryableError.itemFailure {}
+    let after = try await fixture.persistence.snapshot()
+    XCTAssertEqual(after.activeStore, original)
+    XCTAssertNil(after.transition)
+  }
+
+  func testCachedCopyPreservesUnresolvedLocalEditsAcrossReopen() async throws {
+    let results = Mutex<[SnipSnapCloudSyncResult]>([])
+    let fixture = try await Fixture.make(onResult: { result in results.withLock { $0.append(result) } })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let library = try await fixture.persistence.activeLibrary()
+    let update = try await add("base", to: library)
+    let snip = try XCTUnwrap(update.snapshot.snips.first)
+    _ = try await fixture.lifecycle.retrySynchronization()
+    results.withLock { $0.removeAll() }
+    let other = try SwiftDataSnipLibrary(storeURL: fixture.root.appendingPathComponent("peer.store"))
+    let peer = CloudFullSyncCoordinator(
+      store: CloudFullSyncPersistence(library: other, namespace: fixture.namespace,
+        dataZone: fixture.descriptor.metadataZone, payloadZone: fixture.descriptor.payloadZone),
+      transport: FakeCloudRecordTransport(server: fixture.server, namespace: fixture.namespace)
+    )
+    _ = try await peer.fetchRemote()
+    _ = try await library.perform(.update(id: snip.id, content: "local edit",
+      attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
+    _ = try await other.perform(.update(id: snip.id, content: "remote edit",
+      attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
+    try await peer.sendPendingUntilSettled()
+
+    for choice: SyncedContentDisableChoice in [.refreshThenCopy, .useCurrentCache] {
+      do {
+        try await fixture.lifecycle.disableICloudSync(choice)
+        XCTFail("Resolve pending edits before retiring the library")
+      } catch CloudSyncRetryableError.itemFailure {}
+      let delivered = results.withLock { values in
+        defer { values.removeAll() }
+        return values
+      }
+      // The refresh reports its download, then the review it left behind.
+      XCTAssertEqual(delivered, choice == .refreshThenCopy ? [.contentUpdated, .contentUpdated] : [.contentUpdated])
+      let active = try await fixture.lifecycle.activeLibrary()
+      let scope = try XCTUnwrap(active.recoveryScope)
+      let live = try await active.library.recoverySnapshot(in: scope)
+      XCTAssertEqual(live.pendingSnips.first?.recovered.content, "local edit")
+    }
+    let reopened = try SwiftDataSyncModePersistence(rootURL: fixture.root)
+    let active = try await reopened.snapshot().activeStore
+    XCTAssertEqual(active.namespace, fixture.namespace.binding)
+    let source = try await reopened.libraryForTransition(storeID: active.id)
+    let scope = SnipRecoveryScope(fixture.namespace.namespaceKey.rawValue)
+    let pending = try await source.recoverySnapshot(in: scope)
+    let review = try XCTUnwrap(pending.pendingSnips.first)
+    XCTAssertEqual(review.recovered.content, "local edit")
+    let current = try await source.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(current.snips.first?.content, "remote edit")
+    _ = try await source.resolveRecovery(review.id, in: scope, choice: .keepBoth)
+    let mode = ICloudSyncModeCoordinator(persistence: reopened, namespace: fixture.namespace,
+      textZone: fixture.descriptor.metadataZone, payloadZone: fixture.descriptor.payloadZone,
+      makeTransport: { fixture.records })
+    let status = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+    XCTAssertEqual(status.state, .off)
+    let copied = try await reopened.activeLibrary().checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(Set(copied.snips.map(\.content)), ["local edit", "remote edit"])
+  }
+
+  func testStagedChangesAfterRefreshStayAvailableForReplay() async throws {
+    let fixture = try await Fixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let original = try await fixture.persistence.snapshot().activeStore
+    let cloud = try await fixture.cloudRecords(for: original.id)
+    let batchID = UUID()
+    let snip = Snip(content: "pending download", origin: .quickEntry)
+    let draft = try CloudFullRecordCodec.snipDraft(snip, in: fixture.descriptor.metadataZone)
+    _ = try await fixture.server.send(CloudOutboundBatch(operations: [.save(draft)]), failures: [:])
+    let record = await fixture.server.fullSnapshot(for: draft.id)
+    let batch = try CloudFetchedBatch(id: batchID, items: [.record(XCTUnwrap(record))], engineState: nil)
+    try await cloud.stage(.fetched(batch), outbound: nil)
+
+    do {
+      _ = try await fixture.copyAfterRefresh()
+      XCTFail("A staged batch must be replayed before copying the refreshed library")
+    } catch CloudSyncRetryableError.itemFailure {}
+    let after = try await fixture.persistence.snapshot()
+    XCTAssertEqual(after.activeStore.id, original.id)
+    XCTAssertNil(after.transition)
+    let staged = try await cloud.stagedBatches()
+    XCTAssertEqual(staged.map(\.batchID), [batchID])
+    try await fixture.lifecycle.disableICloudSync(.refreshThenCopy)
+    let retried = try await fixture.persistence.snapshot()
+    XCTAssertEqual(retried.activeStore.kind, .localOnly)
+    let copied = try await fixture.persistence.activeLibrary().checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(copied.snips.map(\.content), [snip.content])
+  }
+
+  func testStagedResetAfterRefreshRetiresTheGenerationBeforeReenable() async throws {
+    let fixture = try await Fixture.make()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let library = try await fixture.persistence.activeLibrary()
+    _ = try await add("keep this snip", to: library)
+    _ = try await fixture.lifecycle.retrySynchronization()
+    let original = try await fixture.persistence.snapshot().activeStore
+    let cloud = try await fixture.cloudRecords(for: original.id)
+    try await cloud.stage(.fetched(CloudFetchedBatch(id: UUID(), items: [],
+      databaseEvents: [.zoneDeleted(fixture.descriptor.metadataZone, reason: .purged)],
+      engineState: nil)), outbound: nil)
+
+    let result = try await fixture.copyAfterRefresh()
+    XCTAssertEqual(result.attentionReason, .namespaceChanged)
+    let reopened = try SwiftDataSyncModePersistence(rootURL: fixture.root)
+    let kept = try await reopened.snapshot()
+    XCTAssertTrue(kept.keptAfterCloudReset)
+    XCTAssertEqual(kept.activeStore.id, original.id)
+    XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
+    XCTAssertNil(kept.transition)
+    let local = try await reopened.activeLibrary()
+    let snapshot = try await local.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(snapshot.snips.map(\.content), ["keep this snip"])
+
+    let fresh = CloudCollectionDescriptor.fresh(ownerName: "owner")
+    let lifecycle = SnipSnapICloudSyncLifecycle(
+      rootURL: fixture.root, sourceLibrary: local, syncModeStore: SnipSyncModeStore(reopened),
+      cloudScope: "private", accountLineage: "account-a", accountStateSource: fixture.account,
+      ownerName: "owner", controlTransport: fixture.control,
+      makeRecordTransport: { [server = fixture.server] in
+        FakeCloudRecordTransport(server: server, namespace: $0.namespace)
+      }, makeDescriptor: { fresh }
+    )
+    _ = try await lifecycle.enableICloudSync()
+    let enabled = try await reopened.snapshot().activeStore
+    XCTAssertEqual(enabled.namespace, fresh.namespace(cloudScope: "private", accountLineage: "account-a").binding)
+  }
+
   func testSignOutKeepsLocalBytesAndTheOriginalAccountCanResume() async throws {
     let fixture = try await Fixture.make()
     defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -215,9 +455,7 @@ final class CloudAccountChangeTests: XCTestCase {
       let library = try await fixture.persistence.activeLibrary()
       _ = try await add("purged data", to: library)
       let storeID = try await fixture.persistence.snapshot().activeStore.id
-      let store = try await fixture.persistence.libraryForTransition(storeID: storeID)
-      let cloud = CloudFullSyncPersistence(library: store, namespace: fixture.namespace,
-        dataZone: fixture.descriptor.metadataZone, payloadZone: fixture.descriptor.payloadZone)
+      let cloud = try await fixture.cloudRecords(for: storeID)
       try await cloud.stage(.fetched(CloudFetchedBatch(id: UUID(), items: [],
         databaseEvents: [.zoneDeleted(fixture.descriptor.metadataZone, reason: .purged)],
         engineState: nil)), outbound: nil)
@@ -417,9 +655,26 @@ final class CloudAccountChangeTests: XCTestCase {
     let account: Account
     let lifecycle: SnipSnapICloudSyncLifecycle
 
-    static func make() async throws -> Fixture {
+    func cloudRecords(for storeID: UUID) async throws -> CloudFullSyncPersistence {
+      let source = try await persistence.libraryForTransition(storeID: storeID)
+      return CloudFullSyncPersistence(library: source, namespace: namespace,
+        dataZone: descriptor.metadataZone, payloadZone: descriptor.payloadZone)
+    }
+
+    func copyAfterRefresh() async throws -> ICloudSyncModeStatus {
+      let mode = ICloudSyncModeCoordinator(persistence: persistence, namespace: namespace,
+        textZone: descriptor.metadataZone, payloadZone: descriptor.payloadZone,
+        makeTransport: { records }, accountStateSource: account)
+      return try await mode.optOut(.refreshed(namespace))
+    }
+
+    static func make(
+      onRead: @escaping @Sendable (Account) async -> Void = { _ in },
+      onResult: @escaping @Sendable (SnipSnapCloudSyncResult) -> Void = { _ in }
+    ) async throws -> Fixture {
       let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-      let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+      let account = Account()
+      let persistence = try SwiftDataSyncModePersistence(rootURL: root, readHook: { await onRead(account) })
       let descriptor = CloudCollectionDescriptor.fresh(ownerName: "owner")
       let namespace = descriptor.namespace(cloudScope: "private", accountLineage: "account-a")
       let server = FakeCloudServer()
@@ -431,12 +686,11 @@ final class CloudAccountChangeTests: XCTestCase {
       let source = try await persistence.activeLibrary()
       try Data("1".utf8).write(to: persistence.initialImportMarkerURL)
       let records = FakeCloudRecordTransport(server: server, namespace: namespace)
-      let account = Account()
       let lifecycle = SnipSnapICloudSyncLifecycle(
         rootURL: root, sourceLibrary: source, syncModeStore: SnipSyncModeStore(persistence),
         cloudScope: "private", accountLineage: "account-a", accountStateSource: account,
         ownerName: "owner", controlTransport: control,
-        makeRecordTransport: { _ in records }, makeDescriptor: { descriptor }
+        makeRecordTransport: { _ in records }, makeDescriptor: { descriptor }, automaticResultHandler: onResult
       )
       return Fixture(root: root, persistence: persistence, namespace: namespace,
         descriptor: descriptor, server: server, control: control,

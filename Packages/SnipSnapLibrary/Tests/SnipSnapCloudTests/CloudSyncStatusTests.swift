@@ -1,6 +1,8 @@
 import Foundation
 import SnipSnapCore
 @testable import SnipSnapPersistence
+import SwiftData
+import Synchronization
 import XCTest
 
 @testable import SnipSnapCloud
@@ -114,6 +116,47 @@ final class CloudSyncStatusTests: XCTestCase {
       XCTAssertEqual(remaining, 0)
       try await assertSettled(b, "resolved with \(choose(review))")
     }
+  }
+
+  func testAReviewSettledDuringTheSettledCheckLeavesSyncSettled() async throws {
+    let (_, b) = try await makeFieldConflict(temporaryRoot())
+    try await assertSettled(b, "the review is still pending")
+    let pending = try await b.library.recoverySnapshot(in: scope).pendingSnips
+    let review = try XCTUnwrap(pending.first)
+    let library = b.library, reviews = scope
+    let settled = Mutex(false)
+    // A plan reports itself last. The user settles the review before the check goes on.
+    let store = CloudFullSyncPersistence(
+      library: library, namespace: namespace, dataZone: zone,
+      diagnostics: AppDiagnosticRecorder { _ in
+        guard settled.withLock({ first in defer { first = true }; return !first }) else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+          do { _ = try await library.resolveRecovery(review.id, in: reviews, choice: .keepCurrent) }
+          catch { XCTFail("\(error)") }
+          done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 30), .success)
+      })
+
+    let isSettled = try await store.isSyncSettled()
+
+    XCTAssertTrue(settled.withLock { $0 })
+    let remaining = try await library.recoverySnapshot(in: scope).pendingSnips
+    XCTAssertEqual(remaining, [])
+    XCTAssertTrue(isSettled)
+  }
+
+  func testAConflictWithoutAReviewIsASyncIssue() async throws {
+    let (_, b) = try await makeFieldConflict(temporaryRoot())
+    let loaded = await b.library.container
+    let context = ModelContext(try XCTUnwrap(loaded))
+    try context.delete(model: StoredCloudRecoveryEvent.self)
+    try context.save()
+    let issue = try await b.store.unresolvedSyncIssue()
+    XCTAssertEqual(issue, .appDataIssue)
+    let isSettled = try await b.store.isSyncSettled()
+    XCTAssertFalse(isSettled)
   }
 
   func testPendingListReviewIsNotASyncIssue() async throws {

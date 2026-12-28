@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import SnipSnapPersistence
 @testable import SnipSnapCloud
@@ -77,6 +78,18 @@ actor ClipboardHeldUploadCloud: ClipboardCloudTransport {
         snapshot = incoming
     }
 
+}
+
+/// An iCloud account with no storage left, which refuses every upload.
+actor ClipboardFullCloud: ClipboardCloudTransport {
+    private(set) var uploadTries = 0
+
+    func fetch() -> ClipboardCloudSnapshot { ClipboardCloudSnapshot() }
+
+    func save(_ incoming: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws {
+        uploadTries += 1
+        throw CKError(.quotaExceeded)
+    }
 }
 
 @MainActor

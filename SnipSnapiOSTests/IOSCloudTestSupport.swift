@@ -30,6 +30,7 @@ actor IOSCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
     private var prepareCalls = 0
     private var scheduleCalls = 0
     private let onSchedule: (@Sendable () -> Void)?
+    private let beforeActiveRead: (@Sendable () async -> Void)?
 
     init(
         states: [UUID: SyncedAttachmentTransferState],
@@ -37,7 +38,8 @@ actor IOSCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
         activeReadFails: Bool = false,
         activeReadFailsAfterFirst: Bool = false,
         stateReadFails: Bool = false,
-        onSchedule: (@Sendable () -> Void)? = nil
+        onSchedule: (@Sendable () -> Void)? = nil,
+        beforeActiveRead: (@Sendable () async -> Void)? = nil
     ) {
         self.states = states
         active = isActive
@@ -45,6 +47,7 @@ actor IOSCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
         self.activeReadFailsAfterFirst = activeReadFailsAfterFirst
         self.stateReadFails = stateReadFails
         self.onSchedule = onSchedule
+        self.beforeActiveRead = beforeActiveRead
     }
 
     func retry() async { syncCalls += 1 }
@@ -53,12 +56,14 @@ actor IOSCloudSyncHandlerProbe: SyncedAttachmentHandling, LibrarySyncing {
         onSchedule?()
     }
     func isCloudSyncActive() async throws -> Bool {
+        await beforeActiveRead?()
         defer { activeReadCount += 1 }
         if activeReadFails || (activeReadFailsAfterFirst && activeReadCount > 0) {
             throw SnipLibraryError.storeUnavailable
         }
         return active
     }
+    func activeReads() -> Int { activeReadCount }
     func syncCount() -> Int { syncCalls }
     func scheduleCount() -> Int { scheduleCalls }
     func prepareCount() -> Int { prepareCalls }
@@ -114,6 +119,7 @@ actor IOSCloudSyncSessionProbe {
     private var synchronizeCallCount = 0
     private var retryCallCount = 0
     private var scheduleCallCount = 0
+    private var remoteChangeRequestCount = 0
     private let pausesCloudWork: Bool
     private var cloudWorkStarted = false
     private var cloudWorkStartWaiters: [CheckedContinuation<Void, Never>] = []
@@ -141,6 +147,7 @@ actor IOSCloudSyncSessionProbe {
             synchronize: { try await self.synchronize() },
             retry: { try await self.retrySynchronization() },
             scheduleAutomaticSync: { await self.scheduleAutomaticSync() },
+            requestRemoteChanges: { await self.requestRemoteChanges() },
             enable: { .enabled },
             activeLibrary: { try await self.activeLibrary() },
             activeRecoveryScope: { nil },
@@ -167,6 +174,11 @@ actor IOSCloudSyncSessionProbe {
         await pauseCloudWorkIfNeeded()
     }
 
+    private func requestRemoteChanges() async {
+        remoteChangeRequestCount += 1
+        await pauseCloudWorkIfNeeded()
+    }
+
     private func activeLibrary() throws -> SnipSnapCloudActiveLibrary {
         if let activeLibraryError { throw activeLibraryError }
         return SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil)
@@ -176,6 +188,7 @@ actor IOSCloudSyncSessionProbe {
     func syncCount() -> Int { synchronizeCallCount }
     func retryCount() -> Int { retryCallCount }
     func scheduleCount() -> Int { scheduleCallCount }
+    func remoteChangeRequests() -> Int { remoteChangeRequestCount }
 
     func waitUntilCloudWorkStarts() async {
         if cloudWorkStarted { return }

@@ -57,13 +57,31 @@ final class DeviceLibrarySyncTests: XCTestCase {
     fixture.settings.recordSyncFailure(.retryingSoon)
     fixture.sync.startApplyingAutomaticResults()
 
-    await fixture.deliverAutomatic(.contentUpdated, until: [.reloaded])
+    await fixture.deliverAutomatic(.contentUpdated, until: [.reloaded(duringSync: true)])
     XCTAssertEqual(fixture.settings.state, .failed(.retryingSoon))
     await fixture.deliverAutomatic(
-      .syncCompleted, until: [.reloaded, .reloaded, .syncedClipboard(.automaticSyncSettled)]
+      .syncCompleted,
+      until: [
+        .reloaded(duringSync: true), .reloaded(duringSync: true),
+        .syncedClipboard(.automaticSyncSettled),
+      ]
     )
 
     XCTAssertEqual(fixture.settings.state, .ready)
+  }
+
+  func testAutomaticIssueShowsSnipsDownloadedWithIt() async {
+    let fixture = Fixture(result: .noChange)
+    fixture.sync.startApplyingAutomaticResults()
+
+    await fixture.deliverAutomatic(.syncIssue(.retryingSoon), until: [.reloaded(duringSync: true)])
+    await fixture.deliverAutomatic(
+      .syncCompleted,
+      until: [
+        .reloaded(duringSync: true), .reloaded(duringSync: true),
+        .syncedClipboard(.automaticSyncSettled),
+      ]
+    )
   }
 
   func testRequestedSyncReportsAnIssueAndItsClipboardMoment() async {
@@ -82,7 +100,7 @@ final class DeviceLibrarySyncTests: XCTestCase {
 
     await fixture.sync.sync(includingClipboard: false)
 
-    XCTAssertEqual(fixture.host.events, [.reloaded])
+    XCTAssertEqual(fixture.host.events, [.reloaded(duringSync: false)])
     XCTAssertEqual(fixture.settings.state, .ready)
   }
 
@@ -145,14 +163,14 @@ private final class Fixture {
 @MainActor
 private final class Host: DeviceLibrarySyncHost {
   enum Event: Equatable {
-    case reloaded, adoptedLibrary, preparedForStop, reportedUnadoptedLibrary
+    case reloaded(duringSync: Bool), adoptedLibrary, preparedForStop, reportedUnadoptedLibrary
     case syncedClipboard(DeviceLibrarySyncMoment)
   }
 
   var adoptError: (any Error)?
   private(set) var events: [Event] = []
 
-  func reloadLibraryContents() async { events.append(.reloaded) }
+  func reloadLibraryContents(duringSync: Bool) async { events.append(.reloaded(duringSync: duringSync)) }
 
   func adoptActiveLibrary() async throws {
     if let adoptError { throw adoptError }

@@ -50,6 +50,7 @@ module CIChanges
   # runs every test until it is reviewed and listed here.
   SKIPPABLE_TOOLING = %w[
     .github/workflows/beta-candidate.yml .github/workflows/beta.yml .github/workflows/promote-stable.yml
+    .github/workflows/restart.yml
     scripts/build-matrix-tests.sh scripts/build-matrix.sh scripts/build-tests.sh scripts/build.sh
     scripts/changelog-tests.rb scripts/ci-apple-setup.sh scripts/ci-boot-ios-simulator-tests.sh
     scripts/ci-changes-tests.rb scripts/ci-simulator-crash-reports-tests.sh
@@ -60,8 +61,10 @@ module CIChanges
     scripts/dev-ios-simulator.sh scripts/dev-slot-tests.sh scripts/dev-slot.sh
     scripts/ios-simulator-policy-tests.sh scripts/ios-target-policy-tests.sh
     scripts/ios-test-selection-tests.sh scripts/ios-test-selection.rb scripts/local-share-fixture.py
+    scripts/lost-mac-jobs-tests.rb scripts/lost-mac-jobs.rb
     scripts/localization-policy-tests.sh scripts/mac-test-signing-tests.sh
     scripts/owned-command-tests.sh scripts/promote-release.sh scripts/prune-dev-builds.py scripts/publish-beta.sh
+    scripts/record-local-pass-tests.rb scripts/record-local-pass.rb
     scripts/release-automation-tests.sh scripts/release-automation.sh scripts/release-build-number.sh
     scripts/release-matrix-tests-tests.sh scripts/release-matrix-tests.sh scripts/release-notes-tests.rb
     scripts/release-notes.rb scripts/release-policy-tests.sh scripts/release-policy.sh

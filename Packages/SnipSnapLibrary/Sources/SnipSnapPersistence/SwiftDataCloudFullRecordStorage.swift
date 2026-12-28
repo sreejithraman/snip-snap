@@ -152,15 +152,11 @@ extension SwiftDataSnipLibrary {
   ) throws -> CloudFullStorageSnapshot {
     let namespaceKey = namespaceKey.rawValue
     guard let container else { throw SnipLibraryError.storeUnavailable }
+    SnipStoreUse.observer?(.acceptedRead)
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
-    let records = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
-      .filter { $0.namespaceKey == namespaceKey }
-    let entities = try records.map(Self.entity(from:)).sorted {
-      ($0.reference.kind.rawValue, $0.reference.domainID.uuidString)
-        < ($1.reference.kind.rawValue, $1.reference.domainID.uuidString)
-    }
+    let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
       .map { record -> CloudStoredConflict in
@@ -214,6 +210,7 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
+    let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for value in values {
       let id = StoredCloudEntityRecord.domainKey(
         namespaceKey: namespaceKey,
@@ -235,8 +232,7 @@ extension SwiftDataSnipLibrary {
           identity: value.identity,
           payload: value.shadowData
         ),
-        namespaceKey: namespaceKey,
-        context: context
+        rows: rows
       )
       context.delete(record)
     }
@@ -259,6 +255,7 @@ extension SwiftDataSnipLibrary {
     let archives = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
     var accepted = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
     let candidateCounts = Dictionary(grouping: candidates, by: { $0.archive.reference }).mapValues(\.count)
+    let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey.rawValue)
     for candidate in candidates {
       let value = candidate.archive
       guard value.corruptShadowMarker == .archive,
@@ -281,8 +278,7 @@ extension SwiftDataSnipLibrary {
         context.insert(restored)
         accepted.append(restored)
       }
-      try Self.insertQuarantineIfNeeded(value.corruptShadowRecoveryMarker,
-        namespaceKey: namespaceKey.rawValue, context: context)
+      try Self.insertQuarantineIfNeeded(value.corruptShadowRecoveryMarker, rows: rows)
     }
     try Self.startFullFetchInventory(namespaceKey: namespaceKey.rawValue, reset: true, context: context)
     try afterMutationBeforeSave()
@@ -301,6 +297,7 @@ extension SwiftDataSnipLibrary {
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
     let records = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
+    let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey.rawValue)
     for value in expected {
       guard value.corruptShadowMarker == .archive,
         let record = records.first(where: {
@@ -312,8 +309,7 @@ extension SwiftDataSnipLibrary {
             key: value.corruptShadowRecoveryMarker.key)
         }), Self.quarantine(attempt, matches: value, namespaceKey: namespaceKey.rawValue)
       else { throw CloudFullStorageError.invalidConflictReplay }
-      try Self.insertQuarantineIfNeeded(value.corruptShadowResolutionMarker,
-        namespaceKey: namespaceKey.rawValue, context: context)
+      try Self.insertQuarantineIfNeeded(value.corruptShadowResolutionMarker, rows: rows)
       context.delete(record)
       context.delete(attempt)
     }

@@ -29,6 +29,13 @@ struct AppFailure: Identifiable, Equatable, Sendable {
         self.title = title ?? Self.title(for: String(describing: operation))
     }
 
+    /// File access that the system refuses or ends early throws `CancellationError`, whose own message
+    /// says nothing about the library.
+    static func unreadableLibraryMessage(for error: any Error) -> String {
+        error is CancellationError
+            ? SnipLibraryError.invalidStore.localizedDescription : error.localizedDescription
+    }
+
     var surface: Surface {
         if operation == "snip.add" || operation == "snip.update"
             || operation == "snip.edit_attachments" || operation == "snip.paste_save"

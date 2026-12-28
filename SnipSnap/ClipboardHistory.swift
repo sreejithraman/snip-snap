@@ -370,6 +370,8 @@ final class ClipboardHistory: ObservableObject {
     /// False until the history file has been read, so `entries` may be missing some.
     private(set) var hasReadStoredHistory = false
     private var cloudService: ClipboardCloudSyncService?
+    /// The entries in the last history the service returned, which an unchanged pass confirms again.
+    private var syncedEntryIDs: Set<UUID> = []
     var cloudChecksAccount: Bool { cloudService?.checksAccount == true }
     private var mainSyncEnabled: (() -> Bool)?
     private var syncGeneration: (() async throws -> String?)?
@@ -635,7 +637,7 @@ final class ClipboardHistory: ObservableObject {
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, case .scheduled(let scheduledID, _, _) = self.syncRequest,
                   scheduledID == id else { return }
-            await syncNow()
+            await syncNow(automatically: true)
             if case .scheduled(let scheduledID, let requestedAt, _) = syncRequest, scheduledID == id {
                 syncRequest = .idle(lastRequestedAt: requestedAt)
             }
@@ -643,7 +645,10 @@ final class ClipboardHistory: ObservableObject {
         syncRequest = .scheduled(id: id, requestedAt: Date(), task: task)
     }
 
-    func syncNow() async {
+    /// An automatic sync leaves an upload iCloud refused to its growing delay. The user's doesn't,
+    /// even when it joins a sync already running.
+    func syncNow(automatically: Bool = false) async {
+        if !automatically { cloudService?.endUploadDelay() }
         guard let cloudService, !isSyncing else { return }
         guard clipboardSyncEnabled, mainSyncEnabled?() == true else { cloudService.stop(); return }
         let run = ClipboardSyncPhase.syncing(id: UUID())
@@ -653,7 +658,7 @@ final class ClipboardHistory: ObservableObject {
             await flushPersistence()
             guard syncPhase == run, let generation = try await syncGeneration?(),
                   syncPhase == run else { return }
-            let updated = try await cloudService.synchronize(
+            let result = try await cloudService.synchronizeChanges(
                 generation: generation,
                 isEnabled: { [self] in syncIsActive },
                 settingAside: {
@@ -662,11 +667,15 @@ final class ClipboardHistory: ObservableObject {
                 }
             )
             guard syncPhase == run else { return }
-            mergeCommittedHistory(updated)
-            // A sync turned off before it started returns local history without uploading it.
-            guard syncIsActive else { return }
-            pendingUploadIDs.subtract(updated.entries.map(\.id))
-            syncError = nil
+            if case .updated(let updated) = result { mergeCommittedHistory(updated) }
+            // A sync turned off before it started returns local history without uploading it. Stopping
+            // also makes the next pass return its history, since this one's isn't recorded as synced.
+            guard syncIsActive else { cloudService.stop(); return }
+            if case .updated(let updated) = result { syncedEntryIDs = Set(updated.entries.map(\.id)) }
+            // Setting these redraws every clipboard view, so an idle pass leaves them alone.
+            if !pendingUploadIDs.isDisjoint(with: syncedEntryIDs) { pendingUploadIDs.subtract(syncedEntryIDs) }
+            if syncError != nil { syncError = nil }
+            if case .unchanged = result { enterSyncPhase(.idle, restoredFiles: false) }
         } catch is CancellationError { }
         catch {
             guard syncPhase == run else { return }
@@ -688,9 +697,9 @@ final class ClipboardHistory: ObservableObject {
         enterSyncPhase(next)
     }
 
-    private func enterSyncPhase(_ next: ClipboardSyncPhase) {
+    private func enterSyncPhase(_ next: ClipboardSyncPhase, restoredFiles: Bool = true) {
         guard syncPhase != next else { return }
-        if case .syncing = syncPhase {
+        if restoredFiles, case .syncing = syncPhase {
             // Downloads may restore bytes without changing entry metadata or URLs.
             filePreviewRevision &+= 1
         }

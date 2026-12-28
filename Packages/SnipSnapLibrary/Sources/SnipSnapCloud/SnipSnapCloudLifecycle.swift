@@ -60,6 +60,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     CloudCollectionSyncContext
   ) -> any CloudRecordTransport
 
+  @TaskLocal private static var refreshingForLocalCopy = false
+
   private static let importID = UUID(
     uuidString: "7b4f8730-42bd-4b56-9117-cc7db03ec46e"
   )!
@@ -379,6 +381,15 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func scheduleAutomaticSync() async throws {
+    try await scheduleAutomaticSync(requestsFetch: false)
+  }
+
+  /// Launch and return to the front: also ask the engine to fetch, since a push can be late or missed.
+  package func requestRemoteChanges() async throws {
+    try await scheduleAutomaticSync(requestsFetch: true)
+  }
+
+  private func scheduleAutomaticSync(requestsFetch: Bool) async throws {
     if try await stopRecordedResetIfNeeded() {
       automaticResultHandler(.iCloudDataReset)
       return
@@ -389,7 +400,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
         let binding = try await persistence.snapshot().activeStore.namespace,
         let cached = try? cachedDescriptor(for: binding)
       else { return }
-      try await coordinator.prepareAutomaticSync(cached)
+      try await coordinator.prepareAutomaticSync(cached, requestsFetch: requestsFetch)
     } catch let error as ICloudAccountGateError {
       guard let result = try await stopSync(for: error) else { throw error }
       automaticResultHandler(result)
@@ -398,40 +409,64 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   package func disableICloudSync(_ choice: SyncedContentDisableChoice) async throws {
     guard let persistence else { return }
+    do {
+      try await disableICloudSync(choice, persistence: persistence)
+    } catch {
+      // A refresh can commit a review even when the copy fails and Settings skips its reload.
+      if let store = try? await persistence.snapshot().activeStore,
+        let scope = SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: store.namespace),
+        let library = try? await persistence.libraryForTransition(storeID: store.id),
+        let recovery = try? await library.recoverySnapshot(in: scope),
+        recovery.needsAttentionCount > 0
+      {
+        automaticResultHandler(.contentUpdated)
+      }
+      throw error
+    }
+  }
+
+  private func disableICloudSync(
+    _ choice: SyncedContentDisableChoice, persistence: SwiftDataSyncModePersistence
+  ) async throws {
     if try await stopRecordedResetIfNeeded() {
       automaticResultHandler(.iCloudDataReset)
       return
     }
-    var coordinator: CloudCollectionCoordinator?
+    let optOutChoice: ICloudSyncOptOutChoice
     do {
-      // Only a refresh syncs the collection. Turning off with this device's copy doesn't open
-      // it, so a collection that can't open doesn't keep sync on.
-      if choice == .refreshThenCopy {
-        coordinator = try await activeCollectionCoordinator()
-        if coordinator == nil { return }
-      } else if try await checkedActiveBinding() == nil {
-        await clearCollectionCoordinator()
-        return
+      switch choice {
+      case .refreshThenCopy:
+        guard let coordinator = try await activeCollectionCoordinator() else { return }
+        let status = try await Self.$refreshingForLocalCopy.withValue(true) {
+          try await coordinator.synchronize()
+        }
+        switch status {
+        case .on(let refreshed), .settled(let refreshed):
+          optOutChoice = .refreshed(refreshed)
+        case .scheduled, .requiresEnable:
+          throw CloudSyncRetryableError.itemFailure
+        case .purged:
+          await clearCollectionCoordinator()
+          automaticResultHandler(.iCloudDataReset)
+          return
+        }
+      case .useCurrentCache:
+        // A collection that can't open must not prevent copying this device's cache.
+        guard try await checkedActiveBinding() != nil else {
+          await clearCollectionCoordinator()
+          return
+        }
+        optOutChoice = .useCurrentCacheAfterStaleDataWarning
       }
     } catch let error as ICloudAccountGateError {
       guard let result = try await stopSync(for: error) else { throw error }
       automaticResultHandler(result)
       return
-    }
-    if let coordinator {
-      do {
-        let result = syncResult(for: try await coordinator.synchronize())
-        if result == .iCloudDataReset {
-          await clearCollectionCoordinator()
-          automaticResultHandler(result)
-          return
-        }
-      } catch CloudRecordWorkError.replaced {
-        guard try await persistence.snapshot().keptAfterCloudReset else {
-          throw CloudRecordWorkError.replaced
-        }
-        return
+    } catch CloudRecordWorkError.replaced {
+      guard try await persistence.snapshot().keptAfterCloudReset else {
+        throw CloudRecordWorkError.replaced
       }
+      return
     }
     let snapshot = try await persistence.snapshot()
     guard snapshot.activeStore.kind == .iCloudSync,
@@ -462,16 +497,20 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       },
       accountStateSource: accountStateSource
     )
-    let optOutChoice: ICloudSyncOptOutChoice = choice == .refreshThenCopy
-      ? .refreshThenCopy : .useCurrentCacheAfterStaleDataWarning
     let status = try await mode.optOut(optOutChoice)
     guard status.state == .off else { throw CloudSyncRetryableError.itemFailure }
     await clearCollectionCoordinator()
+    switch status.attentionReason {
+    case .accountChanged: automaticResultHandler(.iCloudAccountChanged)
+    case .accountSignedOut: automaticResultHandler(.iCloudSignedOut)
+    case .namespaceChanged: automaticResultHandler(.iCloudDataReset)
+    default: break
+    }
   }
 
   package func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
     guard let persistence else {
-      return SnipSnapCloudActiveLibrary(library: sourceLibrary, recoveryScope: nil)
+      return SnipSnapCloudActiveLibrary(library: try libraryBeforeSyncMode(), recoveryScope: nil)
     }
     let recoveryScope = try await activeRecoveryScope()
     return SnipSnapCloudActiveLibrary(
@@ -479,13 +518,25 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     )
   }
 
+  /// The active library before anything has read it. See `SnipSnapCloudSyncSession`.
+  package func unreadActiveLibrary() async throws -> UnreadSnipLibrary {
+    try persistence?.unreadActiveLibrary()
+      ?? UnreadSnipLibrary(library: libraryBeforeSyncMode(), recoveryScope: nil)
+  }
+
+  /// Sync mode took over the library once a manifest exists. If its store didn't open, the source is
+  /// an older copy that nothing may show or change.
+  private func libraryBeforeSyncMode() throws -> any SnipLibrary {
+    guard !SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
+      throw SnipLibraryError.storeUnavailable
+    }
+    return sourceLibrary
+  }
+
   /// The recovery scope of the active store's library, read without opening that library.
   package func activeRecoveryScope() async throws -> SnipRecoveryScope? {
     guard let persistence else { return nil }
-    let snapshot = try await persistence.snapshot()
-    return SnipRecoveryScopeFactory.scope(
-      forActiveCloudNamespace: snapshot.activeStore.namespace ?? snapshot.activeStore.quarantinedNamespace
-    )
+    return try await persistence.snapshot().activeStore.recoveryScope
   }
 
   package nonisolated func makeAttachmentHandler(
@@ -641,6 +692,10 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       cloudScope: context.binding.scope, accountLineage: context.binding.accountLineage
     ).binding == context.binding {
       try descriptor?.validate(ownerName: ownerName, reservedZones: reservedZones)
+      // A refresh can still see the previous account's control while a switch is in flight.
+      if Self.refreshingForLocalCopy {
+        try await requireAccountLineage(context.binding.accountLineage)
+      }
       return
     }
     // A missing record, other zones, or another generation all mean a missed reset. A

@@ -132,3 +132,15 @@ func XCTAssertThrowsErrorAsync(
     XCTFail("Expected an error", file: file, line: line)
   } catch {}
 }
+
+extension CloudFullSyncPersistence {
+  func approveEnrollment(references: Set<CloudEntityReference>) async throws {
+    let local = try await library.checkedSnapshot(sortedBy: .manual)
+    let dependencies = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0.listID) })
+    try await library.setCloudEnrollment(
+      namespaceKey: namespaceKey,
+      references: references,
+      localDependencies: dependencies
+    )
+  }
+}

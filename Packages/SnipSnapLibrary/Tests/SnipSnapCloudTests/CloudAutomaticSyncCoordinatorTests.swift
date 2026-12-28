@@ -138,6 +138,69 @@ final class CloudAutomaticSyncCoordinatorTests: XCTestCase {
     XCTAssertEqual(saved, completed)
   }
 
+  func testBackgroundDownloadIsReportedBeforeLaterEventsFinish() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    let transport = AutomaticSyncTransportProbe()
+    let results = AutomaticSyncReports()
+    let pause = AutomaticSyncPause()
+    let coordinator = CloudFullSyncCoordinator(
+      store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport,
+      accountChanged: { await pause.suspend() }, reportResult: { await results.append($0) })
+    try await coordinator.prepareAutomaticSync()
+    let before = await results.values()
+    XCTAssertFalse(before.contains(.contentUpdated))
+    await transport.enqueue(.batch(CloudPendingBatch(batch: .fetched(CloudFetchedBatch(
+      id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+      engineState: completedFetchState()
+    )), outbound: nil)))
+    await transport.enqueue(.accountChange(UUID()))
+
+    let work = Task { try await coordinator.processAutomaticChanges() }
+    await pause.waitUntilSuspended()
+    let during = await results.values()
+    XCTAssertTrue(during.contains(.contentUpdated))
+
+    await pause.resume()
+    _ = try await work.value
+  }
+
+  func testPartialRequestedFetchDoesNotReportCompletedSync() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    for (deferred, expected) in [
+      (CloudOperationFailure.rateLimited, SnipSnapCloudSyncResult.contentUpdated), (nil, .syncCompleted),
+    ] {
+      let transport = AutomaticSyncTransportProbe()
+      let coordinator = CloudFullSyncCoordinator(
+        store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport)
+      try await coordinator.prepareAutomaticSync()
+      await transport.enqueue(.batch(CloudPendingBatch(batch: .fetched(CloudFetchedBatch(
+        id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+        engineState: completedFetchState(), deferredFailure: deferred
+      )), outbound: nil)))
+
+      let outcome = try await coordinator.processAutomaticChanges()
+
+      XCTAssertEqual(outcome.result, expected)
+    }
+  }
+
+  func testPartialRequestedFetchDoesNotHideAFailedTryAgain() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    let transport = AutomaticSyncTransportProbe(fetched: CloudFetchedBatch(
+      id: UUID(), items: [], zoneEvents: [.failed(zone, .networkUnavailable)], engineState: completedFetchState()
+    ))
+    await transport.setBatchAfterFetch(CloudFetchedBatch(
+      id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+      engineState: completedFetchState(), deferredFailure: .rateLimited
+    ))
+    let coordinator = CloudFullSyncCoordinator(
+      store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport)
+
+    let outcome = try await coordinator.fetchThenSend()
+
+    XCTAssertEqual(outcome.issue, .waitingForConnection)
+  }
+
   func testPreparingAutomaticSyncRecoversStagedEngineStateBeforeStarting() async throws {
     let stagedID = UUID()
     let nextState = CloudEngineStateEnvelope(
@@ -798,6 +861,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
   private let sendSucceeds: Bool
   private var cyclePause: AutomaticSyncPause?
   private var fetchCheckpoint: CloudEngineStateEnvelope?
+  private var batchAfterFetch: CloudFetchedBatch?
 
   init(
     pending: CloudSyncBatch? = nil,
@@ -823,12 +887,14 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
     if rejectsStoredState, state != nil { throw CloudTransportError.invalidEngineState }
   }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { scheduled.append(batch) }
+  func requestFetch() {}
   func fetch(scope: CloudFetchScope) throws -> CloudFetchedBatch {
     fetches += 1
     if let fetchCheckpoint { enqueue(.checkpoint(UUID(), fetchCheckpoint)) }
     guard !fetchedBatches.isEmpty else { throw AutomaticSyncTestError.unsupported }
     let batch = fetchedBatches.removeFirst()
     enqueue(.batch(CloudPendingBatch(batch: .fetched(batch), outbound: nil)))
+    if let batchAfterFetch { enqueue(.batch(CloudPendingBatch(batch: .fetched(batchAfterFetch), outbound: nil))) }
     return batch
   }
   func send(_ batch: CloudOutboundBatch) throws -> CloudSentBatch {
@@ -852,6 +918,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
   func enqueue(_ event: CloudRecordTransportEvent) { mailbox.append(event) }
   func setWorkAvailable(_ action: @escaping @Sendable () async -> Void) { mailbox.configure(workAvailable: action) }
   func setFetchCheckpoint(_ state: CloudEngineStateEnvelope) { fetchCheckpoint = state }
+  func setBatchAfterFetch(_ batch: CloudFetchedBatch) { batchAfterFetch = batch }
   func pauseCurrentCycle(_ pause: AutomaticSyncPause) { cyclePause = pause }
   func finishCurrentSyncCycle() async { await cyclePause?.suspend() }
   @discardableResult
