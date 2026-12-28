@@ -229,7 +229,23 @@ module TestFlightNotesTests
     end
   end
 
+  def self.test_highest_build_reads_every_page
+    page = ->(numbers, link) { { "data" => numbers.map { |number| { "attributes" => { "version" => number } } }, "links" => { "next" => link } } }
+    transport = FakeTransport.new do |_method, path, _headers, _body, _count|
+      case path
+      when %r{\A/v1/apps\?} then response(200, app_page("com.example.snipsnap"))
+      when "/v1/builds?page=2" then response(200, page.call(%w[100 7], nil))
+      when %r{\A/v1/builds\?.*app-id.*platform%5D=IOS} then response(200, page.call(%w[99 9], "/v1/builds?page=2"))
+      else raise "unexpected request #{path}"
+      end
+    end
+    assert(client(transport).first.highest_build(bundle_id: "com.example.snipsnap") == 100, "the highest build number was not found")
+    none = FakeTransport.new { |_method, path| response(200, path.start_with?("/v1/apps?") ? app_page("com.example.snipsnap") : page.call([], nil)) }
+    assert(client(none).first.highest_build(bundle_id: "com.example.snipsnap").zero?, "an app without builds had a number")
+  end
+
   def self.run
+    test_highest_build_reads_every_page
     test_retries_and_fill_blank_notes_with_pagination
     test_create_and_idempotent_reread
     test_failure_and_timeout

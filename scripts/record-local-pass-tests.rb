@@ -61,6 +61,12 @@ class RecordLocalPassTest < Minitest::Test
         touch "$TMPDIR/TemporaryItems/item"
         chmod 000 "$TMPDIR/TemporaryItems"
     fi
+    if [[ -f "$bin/spoil" ]]; then
+        read -r state folder < "$bin/spoil"
+        for each in "$folder"/snip-snap-*; do
+            if [[ "$state" == gone ]]; then rmdir "$each"; else chmod 000 "$each"; fi
+        done
+    fi
     if [[ -f "$bin/later.json" ]]; then mv "$bin/later.json" "$bin/answers.json"; fi
     if [[ -f "$bin/interrupt" ]]; then kill -TERM $PPID; sleep 5; fi
     if [[ -f "$bin/edit" ]]; then echo changed > README; fi
@@ -140,7 +146,7 @@ class RecordLocalPassTest < Minitest::Test
     git('init', '-q', '--initial-branch=main')
     git('config', 'uploadpack.allowAnySHA1InWant', 'true')
     git('config', 'maintenance.auto', 'false')
-    %w[record-local-pass.rb lost-mac-jobs.rb].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(@repo, 'scripts')) }
+    %w[record-local-pass.rb lost-mac-jobs.rb local-run.rb].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(@repo, 'scripts')) }
     File.write(File.join(@repo, 'scripts/test.sh'), FAKE_TESTS)
     File.chmod(0o755, File.join(@repo, 'scripts/test.sh'))
     File.write(File.join(@repo, '.fixture'), @bin)
@@ -337,6 +343,26 @@ class RecordLocalPassTest < Minitest::Test
     end
   end
 
+  def test_a_test_process_that_exits_by_itself_is_a_failure
+    File.write(File.join(@bin, 'package.log'), "\u{10105E} Test run started.\n\u{10105E} Test example() started.\n")
+    File.write(File.join(@bin, 'ends'), '1')
+    assert_failure_recorded 'mac'
+  end
+
+  def test_a_failed_cleanup_hides_nothing
+    { 'gone' => 'DARWIN_USER_CACHE_DIR', 'unreadable' => 'DARWIN_USER_DIR' }.each do |state, name|
+      File.write(File.join(@bin, 'spoil'), "#{state} #{@user}/#{name}")
+      # The restart still happens, once GitHub lists the pass.
+      output, status = record('mac')
+      assert status.success?, output
+      assert_equal 'actions/jobs/4/rerun --method POST', lines('posts').last
+      File.write(File.join(@bin, 'edit'), '')
+      assert_nothing_recorded record('mac'), 'checkout changed'
+      FileUtils.rm(File.join(@bin, 'edit'))
+      FileUtils.chmod(0o700, Dir.glob(File.join(@user, name, 'snip-snap-*')))
+    end
+  end
+
   def test_an_interrupted_run_records_nothing
     results('mac', passed: 5, failed: 1)
     File.write(File.join(@bin, 'interrupt'), '')
@@ -442,6 +468,6 @@ class RecordLocalPassTest < Minitest::Test
 
   def test_needs_a_leased_simulator_where_simlock_is_installed
     tool('simlock', "#!/bin/bash\n")
-    assert_nothing_recorded record('ios'), 'Lease a simulator', tested: false
+    assert_nothing_recorded record('ios'), 'Lease an iPhone 18 Pro simulator', tested: false
   end
 end

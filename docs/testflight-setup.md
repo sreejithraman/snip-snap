@@ -348,3 +348,27 @@ Xcode Cloud is a valid Apple-hosted alternative, but it still needs the same app
 record, identifiers, capabilities, production CloudKit schema, metadata, and
 tester groups. [Distribute Xcode Cloud builds through
 TestFlight](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)
+
+## When GitHub has no Mac for the iOS beta
+
+If a Beta candidate or delivery run got no Mac, the repository owner can deliver
+the iOS build locally. Set up [the TestFlight signing files](building.md), set
+`SNIP_SNAP_CI_WEB_API_TOKEN`, and run:
+
+```sh
+scripts/local-testflight.rb
+```
+
+It tests what GitHub could not, signs the build, and prints its number without
+uploading. To upload that build, run:
+
+```sh
+scripts/local-testflight.rb --upload BUILD
+```
+
+With `SHOWROOM_APPLE_KEY_PATH`, `SHOWROOM_APPLE_KEY_ID`, and
+`SHOWROOM_APPLE_ISSUER_ID` set, it also checks Apple's list of builds and writes
+What to Test.
+
+An upload uses up its build number and commit, even if it fails. GitHub then
+ships neither the iOS nor the Mac beta of that commit; the next change does.

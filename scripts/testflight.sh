@@ -90,6 +90,9 @@ cleanup() {
         /bin/rm -rf "$temp_root"
 }
 trap cleanup EXIT
+# zsh skips the EXIT trap when a signal ends it.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 temp_root="$(/usr/bin/mktemp -d /private/tmp/snip-snap-testflight.XXXXXX)"
 settings_file="$temp_root/build-settings.txt"
