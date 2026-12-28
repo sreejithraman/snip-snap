@@ -61,7 +61,7 @@ module CIChanges
     scripts/dev-ios-simulator.sh scripts/dev-slot-tests.sh scripts/dev-slot.sh
     scripts/ios-simulator-policy-tests.sh scripts/ios-target-policy-tests.sh
     scripts/ios-test-selection-tests.sh scripts/ios-test-selection.rb scripts/local-share-fixture.py
-    scripts/local-testflight-tests.rb scripts/local-testflight.rb scripts/local-xcode.rb
+    scripts/local-testflight-tests.rb scripts/local-testflight.rb scripts/local-run.rb
     scripts/lost-mac-jobs-tests.rb scripts/lost-mac-jobs.rb
     scripts/localization-policy-tests.sh scripts/mac-test-signing-tests.sh
     scripts/owned-command-tests.sh scripts/promote-release.sh scripts/prune-dev-builds.py scripts/publish-beta.sh

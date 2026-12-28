@@ -11,7 +11,7 @@ require_relative 'ci-changes'
 
 class CIChangesTest < Minitest::Test
   SCRIPT = File.expand_path('ci-changes.rb', __dir__)
-  DELIVERY_SCRIPTS = %w[ci-changes.rb release-build-number.sh release-automation.sh local-testflight.rb local-xcode.rb
+  DELIVERY_SCRIPTS = %w[ci-changes.rb release-build-number.sh release-automation.sh local-testflight.rb local-run.rb
                         lost-mac-jobs.rb testflight-notes.rb].freeze
   PROJECT = File.expand_path('..', __dir__)
   ALL = %w[mac=true mac_tests=true ios=true].freeze

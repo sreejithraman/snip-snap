@@ -360,12 +360,15 @@ scripts/local-testflight.rb
 ```
 
 It tests what GitHub could not, signs the build, and prints its number without
-uploading. To upload that build, also set `SHOWROOM_APPLE_KEY_PATH`,
-`SHOWROOM_APPLE_KEY_ID`, and `SHOWROOM_APPLE_ISSUER_ID`, and run:
+uploading. To upload that build, run:
 
 ```sh
 scripts/local-testflight.rb --upload BUILD
 ```
+
+With `SHOWROOM_APPLE_KEY_PATH`, `SHOWROOM_APPLE_KEY_ID`, and
+`SHOWROOM_APPLE_ISSUER_ID` set, it also checks Apple's list of builds and writes
+What to Test.
 
 An upload uses up its build number and commit, even if it fails. GitHub then
 ships neither the iOS nor the Mac beta of that commit; the next change does.
