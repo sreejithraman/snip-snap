@@ -39,6 +39,7 @@ final class SnipLinksTests: XCTestCase {
 
 @MainActor
 final class LinkPreviewStoreTests: XCTestCase {
+    @MainActor
     private final class Site {
         var visits: [URL] = []
         var result = LinkPreviewResult.loaded(LinkPreview(title: "Fallingwater", icon: Data([1])))

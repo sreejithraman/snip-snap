@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+import Carbon.HIToolbox
 #else
 import UIKit
 #endif
@@ -46,7 +47,10 @@ struct SnipLinkPills: View {
 #if os(macOS)
                     .focusable(false)
                     // Opens downward, clear of the snip it belongs to.
-                    .popover(isPresented: $showsAll, arrowEdge: .bottom) { SnipLinkList(links: links) }
+                    .popover(isPresented: $showsAll, arrowEdge: .bottom) {
+                        SnipLinkList(links: links)
+                            .modifier(ClosesOnEscape(isPresented: $showsAll))
+                    }
 #else
                     .popover(isPresented: $showsAll) { SnipLinkList(links: links) }
 #endif
@@ -59,6 +63,31 @@ struct SnipLinkPills: View {
         }
     }
 }
+
+#if os(macOS)
+/// The panel's text field keeps the keyboard while the list is open, so without this Escape would reach the
+/// panel and hide it.
+private struct ClosesOnEscape: ViewModifier {
+    @Binding var isPresented: Bool
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    guard event.keyCode == UInt16(kVK_Escape) else { return event }
+                    isPresented = false
+                    return nil
+                }
+            }
+            .onDisappear {
+                monitor.map(NSEvent.removeMonitor)
+                monitor = nil
+            }
+    }
+}
+#endif
 
 private struct SnipLinkPill: View {
     let url: URL
