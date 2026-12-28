@@ -208,7 +208,12 @@ final class CloudFullRecordBatchRowsTests: XCTestCase {
     XCTAssertEqual(try world.rows("ZSTOREDLISTRECORD").count, 4)
 
     let snip = world.snip(UUID(), "new")
-    await world.assertFails(.invalidLocalMutation, [world.item(snip, .requireMissing, .upsertSnip(snip))])
+    do {
+      try await world.apply([world.item(snip, .requireMissing, .upsertSnip(snip))])
+      XCTFail("Expected the damaged library to be refused")
+    } catch {
+      XCTAssertEqual(error as? SnipLibraryError, .invalidStore)
+    }
     XCTAssertEqual(try world.rowsWithoutStagedBatches(), before)
   }
 }

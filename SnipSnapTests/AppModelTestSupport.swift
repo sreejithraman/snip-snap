@@ -19,6 +19,7 @@ actor InMemorySnipLibrary: SnipLibrary {
     private var failsBeforeNextWrite = false
     private var failsRecoveryReadAfterNextWrite = false
     private var failsNextCheckedSnapshot = false
+    private var checkedReadError: any Error = SnipLibraryError.storeUnavailable
     private var recoveryOnCheckedFailure: SnipRecoverySnapshot?
     private var returnsFallbackSnapshot = false
     private var firstCommandStarted = false
@@ -55,7 +56,7 @@ actor InMemorySnipLibrary: SnipLibrary {
                 recovery = recoveryOnCheckedFailure
                 self.recoveryOnCheckedFailure = nil
             }
-            throw SnipLibraryError.storeUnavailable
+            throw checkedReadError
         }
         return makeSnapshot(sortedBy: sortMode)
     }
@@ -181,9 +182,11 @@ actor InMemorySnipLibrary: SnipLibrary {
     }
 
     func failNextCheckedRead(
+        with error: any Error = SnipLibraryError.storeUnavailable,
         recording recovery: SnipRecoverySnapshot? = nil
     ) {
         failsNextCheckedSnapshot = true
+        checkedReadError = error
         recoveryOnCheckedFailure = recovery
     }
 

@@ -34,10 +34,9 @@ extension AppModelTests {
 
         XCTAssertFalse(saved)
         XCTAssertNotNil(model.presentedError)
-        XCTAssertEqual(probe.events.count, 1)
-        XCTAssertEqual(probe.events.first?.operation, "snip.add")
-        XCTAssertEqual(probe.events.first?.errorCode, "library.storeUnavailable")
-        XCTAssertFalse(probe.events.first?.line.contains("Private") ?? true)
+        XCTAssertEqual(probe.events.map(\.operation), ["library.load", "snip.add"])
+        XCTAssertEqual(probe.events.last?.errorCode, "library.storeUnavailable")
+        XCTAssertFalse(probe.events.last?.line.contains("Private") ?? true)
     }
 
     @MainActor
@@ -46,15 +45,15 @@ extension AppModelTests {
         let model = AppModel(
             library: SwiftDataSnipLibrary.unavailable(storeURL: try storeURL()),
             defaults: defaults(), diagnostics: probe.recorder)
+        await model.waitForInitialLoad()
 
         let updated = await model.update(id: UUID(), content: "Private edited text")
 
         XCTAssertFalse(updated)
         XCTAssertEqual(model.presentedError, SnipLibraryError.storeUnavailable.localizedDescription)
-        XCTAssertEqual(probe.events.count, 1)
-        XCTAssertEqual(probe.events.first?.operation, "snip.update")
-        XCTAssertEqual(probe.events.first?.errorCode, "library.storeUnavailable")
-        XCTAssertFalse(probe.events.first?.line.contains("Private") ?? true)
+        XCTAssertEqual(probe.events.map(\.operation), ["library.load", "snip.update"])
+        XCTAssertEqual(probe.events.last?.errorCode, "library.storeUnavailable")
+        XCTAssertFalse(probe.events.last?.line.contains("Private") ?? true)
     }
 
     @MainActor

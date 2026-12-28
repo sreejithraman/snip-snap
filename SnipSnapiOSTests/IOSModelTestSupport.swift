@@ -180,7 +180,7 @@ actor ModelTestLibrary: SnipLibrary {
     private let failsListDeletion: Bool
     private var failsMoveOnce: Bool
     private var failsNextAdd = false
-    private var isUnreadable = false
+    private var readError: (any Error)?
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
     private var suspendsNextSnapshot = false
@@ -346,32 +346,35 @@ actor ModelTestLibrary: SnipLibrary {
         snapshotContinuation = nil
     }
 
+    /// Like the managed library, an unreadable one still shows an empty Inbox.
     func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+        (try? await checkedSnapshot(sortedBy: sortMode)) ?? SnipLibrarySnapshot(snips: [], lists: [.inbox])
+    }
+
+    func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
         if suspendsNextSnapshot {
             suspendsNextSnapshot = false
             snapshotStartWaiters.forEach { $0.resume() }
             snapshotStartWaiters.removeAll()
             await withCheckedContinuation { snapshotContinuation = $0 }
         }
-        if isUnreadable { return SnipLibrarySnapshot(snips: [], lists: [.inbox]) }
+        if let readError { throw readError }
         return makeSnapshot(sortMode: sortMode)
     }
 
-    func checkedSnapshot(sortedBy sortMode: SnipSortMode) throws -> SnipLibrarySnapshot {
-        if isUnreadable { throw SnipLibraryError.storeUnavailable }
-        return makeSnapshot(sortMode: sortMode)
-    }
-
-    /// Like the managed library, an unreadable one still shows an empty Inbox.
     func setUnreadable(_ unreadable: Bool) {
-        isUnreadable = unreadable
+        readError = unreadable ? SnipLibraryError.storeUnavailable : nil
+    }
+
+    func failReads(with error: any Error) {
+        readError = error
     }
 
     func perform(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate {
-        if isUnreadable { throw SnipLibraryError.storeUnavailable }
+        if let readError { throw readError }
         activeCommandCount += 1
         maximumActiveCommandCount = max(maximumActiveCommandCount, activeCommandCount)
         defer { activeCommandCount -= 1 }

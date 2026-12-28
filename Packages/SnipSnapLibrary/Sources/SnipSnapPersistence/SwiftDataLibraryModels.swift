@@ -89,12 +89,10 @@ final class StoredSnipRecord {
     )
   }
 
-  func source(origin: SnipOrigin) -> SnipSource? {
+  var persistedSource: PersistedSource {
     PersistedSource(
-      applicationName: sourceApplicationName,
-      windowTitle: sourceWindowTitle,
-      url: sourceURL
-    ).decoded(origin: origin)
+      applicationName: sourceApplicationName, windowTitle: sourceWindowTitle, url: sourceURL
+    )
   }
 }
 
