@@ -891,11 +891,16 @@ extension PanelTests {
     /// A row's context menu, as right-clicking it would build it.
     @MainActor
     private func rowContextMenu(for id: UUID, in fixture: HostedPanelFixture) -> NSMenu? {
+        rowRegion(for: id, in: fixture)?.contextMenu?.makeMenu()
+    }
+
+    @MainActor
+    private func rowRegion(for id: UUID, in fixture: HostedPanelFixture) -> PanelCardInteractionRegionView? {
         func region(in view: NSView) -> PanelCardInteractionRegionView? {
             if let region = view as? PanelCardInteractionRegionView, region.id == id { return region }
             return view.subviews.lazy.compactMap(region).first
         }
-        return region(in: fixture.hostingView)?.contextMenu?.makeMenu()
+        return region(in: fixture.hostingView)
     }
 
     @MainActor
@@ -1052,6 +1057,98 @@ extension PanelTests {
         let openCircle = try await circle(isDone: false)
         XCTAssertTrue(accessibility.press(openCircle))
         try await settle("the open circle to mark the snip Done") { isDone() == true }
+    }
+
+    @MainActor
+    func testDoneSectionShowsHiddenSnipsAndCollapsesAmongOpenSnips() async throws {
+        let snips = (1...15).map { number in
+            var snip = Snip(content: "Snip \(number)", origin: .quickEntry, listID: SnipList.inboxID)
+            snip.isDone = number > 3
+            return snip
+        }
+        let fixture = try await makeHostedPanel(snips: snips, searchQuery: nil)
+        defer { fixture.close() }
+        // Tall enough for the lazy list to build every row.
+        fixture.panel.setContentSize(NSSize(width: 560, height: 1500))
+        let accessibility = try MountedAccessibility(root: fixture.hostingView)
+        func circles(isDone: Bool) -> [AXUIElement] {
+            accessibility.buttons(label: SnipCompletionLanguage.menuActionTitle(isDone: isDone))
+        }
+        func expectRows(open: Int, done: Int, _ when: String) async throws {
+            try await settle("\(open) open and \(done) Done rows \(when)") {
+                circles(isDone: false).count == open && circles(isDone: true).count == done
+            }
+        }
+        func press(_ identifier: String) async throws {
+            let button = try await accessibility.button(identifier: identifier)
+            XCTAssertTrue(accessibility.press(button))
+        }
+
+        try await expectRows(open: 3, done: 10, "under the default limit")
+        try await press("done-section-show-hidden")
+        try await expectRows(open: 3, done: 12, "after Show")
+        try await press("done-section-header")
+        try await expectRows(open: 3, done: 0, "while collapsed")
+        try await press("done-section-header")
+        try await expectRows(open: 3, done: 10, "after expanding, which applies the limit again")
+
+        let doneCircle = try XCTUnwrap(circles(isDone: true).first)
+        XCTAssertTrue(accessibility.press(doneCircle))
+        try await expectRows(open: 4, done: 10, "after marking one of them Not Done")
+    }
+
+    @MainActor
+    func testEditingAnOffScreenSnipScrollsToIt() async throws {
+        let snips = overflowingSnips()
+        let fixture = try await makeHostedPanel(snips: snips, searchQuery: nil)
+        defer { fixture.close() }
+        let last = try XCTUnwrap(snips.last)
+        XCTAssertNil(visibleRowFrame(last.id, in: fixture))
+        let opened = await fixture.model.beginEditing(last.id)
+        XCTAssertTrue(opened)
+        try await settle("the edited row to scroll into view") { visibleRowFrame(last.id, in: fixture) != nil }
+    }
+
+    @MainActor
+    func testChangingTheSortScrollsToTheSelectedSnip() async throws {
+        let snips = overflowingSnips()
+        let fixture = try await makeHostedPanel(snips: snips, searchQuery: nil)
+        defer { fixture.close() }
+        let newest = snips[0].id
+        let next = snips[1].id
+        try await settle("the newest snip to start on top") {
+            guard let row = visibleRowFrame(newest, in: fixture), let below = visibleRowFrame(next, in: fixture) else { return false }
+            return row.minY > below.minY
+        }
+        fixture.model.selection = [newest]
+        fixture.model.setSortMode(.oldestFirst)
+        // The rows swap places, so this can't pass on the old order.
+        try await settle("the list to follow the selected snip to the end of the open ones") {
+            guard let row = visibleRowFrame(newest, in: fixture), let above = visibleRowFrame(next, in: fixture) else { return false }
+            return row.minY < above.minY
+        }
+    }
+
+    /// Newest first, and far more than the panel shows. The last few are Done.
+    private func overflowingSnips() -> [Snip] {
+        (0..<60).map { number in
+            var snip = Snip(
+                createdAt: Date(timeIntervalSince1970: Double(1000 - number)),
+                content: "Snip \(number)", origin: .quickEntry, listID: SnipList.inboxID
+            )
+            snip.isDone = number >= 55
+            return snip
+        }
+    }
+
+    /// The row's frame in window coordinates, or nil while it is outside the list's viewport.
+    @MainActor
+    private func visibleRowFrame(_ id: UUID, in fixture: HostedPanelFixture) -> CGRect? {
+        fixture.hostingView.layoutSubtreeIfNeeded()
+        guard let scroll = scrollViews(in: fixture.hostingView).max(by: { $0.bounds.height < $1.bounds.height }),
+              let row = rowRegion(for: id, in: fixture) else { return nil }
+        let frame = row.convert(row.bounds, to: nil)
+        return scroll.convert(scroll.bounds, to: nil).intersects(frame) ? frame : nil
     }
 
     @MainActor
