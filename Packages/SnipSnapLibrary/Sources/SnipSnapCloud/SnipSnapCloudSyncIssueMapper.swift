@@ -135,6 +135,12 @@ package struct CloudSyncIssueError: Error, Equatable, Sendable, AppDiagnosticErr
     }
   }
 
+  /// False when anything failed, including a failure kept out of Settings.
+  package static func isClean(_ batch: CloudSyncBatch) -> Bool {
+    if case .fetched(let fetched) = batch, fetched.deferredFailure != nil { return false }
+    return issue(in: batch) == nil && !blocksOutbound(in: batch)
+  }
+
   package static func requiresEngineReset(_ batch: CloudSyncBatch) -> Bool {
     failures(in: batch).contains(.changeTokenExpired)
   }

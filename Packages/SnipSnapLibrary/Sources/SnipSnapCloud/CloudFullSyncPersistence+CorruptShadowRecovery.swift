@@ -84,7 +84,8 @@ extension CloudFullSyncPersistence {
     return .fetched(CloudFetchedBatch(id: fetched.id,
       items: applicable + absent.map(CloudFetchItemResult.deleted),
       databaseEvents: fetched.databaseEvents, zoneEvents: fetched.zoneEvents,
-      engineState: fetched.engineState, isInitialFetch: fetched.isInitialFetch))
+      engineState: fetched.engineState, isInitialFetch: fetched.isInitialFetch,
+      deferredFailure: fetched.deferredFailure))
   }
 
   static func isCleanInitialMetadataFetch(
@@ -92,9 +93,7 @@ extension CloudFullSyncPersistence {
     dataZone: CloudZoneID
   ) -> Bool {
     guard case .fetched(let fetched) = batch, fetched.isInitialFetch else { return false }
-    guard CloudSyncIssueError.issue(in: batch) == nil,
-      !CloudSyncIssueError.blocksOutbound(in: batch)
-    else { return false }
+    guard CloudSyncIssueError.isClean(batch) else { return false }
     let completedZones = Set(fetched.zoneEvents.compactMap { event -> CloudZoneID? in
       guard case .fetched(let zone) = event else { return nil }
       return zone
