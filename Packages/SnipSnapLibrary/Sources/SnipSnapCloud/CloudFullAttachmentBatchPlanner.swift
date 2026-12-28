@@ -185,6 +185,12 @@ struct CloudFullAttachmentBatchPlanner {
               expectedRevision: local.revision
             ))
           }
+          let snipID = CloudRecordID.snip(local.metadata.snipID, in: dataZone)
+          let snipIsGone = if case .unknownItem? = sentItemResults[snipID] { true } else { false }
+          // An edited snip the peer deleted comes back whole, so it keeps this attachment.
+          if !snipIsGone, changedOnlyPosition(draft, now: local.metadata) {
+            return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
+          }
           return .handled(metadataUnknown(local))
         }
         guard local.isLocallyPresent, local.payloadAccepted, !local.metadataAccepted,
@@ -216,6 +222,20 @@ struct CloudFullAttachmentBatchPlanner {
       expectedRevision: local.revision,
       failure: Self.attachmentFailure(failure)
     ))
+  }
+
+  /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
+  /// `current` can hold an edit made after `draft` was sent.
+  private func changedOnlyPosition(_ draft: CloudRecordDraft, now current: CloudAttachmentMetadataValue) -> Bool {
+    guard let payloadZone, let shadow = draft.base,
+      let record = try? CloudKitRecordMapper.snapshot(shadow.record()),
+      let base = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
+      let sent = try? CloudAttachmentRecordCodec.metadata(from: draft, metadataZone: dataZone, payloadZone: payloadZone)
+    else { return false }
+    return sent.position != base.position && [sent, current].allSatisfy {
+      $0.snipID == base.snipID && $0.fileName == base.fileName && $0.contentType == base.contentType
+        && $0.payloadIdentity == base.payloadIdentity && $0.sha256 == base.sha256 && $0.byteCount == base.byteCount
+    }
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {

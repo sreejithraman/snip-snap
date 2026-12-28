@@ -299,10 +299,10 @@ extension CloudAttachmentTransferTests {
     ]))
     try await secondClient.confirmApplied(deleted.id)
 
-    let local = try await library.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first(where: { $0.id == snipID }))
-    try await keepAttachments(snip.attachments.reversed().map(\.id), ofSnip: snipID, in: library)
+    try Data("edited first".utf8).write(to: XCTUnwrap(target.localSourceURL))
 
+    // The new bytes upload before the metadata save that finds its record gone.
+    try await sync.sendOneBatch()
     try await sync.sendOneBatch()
 
     let recovered = try await snapshot(library, namespace)

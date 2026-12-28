@@ -99,4 +99,75 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual([first.position, second.position], [0, 1])
     XCTAssertEqual([first.fileName, second.fileName], restored.attachments.map(\.fileName))
   }
+
+  /// Each device removes a different attachment. The survivor's shifted position is no edit to keep.
+  func testRemovingADifferentAttachmentOnEachDeviceRemovesBoth() async throws {
+    for fetchesFirst in [true, false] {
+      let label = "fetchesFirst=\(fetchesFirst)"
+      let owner = try await makeAttachmentClient(fileNames: ["a", "b"])
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      try await owner.sync.sendPendingUntilSettled()
+      let peer = try attachmentClient(
+        root: owner.root,
+        storeURL: owner.root.appendingPathComponent("peer.store"),
+        namespace: owner.namespace,
+        server: owner.server,
+        snipID: owner.snipID
+      )
+      try await peer.sync.fetchRemote()
+      let published = try await snapshot(owner.library, owner.namespace)
+      let order = published.publications.sorted { $0.metadata.position < $1.metadata.position }
+      let first = try XCTUnwrap(order.first)
+      let second = try XCTUnwrap(order.last)
+
+      try await keepAttachments([second.metadata.attachmentID], ofSnip: owner.snipID, in: owner.library)
+      try await keepAttachments([first.metadata.attachmentID], ofSnip: owner.snipID, in: peer.library)
+      try await peer.sync.sendPendingUntilSettled()
+      if fetchesFirst { try await owner.sync.fetchRemote() }
+      try await owner.sync.sendPendingUntilSettled()
+      for client in [peer, owner] { try await client.sync.fetchThenSend() }
+
+      for client in [owner, peer] {
+        let local = try await client.library.checkedSnapshot(sortedBy: .manual)
+        let snip = try XCTUnwrap(local.snips.first { $0.id == owner.snipID }, label)
+        XCTAssertEqual(snip.attachments.map(\.fileName), [], label)
+      }
+      for publication in [first, second] {
+        for identity in [publication.metadataIdentity, publication.metadata.payloadIdentity] {
+          let record = await owner.server.fullSnapshot(for: CloudAttachmentRecordCodec.recordID(identity))
+          XCTAssertNil(record, label)
+        }
+      }
+    }
+  }
+
+  /// The peer deletes the whole snip, so the edited snip comes back with the attachment it kept.
+  func testEditedSnipDeletedByAPeerKeepsTheAttachmentThatOnlyShifted() async throws {
+    let owner = try await makeAttachmentClient(fileNames: ["a", "b"])
+    defer { try? FileManager.default.removeItem(at: owner.root) }
+    try await owner.sync.sendPendingUntilSettled()
+    let peer = try attachmentClient(
+      root: owner.root,
+      storeURL: owner.root.appendingPathComponent("peer.store"),
+      namespace: owner.namespace,
+      server: owner.server,
+      snipID: owner.snipID
+    )
+    try await peer.sync.fetchRemote()
+    let published = try await snapshot(owner.library, owner.namespace)
+    let second = try XCTUnwrap(published.publications.max { $0.metadata.position < $1.metadata.position })
+
+    try await keepAttachments([second.metadata.attachmentID], ofSnip: owner.snipID, in: owner.library)
+    try await editText(ofSnip: owner.snipID, to: "edited", in: owner.library)
+    _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
+    try await peer.sync.sendPendingUntilSettled()
+    try await owner.sync.sendPendingUntilSettled()
+    for client in [peer, owner] { try await client.sync.fetchThenSend() }
+
+    for client in [owner, peer] {
+      let local = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(local.snips.map(\.content), ["edited"])
+      XCTAssertEqual(local.snips.first?.attachments.map(\.fileName), ["b.txt"])
+    }
+  }
 }
