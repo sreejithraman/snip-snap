@@ -53,7 +53,7 @@ extension SwiftDataSnipLibrary {
       case .metadataUnknown(let attachmentID, _, let replacementAttachmentID, _):
         materializedAttachmentIDs.insert(attachmentID)
         materializedAttachmentIDs.insert(replacementAttachmentID)
-      case .remoteMetadataDeleted(let metadataIdentity):
+      case .remoteMetadataDeleted(let metadataIdentity, _):
         if let row = byMetadataIdentity[metadataIdentity] {
           materializedAttachmentIDs.insert(row.attachmentID)
           if case .fetched? = resolveMetadata?(metadataIdentity, row.metadataShadowData, nil) {
@@ -433,9 +433,18 @@ extension SwiftDataSnipLibrary {
           cleanupQueue.queue(owedCleanup)
           removeCache(for: attachmentID)
         }
-      case .remoteMetadataDeleted(let metadataIdentity):
+      case .remoteMetadataDeleted(let metadataIdentity, let expected):
         guard let row = byMetadataIdentity[metadataIdentity]
         else { continue }
+        if let expected {
+          guard row.lifecycle.revision == expected else { throw CloudAttachmentStorageError.staleTransition }
+          if let source = row.lifecycle.localSourceRelativePath {
+            let file = try Self.validatedChild(relativePath: source, root: attachmentRootURL)
+            guard (try? AttachmentFileIO.digest(at: file)) == row.sha256 else {
+              throw CloudAttachmentStorageError.staleTransition
+            }
+          }
+        }
         cleanupQueue.queue(row.lifecycle.payloadCleanup)
         for cleanup in row.lifecycle.payloadCleanupsAfterMetadataDeletion {
           cleanupQueue.queue(cleanup)
@@ -548,8 +557,8 @@ extension SwiftDataSnipLibrary {
 
 }
 
-private extension CloudAttachmentMetadataValue {
-  func namesSamePayload(as other: Self) -> Bool {
+extension CloudAttachmentMetadataValue {
+  package func namesSamePayload(as other: Self) -> Bool {
     attachmentID == other.attachmentID && snipID == other.snipID
       && payloadIdentity == other.payloadIdentity && byteCount == other.byteCount
       && sha256 == other.sha256

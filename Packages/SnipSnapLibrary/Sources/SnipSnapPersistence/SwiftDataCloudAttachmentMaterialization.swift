@@ -122,7 +122,7 @@ extension SwiftDataSnipLibrary {
         attachmentIDs.insert(attachmentID)
       case .metadataUnknown(let attachmentID, _, _, _):
         attachmentIDs.insert(attachmentID)
-      case .remoteMetadataDeleted(let metadataIdentity):
+      case .remoteMetadataDeleted(let metadataIdentity, _):
         if let current = publicationByMetadataIdentity[metadataIdentity] {
           attachmentIDs.insert(current.attachmentID)
         }

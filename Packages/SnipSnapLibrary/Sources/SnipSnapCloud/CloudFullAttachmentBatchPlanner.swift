@@ -15,6 +15,7 @@ struct CloudFullAttachmentBatchPlanner {
   private let publicationByMetadataIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let publicationByPayloadIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
+  private let snipHasUnsentEdit: (UUID) -> Bool
 
   init(
     dataZone: CloudZoneID,
@@ -22,8 +23,10 @@ struct CloudFullAttachmentBatchPlanner {
     attachmentOperationIDs _: Set<CloudRecordID>,
     outboundOperations: [CloudRecordID: CloudOutboundOperation],
     sentItemResults: [CloudRecordID: CloudSendItemResult],
-    storage: CloudAttachmentStorageSnapshot
+    storage: CloudAttachmentStorageSnapshot,
+    snipHasUnsentEdit: @escaping (UUID) -> Bool
   ) {
+    self.snipHasUnsentEdit = snipHasUnsentEdit
     self.dataZone = dataZone
     self.payloadZone = payloadZone
     self.outboundOperations = outboundOperations
@@ -185,6 +188,9 @@ struct CloudFullAttachmentBatchPlanner {
               expectedRevision: local.revision
             ))
           }
+          if !snipMayComeBack(local.metadata.snipID), hasNoFileEdit(local, since: draft.base) {
+            return .handled(.remoteMetadataDeleted(metadataIdentity: identity, expectedRevision: local.revision))
+          }
           return .handled(metadataUnknown(local))
         }
         guard local.isLocallyPresent, local.payloadAccepted, !local.metadataAccepted,
@@ -216,6 +222,26 @@ struct CloudFullAttachmentBatchPlanner {
       expectedRevision: local.revision,
       failure: Self.attachmentFailure(failure)
     ))
+  }
+
+  /// If the peer deleted the whole snip, an unsent edit or file brings it back with its attachments.
+  private func snipMayComeBack(_ snipID: UUID) -> Bool {
+    switch sentItemResults[.snip(snipID, in: dataZone)] {
+    case .saved, .conflict: false
+    default: snipHasUnsentEdit(snipID)
+    }
+  }
+
+  /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
+  private func hasNoFileEdit(_ local: CloudAttachmentPublication, since shadow: CloudRecordShadow?) -> Bool {
+    guard let payloadZone,
+      let record = try? shadow.map({ try CloudKitRecordMapper.snapshot($0.record()) }),
+      let base = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
+      local.metadata.namesSamePayload(as: base),
+      local.metadata.fileName == base.fileName, local.metadata.contentType == base.contentType
+    else { return false }
+    // The file can change before sync next reads it into the stored metadata.
+    return local.localSourceURL.map { (try? AttachmentFileIO.digest(at: $0)) == base.sha256 } ?? true
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
