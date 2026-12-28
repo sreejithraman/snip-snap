@@ -69,7 +69,8 @@ struct SnipRow: View {
                     model: model,
                     isRecovered: isRecovered,
                     onPreviewAttachment: onPreviewAttachment,
-                    showsPin: isGathering || onCopy == nil
+                    showsPin: isGathering || onCopy == nil,
+                    showsLinks: true
                 )
             }
             .background {
@@ -98,6 +99,7 @@ struct SnipContentView: View {
     var loadsAttachmentPreviews = true
     var onPreviewAttachment: ((SnipAttachment) -> Void)? = nil
     var showsPin = true
+    var showsLinks = false
 
     static func accessibilityLabel(for snip: Snip, text: SnipTextContent) -> String {
         let content = text.accessibilityText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,6 +120,17 @@ struct SnipContentView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rowContent
+            if showsLinks {
+                // A row being selected takes the tap itself.
+                SnipLinkPills(text: snip.content)
+                    .allowsHitTesting(onPreviewAttachment != nil)
+            }
+        }
+    }
+
+    private var rowContent: some View {
         ItemRowContent {
             if hasVisibleText {
                 ItemRowText(

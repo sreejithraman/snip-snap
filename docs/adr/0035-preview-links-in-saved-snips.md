@@ -1,0 +1,19 @@
+# 0035: Preview links in saved snips on the device
+
+## Context
+
+A snip's links show as raw addresses, which say little about where they lead. Showing a title and icon means loading the page, and the website sees that visit. Snip Snap has no server that could load pages for the user.
+
+## Decision
+
+Show each snip's first two links as pills under its date, and the rest behind a count. A pill shows the page's title and icon, or the site name while there is no preview. Pills open the link and never select or edit the snip.
+
+Load each page with Apple's Link Presentation framework, once per device, when its row first appears. Keep the title and a small icon in the caches directory. Don't sync previews. A page that offers nothing is remembered too; only a failed connection is tried again.
+
+Never load links from clipboard history, links without HTTPS, or local addresses. Skip links whose parameters suggest a sign-in, a signature or a single use, because loading one could spend it. This check can't recognize a secret in a link's path.
+
+Turn previews on by default. The Settings switch stops all loading and deletes saved previews. Links then show by site name.
+
+## Consequences
+
+Websites can see that a device visited a saved link. The privacy policy and App Store privacy answers must say so before release. Two devices that share a library each visit a link once. If the system clears caches, links load again when shown.

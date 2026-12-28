@@ -825,7 +825,8 @@ struct LibrarySearchView: View {
                     onPreviewAttachment: { attachment in
                         Task { previewURL = await model.prepareAttachmentPreview(attachment.id) }
                     },
-                    showsPin: false
+                    showsPin: false,
+                    showsLinks: true
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))

@@ -1,6 +1,10 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Open link: %@" : {},
+    "Show all %lld links" : {},
+    "Show link previews" : {},
+    "Snip Snap visits each link in your snips once to get its title and icon. The website can see that visit. Turning this off deletes saved previews." : {},
     "%lld clipboard entries deleted" : {},
     "%lld selected" : {},
     "An entry with this text already exists." : {},
