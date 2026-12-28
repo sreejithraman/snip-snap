@@ -179,6 +179,8 @@ struct PanelContentCard<Leading: View, Main: View>: View {
 
         }
         .padding(SnipSnapSpacing.cardContentInset)
+        // A row's selection fill stays at full strength; it is the only sign of selection.
+        .opacity(surface == .row ? subduedOpacity : 1)
         .background {
             switch surface {
             case .card: cardSurface
@@ -186,7 +188,11 @@ struct PanelContentCard<Leading: View, Main: View>: View {
             }
         }
         .contentShape(shape)
-        .opacity(state.isSubdued ? SnipSnapColors.doneCardOpacity : 1)
+        .opacity(surface == .card ? subduedOpacity : 1)
+    }
+
+    private var subduedOpacity: Double {
+        state.isSubdued ? SnipSnapColors.doneCardOpacity : 1
     }
 
     private var cardSurface: some View {

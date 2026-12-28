@@ -313,12 +313,10 @@ struct SnipListView: View {
     }
 
     private func listSectionHeader(_ title: String, style: PanelListHeaderStyle = .section) -> some View {
-        PanelListHeader(title, style: style, hasScrolledFromTop: hasScrolledFromTop)
-            .background {
-                PanelDragBlockingRegion(
-                    controller: dragSessionController
-                )
-            }
+        PanelListHeader(
+            title, style: style, hasScrolledFromTop: hasScrolledFromTop,
+            dragSessionController: dragSessionController
+        )
     }
 
     private func reorderableSnipCard(

@@ -25,6 +25,15 @@ final class SnipListModelsTests: XCTestCase {
         XCTAssertEqual(appearance.titleColor.resolve(in: light), appearance.color.resolve(in: light))
     }
 
+    func testListTitlesKeepTheListColorInDarkMode() {
+        var dark = EnvironmentValues()
+        dark.colorScheme = .dark
+        for preset in SnipListColorPreset.allCases {
+            let appearance = SnipListAppearance(preset: preset)
+            XCTAssertEqual(appearance.titleColor.resolve(in: dark), appearance.color.resolve(in: dark), "\(preset)")
+        }
+    }
+
     @MainActor
     func testSelectionDragPreviewUsesThePreparedSourceCardAndKeepsTheFullExport() async {
         let first = Snip(content: "**Drag First**", origin: .quickEntry)

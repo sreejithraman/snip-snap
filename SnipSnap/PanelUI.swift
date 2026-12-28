@@ -182,6 +182,7 @@ struct PanelListHeader<Actions: View>: View {
     let title: String
     let style: PanelListHeaderStyle
     let hasScrolledFromTop: Bool
+    let dragSessionController: PanelDragSessionController
     private let actions: Actions
 
     private var backgroundShape: UnevenRoundedRectangle {
@@ -198,11 +199,13 @@ struct PanelListHeader<Actions: View>: View {
         _ title: String,
         style: PanelListHeaderStyle = .section,
         hasScrolledFromTop: Bool,
+        dragSessionController: PanelDragSessionController,
         @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
         self.style = style
         self.hasScrolledFromTop = hasScrolledFromTop
+        self.dragSessionController = dragSessionController
         self.actions = actions()
     }
 
@@ -249,6 +252,8 @@ struct PanelListHeader<Actions: View>: View {
                 }
                 .allowsHitTesting(false)
             PanelDragRegion()
+            // Covers only the drawn bar: rows show in the space the compact title leaves.
+            PanelDragBlockingRegion(controller: dragSessionController)
         }
         .frame(minHeight: reservedHeight, alignment: .top)
         .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isLarge)
@@ -271,8 +276,16 @@ struct PanelListHeader<Actions: View>: View {
 }
 
 extension PanelListHeader where Actions == EmptyView {
-    init(_ title: String, style: PanelListHeaderStyle = .section, hasScrolledFromTop: Bool) {
-        self.init(title, style: style, hasScrolledFromTop: hasScrolledFromTop) { EmptyView() }
+    init(
+        _ title: String,
+        style: PanelListHeaderStyle = .section,
+        hasScrolledFromTop: Bool,
+        dragSessionController: PanelDragSessionController
+    ) {
+        self.init(
+            title, style: style, hasScrolledFromTop: hasScrolledFromTop,
+            dragSessionController: dragSessionController
+        ) { EmptyView() }
     }
 }
 

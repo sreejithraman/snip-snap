@@ -187,7 +187,10 @@ struct ClipboardListView: View {
                     .padding(.top, PanelListMetrics.verticalContentInset)
                     .padding(.bottom, PanelOverlayLayout.listBottomPadding(composerHeight: 0))
                 } header: {
-                    PanelListHeader("Clipboard", style: .page(.primary), hasScrolledFromTop: hasScrolledFromTop) {
+                    PanelListHeader(
+                        "Clipboard", style: .page(.primary), hasScrolledFromTop: hasScrolledFromTop,
+                        dragSessionController: dragSessionController
+                    ) {
                         if model.clipboardViewOptions.contentType != .all {
                             ClearClipboardTypeButton(selection: $model.clipboardViewOptions.contentType)
                         }
@@ -205,7 +208,6 @@ struct ClipboardListView: View {
                             Button("Resume", systemImage: "play.fill") { history.setPaused(false) }
                         }
                     }
-                    .background { PanelDragBlockingRegion(controller: dragSessionController) }
                 }
             }
         }
