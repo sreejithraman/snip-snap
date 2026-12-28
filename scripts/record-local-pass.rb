@@ -1,0 +1,268 @@
+#!/usr/bin/ruby
+# Runs the test groups CI selected for a PR on this Mac, from a clean checkout of the exact commit
+# its newest CI run tests, and records each full pass on that commit. CI's required check accepts the
+# record only for a job that GitHub never gave a Mac. The code runs as you, so PRs from forks are refused.
+require 'fileutils'
+require 'tmpdir'
+require_relative 'lost-mac-jobs'
+
+class RecordLocalPass
+  IPHONE = 'iPhone 18 Pro'.freeze
+  # SnipSnapTests/TestSupport.swift skips these outside CI, because they take the keyboard.
+  KEY_WINDOW_SKIP = 'Needs a real key window, which takes keyboard focus; runs on CI only.'.freeze
+  # GitHub's Macs skip these too.
+  EXPECTED_SKIPS = [
+    KEY_WINDOW_SKIP, 'Run the signed Cloud Dev web probe.',
+    'Run through scripts/cloud-dev-transport-contract.sh.', 'This simulator has no camera.'
+  ].freeze
+  USAGE = 'Usage: record-local-pass.rb PR [mac|policy|ios]... [--simulator UDID [--simulator-set PATH]]'.freeze
+
+  def initialize(arguments)
+    @groups = []
+    until arguments.empty?
+      case argument = arguments.shift
+      when '--simulator' then @simulator = arguments.shift || abort(USAGE)
+      when '--simulator-set' then @simulator_set = arguments.shift || abort(USAGE)
+      when *LostMacJobs::RECORDS.keys then @groups << argument
+      when /\A[1-9]\d*\z/ then @number ? abort(USAGE) : @number = argument
+      else abort USAGE
+      end
+    end
+    abort USAGE unless @number && (@simulator || !@simulator_set)
+  end
+
+  def run
+    ENV['GITHUB_REPOSITORY'] ||= capture('git', '-C', __dir__, 'remote', 'get-url', 'origin')[%r{github\.com[:/](.+?)(?:\.git)?\z}, 1]
+    @owner = LostMacJobs.api('').fetch('owner').fetch('id')
+    refuse 'Only the owner of the repository can record a pass that counts.' unless
+      Integer(capture(gh, 'api', 'user', '--jq', '.id')) == @owner
+
+    find_run
+    choose_groups
+    return puts('Nothing to record: every selected job passed or has a local pass.') if @groups.empty?
+
+    refuse 'Lease a simulator from SimLock and pass --simulator and --simulator-set.' if
+      @groups.include?('ios') && !@simulator && on_path?('simlock')
+    test
+    rerun_gate
+  end
+
+  private
+
+  def refuse(message)
+    raise LostMacJobs::Refused, message
+  end
+
+  def gh
+    ENV.fetch('SNIP_SNAP_GH', 'gh')
+  end
+
+  def capture(*command, **options)
+    output, status = Open3.capture2(*command, **options)
+    refuse "#{command.first(3).join(' ')} failed." unless status.success?
+    output.strip
+  end
+
+  def on_path?(name)
+    ENV['PATH'].split(':').any? { |folder| File.executable?(File.join(folder, name)) }
+  end
+
+  def find_run
+    pull = LostMacJobs.api("pulls/#{@number}")
+    head = pull.fetch('head')
+    refuse "PR #{@number} is not open." unless pull.fetch('state') == 'open'
+    refuse "PR #{@number} comes from a fork, and its code would run as you." unless
+      head['repo'] && head['repo'].fetch('full_name') == LostMacJobs.repository
+
+    branch = URI.encode_www_form_component(head.fetch('ref'))
+    @run = LostMacJobs.api("actions/workflows/ci.yml/runs?event=pull_request&branch=#{branch}&per_page=50")
+                      .fetch('workflow_runs').select do |entry|
+      entry.fetch('head_sha') == head.fetch('sha') &&
+        entry.dig('head_repository', 'full_name') == LostMacJobs.repository
+    end.max_by { |entry| entry.fetch('id') }
+    refuse "CI has not started for the newest commit of PR #{@number}." unless @run
+
+    # A later attempt keeps the run's commit, and lists the job again without its annotations.
+    select = LostMacJobs.job(@run.fetch('id'), 1, LostMacJobs::SELECT)
+    named = LostMacJobs.api("check-runs/#{select.fetch('id')}/annotations?per_page=100")
+                       .select { |note| note['title'] == 'Tested commit' }.map { |note| note.fetch('message') }
+    match = named.length == 1 &&
+            named.first.match(/\Acommit=(\h{40}) mac=(true|false) mac_tests=(true|false) ios=(true|false)\z/)
+    refuse 'This CI run does not name its commit yet. Let Select PR checks finish, or push again.' unless match
+
+    @commit = match[1]
+    @head = head.fetch('sha')
+    @selected = LostMacJobs.groups(*match.captures.drop(1))
+  end
+
+  def choose_groups
+    unknown = @groups - @selected.values
+    refuse "CI did not select #{unknown.join(', ')} for this PR." unless unknown.empty?
+    return unless @groups.empty?
+
+    listed = LostMacJobs.jobs(@run.fetch('id'), @run.fetch('run_attempt'))
+    @groups = @selected.reject do |name, group|
+      listed.any? { |job| job.fetch('name') == name && job['conclusion'] == 'success' } ||
+        LostMacJobs.local_pass(@commit, group, @owner)
+    end.values
+  end
+
+  def test
+    @work = Dir.mktmpdir('snip-snap-local-pass-', File.realpath('/tmp'))
+    @source = File.join(@work, 'source')
+    remote = capture('git', '-C', __dir__, 'remote', 'get-url', 'origin')
+    capture('git', 'init', '--quiet', @source)
+    git('remote', 'add', 'origin', remote)
+    git('fetch', '--quiet', '--no-tags', '--depth', '1', 'origin', @commit)
+    git('checkout', '--quiet', '--detach', @commit)
+    parents = git('cat-file', 'commit', @commit).split("\n\n").first.scan(/^parent (\h{40})$/).flatten
+    refuse "#{@commit} is not GitHub's merge of the PR's newest commit." unless parents.length == 2 && parents.last == @head
+
+    @groups.each { |group| record(group, test_group(group)) }
+    FileUtils.rm_rf(@work)
+  rescue LostMacJobs::Refused
+    if @work
+      FileUtils.rm_rf(derived_data)
+      warn "The log and any failure evidence are in #{@work}."
+    end
+    raise
+  end
+
+  def git(*arguments)
+    capture('git', '-C', @source, *arguments)
+  end
+
+  def derived_data
+    File.join(@work, 'derived-data')
+  end
+
+  # Nothing else from this shell reaches the build or the tests, CI included.
+  def environment
+    kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR', 'DEVELOPER_DIR')
+    kept.merge!('PATH' => '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG' => 'en_US.UTF-8',
+                'SNIP_SNAP_DERIVED_DATA' => derived_data)
+    kept['SNIP_SNAP_IOS_TEST_DESTINATION'] = "platform=iOS Simulator,id=#{@simulator}" if @simulator
+    kept['SIMLOCK_IOS_DEVICE_SET'] = @simulator_set if @simulator_set
+    kept
+  end
+
+  # Returns what passed, for the record.
+  def test_group(group)
+    log = File.join(@work, "#{group}.log")
+    puts "Running scripts/test.sh --#{group}-only on #{@commit}. Log: #{log}"
+    child = Process.spawn(environment, './scripts/test.sh', "--#{group}-only",
+                          chdir: @source, in: File::NULL, out: log, err: %i[child out], unsetenv_others: true)
+    previous = %w[INT TERM].map { |signal| [signal, trap(signal) { Process.kill('TERM', child) }] }
+    _, status = Process.wait2(child)
+    previous.each { |signal, handler| trap(signal, handler) }
+    refuse "The #{group} tests failed (#{status.exitstatus || "signal #{status.termsig}"})." unless status.success?
+    refuse 'The checkout changed while it was tested.' unless
+      git('rev-parse', 'HEAD') == @commit && git('status', '--porcelain').empty?
+
+    system = "#{capture('sysctl', '-n', 'hw.model')}, macOS #{capture('sw_vers', '-productVersion')}"
+    case group
+    when 'policy' then "Policy checks passed. #{system}"
+    when 'mac'
+      app = app_tests('mac')
+      counts(app.fetch(:passed) + package_tests(log), app.fetch(:skips)) + " #{system}"
+    when 'ios'
+      app = app_tests('ios')
+      device = app.fetch(:devices).first
+      refuse "The iOS tests must run on one #{IPHONE}, as on GitHub." unless
+        app.fetch(:devices).length == 1 && device.fetch('modelName') == IPHONE
+      counts(app.fetch(:passed), app.fetch(:skips)) + " #{IPHONE}, iOS #{device.fetch('osVersion')}"
+    end
+  end
+
+  def counts(passed, skips)
+    windows = skips.count(KEY_WINDOW_SKIP)
+    only = " (#{windows} need a key window and run only on GitHub)" if windows.positive?
+    "#{passed} passed, #{skips.length} skipped#{only}."
+  end
+
+  def app_tests(group)
+    bundles = Dir.glob(File.join(derived_data, group, 'Logs/Test/*.xcresult'))
+    refuse "Expected one #{group} test result, found #{bundles.length}." unless bundles.length == 1
+
+    summary, tests = %w[summary tests].map do |kind|
+      JSON.parse(capture('xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', bundles.first, '--compact'))
+    end
+    skips = skip_reasons(tests.fetch('testNodes'))
+    unknown = skips - EXPECTED_SKIPS
+    refuse "Tests skipped for a reason this script does not expect: #{unknown.uniq.join('; ')}" unless unknown.empty?
+    # A test that fails as it should is a pass.
+    passed = summary.fetch('passedTests') + summary.fetch('expectedFailures')
+    refuse "The #{group} test result is not a full pass." unless
+      summary.fetch('result') == 'Passed' && summary.fetch('failedTests').zero? && passed.positive? &&
+      summary.fetch('skippedTests') == skips.length && summary.fetch('totalTestCount') == passed + skips.length
+    { passed: passed, skips: skips, devices: summary.fetch('devicesAndConfigurations').map { |entry| entry.fetch('device') } }
+  end
+
+  def skip_reasons(nodes)
+    nodes.flat_map do |node|
+      children = node.fetch('children', [])
+      next skip_reasons(children) unless node['nodeType'] == 'Test Case'
+      next [] unless node['result'] == 'Skipped'
+
+      text = children.map { |child| child.fetch('name') }.join(' ')
+      [EXPECTED_SKIPS.find { |reason| text.include?(reason) } || "#{node.fetch('name')}: #{text}"]
+    end
+  end
+
+  def package_tests(log)
+    # The policy checks print beside the package tests, and the app tests come after both.
+    lines = File.readlines(log, encoding: 'UTF-8').map(&:scrub)
+                .take_while { |line| !line.start_with?('Command line invocation:') }
+                .reject { |line| line.start_with?('policy: ') }
+    xctest = lines.each_cons(2).map do |suite, total|
+      total[/Executed (\d+) tests?, with 0 failures/, 1] if suite.match?(/\ATest Suite 'All tests' passed at /)
+    end
+    refuse 'A package test skipped.' if lines.any? { |line| line.match?(/: Test skipped|\A\S+ Test .* skipped/) }
+    swift_testing = lines.map { |line| line[/ Test run with (\d+) tests? in \d+ suites? passed /, 1] }
+    counted = (xctest + swift_testing).compact.map(&:to_i).sum
+    refuse 'The log shows no package tests.' unless counted.positive?
+    counted
+  end
+
+  def record(group, passed)
+    description = "#{passed}, #{capture('xcodebuild', '-version').lines.first.strip}."
+    LostMacJobs.api("statuses/#{@commit}", '-f', 'state=success', '-f', "context=#{LostMacJobs::RECORDS.fetch(group)}",
+                    '-f', "description=#{description}")
+    puts "Recorded #{group}: #{description}"
+  end
+
+  # Starts only the required check again, and only once it would pass.
+  def rerun_gate
+    id = @run.fetch('id')
+    run = LostMacJobs.api("actions/runs/#{id}")
+    gate = LostMacJobs.jobs(id, run.fetch('run_attempt')).find { |job| job.fetch('name') == LostMacJobs::GATE }
+    # The check may have looked just before the record.
+    while run.fetch('status') != 'completed' && gate && gate.fetch('status') != 'queued'
+      sleep Float(ENV.fetch('SNIP_SNAP_RETRY_SECONDS', '5').split.first)
+      run = LostMacJobs.api("actions/runs/#{id}")
+    end
+    return puts('CI is still running. Its required check will read the record if GitHub loses a Mac job.') unless run.fetch('status') == 'completed'
+    return puts('CI already passed.') if run.fetch('conclusion') == 'success'
+    return puts('A newer CI run replaced this one, so its check was left alone.') unless LostMacJobs.newest?(run)
+
+    attempt = run.fetch('run_attempt')
+    listed = LostMacJobs.jobs(id, attempt)
+    @selected.each do |name, group|
+      next if listed.find { |job| job.fetch('name') == name }.fetch('conclusion') == 'success'
+
+      LostMacJobs.asking { LostMacJobs.replacement(id, attempt, name, group, @commit, @owner) }
+    end
+    gate = listed.find { |job| job.fetch('name') == LostMacJobs::GATE }
+    LostMacJobs.api("actions/jobs/#{gate.fetch('id')}/rerun", '--method', 'POST')
+    puts "Started #{LostMacJobs::GATE} again."
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  $stdout.sync = true
+  begin
+    RecordLocalPass.new(ARGV.dup).run
+  rescue LostMacJobs::Refused, LostMacJobs::Unanswered, KeyError => error
+    abort "error: #{error.message}"
+  end
+end
