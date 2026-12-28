@@ -271,8 +271,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 ? String(localized: "Snip Snap couldn’t open your local library, so it can’t save new snips.")
                 : nil),
             recoveryScope: assembly.recoveryScope,
-            userActions: assembly.userActions,
-            userActionsFactory: assembly.userActionsFactory,
+            previewBackupImport: assembly.previewBackupImport,
             publishShareDestinations: shareListCatalogPublisher.map { publisher in
                 { lists in publisher.enqueue(lists) }
             }

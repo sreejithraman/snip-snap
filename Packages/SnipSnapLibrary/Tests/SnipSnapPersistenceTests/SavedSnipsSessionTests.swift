@@ -227,7 +227,7 @@ final class SavedSnipsSessionTests: XCTestCase {
     let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
     let undo = try XCTUnwrap(changed.undo)
 
-    let unchanged = try await session.performUserCommand(
+    let unchanged = try await session.perform(
       .moveChronologically(ids: [snips[0].id], to: snips[0].listID), sortedBy: .manual
     )
     XCTAssertEqual(unchanged.snapshot, changed.update.snapshot)
@@ -237,51 +237,47 @@ final class SavedSnipsSessionTests: XCTestCase {
   }
 
   func testBackendNoOpsPreserveDoneUndoAndReportNoChange() async throws {
-    for useUserActions in [true, false] {
-      let (root, library, snips) = try await makeLibrary(contents: ["Snip"])
-      defer { try? FileManager.default.removeItem(at: root) }
-      let session = SavedSnipsSession(library: library)
-      let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
-      let undo = try XCTUnwrap(changed.undo)
+    let (root, library, snips) = try await makeLibrary(contents: ["Snip"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = SavedSnipsSession(library: library)
+    let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
+    let undo = try XCTUnwrap(changed.undo)
 
-      for command in backendNoOps(for: snips[0]) {
-        let result = try await perform(command, on: session, useUserActions: useUserActions)
-        XCTAssertFalse(result.didChange)
-        XCTAssertEqual(result.update.snapshot, changed.update.snapshot)
-      }
-
-      let retainsUndo = await session.retainsUndo(token: undo.id)
-      XCTAssertTrue(retainsUndo)
-      let retainsUnknownUndo = await session.retainsUndo(token: UUID())
-      XCTAssertFalse(retainsUnknownUndo)
-      let restored = try await session.restoreDone(token: undo.id, sortedBy: .manual)
-      XCTAssertFalse(try XCTUnwrap(restored?.snapshot.snips.first).isDone)
-      let retainsConsumedUndo = await session.retainsUndo(token: undo.id)
-      XCTAssertFalse(retainsConsumedUndo)
+    for command in backendNoOps(for: snips[0]) {
+      let result = try await session.performWithResult(command, sortedBy: .manual)
+      XCTAssertFalse(result.didChange)
+      XCTAssertEqual(result.update.snapshot, changed.update.snapshot)
     }
+
+    let retainsUndo = await session.retainsUndo(token: undo.id)
+    XCTAssertTrue(retainsUndo)
+    let retainsUnknownUndo = await session.retainsUndo(token: UUID())
+    XCTAssertFalse(retainsUnknownUndo)
+    let restored = try await session.restoreDone(token: undo.id, sortedBy: .manual)
+    XCTAssertFalse(try XCTUnwrap(restored?.snapshot.snips.first).isDone)
+    let retainsConsumedUndo = await session.retainsUndo(token: undo.id)
+    XCTAssertFalse(retainsConsumedUndo)
   }
 
-  func testBackendNoOpsPreserveDeletionUndoAcrossBothCommandBoundaries() async throws {
-    for useUserActions in [true, false] {
-      let (root, library, snips) = try await makeLibrary(contents: ["Remaining", "Deleted"])
-      defer { try? FileManager.default.removeItem(at: root) }
-      let session = SavedSnipsSession(library: library)
-      let token = UUID()
-      let deleted = try await session.delete(ids: [snips[1].id], token: token, sortedBy: .manual)
+  func testBackendNoOpsPreserveDeletionUndo() async throws {
+    let (root, library, snips) = try await makeLibrary(contents: ["Remaining", "Deleted"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = SavedSnipsSession(library: library)
+    let token = UUID()
+    let deleted = try await session.delete(ids: [snips[1].id], token: token, sortedBy: .manual)
 
-      for command in backendNoOps(for: snips[0]) {
-        let result = try await perform(command, on: session, useUserActions: useUserActions)
-        XCTAssertFalse(result.didChange)
-        XCTAssertEqual(result.update.snapshot, deleted.snapshot)
-      }
-
-      let retainsUndo = await session.retainsUndo(token: token)
-      XCTAssertTrue(retainsUndo)
-      let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
-      XCTAssertTrue(try XCTUnwrap(restored).snapshot.snips.contains { $0.id == snips[1].id })
-      let retainsConsumedUndo = await session.retainsUndo(token: token)
-      XCTAssertFalse(retainsConsumedUndo)
+    for command in backendNoOps(for: snips[0]) {
+      let result = try await session.performWithResult(command, sortedBy: .manual)
+      XCTAssertFalse(result.didChange)
+      XCTAssertEqual(result.update.snapshot, deleted.snapshot)
     }
+
+    let retainsUndo = await session.retainsUndo(token: token)
+    XCTAssertTrue(retainsUndo)
+    let restored = try await session.restoreDeletion(token: token, sortedBy: .manual)
+    XCTAssertTrue(try XCTUnwrap(restored).snapshot.snips.contains { $0.id == snips[1].id })
+    let retainsConsumedUndo = await session.retainsUndo(token: token)
+    XCTAssertFalse(retainsConsumedUndo)
   }
 
   func testDeletingNoSnipsPreservesThePreviousDoneUndo() async throws {
@@ -334,70 +330,64 @@ final class SavedSnipsSessionTests: XCTestCase {
   }
 
   func testRealMutationWithNoneOutcomeInvalidatesDoneUndo() async throws {
-    for useUserActions in [true, false] {
-      let (root, library, snips) = try await makeLibrary(contents: ["Done", "Pinned"])
-      defer { try? FileManager.default.removeItem(at: root) }
-      let session = SavedSnipsSession(library: library)
-      let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
-      let undo = try XCTUnwrap(changed.undo)
+    let (root, library, snips) = try await makeLibrary(contents: ["Done", "Pinned"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = SavedSnipsSession(library: library)
+    let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
+    let undo = try XCTUnwrap(changed.undo)
 
-      let result = try await perform(
-        .togglePinned(id: snips[1].id), on: session, useUserActions: useUserActions
-      )
-      XCTAssertTrue(result.didChange)
-      XCTAssertEqual(result.update.outcome, .none)
-      XCTAssertTrue(try XCTUnwrap(result.update.snapshot.snips.first { $0.id == snips[1].id }).isPinned)
-      let retainsUndo = await session.retainsUndo(token: undo.id)
-      XCTAssertFalse(retainsUndo)
-      let stale = try await session.restoreDone(token: undo.id, sortedBy: .manual)
-      XCTAssertNil(stale)
-    }
+    let result = try await session.performWithResult(
+      .togglePinned(id: snips[1].id), sortedBy: .manual
+    )
+    XCTAssertTrue(result.didChange)
+    XCTAssertEqual(result.update.outcome, .none)
+    XCTAssertTrue(try XCTUnwrap(result.update.snapshot.snips.first { $0.id == snips[1].id }).isPinned)
+    let retainsUndo = await session.retainsUndo(token: undo.id)
+    XCTAssertFalse(retainsUndo)
+    let stale = try await session.restoreDone(token: undo.id, sortedBy: .manual)
+    XCTAssertNil(stale)
   }
 
   func testRealMutationWithNoneOutcomeInvalidatesDeletionUndo() async throws {
-    for useUserActions in [true, false] {
-      let (root, library, snips) = try await makeLibrary(contents: ["Remaining", "Deleted"])
-      defer { try? FileManager.default.removeItem(at: root) }
-      let session = SavedSnipsSession(library: library)
-      let token = UUID()
-      _ = try await session.delete(ids: [snips[1].id], token: token, sortedBy: .manual)
+    let (root, library, snips) = try await makeLibrary(contents: ["Remaining", "Deleted"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = SavedSnipsSession(library: library)
+    let token = UUID()
+    _ = try await session.delete(ids: [snips[1].id], token: token, sortedBy: .manual)
 
-      let result = try await perform(
-        .togglePinned(id: snips[0].id), on: session, useUserActions: useUserActions
-      )
-      XCTAssertTrue(result.didChange)
-      XCTAssertEqual(result.update.outcome, .none)
-      let retainsUndo = await session.retainsUndo(token: token)
-      XCTAssertFalse(retainsUndo)
-      let stale = try await session.restoreDeletion(token: token, sortedBy: .manual)
-      XCTAssertNil(stale)
-    }
+    let result = try await session.performWithResult(
+      .togglePinned(id: snips[0].id), sortedBy: .manual
+    )
+    XCTAssertTrue(result.didChange)
+    XCTAssertEqual(result.update.outcome, .none)
+    let retainsUndo = await session.retainsUndo(token: token)
+    XCTAssertFalse(retainsUndo)
+    let stale = try await session.restoreDeletion(token: token, sortedBy: .manual)
+    XCTAssertNil(stale)
   }
 
   func testGuardedBackendNoOpValidatesStaleReferencesAndPreservesDoneUndo() async throws {
-    for useUserActions in [true, false] {
-      let (root, library, snips) = try await makeLibrary(contents: ["Snip"])
-      defer { try? FileManager.default.removeItem(at: root) }
-      let session = SavedSnipsSession(library: library)
-      let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
-      let undo = try XCTUnwrap(changed.undo)
+    let (root, library, snips) = try await makeLibrary(contents: ["Snip"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = SavedSnipsSession(library: library)
+    let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
+    let undo = try XCTUnwrap(changed.undo)
 
-      do {
-        _ = try await perform(
-          .guarded(
-            expectation: SnipLibraryExpectation(expectedSnips: snips),
-            command: .moveChronologically(ids: [snips[0].id], to: snips[0].listID)
-          ),
-          on: session, useUserActions: useUserActions
-        )
-        XCTFail("A guarded no-op must validate its stale references at the backend.")
-      } catch {
-        XCTAssertEqual(error as? SnipLibraryError, .snipChanged)
-      }
-
-      let restored = try await session.restoreDone(token: undo.id, sortedBy: .manual)
-      XCTAssertFalse(try XCTUnwrap(restored?.snapshot.snips.first).isDone)
+    do {
+      _ = try await session.performWithResult(
+        .guarded(
+          expectation: SnipLibraryExpectation(expectedSnips: snips),
+          command: .moveChronologically(ids: [snips[0].id], to: snips[0].listID)
+        ),
+        sortedBy: .manual
+      )
+      XCTFail("A guarded no-op must validate its stale references at the backend.")
+    } catch {
+      XCTAssertEqual(error as? SnipLibraryError, .snipChanged)
     }
+
+    let restored = try await session.restoreDone(token: undo.id, sortedBy: .manual)
+    XCTAssertFalse(try XCTUnwrap(restored?.snapshot.snips.first).isDone)
   }
 
   func testSuccessfulMutationEndsDoneUndoButFailedMutationKeepsIt() async throws {
@@ -407,7 +397,7 @@ final class SavedSnipsSessionTests: XCTestCase {
     let changed = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
     let undo = try XCTUnwrap(changed.undo)
     do {
-      _ = try await session.performUserCommand(
+      _ = try await session.perform(
         .update(id: UUID(), content: "Missing", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
         sortedBy: .manual
       )
@@ -420,7 +410,7 @@ final class SavedSnipsSessionTests: XCTestCase {
 
     let next = try await session.setDone(ids: [snips[0].id], done: true, sortedBy: .manual)
     let nextUndo = try XCTUnwrap(next.undo)
-    _ = try await session.performLibraryCommand(.togglePinned(id: snips[1].id), sortedBy: .manual)
+    _ = try await session.perform(.togglePinned(id: snips[1].id), sortedBy: .manual)
     let stale = try await session.restoreDone(token: nextUndo.id, sortedBy: .manual)
     XCTAssertNil(stale)
     let snapshot = try await library.checkedSnapshot(sortedBy: .manual)
@@ -560,7 +550,7 @@ final class SavedSnipsSessionTests: XCTestCase {
     XCTAssertTrue(try XCTUnwrap(afterFailure.snips.first).isDone)
 
     for command in backendNoOps(for: snips[0]) {
-      let noOp = try await session.performUserCommandWithResult(command, sortedBy: .manual)
+      let noOp = try await session.performWithResult(command, sortedBy: .manual)
       XCTAssertFalse(noOp.didChange)
       XCTAssertEqual(noOp.update.snapshot, afterFailure)
     }
@@ -752,12 +742,10 @@ final class SavedSnipsSessionTests: XCTestCase {
   }
 
   private func makeImportSession(library: any SnipLibrary, gate: ImportPreviewGate? = nil) -> SavedSnipsSession {
-    SavedSnipsSession(library: library, userActionsFactory: { current in
-      DirectSnipLibraryUserActions(library: current, previewBackupImport: { url, target in
-        let preview = try await SnipLibraryImport.preview(backupURL: url, target: target)
-        await gate?.pauseFirstPreview()
-        return preview
-      })
+    SavedSnipsSession(library: library, previewBackupImport: { url, target in
+      let preview = try await SnipLibraryImport.preview(backupURL: url, target: target)
+      await gate?.pauseFirstPreview()
+      return preview
     })
   }
 
@@ -768,18 +756,6 @@ final class SavedSnipsSessionTests: XCTestCase {
            listID: snip.listID, attachmentURLs: [], requestID: snip.requestID, now: Date()),
       .batch([]),
     ]
-  }
-
-  private func perform(
-    _ command: SnipLibraryCommand,
-    on session: SavedSnipsSession,
-    useUserActions: Bool
-  ) async throws -> SnipLibraryCommandResult {
-    if useUserActions {
-      try await session.performUserCommandWithResult(command, sortedBy: .manual)
-    } else {
-      try await session.performLibraryCommandWithResult(command, sortedBy: .manual)
-    }
   }
 
   private func makeLibrary(contents: [String]) async throws -> (URL, JSONSnipLibrary, [Snip]) {

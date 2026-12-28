@@ -647,7 +647,7 @@ final class AppCoordinator {
         }
         return try await model.performCLIMutation(scopeToken: scopeToken) {
             guard self.model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
-            let update = try await self.model.session.performLibraryCommand(
+            let update = try await self.model.session.perform(
                 .add(content: capture.content, origin: .selection, source: capture.source,
                      listID: listID, attachmentURLs: temporaryAttachments.urls,
                      requestID: requestID, now: Date()),

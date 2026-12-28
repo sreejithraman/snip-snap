@@ -98,7 +98,7 @@ public actor JSONSnipLibrary: SnipLibrary {
             throw SnipLibraryError.invalidStore
         }
         // A pending delete toast may be the only reference to an attachment.
-        // SnipLibraryUserActions prunes after that brief recovery window ends.
+        // SavedSnipsSession prunes after that brief recovery window ends.
     }
 
     private init(unavailableAt fileURL: URL) {

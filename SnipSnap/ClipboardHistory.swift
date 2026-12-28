@@ -415,6 +415,8 @@ final class ClipboardHistory: ObservableObject {
     private let diagnostics: AppDiagnosticRecorder
     private var initialLoadTask: Task<Void, Never>?
     private var clearTask: Task<Void, Never>?
+    /// Deletions Undo is putting back, by restore.
+    private var restoring: [UUID: ClipboardDeletion] = [:]
     private var persistenceScheduleTask: Task<Void, Never>?
     private static let pausedDefaultsKey = "clipboardHistoryPaused"
 
@@ -989,6 +991,15 @@ final class ClipboardHistory: ObservableObject {
         resumeAfterInternalChange(changeCount)
     }
 
+    /// Files the history needs, including what another copy of the app saved. Nil when that's
+    /// unknown: the history can't be read, it's being set aside while new copies wait, or a capture
+    /// is holding the clipboard's contents to put back.
+    func filesInUse() async -> [URL]? {
+        guard let stored = try? await sharedStore.load(), handoff == .none,
+              captureHolds.suppressions.isEmpty else { return nil }
+        return (stored.entries + entries + restoring.values.flatMap(\.entries)).flatMap(\.fileURLs)
+    }
+
     func entry(id: UUID) -> ClipboardEntry? {
         entries.first { $0.id == id }
     }
@@ -1191,7 +1202,10 @@ final class ClipboardHistory: ObservableObject {
     /// with their content, capture date, pin and files.
     @discardableResult
     func restore(_ deletion: ClipboardDeletion) async -> [ClipboardEntry] {
-        (try? await queueHistoryWrite { [self] in
+        let id = UUID()
+        restoring[id] = deletion
+        defer { restoring[id] = nil }
+        return (try? await queueHistoryWrite { [self] in
             guard !isHistoryRetired else { return [ClipboardEntry]() }
             for (file, data) in deletion.files { try? ownedFileStore.importOwnedFile(file, data: data) }
             let now = Date()

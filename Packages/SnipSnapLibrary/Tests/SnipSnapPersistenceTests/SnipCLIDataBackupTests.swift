@@ -17,10 +17,9 @@ final class SnipCLIDataBackupTests: XCTestCase {
     let backup = root.appendingPathComponent("Backup")
     try await JSONSnipArchiveTransfer.write(source.archive(), to: backup)
     let target = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("target/snips.store"))
-    let actions = DirectSnipLibraryUserActions(library: target, previewBackupImport: { url, library in
+    let session = SavedSnipsSession(library: target, previewBackupImport: { url, library in
       try await SnipLibraryImport.preview(backupURL: url, target: library)
     })
-    let session = SavedSnipsSession(library: target, userActions: actions)
     let old = try await session.previewImport(from: backup)
     _ = try await target.perform(.add(content: "Concurrent change", origin: .quickEntry, source: nil,
       listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .chronological)

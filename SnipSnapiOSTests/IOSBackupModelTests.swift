@@ -190,12 +190,11 @@ final class IOSBackupModelTests: IOSModelTestCase {
         ), sortedBy: .chronological)
         let target = try JSONSnipLibrary(fileURL: root.appendingPathComponent("Target.json"))
         let gate = DelayedIOSBackupPreviewGate()
-        let actions = DirectSnipLibraryUserActions(library: target, previewBackupImport: { url, library in
+        let model = IOSAppModel(library: target, previewBackupImport: { url, library in
             let preview = try await SnipLibraryImport.preview(backupURL: url, target: library)
             await gate.pause()
             return preview
         })
-        let model = IOSAppModel(library: target, userActions: actions)
         await model.load()
         model.presentDialogFailure("Unrelated library error")
         let lifetime = IOSSettingsBackupLifetime()

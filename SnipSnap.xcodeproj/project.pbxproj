@@ -122,6 +122,7 @@
 		1506C091A6DFB335AB39C2C0 /* PanelRowCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA2EF2E9439FAE2728554DD /* PanelRowCommands.swift */; };
 		CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000001 /* CommandNumberPicker.swift */; };
 		CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000002 /* ClipboardPlacement.swift */; };
+		3311B1AE8695D825014B6C01 /* AttachmentFilesInUse.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87D3989EA36DC054321BA78 /* AttachmentFilesInUse.swift */; };
 		CA1000000000000000000003 /* CommandNumberPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA2000000000000000000003 /* CommandNumberPickerTests.swift */; };
 		10000000000000000000002D /* PreviewImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000036 /* PreviewImageCache.swift */; };
 		10000000000000000000002E /* ComposerDraftStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000037 /* ComposerDraftStore.swift */; };
@@ -473,6 +474,7 @@
 		9EA2EF2E9439FAE2728554DD /* PanelRowCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelRowCommands.swift; sourceTree = "<group>"; };
 		CA2000000000000000000001 /* CommandNumberPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPicker.swift; sourceTree = "<group>"; };
 		CA2000000000000000000002 /* ClipboardPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardPlacement.swift; sourceTree = "<group>"; };
+		C87D3989EA36DC054321BA78 /* AttachmentFilesInUse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentFilesInUse.swift; sourceTree = "<group>"; };
 		CA2000000000000000000003 /* CommandNumberPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandNumberPickerTests.swift; sourceTree = "<group>"; };
 		200000000000000000000036 /* PreviewImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewImageCache.swift; sourceTree = "<group>"; };
 		200000000000000000000037 /* ComposerDraftStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerDraftStore.swift; sourceTree = "<group>"; };
@@ -784,6 +786,7 @@
 				9EA2EF2E9439FAE2728554DD /* PanelRowCommands.swift */,
 				CA2000000000000000000001 /* CommandNumberPicker.swift */,
 				CA2000000000000000000002 /* ClipboardPlacement.swift */,
+				C87D3989EA36DC054321BA78 /* AttachmentFilesInUse.swift */,
 				200000000000000000000036 /* PreviewImageCache.swift */,
 				200000000000000000000044 /* ComposerDraftStore+ScreenCapture.swift */,
 				20000000000000000000002F /* Info.plist */,
@@ -1374,6 +1377,7 @@
 				1506C091A6DFB335AB39C2C0 /* PanelRowCommands.swift in Sources */,
 				CA1000000000000000000001 /* CommandNumberPicker.swift in Sources */,
 				CA1000000000000000000002 /* ClipboardPlacement.swift in Sources */,
+				3311B1AE8695D825014B6C01 /* AttachmentFilesInUse.swift in Sources */,
 				10000000000000000000002D /* PreviewImageCache.swift in Sources */,
 				10000000000000000000002E /* ComposerDraftStore.swift in Sources */,
 				5ABBA0521CDD218E57E69DE3 /* LibraryAccountSignIn.swift in Sources */,

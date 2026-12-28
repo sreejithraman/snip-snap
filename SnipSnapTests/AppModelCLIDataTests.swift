@@ -232,10 +232,8 @@ final class AppModelCLIDataTests: StoreBackedTestCase {
     @MainActor
     private func makeImportTarget() throws -> (AppModel, JSONSnipLibrary) {
         let library = try JSONSnipLibrary(fileURL: storeURL())
-        let model = AppModel(library: library, defaults: defaults(), userActionsFactory: { library in
-            DirectSnipLibraryUserActions(library: library, previewBackupImport: { url, target in
-                try await SnipLibraryImport.preview(backupURL: url, target: target)
-            })
+        let model = AppModel(library: library, defaults: defaults(), previewBackupImport: { url, target in
+            try await SnipLibraryImport.preview(backupURL: url, target: target)
         })
         return (model, library)
     }

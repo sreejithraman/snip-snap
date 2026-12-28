@@ -53,7 +53,7 @@ extension AppModel {
                 return SnipCLIReceipt(request: request, status: .success,
                                       snips: [snip], lists: [list])
             }) {
-                let update = try await session.performLibraryCommand(sortedBy: sortMode) { library in
+                let update = try await session.perform(sortedBy: sortMode) { library in
                     let listID = try selector.map { try self.cliList($0, in: library.lists).id }
                         ?? SnipList.inboxID
                     return .add(content: content, origin: .agent, source: source, listID: listID,
@@ -90,7 +90,7 @@ extension AppModel {
         case .updateSnip(let id, let content, let expectedUpdatedAt):
             let update = try await performCLIMutation(scopeToken: request.scopeToken) {
                 guard editingID != id else { throw SnipCLIRequestError.editingInProgress }
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .update(id: id, content: content, attachmentURLs: nil,
                             expectedUpdatedAt: expectedUpdatedAt, now: Date()),
                     sortedBy: sortMode
@@ -110,13 +110,10 @@ extension AppModel {
                 guard SnipCLIItemRevision.token(snip: current) == expectedRevision else {
                     throw SnipLibraryError.snipChanged
                 }
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .guarded(expectation: SnipLibraryExpectation(expectedSnips: [current]),
                              command: .delete(ids: [id])),
                     sortedBy: sortMode
-                )
-                _ = try? await session.performLibraryCommand(
-                    .pruneAttachments(retaining: []), sortedBy: sortMode
                 )
                 return (update, update)
             }
@@ -139,7 +136,7 @@ extension AppModel {
         case .createList(let name):
             let update = try await performCLIMutation(scopeToken: request.scopeToken) {
                 guard editingID == nil else { throw SnipCLIRequestError.editingInProgress }
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .createList(name: name, systemImage: ""),
                     sortedBy: sortMode
                 )
@@ -157,7 +154,7 @@ extension AppModel {
                 let (current, expectation) = try cliListGuard(
                     id: id, revision: expectedRevision, in: archive
                 )
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .guarded(expectation: expectation,
                              command: .updateList(id: id, name: name,
                                                   systemImage: current.systemImage)),
@@ -179,7 +176,7 @@ extension AppModel {
                 let (_, expectation) = try cliListGuard(
                     id: id, revision: expectedRevision, in: archive
                 )
-                let update = try await session.performLibraryCommand(
+                let update = try await session.perform(
                     .guarded(expectation: expectation, command: .deleteList(id: id)),
                     sortedBy: sortMode
                 )

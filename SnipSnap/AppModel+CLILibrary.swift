@@ -69,7 +69,7 @@ extension AppModel {
             guard !paths.isEmpty else { throw SnipLibraryError.invalidCommand }
             let now = Date()
             return try await performCLIMutation(scopeToken: request.scopeToken) {
-                let update = try await self.session.performLibraryCommand(sortedBy: self.sortMode) { library in
+                let update = try await self.session.perform(sortedBy: self.sortMode) { library in
                     let listID = try selector.map { try self.cliList($0, in: library.lists).id }
                         ?? SnipList.inboxID
                     return .add(content: content, origin: .agent, source: nil, listID: listID,
@@ -128,7 +128,7 @@ extension AppModel {
                     )
                     return (change.update, (change.update, !change.didChange, change.undo, nil))
                 }
-                let result = try await self.session.performLibraryCommandWithResult(command, sortedBy: self.sortMode)
+                let result = try await self.session.performWithResult(command, sortedBy: self.sortMode)
                 return (result.update, (result.update, !result.didChange, nil, nil))
             }
             let update = feedback.update

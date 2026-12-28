@@ -562,7 +562,7 @@ extension AppModelTests {
         let addedSecond = try await repository.add(content: "Second", origin: .quickEntry)
         let first = try XCTUnwrap(addedFirst)
         let second = try XCTUnwrap(addedSecond)
-        let model = AppModel(library: repository, defaults: defaults(), userActions: userActions(for: repository))
+        let model = AppModel(library: repository, defaults: defaults(), previewBackupImport: previewBackupImport)
         await model.reload()
         model.selection = [first.id, second.id]
 

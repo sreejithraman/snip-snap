@@ -315,6 +315,254 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testRemovingACopiedAttachmentKeepsItsFileUntilTheCopyAndItsHistoryAreGone() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        let pasteboard = history.pasteboard
+        let copied = await model.placeOnClipboardNow(.snips([snip]), feedback: .silent, to: pasteboard)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(history.entries.first?.fileURLs, [stored])
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        // History still offers the file after something else is copied.
+        pasteboard.clearContents()
+        try await addSnip(to: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        history.clear()
+        let cleared = await waitUntil { history.entries.isEmpty }
+        XCTAssertTrue(cleared)
+        await history.flushPersistence()
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileWhileACopyFromClearedHistoryOffersIt() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        let copied = await model.placeOnClipboardNow(
+            .snips([snip]), feedback: .silent, to: history.pasteboard
+        )
+        XCTAssertTrue(copied)
+        XCTAssertTrue(history.restore(try XCTUnwrap(history.entries.first)))
+        history.clear()
+        let cleared = await waitUntil { history.entries.isEmpty }
+        XCTAssertTrue(cleared)
+        await history.flushPersistence()
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        history.pasteboard.clearContents()
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testCleanupWaitsForAFileOfferedByAnotherAppWithoutAskingForIt() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        history.setPaused(true)
+        let provider = ClipboardPrivateDataProvider()
+        let item = NSPasteboardItem()
+        item.setDataProvider(provider, forTypes: [.fileURL])
+        history.pasteboard.clearContents()
+        XCTAssertTrue(history.pasteboard.writeObjects([item]))
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertFalse(provider.didRead)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        history.pasteboard.clearContents()
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testUnreadableClipboardHistoryKeepsRemovedAttachmentFiles() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment(
+            clipboardHistoryData: Data("not clipboard history".utf8)
+        )
+        try await removeAttachments(from: snip, in: model)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForHistoryAnotherAppCopySaved() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let root = stored.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let otherCopy = ClipboardHistoryStore(url: root.appendingPathComponent("held-clipboard.json"))
+        try await otherCopy.insert(ClipboardEntry(items: [ClipboardPayloadItem(representations: [
+            ClipboardRepresentation(type: "public.file-url", data: Data(stored.absoluteString.utf8))
+        ])]))
+        XCTAssertTrue(model.clipboardHistory.entries.isEmpty)
+
+        try await removeAttachments(from: snip, in: model)
+
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForTheDraftsThatUseIt() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        model.replaceDraftAttachments([stored], in: SnipList.inboxID)
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        model.clearDraft(for: SnipList.inboxID)
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForADeletedClipboardEntryUndoCanRestore() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        let copied = await model.placeOnClipboardNow(
+            .snips([snip]), feedback: .silent, to: history.pasteboard
+        )
+        XCTAssertTrue(copied)
+        history.pasteboard.clearContents()
+        model.deleteClipboardEntries([try XCTUnwrap(history.entries.first).id])
+        await history.flushPersistence()
+
+        // Changed past the model, so its Undo stays open.
+        _ = try await model.session.perform(
+            .update(
+                id: snip.id, content: snip.content, attachmentURLs: [], expectedUpdatedAt: nil, now: Date()
+            ),
+            sortedBy: .manual
+        )
+        try await addSnip(to: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        await model.performUndoAction(try XCTUnwrap(model.toast))
+        try await addSnip(to: model)
+        XCTAssertEqual(history.entries.first?.fileURLs, [stored])
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        model.deleteClipboardEntries([try XCTUnwrap(history.entries.first).id])
+        await history.flushPersistence()
+        model.closeSnackbar(try XCTUnwrap(model.toast))
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForACopyStillBeingPrepared() async throws {
+        let exportGate = PausingPasteboardExportPreparer()
+        let (model, snip, stored) = try await modelWithStoredAttachment(
+            preparePasteboardExport: exportGate.prepare
+        )
+        let pasteboard = model.clipboardHistory.pasteboard
+        let copying = Task { await model.placeOnClipboardNow(.snips([snip]), feedback: .silent, to: pasteboard) }
+        await exportGate.waitUntilPreparationStarts()
+
+        try await removeAttachments(from: snip, in: model)
+        await exportGate.release()
+
+        let copied = await copying.value
+        XCTAssertTrue(copied)
+        XCTAssertEqual(model.clipboardHistory.entries.first?.fileURLs, [stored])
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileWhileACaptureHoldsTheClipboard() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let capture = model.clipboardHistory.beginSuppression()
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        model.clipboardHistory.endSuppression(capture)
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForAnOpenInlineEdit() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let opened = await model.beginEditing(snip.id)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.inlineEditAttachments, [stored])
+
+        // Another part of the app removes it while the edit still shows it.
+        _ = try await model.session.perform(
+            .update(
+                id: snip.id, content: snip.content, attachmentURLs: [], expectedUpdatedAt: nil, now: Date()
+            ),
+            sortedBy: .manual
+        )
+        try await addSnip(to: model)
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        model.cancelEditing()
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    private func modelWithStoredAttachment(
+        clipboardHistoryData: Data? = nil,
+        preparePasteboardExport: @escaping @Sendable (String, [URL]) async throws -> SnipPasteboardExport = {
+            try await SnipPasteboardExport.preparingClipboardExport(text: $0, attachmentURLs: $1)
+        }
+    ) async throws -> (AppModel, Snip, stored: URL) {
+        let root = try storeURL().deletingLastPathComponent()
+        let source = root.appendingPathComponent("stored.txt")
+        try Data("stored".utf8).write(to: source)
+        let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("held.store"))
+        let update = try await library.perform(
+            .add(
+                content: "Has a file", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                attachmentURLs: [source], requestID: UUID(), now: Date()
+            ),
+            sortedBy: .manual
+        )
+        let snip = try XCTUnwrap(update.snapshot.snips.first)
+        let stored = try XCTUnwrap(update.snapshot.attachmentURLs[snip.attachments[0].id])
+        let historyURL = root.appendingPathComponent("held-clipboard.json")
+        try clipboardHistoryData?.write(to: historyURL)
+        let history = ClipboardHistory(
+            pasteboard: NSPasteboard(name: .init("SnipSnapTests-stored-\(UUID())")),
+            defaults: defaults(),
+            storeURL: historyURL
+        )
+        let model = AppModel(
+            library: library, defaults: defaults(), clipboardHistory: history,
+            preparePasteboardExport: preparePasteboardExport
+        )
+        await model.reload()
+        await history.waitForInitialLoad()
+        return (model, snip, stored)
+    }
+
+    @MainActor
+    private func removeAttachments(from snip: Snip, in model: AppModel) async throws {
+        let edited = await model.update(id: snip.id, content: snip.content, attachmentURLs: [])
+        XCTAssertTrue(edited)
+        // A change keeps the files it drops; the next one removes them if nothing uses them.
+        try await addSnip(to: model)
+    }
+
+    @MainActor
+    private func addSnip(to model: AppModel) async throws {
+        _ = try await model.session.perform(
+            .add(
+                content: UUID().uuidString, origin: .quickEntry, source: nil,
+                listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: Date()
+            ),
+            sortedBy: .manual
+        )
+    }
+
+    @MainActor
     func testMixedCopyLeavesClipboardAloneWhenMarkdownStagingFails() async throws {
         let store = try storeURL()
         let source = store.deletingLastPathComponent().appendingPathComponent("mixed-copy.png")

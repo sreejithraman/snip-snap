@@ -122,6 +122,12 @@ public struct SnipAttachment: Identifiable, Codable, Equatable, Sendable, Hashab
         self.contentType = contentType
         self.byteCount = byteCount
     }
+
+    /// The attachment that named this file's folder. Sync can give an attachment a new ID and
+    /// leave its file where it is.
+    var folderID: UUID? {
+        relativePath.split(separator: "/").first.flatMap { UUID(uuidString: String($0)) }
+    }
 }
 
 public enum SnipSortMode: String, CaseIterable, Codable, Sendable, Hashable {

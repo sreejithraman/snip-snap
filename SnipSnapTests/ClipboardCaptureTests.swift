@@ -707,7 +707,7 @@ private final class ClipboardConversionGate: @unchecked Sendable {
     }
 }
 
-private final class ClipboardPrivateDataProvider: NSObject, NSPasteboardItemDataProvider {
+final class ClipboardPrivateDataProvider: NSObject, NSPasteboardItemDataProvider {
     private(set) var didRead = false
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         didRead = true

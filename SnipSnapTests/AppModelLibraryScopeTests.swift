@@ -24,7 +24,7 @@ extension AppModelTests {
                 XCTAssertFalse(assembly.libraryUnavailable)
                 return AppModel(
                     library: assembly.library, defaults: modelDefaults, additionalAccountID: accountID,
-                    userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory,
+                    previewBackupImport: assembly.previewBackupImport,
                     publishShareDestinations: { lists in published.withLock { $0.append(lists) } }
                 )
             }
@@ -76,8 +76,8 @@ extension AppModelTests {
         )
         let probe = MacDiagnosticRecorderProbe()
         let model = AppModel(
-            library: assembly.library, defaults: defaults(), userActions: assembly.userActions,
-            userActionsFactory: assembly.userActionsFactory, diagnostics: probe.recorder
+            library: assembly.library, defaults: defaults(),
+            previewBackupImport: assembly.previewBackupImport, diagnostics: probe.recorder
         )
         await model.waitForInitialLoad()
         let libraries = MacLibrarySelection(device: model)
@@ -163,7 +163,7 @@ extension AppModelTests {
         let model = AppModel(
             library: assembly.library, defaults: defaults(), initialError: "The library is unavailable.",
             recoveryScope: assembly.recoveryScope,
-            userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory
+            previewBackupImport: assembly.previewBackupImport
         )
         await model.waitForInitialLoad()
         do {
@@ -453,7 +453,7 @@ extension AppModelTests {
         )
         let model = AppModel(
             library: assembly.library, defaults: defaults(), recoveryScope: assembly.recoveryScope,
-            userActions: assembly.userActions, userActionsFactory: assembly.userActionsFactory
+            previewBackupImport: assembly.previewBackupImport
         )
         return (model, lifecycle, persistence, store)
     }

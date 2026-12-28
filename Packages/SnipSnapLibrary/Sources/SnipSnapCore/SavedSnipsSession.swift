@@ -1,5 +1,29 @@
 import Foundation
 
+public struct SnipLibraryCommandResult: Sendable {
+    public let before: SnipLibrarySnapshot
+    public let update: SnipLibraryUpdate
+    public let didChange: Bool
+
+    public init(before: SnipLibrarySnapshot, update: SnipLibraryUpdate) {
+        self.before = before
+        self.update = update
+        didChange = before != update.snapshot
+    }
+
+    /// No command ran.
+    public init(before: SnipLibrarySnapshot) {
+        self.before = before
+        update = SnipLibraryUpdate(snapshot: before, outcome: .none)
+        didChange = false
+    }
+}
+
+public typealias SnipBackupImportPreviewer = @Sendable (
+    _ backupURL: URL,
+    _ target: any SnipLibrary
+) async throws -> SnipImportPreview
+
 public struct SavedSnipsSessionState: Sendable {
     public let library: SnipLibrarySnapshot
     public let recovery: SnipRecoverySnapshot
@@ -42,7 +66,18 @@ public struct SavedSnipsDoneChange: Sendable {
     }
 }
 
+/// Owns saved-snips changes and their short Undo windows. A change that alters the library ends the
+/// window and removes attachment files that nothing referred to before it; a failed command or no-op
+/// keeps both.
+/// `attachmentsInUse` names attachments whose files something besides a snip still points at. Nil
+/// means that's unknown, so nothing is removed.
+/// Callers that change snips hold `withExclusiveAccess` so changes can't interleave.
 public actor SavedSnipsSession {
+    private struct PendingDeletion {
+        let token: UUID
+        let snips: [Snip]
+    }
+
     private struct PendingDoneUndo {
         let token: UUID
         let snips: [Snip]
@@ -60,23 +95,25 @@ public actor SavedSnipsSession {
     }
 
     private var library: any SnipLibrary
-    private var userActions: any SnipLibraryUserActions
-    private let userActionsFactory: SnipLibraryUserActionsFactory
+    private let previewBackupImport: SnipBackupImportPreviewer
+    private let attachmentsInUse: @Sendable () async -> Set<UUID>?
     public private(set) var recoveryScope: SnipRecoveryScope?
     private var importPreview: ImportPreviewPhase = .none
-    private var pendingDeletionToken: UUID?
+    private var pendingDeletion: PendingDeletion?
     private var pendingDoneUndo: PendingDoneUndo?
     private var exclusiveAccess: ExclusiveAccess = .available
 
     public init(
         library: any SnipLibrary,
-        userActions: (any SnipLibraryUserActions)? = nil,
-        userActionsFactory: @escaping SnipLibraryUserActionsFactory = { DirectSnipLibraryUserActions(library: $0) },
-        recoveryScope: SnipRecoveryScope? = nil
+        previewBackupImport: @escaping SnipBackupImportPreviewer = { _, _ in
+            throw SnipLibraryError.transferUnsupported
+        },
+        recoveryScope: SnipRecoveryScope? = nil,
+        attachmentsInUse: @escaping @Sendable () async -> Set<UUID>? = { [] }
     ) {
+        self.attachmentsInUse = attachmentsInUse
         self.library = library
-        self.userActionsFactory = userActionsFactory
-        self.userActions = userActions ?? userActionsFactory(library)
+        self.previewBackupImport = previewBackupImport
         self.recoveryScope = recoveryScope
     }
 
@@ -108,10 +145,10 @@ public actor SavedSnipsSession {
         recoveryScope: SnipRecoveryScope?,
         sortedBy sortMode: SnipSortMode
     ) async {
-        await discardPendingDeletion(sortedBy: sortMode)
+        // Discard against the old library: it owns the deleted attachments.
+        if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
         pendingDoneUndo = nil
         self.library = library
-        userActions = userActionsFactory(library)
         self.recoveryScope = recoveryScope
         importPreview = .none
     }
@@ -124,63 +161,37 @@ public actor SavedSnipsSession {
         try await library.checkedSnapshot(sortedBy: sortMode)
     }
 
-    public func performLibraryCommand(
+    public func perform(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate {
-        try await performLibraryCommandWithResult(command, sortedBy: sortMode).update
+        try await performWithResult(command, sortedBy: sortMode).update
     }
 
-    public func performLibraryCommand(
+    public func perform(
         sortedBy sortMode: SnipSortMode,
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryUpdate {
-        try await performLibraryCommandWithResult(sortedBy: sortMode, decide: decide).update
+        try await performWithResult(sortedBy: sortMode, decide: decide).update
     }
 
-    public func performLibraryCommandWithResult(
+    public func performWithResult(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryCommandResult {
-        try await performLibraryCommandWithResult(sortedBy: sortMode) { _ in command }
+        try await performWithResult(sortedBy: sortMode) { _ in command }
     }
 
-    private func performLibraryCommandWithResult(
+    private func performWithResult(
         sortedBy sortMode: SnipSortMode,
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {
         let result = try await library.performWithResult(
-            sortedBy: sortMode, retainingAttachments: nil, decide: decide
+            sortedBy: sortMode, retainingAttachments: await attachmentRetention(), decide: decide
         )
         if result.didChange {
             pendingDoneUndo = nil
-            await discardPendingDeletion(sortedBy: sortMode)
-        }
-        return result
-    }
-
-    public func performUserCommand(
-        _ command: SnipLibraryCommand,
-        sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipLibraryUpdate {
-        try await performUserCommandWithResult(command, sortedBy: sortMode).update
-    }
-
-    public func performUserCommandWithResult(
-        _ command: SnipLibraryCommand,
-        sortedBy sortMode: SnipSortMode
-    ) async throws -> SnipLibraryCommandResult {
-        try await performUserCommandWithResult(sortedBy: sortMode) { _ in command }
-    }
-
-    private func performUserCommandWithResult(
-        sortedBy sortMode: SnipSortMode,
-        decide: @escaping SnipLibraryDecision
-    ) async throws -> SnipLibraryCommandResult {
-        let result = try await userActions.performWithResult(sortedBy: sortMode, decide: decide)
-        if result.didChange {
-            pendingDeletionToken = nil
-            pendingDoneUndo = nil
+            pendingDeletion = nil
         }
         return result
     }
@@ -194,7 +205,7 @@ public actor SavedSnipsSession {
         let snipsToChange: @Sendable (SnipLibrarySnapshot) -> [Snip] = { before in
             before.snips.filter { ids.contains($0.id) && !$0.isPinned && $0.isDone != done }
         }
-        let result = try await performUserCommandWithResult(sortedBy: sortMode) { before in
+        let result = try await performWithResult(sortedBy: sortMode) { before in
             let changing = snipsToChange(before)
             let change: SnipLibraryCommand? = changing.isEmpty ? nil : .guarded(
                 expectation: SnipLibraryExpectation(expectedCompletionSnips: changing),
@@ -226,7 +237,7 @@ public actor SavedSnipsSession {
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDoneUndo, pendingDoneUndo.token == token else { return nil }
         // Snips changed since they were marked Done stay as they are.
-        let result = try await performUserCommandWithResult(sortedBy: sortMode) { current in
+        let result = try await performWithResult(sortedBy: sortMode) { current in
             let currentByID = Dictionary(uniqueKeysWithValues: current.snips.map { ($0.id, $0) })
             let unchanged = pendingDoneUndo.snips.filter {
                 $0.isDone && !$0.isPinned && currentByID[$0.id] == $0
@@ -249,7 +260,7 @@ public actor SavedSnipsSession {
 
     /// Reports retained token identity; the inverse still validates current records when performed.
     public func retainsUndo(token: UUID) -> Bool {
-        pendingDoneUndo?.token == token || pendingDeletionToken == token
+        pendingDoneUndo?.token == token || pendingDeletion?.token == token
     }
 
     public func delete(
@@ -269,31 +280,39 @@ public actor SavedSnipsSession {
         expectation: SnipLibraryExpectation? = nil,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryCommandResult {
-        let result = try await userActions.deleteWithResult(
-            ids: ids, token: token, expectation: expectation, sortedBy: sortMode
+        let deletion = SnipLibraryCommand.delete(ids: ids)
+        let command = expectation.map { SnipLibraryCommand.guarded(expectation: $0, command: deletion) }
+            ?? deletion
+        let deletedSnips: @Sendable (SnipLibrarySnapshot) -> [Snip] = { before in
+            before.snips.filter { ids.contains($0.id) }
+        }
+        let result = try await library.performWithResult(
+            sortedBy: sortMode, retainingAttachments: await attachmentRetention(), decide: { _ in command }
         )
         if result.didChange {
-            pendingDeletionToken = token
             pendingDoneUndo = nil
+            let deleted = deletedSnips(result.before)
+            pendingDeletion = deleted.isEmpty ? nil : PendingDeletion(token: token, snips: deleted)
         }
         return result
     }
 
+    /// A failed restore keeps the token so the caller can retry.
     public func restoreDeletion(
         token: UUID,
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate? {
-        let update = try await userActions.restoreDeletion(token: token, sortedBy: sortMode)
-        if update != nil {
-            pendingDeletionToken = nil
-            pendingDoneUndo = nil
-        }
+        guard let pendingDeletion, pendingDeletion.token == token else { return nil }
+        let update = try await perform(.restore(snips: pendingDeletion.snips), sortedBy: sortMode)
+        // Sync may have brought the snips back already, which changes nothing but still ends Undo.
+        self.pendingDeletion = nil
         return update
     }
 
     public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {
-        await userActions.discardDeletion(token: token, sortedBy: sortMode)
-        if pendingDeletionToken == token { pendingDeletionToken = nil }
+        guard pendingDeletion?.token == token else { return }
+        pendingDeletion = nil
+        await pruneAttachments(sortedBy: sortMode)
     }
 
     public func refreshRecovery() async -> SnipRecoverySnapshot {
@@ -315,8 +334,9 @@ public actor SavedSnipsSession {
         guard let recoveryScope else { return nil }
         let saved = try await library.resolveRecovery(id, in: recoveryScope, choice: choice,
                                                       expectation: expectation)
+        // Without a deletion to end, cleanup can wait for the next change.
+        if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
         pendingDoneUndo = nil
-        await discardPendingDeletion(sortedBy: sortMode)
         let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
         return SavedSnipsSessionState(
             library: SnipLibrarySnapshot(
@@ -334,7 +354,7 @@ public actor SavedSnipsSession {
         importPreview = .previewing(id)
         let value: SnipImportPreview
         do {
-            value = try await userActions.previewImport(backupURL: url)
+            value = try await previewBackupImport(url, library)
         } catch {
             if isPreviewing(id) { importPreview = .none }
             throw error
@@ -362,16 +382,35 @@ public actor SavedSnipsSession {
     ) async throws -> (SnipImportResult, SnipRecoverySnapshot)? {
         guard let preview = pendingImport(id: id) else { return nil }
         importPreview = .none
-        let result = try await userActions.applyImport(preview.value, sortedBy: sortMode)
-        pendingDeletionToken = nil
-        pendingDoneUndo = nil
+        let applied = try await library.applyImport(preview.value)
+        await endUndoWindow(sortedBy: sortMode)
+        let result = SnipImportResult(
+            snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
+            addedSnipCount: applied.addedSnipCount,
+            recoveredSnipCount: applied.recoveredSnipCount
+        )
         return (result, await refreshRecovery())
     }
 
-    private func discardPendingDeletion(sortedBy sortMode: SnipSortMode) async {
-        guard let token = pendingDeletionToken else { return }
-        pendingDeletionToken = nil
-        await userActions.discardDeletion(token: token, sortedBy: sortMode)
+    private func endUndoWindow(sortedBy sortMode: SnipSortMode) async {
+        pendingDoneUndo = nil
+        pendingDeletion = nil
+        await pruneAttachments(sortedBy: sortMode)
+    }
+
+    private func pruneAttachments(sortedBy sortMode: SnipSortMode) async {
+        guard let inUse = await attachmentsInUse() else { return }
+        _ = try? await library.perform(.pruneAttachments(retaining: inUse), sortedBy: sortMode)
+    }
+
+    /// The library removes unused files in the same step as a change, so what's in use is asked first.
+    /// Someone can start using a file until the app shows that change, so the change keeps every file
+    /// its snips had. Undo needs those too. A later change removes the ones still unused.
+    private func attachmentRetention() async -> SnipAttachmentRetention? {
+        guard let inUse = await attachmentsInUse() else { return nil }
+        return { before in
+            inUse.union(before.snips.flatMap(\.attachments).flatMap { [$0.id, $0.folderID ?? $0.id] })
+        }
     }
 
     private func isPreviewing(_ id: UUID) -> Bool {

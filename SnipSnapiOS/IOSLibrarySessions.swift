@@ -46,8 +46,7 @@ final class IOSLibrarySessions {
         let assembly = account.assembly
         let session = IOSAppSession(
             library: assembly.library,
-            userActions: assembly.userActions,
-            userActionsFactory: assembly.userActionsFactory,
+            previewBackupImport: assembly.previewBackupImport,
             recoveryScope: account.recoveryScope,
             shareImports: account.shareImports,
             syncedContentSettings: account.settings,

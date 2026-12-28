@@ -186,7 +186,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       uniquingKeysWith: { first, _ in first }
     )
     // A pending delete toast may be the only reference to an attachment.
-    // SnipLibraryUserActions prunes after that brief recovery window ends.
+    // SavedSnipsSession prunes after that brief recovery window ends.
   }
 
   private static func prepareStore(
@@ -447,24 +447,24 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         before = current
         return try decide(current)
       },
-      afterSave: { update, lock in
+      afterSave: { update, prune in
         guard let before else { return }
         let change = SnipLibraryCommandResult(before: before, update: update)
         result = change
-        // No other writer can hold a new file here: the store lock covers the save and this sweep.
-        guard change.didChange, let retainingAttachments, (try? lock.check()) != nil else { return }
-        pruneAttachmentFiles(retaining: retainingAttachments(before), snips: update.snapshot.snips)
+        guard change.didChange, let retainingAttachments else { return }
+        prune(retainingAttachments(before))
       }
     )
     return result ?? SnipLibraryCommandResult(before: update.snapshot)
   }
 
   /// Reads the store, applies the command `decide` picks, and saves, all under one store lock.
-  /// `afterSave` runs before the lock is released, and only when a command ran.
+  /// `afterSave` runs before the lock is released, and only when a command ran. The function it gets
+  /// removes attachment files nothing uses, except those of the attachments it is given.
   private func change(
     sortedBy sortMode: SnipSortMode,
     decide: (SnipLibraryState) throws -> SnipLibraryCommand?,
-    afterSave: (SnipLibraryUpdate, SnipStoreFileLock) -> Void = { _, _ in }
+    afterSave: (SnipLibraryUpdate, (Set<UUID>) -> Void) -> Void = { _, _ in }
   ) throws -> SnipLibraryUpdate {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
@@ -496,7 +496,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
           return prepared.attachments
         },
         pruneAttachments: { retainedIDs, currentSnips in
-          self.pruneAttachmentFiles(retaining: retainedIDs, snips: currentSnips)
+          self.pruneAttachmentFiles(
+            retaining: retainedIDs, snips: currentSnips, loaded: loaded, context: context)
         }
       )
       for index in state.snips.indices where state.snips[index].origin == .agent {
@@ -521,7 +522,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     let update = SnipLibraryUpdate(
       snapshot: makeSnapshot(state: state, sortedBy: sortMode), outcome: outcome
     )
-    afterSave(update, lock)
+    afterSave(update) { retainedIDs in
+      // No other writer can hold a new file here: the store lock covers the save and this sweep.
+      guard (try? lock.check()) != nil else { return }
+      pruneAttachmentFiles(
+        retaining: retainedIDs, snips: state.snips, loaded: loaded, context: context)
+    }
     return update
   }
 
@@ -531,7 +537,15 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     rememberAttachments(in: state)
   }
 
-  private func pruneAttachmentFiles(retaining retainedIDs: Set<UUID>, snips: [Snip]) {
+  /// `loaded` is the library before the change that led to `snips`.
+  private func pruneAttachmentFiles(
+    retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
+  ) {
+    guard let recoveryPaths = try? Self.pendingRecoveryAttachmentPaths(context: context) else { return }
+    // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only
+    // removes records that a snip used, so these are still stored.
+    let linkedIDs = Set(loaded.state.snips.flatMap(\.attachments).map(\.id))
+    let unlinkedPaths = loaded.rows.attachments.filter { !linkedIDs.contains($0.id) }.map(\.relativePath)
     let attachments = snips.flatMap(\.attachments)
     let liveIDs = Set(attachments.map(\.id)).union(retainedIDs)
     let retainedPaths = Set(liveIDs.compactMap { knownAttachmentPaths[$0] })
@@ -539,6 +553,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     Self.removeUnreferencedAttachmentDirectories(
       at: attachmentRootURL,
       keeping: retainedPaths.union(attachments.map(\.relativePath))
+        .union(recoveryPaths).union(unlinkedPaths)
     )
     knownAttachmentPaths = knownAttachmentPaths.filter { liveIDs.contains($0.key) }
   }

@@ -77,8 +77,7 @@ struct SnipSnapiOSApp: App {
         )
         let device = IOSAppSession(
             library: startup.library,
-            userActions: startup.userActions,
-            userActionsFactory: startup.userActionsFactory,
+            previewBackupImport: startup.previewBackupImport,
             recoveryScope: startup.recoveryScope,
             shareImports: startup.shareImports,
             startupError: startup.error,
@@ -162,8 +161,7 @@ struct SnipSnapiOSApp: App {
             return IOSLibraryStartup(
                 library: library,
                 sourceLibrary: library,
-                userActions: DirectSnipLibraryUserActions(library: library),
-                userActionsFactory: { DirectSnipLibraryUserActions(library: $0) },
+                previewBackupImport: { _, _ in throw SnipLibraryError.transferUnsupported },
                 shareImports: nil,
                 error: nil,
                 uiTestAttachmentURLs: [],
@@ -267,8 +265,7 @@ struct SnipSnapiOSApp: App {
             return IOSLibraryStartup(
                 library: assembly.library,
                 sourceLibrary: sourceLibrary,
-                userActions: assembly.userActions,
-                userActionsFactory: assembly.userActionsFactory,
+                previewBackupImport: assembly.previewBackupImport,
                 shareImports: shareImports,
                 error: assembly.libraryUnavailable ? Self.libraryUnavailableMessage : nil,
                 uiTestAttachmentURLs: fixtureURLs,
@@ -290,8 +287,7 @@ struct SnipSnapiOSApp: App {
             return IOSLibraryStartup(
                 library: assembly.library,
                 sourceLibrary: sourceLibrary,
-                userActions: assembly.userActions,
-                userActionsFactory: assembly.userActionsFactory,
+                previewBackupImport: assembly.previewBackupImport,
                 shareImports: shareImports,
                 error: Self.libraryUnavailableMessage,
                 uiTestAttachmentURLs: [],

@@ -548,7 +548,6 @@ final class IOSListModelTests: IOSModelTestCase {
         let library = ModelTestLibrary()
         let model = IOSAppModel(
             library: library,
-            userActions: DirectSnipLibraryUserActions(library: library),
             recoveryScope: SnipRecoveryScope("post-create-refresh")
         )
         await model.load()
@@ -576,7 +575,6 @@ final class IOSListModelTests: IOSModelTestCase {
         let library = ModelTestLibrary()
         let model = IOSAppModel(
             library: library,
-            userActions: DirectSnipLibraryUserActions(library: library),
             recoveryScope: SnipRecoveryScope("finish-during-refresh")
         )
         await model.load()
@@ -607,7 +605,6 @@ final class IOSListModelTests: IOSModelTestCase {
         let library = ModelTestLibrary()
         let model = IOSAppModel(
             library: library,
-            userActions: DirectSnipLibraryUserActions(library: library),
             recoveryScope: SnipRecoveryScope("cancel-during-refresh")
         )
         await model.load()
@@ -791,7 +788,6 @@ final class IOSListModelTests: IOSModelTestCase {
         let library = ModelTestLibrary()
         let model = IOSAppModel(
             library: library,
-            userActions: DirectSnipLibraryUserActions(library: library),
             publishShareDestinations: { published.append($0) }
         )
 

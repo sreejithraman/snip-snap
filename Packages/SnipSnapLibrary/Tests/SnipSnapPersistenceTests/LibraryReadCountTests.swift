@@ -19,14 +19,14 @@ final class LibraryReadCountTests: XCTestCase {
       XCTAssertEqual(loading, 1, "Loading, sync \(sync)")
 
       let editing = try await fullReads {
-        let result = try await session.performLibraryCommandWithResult(
+        let result = try await session.performWithResult(
           update(snips[0].id, "Edited"), sortedBy: .manual)
         XCTAssertTrue(result.didChange)
       }
       XCTAssertEqual(editing, 1, "Editing, sync \(sync)")
 
       let userEditing = try await fullReads {
-        let result = try await session.performUserCommandWithResult(
+        let result = try await session.performWithResult(
           update(snips[0].id, "Edited again"), sortedBy: .manual)
         XCTAssertTrue(result.didChange)
       }
@@ -70,14 +70,14 @@ final class LibraryReadCountTests: XCTestCase {
     try await world.persistence.recordAttention(.storeReadFailed)
     let refused = try await fullReads {
       do {
-        _ = try await session.performLibraryCommand(update(UUID(), "Nowhere"), sortedBy: .manual)
+        _ = try await session.perform(update(UUID(), "Nowhere"), sortedBy: .manual)
         XCTFail("A snip that does not exist can't be edited")
       } catch SnipLibraryError.snipNotFound {}
     }
     XCTAssertEqual(refused, 1)
     let undecided = try await fullReads {
       do {
-        _ = try await session.performLibraryCommand(sortedBy: .manual) { _ in
+        _ = try await session.perform(sortedBy: .manual) { _ in
           throw SnipLibraryError.invalidList
         }
         XCTFail("The decision's error must reach the caller")
@@ -90,7 +90,7 @@ final class LibraryReadCountTests: XCTestCase {
     let cancelled = try await fullReads {
       let task = Task {
         withUnsafeCurrentTask { $0?.cancel() }
-        _ = try await session.performLibraryCommand(addCommand("Cancelled"), sortedBy: .manual)
+        _ = try await session.perform(addCommand("Cancelled"), sortedBy: .manual)
       }
       do {
         try await task.value
@@ -167,7 +167,7 @@ final class LibraryReadCountTests: XCTestCase {
       try await duringTheFirstRead({
         writing.withLock { $0 = Task.detached { try await write("Arrived", to: outside) } }
       }) {
-        _ = try await world.session.performUserCommand(
+        _ = try await world.session.perform(
           update(world.snips[0].id, "Edited"), sortedBy: .manual)
       }
 
@@ -202,7 +202,7 @@ final class LibraryReadCountTests: XCTestCase {
         return XCTFail("The swap must be refused, not \(String(describing: refusal))")
       }
     }) {
-      let edited = try await world.session.performUserCommand(
+      let edited = try await world.session.perform(
         update(world.snips[0].id, "Edited"), sortedBy: .manual)
       XCTAssertEqual(edited.snapshot.snips.map(\.content), ["Edited"])
     }
@@ -220,7 +220,7 @@ final class LibraryReadCountTests: XCTestCase {
     try await world.persistence.seedEmptyActiveStore(namespace: World.namespace())
     let empty = try await world.session.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(empty.snips, [])
-    let added = try await world.session.performLibraryCommand(addCommand("New store"), sortedBy: .manual)
+    let added = try await world.session.perform(addCommand("New store"), sortedBy: .manual)
     XCTAssertEqual(added.snapshot.snips.map(\.content), ["New store"])
 
     let old = try await SwiftDataSnipLibrary(storeURL: world.storeURL).checkedSnapshot(sortedBy: .manual)
@@ -237,7 +237,7 @@ final class LibraryReadCountTests: XCTestCase {
     let kept = try await world.session.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(kept.snips.map(\.content), ["Kept"])
     let reads = try await fullReads {
-      let added = try await world.session.performLibraryCommand(addCommand("After"), sortedBy: .manual)
+      let added = try await world.session.perform(addCommand("After"), sortedBy: .manual)
       XCTAssertEqual(Set(added.snapshot.snips.map(\.content)), ["Kept", "After"])
     }
     XCTAssertEqual(reads, 1)
@@ -255,7 +255,7 @@ final class LibraryReadCountTests: XCTestCase {
     try Data(repeating: 0x5A, count: 8_192).write(to: world.storeURL)
 
     await assertInvalidStore("Editing") {
-      _ = try await session.performUserCommand(addCommand("Lost"), sortedBy: .manual)
+      _ = try await session.perform(addCommand("Lost"), sortedBy: .manual)
     }
     let afterEdit = try await world.persistence.snapshot()
     XCTAssertEqual(afterEdit.attentionReason, .storeReadFailed)
@@ -263,7 +263,7 @@ final class LibraryReadCountTests: XCTestCase {
 
     try FileManager.default.removeItem(at: folder)
     try FileManager.default.copyItem(at: saved, to: folder)
-    let recovered = try await session.performLibraryCommand(addCommand("Added"), sortedBy: .manual)
+    let recovered = try await session.perform(addCommand("Added"), sortedBy: .manual)
     XCTAssertEqual(Set(recovered.snapshot.snips.map(\.content)), ["Saved", "Added"])
     let healthy = try await world.persistence.snapshot()
     XCTAssertNil(healthy.attentionReason)
@@ -287,7 +287,7 @@ final class LibraryReadCountTests: XCTestCase {
     let health = try await world.persistence.snapshot()
     XCTAssertEqual(health.attentionReason, .storeReadFailed)
     await assertInvalidStore("Editing") {
-      _ = try await world.session.performLibraryCommand(addCommand("Refused"), sortedBy: .manual)
+      _ = try await world.session.perform(addCommand("Refused"), sortedBy: .manual)
     }
   }
 
@@ -297,7 +297,7 @@ final class LibraryReadCountTests: XCTestCase {
     try removeStoreFiles(at: world.storeURL)
 
     _ = await world.session.refreshRecovery()
-    let added = try await world.session.performLibraryCommand(addCommand("First"), sortedBy: .manual)
+    let added = try await world.session.perform(addCommand("First"), sortedBy: .manual)
 
     XCTAssertEqual(added.snapshot.lists.map(\.id), [SnipList.inboxID])
     let reopened = try await SwiftDataSnipLibrary(storeURL: world.storeURL).checkedSnapshot(sortedBy: .manual)
@@ -405,8 +405,7 @@ private struct World {
     let snapshot = try await assembly.library.checkedSnapshot(sortedBy: .manual)
     snips = contents.compactMap { content in snapshot.snips.first { $0.content == content } }
     session = SavedSnipsSession(
-      library: assembly.library, userActions: assembly.userActions,
-      userActionsFactory: assembly.userActionsFactory, recoveryScope: SnipRecoveryScope("read-count"))
+      library: assembly.library, recoveryScope: SnipRecoveryScope("read-count"))
   }
 
   func remove() { try? FileManager.default.removeItem(at: root) }

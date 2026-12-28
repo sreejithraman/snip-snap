@@ -277,31 +277,13 @@ extension SavedSnipsCommandModel {
         return true
     }
 
-    enum CommandRoute {
-        case userActions
-#if os(macOS)
-        case library
-#endif
-    }
-
     func runSavedSnipsCommand(
         _ command: SnipLibraryCommand,
-        route: CommandRoute = .userActions,
         afterApply: (SnipLibraryCommandResult) -> Void = { _ in }
     ) async -> Result<SnipLibraryOutcome, Error> {
         do {
-            let result: SnipLibraryCommandResult
-            switch route {
-#if os(macOS)
-            case .library:
-                let undoToken = snackbarAndErrors.undoToken
-                result = try await session.performLibraryCommandWithResult(command, sortedBy: sortMode)
-                await clearUndoUnlessRetained(undoToken)
-#endif
-            case .userActions:
-                result = try await session.performUserCommandWithResult(command, sortedBy: sortMode)
-                if result.didChange { clearPendingUndoToast() }
-            }
+            let result = try await session.performWithResult(command, sortedBy: sortMode)
+            if result.didChange { clearPendingUndoToast() }
 #if os(iOS)
             clearFailure(for: command.diagnosticOperation)
 #endif
