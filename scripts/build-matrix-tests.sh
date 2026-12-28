@@ -20,6 +20,8 @@ set -euo pipefail
 print -r -- "$@" >> "$SNIP_SNAP_BUILD_ARGS_FILE"
 derived_data=""
 scheme=""
+[[ "${SNIP_SNAP_FAKE_EMBED_EXTENSION:-YES}" != IPHONE_ONLY || " $* " != *" TARGETED_DEVICE_FAMILY=2 "* ]] ||
+    SNIP_SNAP_FAKE_EMBED_EXTENSION=NO
 while (( $# )); do
     case "$1" in
         -derivedDataPath)
@@ -39,7 +41,7 @@ if [[ "$scheme" == SnipSnapiOS && "${SNIP_SNAP_FAKE_EMBED_EXTENSION:-YES}" != NO
     app_path="$derived_data/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app"
     extension_path="$app_path/PlugIns/SnipSnapShareExtension.appex"
     /bin/mkdir -p "$extension_path"
-    if [[ "${SNIP_SNAP_FAKE_EMBED_EXTENSION:-YES}" == YES ]]; then
+    if [[ "${SNIP_SNAP_FAKE_EMBED_EXTENSION:-YES}" != EMPTY ]]; then
         : > "$app_path/Snip Snap iOS"
         if [[ "${SNIP_SNAP_FAKE_PRIVACY_MANIFESTS:-YES}" == YES ]]; then
             : > "$app_path/PrivacyInfo.xcprivacy"
@@ -77,6 +79,10 @@ SNIP_SNAP_DERIVED_DATA="$test_root/derived-data" \
 /usr/bin/sed -n '3p' "$args_file" | /usr/bin/grep -F -- \
     'TARGETED_DEVICE_FAMILY=2' >/dev/null || \
     fail_test "the iPad build did not select the tablet family"
+derived_data_paths=("${(@f)$(/usr/bin/grep -oE -- '-derivedDataPath [^ ]+' "$args_file")}")
+[[ "${derived_data_paths[2]}" == "${derived_data_paths[3]}" && \
+   "${derived_data_paths[1]}" != "${derived_data_paths[2]}" ]] || \
+    fail_test "the iPad build did not reuse the iPhone build's compiled code"
 [[ "$(/usr/bin/grep -Fc -- 'CODE_SIGNING_ALLOWED=NO' "$args_file")" == 3 ]] || \
     fail_test "one or more matrix builds allowed signing"
 
@@ -91,6 +97,18 @@ if failure_output="$(
 fi
 [[ "$failure_output" == *'embedded Share extension'* ]] || \
     fail_test "the missing extension error did not name the failed check"
+
+if failure_output="$(
+    SNIP_SNAP_XCODEBUILD="$test_root/bin/xcodebuild" \
+    SNIP_SNAP_FAKE_EMBED_EXTENSION=IPHONE_ONLY \
+    SNIP_SNAP_BUILD_ARGS_FILE="$test_root/iphone-only-extension-args" \
+    SNIP_SNAP_DERIVED_DATA="$test_root/iphone-only-extension-derived-data" \
+        "$script_dir/build-matrix.sh" 2>&1
+)"; then
+    fail_test "the iPad build passed on the iPhone build's Share extension"
+fi
+[[ "$failure_output" == *'iPad Simulator'*'missing its embedded Share extension'* ]] || \
+    fail_test "the missing iPad extension error did not name the failed check"
 
 if failure_output="$(
     SNIP_SNAP_XCODEBUILD="$test_root/bin/xcodebuild" \
@@ -117,12 +135,10 @@ fi
     fail_test "the missing privacy manifest error did not name the failed check"
 
 stale_root="$test_root/stale-derived-data"
-for family in iphone ipad; do
-    stale_extension="$stale_root/$family/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app/PlugIns/SnipSnapShareExtension.appex"
-    /bin/mkdir -p "$stale_extension"
-    : > "$stale_extension/Info.plist"
-    : > "$stale_extension/SnipSnapShareExtension"
-done
+stale_extension="$stale_root/ios/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app/PlugIns/SnipSnapShareExtension.appex"
+/bin/mkdir -p "$stale_extension"
+: > "$stale_extension/Info.plist"
+: > "$stale_extension/SnipSnapShareExtension"
 if failure_output="$(
     SNIP_SNAP_XCODEBUILD="$test_root/bin/xcodebuild" \
     SNIP_SNAP_FAKE_EMBED_EXTENSION=NO \

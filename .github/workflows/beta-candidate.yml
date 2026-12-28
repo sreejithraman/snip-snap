@@ -85,7 +85,7 @@ jobs:
   build-matrix:
     name: Build beta candidate matrix
     needs: current
-    # Its own runner, so the three clean builds overlap the tests instead of following them.
+    # Its own runner, so the three builds overlap the tests instead of following them.
     # No concurrency group, for the same reason as the test job.
     runs-on: xcode-27
     timeout-minutes: 40
