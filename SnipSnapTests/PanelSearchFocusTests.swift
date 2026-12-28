@@ -1015,6 +1015,45 @@ extension PanelTests {
         XCTAssertEqual(fixture.model.selection, Set(snips.map(\.id)))
     }
 
+    /// Moving between the open snips and the Done section must redraw the row and replace its actions.
+    @MainActor
+    func testDoneCircleFollowsItsSnipInAndOutOfTheDoneSection() async throws {
+        let snip = Snip(content: "Water the plants", origin: .quickEntry, listID: SnipList.inboxID)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
+        defer { fixture.close() }
+        let accessibility = try MountedAccessibility(root: fixture.hostingView)
+        func isDone() -> Bool? { fixture.model.snips.first?.isDone }
+        func circle(isDone: Bool) async throws -> AXUIElement {
+            let label = SnipCompletionLanguage.menuActionTitle(isDone: isDone)
+            let deadline = Date().addingTimeInterval(2)
+            while accessibility.buttons(label: label).isEmpty, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let circles = accessibility.buttons(label: label)
+            XCTAssertEqual(circles.count, 1, "The row must offer \(label)")
+            let stale = accessibility.buttons(label: SnipCompletionLanguage.menuActionTitle(isDone: !isDone))
+            XCTAssertTrue(stale.isEmpty, "The row must not keep its old circle")
+            let circle = try XCTUnwrap(circles.first)
+            XCTAssertEqual(accessibility.value(of: circle), SnipCompletionLanguage.stateTitle(isDone: isDone))
+            return circle
+        }
+
+        _ = try await circle(isDone: false)
+        // What the circle does for Copy, which would otherwise write the user's clipboard.
+        let copied = await fixture.model.copySnipsAndMarkDoneNow([snip], to: fixture.pasteboard)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(isDone(), true)
+
+        let doneCircle = try await circle(isDone: true)
+        XCTAssertTrue(accessibility.press(doneCircle))
+        try await settle("the Done circle to mark the snip Not Done") { isDone() == false }
+
+        // These fixtures paste, which writes their private pasteboard.
+        let openCircle = try await circle(isDone: false)
+        XCTAssertTrue(accessibility.press(openCircle))
+        try await settle("the open circle to mark the snip Done") { isDone() == true }
+    }
+
     @MainActor
     private func makeHostedPanel(
         snips: [Snip], searchQuery: String?,
