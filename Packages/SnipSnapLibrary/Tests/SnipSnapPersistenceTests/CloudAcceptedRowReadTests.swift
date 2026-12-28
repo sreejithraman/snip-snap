@@ -93,21 +93,27 @@ final class CloudAcceptedRowReadTests: XCTestCase {
         false),
       ("missing table", "DROP TABLE \(Self.table)", false),
     ]
-    for (name, sql, isReadable) in cases {
-      let library = try await makeLibrary(seed: 3)
+    // An open library may answer from values it already holds. A fresh one has to read the row.
+    for (damage, reopens) in cases.flatMap({ [($0, false), ($0, true)] }) {
+      let (sql, isReadable) = (damage.sql, damage.isReadable)
+      let name = damage.name + (reopens ? ", reopened" : "")
+      var library = try await makeLibrary(seed: 3)
       try StoreSQL.run([sql], on: storeURL)
-      let objects = await result { try await self.objectEntities(library, self.account) }
-      let read = await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) }
+      if reopens { library = try SwiftDataSnipLibrary(storeURL: storeURL) }
+      let objects = await result { [library] in try await self.objectEntities(library, self.account) }
+      let read = await result { [library] in try await library.cloudFullStorageSnapshot(namespaceKey: self.account) }
       switch (objects, read) {
       case (.success(let objects), .success(let read)):
         XCTAssertTrue(isReadable, name)
+        // Core Data leaves out a row that is missing required text, for both reads.
+        XCTAssertGreaterThanOrEqual(objects.count, 59, name)
         XCTAssertEqual(read.readyEntities, objects.filter { !$0.isDeferred }, name)
         XCTAssertEqual(read.deferredEntities, objects.filter(\.isDeferred), name)
       case (.failure(let objects), .failure(let read)):
         XCTAssertFalse(isReadable, name)
         XCTAssertEqual(event(read), event(objects), name)
         XCTAssertEqual(String(reflecting: type(of: read)), String(reflecting: type(of: objects)), name)
-        if name == "unknown kind" {
+        if damage.name == "unknown kind" {
           XCTAssertEqual(read as? SnipLibraryError, .invalidStore, name)
         }
       case (.success, .failure(let error)):
@@ -120,16 +126,20 @@ final class CloudAcceptedRowReadTests: XCTestCase {
   }
 
   func testARecordWithoutAnIDIsRefusedInsteadOfCrashing() async throws {
-    let events = EventLog()
-    let library = try await makeLibrary(seed: 4, diagnostics: events.recorder)
-    try StoreSQL.run(["UPDATE \(Self.table) SET ZDOMAINID = NULL \(oneRow)"], on: storeURL)
-    let uses = Mutex(0)
-    let read = await SnipStoreUse.$observer.withValue({ use in
-      if use == .objectRead { uses.withLock { $0 += 1 } }
-    }) { await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) } }
-    XCTAssertThrowsError(try read.get()) { XCTAssertEqual($0 as? SnipLibraryError, .invalidStore) }
-    XCTAssertEqual(uses.withLock { $0 }, 0, "SwiftData crashes on a missing ID, so it is not asked")
-    XCTAssertEqual(events.all, [])
+    // The second row is damaged in another way too, which alone would fall back to SwiftData.
+    for damage in ["", ", ZDEFERREDMUTATIONDATA = x'7B', ZKIND = 'folder'"] {
+      let events = EventLog()
+      let library = try await makeLibrary(seed: 4, diagnostics: events.recorder)
+      try StoreSQL.run(["UPDATE \(Self.table) SET ZDOMAINID = NULL\(damage) \(oneRow)"], on: storeURL)
+      let uses = Mutex(0)
+      let read = await SnipStoreUse.$observer.withValue({ use in
+        if use == .objectRead { uses.withLock { $0 += 1 } }
+      }) { await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) } }
+      XCTAssertThrowsError(try read.get()) { XCTAssertEqual($0 as? SnipLibraryError, .invalidStore) }
+      XCTAssertEqual(uses.withLock { $0 }, 0, "SwiftData crashes on a missing ID, so it is not asked")
+      XCTAssertEqual(events.all, [])
+      try FileManager.default.removeItem(at: root)
+    }
   }
 
   func testTheReaderRefusesARevisionItCannotRepresent() async throws {

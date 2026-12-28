@@ -186,6 +186,8 @@ final class StoredLibraryReader: Sendable {
       ],
       matching: NSPredicate(format: "namespaceKey == %@", namespaceKey), in: context
     ).map { row in
+      // Read first: any other damage falls back to SwiftData, which crashes on a missing ID.
+      let id = try row.uuid(domainID)
       guard let entityKind = CloudEntityKind(rawValue: try row.text(kind)),
         let revision = UInt64(exactly: try row.integer(localRevision))
       else { throw UnreadableRow() }
@@ -194,7 +196,7 @@ final class StoredLibraryReader: Sendable {
       }
       let waits = try row.integer(isDeferred) != 0
       return CloudAcceptedEntity(
-        reference: CloudEntityReference(kind: entityKind, domainID: try row.uuid(domainID)),
+        reference: CloudEntityReference(kind: entityKind, domainID: id),
         identity: CloudTextStorageIdentity(
           zoneName: try row.text(zoneName),
           ownerName: try row.text(ownerName),
