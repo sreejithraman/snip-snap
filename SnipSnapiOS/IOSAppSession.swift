@@ -7,6 +7,7 @@ protocol IOSCloudSyncSessionHandling: Sendable {
     func synchronize() async throws -> SnipSnapCloudSyncResult
     func retrySynchronization() async throws -> SnipSnapCloudSyncResult
     func scheduleAutomaticSync() async
+    func requestRemoteChanges() async
     func iosActiveLibrary() async throws -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
     var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> { get }
 }
@@ -17,6 +18,8 @@ extension IOSCloudSyncSessionHandling {
     }
 
     func scheduleAutomaticSync() async {}
+
+    func requestRemoteChanges() async {}
 
     var automaticSyncResults: AsyncStream<SnipSnapCloudSyncResult> {
         AsyncStream { $0.finish() }
@@ -187,7 +190,7 @@ final class IOSAppSession {
             syncedContentSettings.setDisableCompletionAction(reloadActiveLibrary)
         }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks {
-            await cloudSyncSession?.scheduleAutomaticSync()
+            await cloudSyncSession?.requestRemoteChanges()
         }
         if let cloudSyncSession {
             let results = cloudSyncSession.automaticSyncResults
@@ -271,6 +274,8 @@ final class IOSAppSession {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.load()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:

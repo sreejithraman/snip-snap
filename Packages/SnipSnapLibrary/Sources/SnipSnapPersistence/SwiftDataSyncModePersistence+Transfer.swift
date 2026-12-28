@@ -14,15 +14,13 @@ extension SwiftDataSyncModePersistence {
 
   private func readSourceSnapshot(
     for transition: SyncModeTransition,
-    validate: (SnipLibrarySnapshot) throws -> Void
+    validate: @Sendable (SnipLibrarySnapshot) throws -> Void
   ) async throws -> SnipLibraryTransferSnapshot {
     guard manifest.transition == transition, manifest.activeStoreID == transition.sourceStoreID,
       !activeStoreBusy
     else { throw SyncModePersistenceError.transitionInProgress }
     let library = try libraryForTransition(storeID: transition.sourceStoreID)
-    let current = try await library.checkedSnapshot(sortedBy: .manual)
-    try validate(current)
-    return try await library.transferSnapshot(revision: activeStoreRevision)
+    return try await library.transferSnapshot(revision: activeStoreRevision, validate: validate)
   }
 
   package func mergeCandidate(

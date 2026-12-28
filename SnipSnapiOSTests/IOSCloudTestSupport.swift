@@ -113,6 +113,7 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
     private var synchronizeCallCount = 0
     private var retryCallCount = 0
     private var scheduleCallCount = 0
+    private var remoteChangeRequestCount = 0
     private let pausesCloudWork: Bool
     private var cloudWorkStarted = false
     private var cloudWorkStartWaiters: [CheckedContinuation<Void, Never>] = []
@@ -154,6 +155,11 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
         await pauseCloudWorkIfNeeded()
     }
 
+    func requestRemoteChanges() async {
+        remoteChangeRequestCount += 1
+        await pauseCloudWorkIfNeeded()
+    }
+
     func iosActiveLibrary() throws
         -> (library: any SnipLibrary, recoveryScope: SnipRecoveryScope?)
     {
@@ -165,6 +171,7 @@ actor IOSCloudSyncSessionProbe: IOSCloudSyncSessionHandling {
     func syncCount() -> Int { synchronizeCallCount }
     func retryCount() -> Int { retryCallCount }
     func scheduleCount() -> Int { scheduleCallCount }
+    func remoteChangeRequests() -> Int { remoteChangeRequestCount }
 
     func waitUntilCloudWorkStarts() async {
         if cloudWorkStarted { return }

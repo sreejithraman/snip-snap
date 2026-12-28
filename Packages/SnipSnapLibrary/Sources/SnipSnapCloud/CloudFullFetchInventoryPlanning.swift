@@ -24,8 +24,7 @@ extension CloudFullInitialFetchStep {
     }
     self = .observed(
       observations,
-      isClean: CloudSyncIssueError.issue(in: batch) == nil
-        && !CloudSyncIssueError.blocksOutbound(in: batch),
+      isClean: CloudSyncIssueError.isClean(batch),
       tokenless: startsWithoutToken
     )
   }
