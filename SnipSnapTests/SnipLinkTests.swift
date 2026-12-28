@@ -25,7 +25,7 @@ final class SnipLinksTests: XCTestCase {
     }
 
     func testPreviewsStayAwayFromLocalAndPrivateLinks() throws {
-        for allowed in ["https://en.wikipedia.org/wiki/Fallingwater", "https://www.youtube.com/watch?v=abc", "https://a.example/?page=2", "https://a.example/guide#keyboard"] {
+        for allowed in ["https://en.wikipedia.org/wiki/Fallingwater", "https://www.youtube.com/watch?v=abc", "https://a.example/?page=2", "https://a.example/guide#keyboard-shortcuts"] {
             XCTAssertTrue(SnipLinks.allowsPreview(of: try XCTUnwrap(URL(string: allowed))), allowed)
         }
         for refused in [

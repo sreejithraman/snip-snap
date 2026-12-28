@@ -47,7 +47,7 @@ enum SnipLinks {
 
     private static let privateSuffixes = ["localhost", "local", "internal", "intranet", "lan", "home", "corp", "test", "arpa"]
     private static let privateParameters = [
-        "token", "code", "key", "sig", "signature", "secret", "password", "passcode", "pwd", "auth", "otp", "ticket", "session", "credential",
+        "token", "code", "key", "sig", "secret", "password", "passcode", "pwd", "auth", "otp", "ticket", "session", "credential",
     ]
 
     /// Whether loading this page in the background is safe. Local addresses stay unvisited, and so do
@@ -63,19 +63,8 @@ enum SnipLinks {
         var fragment = URLComponents()
         fragment.query = components.fragment
         return !((components.queryItems ?? []) + (fragment.queryItems ?? [])).contains { item in
-            let name = item.name.lowercased()
-            let words = words(in: item.name)
-            return privateParameters.contains { words.contains($0) || name.hasSuffix($0) }
+            // Matching too much only means the pill shows the site's name.
+            item.value != nil && privateParameters.contains { item.name.localizedCaseInsensitiveContains($0) }
         }
-    }
-
-    /// The lowercase words of a name such as `sessionId` or `session_id`.
-    private static func words(in name: String) -> [String] {
-        var spaced = ""
-        for character in name {
-            if character.isUppercase, spaced.last?.isLowercase == true { spaced.append(" ") }
-            spaced.append(character.isLetter || character.isNumber ? character : " ")
-        }
-        return spaced.lowercased().split(separator: " ").map(String.init)
     }
 }
