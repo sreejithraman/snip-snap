@@ -362,8 +362,11 @@ package enum CloudFullRecordCodec {
     return .value(try decode(Value.self, from: data))
   }
 
+  /// Equal values encode to equal bytes, so two plans for the same change are equal.
   private static func encode<Value: Encodable>(_ value: Value) throws -> Data {
-    try JSONEncoder().encode(value)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return try encoder.encode(value)
   }
 
   private static func decode<Value: Decodable>(_ type: Value.Type, from data: Data) throws -> Value {
