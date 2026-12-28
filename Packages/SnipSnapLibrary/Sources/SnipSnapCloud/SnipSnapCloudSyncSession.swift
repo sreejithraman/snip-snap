@@ -14,6 +14,7 @@ public actor SnipSnapCloudSyncSession {
   private let synchronizeAction: SynchronizeAction
   private let retryAction: SynchronizeAction
   private let scheduleAction: ScheduleAction
+  private let remoteChangesAction: ScheduleAction
   private let enableAction: SyncedContentSettingsModel.EnableAction
   private let cancelEnableAction: SyncedContentSettingsModel.CancelEnableAction
   private let disableAction: SyncedContentSettingsModel.DisableAction
@@ -22,13 +23,13 @@ public actor SnipSnapCloudSyncSession {
   private let recoveryScopeAction: RecoveryScopeAction
   private let automaticErrorHandler: @Sendable (any Error) async -> Void
   private enum RequestKind: Int {
-    case schedule, synchronize, retry
+    case schedule, remoteChanges, synchronize, retry
   }
   private typealias RequestWaiter = CheckedContinuation<SnipSnapCloudSyncResult, any Error>
   private struct SyncRequest {
     let id: UUID
     let kind: RequestKind
-    /// Scheduled sync has no caller to answer.
+    /// Scheduled sync and remote change requests have no caller to answer.
     let waiter: RequestWaiter?
   }
   /// One run of sync work and the callers it answers.
@@ -88,12 +89,16 @@ public actor SnipSnapCloudSyncSession {
         self = .idle
         return nil
       }
+      // Normal sync only schedules, so it can't answer a request to fetch. Try Again can.
+      let deferred = kind == .synchronize ? queued.filter { $0.kind == .remoteChanges } : []
       let batch = RequestBatch(
         kind: kind,
-        includesAutomaticSync: queued.contains { $0.kind == .schedule },
+        includesAutomaticSync: queued.contains {
+          $0.kind == .schedule || ($0.kind == .remoteChanges && deferred.isEmpty)
+        },
         waiting: queued.filter { $0.waiter != nil }
       )
-      self = .running(batch, queued: [])
+      self = .running(batch, queued: deferred)
       return batch
     }
 
@@ -127,6 +132,7 @@ public actor SnipSnapCloudSyncSession {
     synchronize: @escaping SynchronizeAction,
     retry: SynchronizeAction? = nil,
     scheduleAutomaticSync: @escaping ScheduleAction = {},
+    requestRemoteChanges: ScheduleAction? = nil,
     enable: @escaping SyncedContentSettingsModel.EnableAction,
     cancelEnable: @escaping SyncedContentSettingsModel.CancelEnableAction = { .cancelled },
     disable: @escaping SyncedContentSettingsModel.DisableAction = { _ in
@@ -145,6 +151,7 @@ public actor SnipSnapCloudSyncSession {
     synchronizeAction = synchronize
     retryAction = retry ?? synchronize
     scheduleAction = scheduleAutomaticSync
+    remoteChangesAction = requestRemoteChanges ?? scheduleAutomaticSync
     enableAction = enable
     cancelEnableAction = cancelEnable
     disableAction = disable
@@ -171,6 +178,11 @@ public actor SnipSnapCloudSyncSession {
 
   public func scheduleAutomaticSync() {
     enqueue(SyncRequest(id: UUID(), kind: .schedule, waiter: nil))
+  }
+
+  /// Schedules normal sync and one background fetch, without waiting for either.
+  public func requestRemoteChanges() {
+    enqueue(SyncRequest(id: UUID(), kind: .remoteChanges, waiter: nil))
   }
 
   public func enableICloudSync() async throws -> SyncedContentEnableOutcome {
@@ -232,10 +244,13 @@ public actor SnipSnapCloudSyncSession {
       let kind = batch.kind
       let result: Result<SnipSnapCloudSyncResult, any Error>
       do {
-        let value = try await operationGate.withLease { [synchronizeAction, retryAction, scheduleAction] in
+        let value = try await operationGate.withLease { [synchronizeAction, retryAction, scheduleAction, remoteChangesAction] in
           switch kind {
           case .schedule:
             try await scheduleAction()
+            return SnipSnapCloudSyncResult.noChange
+          case .remoteChanges:
+            try await remoteChangesAction()
             return SnipSnapCloudSyncResult.noChange
           case .synchronize:
             return try await synchronizeAction()

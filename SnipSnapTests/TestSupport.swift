@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import SnipSnapCore
 import Foundation
 @testable import SnipSnap
@@ -42,6 +43,36 @@ class StoreBackedTestCase: XCTestCase {
 func skipUnlessCIForRealKeyWindow() throws {
     guard ProcessInfo.processInfo.environment["CI"] == "true" else {
         throw XCTSkip("Needs a real key window, which takes keyboard focus; runs on CI only.")
+    }
+}
+
+/// Fails any test that takes the keyboard or brings the test host to the front, so a local run never
+/// interrupts whoever is using the Mac. XCTest creates it as the test bundle's principal class.
+/// CI has nobody to interrupt, and some tests there need a real key window.
+@objc(KeyboardFocusGuard)
+final class KeyboardFocusGuard: NSObject, XCTestObservation {
+    nonisolated(unsafe) static var isEnforced = ProcessInfo.processInfo.environment["CI"] != "true"
+    private var runningTest: XCTestCase?
+
+    override init() {
+        super.init()
+        XCTestObservationCenter.shared.addTestObserver(self)
+        for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(focusTaken), name: name, object: nil)
+        }
+    }
+
+    func testCaseWillStart(_ testCase: XCTestCase) { runningTest = testCase }
+
+    func testCaseDidFinish(_ testCase: XCTestCase) { runningTest = nil }
+
+    @objc private func focusTaken(_ notification: Notification) {
+        guard Self.isEnforced else { return }
+        runningTest?.record(XCTIssue(
+            type: .assertionFailure,
+            compactDescription: "This test took keyboard focus (\(notification.name.rawValue)). "
+                + "Use a window that can't become key, or skipUnlessCIForRealKeyWindow()."
+        ))
     }
 }
 

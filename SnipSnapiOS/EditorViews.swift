@@ -397,13 +397,28 @@ struct SnipEditComposer: View {
     @State private var isExpanded = false
     @State private var overflows = false
     @State private var height: CGFloat = 0
+    @State private var cardHeight: CGFloat = 0
+    @State private var cardContentHeight: CGFloat = 0
     @State private var fieldHeight: CGFloat = 0
     @State private var confirmsDiscard = false
 
     private var appearance: SnipListAppearance { listAppearance(for: draft.original, in: model.lists) }
     private var ownsPresentation: Bool { model.snipEditorDraft === draft }
-    /// The field gets what the composer's other parts leave of its available height.
-    private var fieldAvailableHeight: CGFloat? { availableHeight.map { $0 - (height - fieldHeight) } }
+    /// The least height that shows a whole line of text.
+    @ScaledMetric(relativeTo: .body) private var scaledLineLength: CGFloat = 28
+    /// At the largest text sizes, a control can be taller than all the available height.
+    private var addButtonLength: CGFloat {
+        let minimum = max(CompactControlMetrics.minimumInteractiveLength, scaledLineLength)
+        return min(controlLength, max(minimum, availableHeight ?? .infinity))
+    }
+    /// The card gets what a failure message above it leaves, but stays as tall as the Add button beside it.
+    private var cardAvailableHeight: CGFloat? {
+        availableHeight.map { max(addButtonLength, $0 - (height - cardHeight)) }
+    }
+    /// The field gets what the card's other parts leave. At its one-line minimum, the card scrolls instead.
+    private var fieldAvailableHeight: CGFloat? {
+        cardAvailableHeight.map { $0 - (cardContentHeight - fieldHeight) }
+    }
 
     var body: some View {
         VStack(spacing: SnipSnapSpacing.relatedContent) {
@@ -413,64 +428,77 @@ struct SnipEditComposer: View {
                 addAttachmentButton
 
                 GlassEffectContainer {
-                    VStack(alignment: .leading, spacing: 0) {
-                        header
+                    CappedHeight(maximum: cardAvailableHeight) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 0) {
+                                header
 
-                        if !draft.attachments.isEmpty || draft.pendingAttachments != nil {
-                            ScrollViewReader { proxy in
-                                AttachmentEditorControls(
-                                    attachments: draft.attachments,
-                                    model: model,
-                                    isDisabled: !draft.canDismiss,
-                                    pendingReplacementID: draft.pendingReplacementID,
-                                    preview: { draft.previewAttachment($0, using: model) },
-                                    replace: { attachment, source in
-                                        draft.presentAttachmentPicker(source, replacing: attachment.id)
-                                    },
-                                    remove: { draft.removeAttachment(id: $0.id) }
-                                ) {
-                                    if let pending = draft.pendingAttachments {
-                                        HStack(alignment: .top, spacing: 12) {
-                                            ForEach(pending.progress.indices, id: \.self) { index in
-                                                PendingAttachmentEditorTile(progress: pending.progress[index])
+                                if !draft.attachments.isEmpty || draft.pendingAttachments != nil {
+                                    ScrollViewReader { proxy in
+                                        AttachmentEditorControls(
+                                            attachments: draft.attachments,
+                                            model: model,
+                                            isDisabled: !draft.canDismiss,
+                                            pendingReplacementID: draft.pendingReplacementID,
+                                            preview: { draft.previewAttachment($0, using: model) },
+                                            replace: { attachment, source in
+                                                draft.presentAttachmentPicker(source, replacing: attachment.id)
+                                            },
+                                            remove: { draft.removeAttachment(id: $0.id) }
+                                        ) {
+                                            if let pending = draft.pendingAttachments {
+                                                HStack(alignment: .top, spacing: 12) {
+                                                    ForEach(pending.progress.indices, id: \.self) { index in
+                                                        PendingAttachmentEditorTile(progress: pending.progress[index])
+                                                    }
+                                                }
+                                                .modifier(RevealPendingAttachments(proxy: proxy))
                                             }
                                         }
-                                        .modifier(RevealPendingAttachments(proxy: proxy))
                                     }
+                                    .padding(.horizontal, SnipSnapSpacing.cardContentInset)
+                                    .padding(.bottom, SnipSnapSpacing.relatedContent)
                                 }
+
+                                HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
+                                    ComposerTextInput(
+                                        prompt: String(localized: "Snip text"),
+                                        text: $draft.content,
+                                        isFocused: $isFocused,
+                                        isEnabled: ownsPresentation && draft.canDismiss,
+                                        isPasteEnabled: !draft.isStaging,
+                                        isTextInputEnabled: !draft.isStaging,
+                                        maximumLines: 6,
+                                        availableHeight: fieldAvailableHeight,
+                                        fillsAvailableHeight: isExpanded,
+                                        onOverflowChange: { overflows = $0 },
+                                        onPasteAttachments: { providers, selection in
+                                            draft.stagePastedAttachments(providers, at: selection, using: model)
+                                        }
+                                    )
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+                                    .padding(.horizontal, SnipSnapSpacing.relatedContent)
+                                    .padding(.bottom, SnipSnapSpacing.relatedContent)
+                                    .frame(minHeight: controlLength, alignment: .bottom)
+                                    .accessibilityIdentifier("edit-snip-text")
+
+                                    saveButton
+                                }
+                                .padding(.leading, SnipSnapSpacing.relatedContent / 2)
+                                .padding(.trailing, SnipSnapSpacing.relatedContent)
                             }
-                            .padding(.horizontal, SnipSnapSpacing.cardContentInset)
-                            .padding(.bottom, SnipSnapSpacing.relatedContent)
+                            .frame(minHeight: controlLength)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardContentHeight = $0 }
                         }
-
-                        HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
-                            ComposerTextInput(
-                                prompt: String(localized: "Snip text"),
-                                text: $draft.content,
-                                isFocused: $isFocused,
-                                isEnabled: ownsPresentation && draft.canDismiss,
-                                isPasteEnabled: !draft.isStaging,
-                                isTextInputEnabled: !draft.isStaging,
-                                maximumLines: 6,
-                                availableHeight: fieldAvailableHeight,
-                                fillsAvailableHeight: isExpanded,
-                                onOverflowChange: { overflows = $0 },
-                                onPasteAttachments: { providers, selection in
-                                    draft.stagePastedAttachments(providers, at: selection, using: model)
-                                }
-                            )
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
-                            .padding(.horizontal, SnipSnapSpacing.relatedContent)
-                            .padding(.bottom, SnipSnapSpacing.relatedContent)
-                            .frame(minHeight: controlLength, alignment: .bottom)
-                            .accessibilityIdentifier("edit-snip-text")
-
-                            saveButton
-                        }
-                        .padding(.leading, SnipSnapSpacing.relatedContent / 2)
-                        .padding(.trailing, SnipSnapSpacing.relatedContent)
+                        .accessibilityIdentifier("edit-snip-card")
+                        .scrollBounceBehavior(.basedOnSize)
+                        // Reaching the header keeps the keyboard. Dragging the text hides it.
+                        .scrollDismissesKeyboard(.never)
+                        // Text and Save show first; the header scrolls into view.
+                        .defaultScrollAnchor(.bottom)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     }
-                    .frame(minHeight: controlLength)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -536,7 +564,7 @@ struct SnipEditComposer: View {
         }) {
             Image(systemName: "plus")
                 .appFont(.title3, weight: .medium)
-                .frame(width: controlLength, height: controlLength)
+                .frame(width: addButtonLength, height: addButtonLength)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -620,6 +648,21 @@ struct SnipEditComposer: View {
         .disabled(!isEnabled)
         .accessibilityLabel(draft.isSaving ? "Saving…" : "Save")
         .accessibilityIdentifier("edit-snip-save")
+    }
+}
+
+/// Gives a scroll view its content's height, up to `maximum`.
+private struct CappedHeight: Layout {
+    let maximum: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: min(size.height, maximum ?? .infinity))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
