@@ -557,8 +557,8 @@ extension SwiftDataSnipLibrary {
 
 }
 
-private extension CloudAttachmentMetadataValue {
-  func namesSamePayload(as other: Self) -> Bool {
+extension CloudAttachmentMetadataValue {
+  package func namesSamePayload(as other: Self) -> Bool {
     attachmentID == other.attachmentID && snipID == other.snipID
       && payloadIdentity == other.payloadIdentity && byteCount == other.byteCount
       && sha256 == other.sha256

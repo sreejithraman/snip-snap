@@ -193,7 +193,7 @@ struct CloudFullAttachmentBatchPlanner {
               expectedRevision: local.revision
             ))
           }
-          if !snipMayComeBack(local.metadata.snipID), hasNoFileEdit(local, sent: draft) {
+          if !snipMayComeBack(local.metadata.snipID), hasNoFileEdit(local, since: draft.base) {
             return .handled(.remoteMetadataDeleted(metadataIdentity: identity, expectedRevision: local.revision))
           }
           return .handled(metadataUnknown(local))
@@ -238,19 +238,15 @@ struct CloudFullAttachmentBatchPlanner {
   }
 
   /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
-  /// The stored metadata and the file can each hold an edit made after `draft` was sent.
-  private func hasNoFileEdit(_ local: CloudAttachmentPublication, sent draft: CloudRecordDraft) -> Bool {
-    guard let payloadZone, let shadow = draft.base,
-      let record = try? CloudKitRecordMapper.snapshot(shadow.record()),
+  private func hasNoFileEdit(_ local: CloudAttachmentPublication, since shadow: CloudRecordShadow?) -> Bool {
+    guard let payloadZone,
+      let record = try? shadow.map({ try CloudKitRecordMapper.snapshot($0.record()) }),
       let base = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
-      let sent = try? CloudAttachmentRecordCodec.metadata(from: draft, metadataZone: dataZone, payloadZone: payloadZone)
+      local.metadata.namesSamePayload(as: base),
+      local.metadata.fileName == base.fileName, local.metadata.contentType == base.contentType
     else { return false }
-    let sameMetadata = [sent, local.metadata].allSatisfy {
-      $0.snipID == base.snipID && $0.fileName == base.fileName && $0.contentType == base.contentType
-        && $0.payloadIdentity == base.payloadIdentity && $0.sha256 == base.sha256 && $0.byteCount == base.byteCount
-    }
-    guard sameMetadata, let file = local.localSourceURL else { return sameMetadata }
-    return (try? AttachmentFileIO.digest(at: file)) == base.sha256
+    // The file can change before sync next reads it into the stored metadata.
+    return local.localSourceURL.map { (try? AttachmentFileIO.digest(at: $0)) == base.sha256 } ?? true
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
