@@ -47,6 +47,102 @@ extension PanelTests {
     }
 
     @MainActor
+    func testBackgroundLaunchPlacesThePanelOnlyOnTheRequestedDisplay() {
+        XCTAssertNil(BackgroundPanelLaunch.requestedDisplayID(in: [:]))
+        XCTAssertEqual(
+            BackgroundPanelLaunch.requestedDisplayID(in: ["SNIP_SNAP_BACKGROUND_DISPLAY_ID": "7"]), 7
+        )
+        // A malformed ID still asks for the background, on no display, so nothing takes focus.
+        XCTAssertEqual(
+            BackgroundPanelLaunch.requestedDisplayID(in: ["SNIP_SNAP_BACKGROUND_DISPLAY_ID": "main"]),
+            kCGNullDirectDisplay
+        )
+
+        let frames: [CGDirectDisplayID: CGRect] = [
+            2: CGRect(x: 0, y: 0, width: 2048, height: 2304),
+            7: CGRect(x: 2048, y: 100, width: 1600, height: 900)
+        ]
+        let size = CGSize(width: 430, height: 500)
+        XCTAssertEqual(
+            BackgroundPanelLaunch.panelFrame(size: size, displayID: 7, visibleFrames: frames),
+            CGRect(x: 2633, y: 300, width: 430, height: 500)
+        )
+        XCTAssertNil(BackgroundPanelLaunch.panelFrame(size: size, displayID: 9, visibleFrames: frames))
+    }
+
+    @MainActor
+    func testQuittingABackgroundLaunchKeepsTheSavedPanelPosition() throws {
+        for isBackgroundLaunch in [false, true] {
+            let autosaveName = NSWindow.FrameAutosaveName("PanelWindowTests-\(UUID().uuidString)")
+            defer { NSWindow.removeFrame(usingName: autosaveName) }
+            let suite = "PanelWindowTests-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let storeURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: storeURL) }
+            let coordinator = AppCoordinator(
+                model: AppModel(
+                    library: try JSONSnipLibrary(fileURL: storeURL.appendingPathComponent("items.json")),
+                    defaults: defaults
+                ),
+                shortcutSettings: ShortcutSettings(defaults: defaults),
+                isAccessibilityTrusted: { true },
+                accessibilitySetupDefaults: defaults,
+                floatingPanels: FloatingPanelPlacement(isBackgroundLaunch: isBackgroundLaunch) { nil }
+            )
+            let panel = SnipSnapPanel.make(contentViewController: NSViewController(), frameAutosaveName: nil)
+            coordinator.attachPanelWindow(panel)
+
+            coordinator.savePanelWindowFrame(using: autosaveName)
+
+            XCTAssertEqual(
+                UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") == nil, isBackgroundLaunch
+            )
+        }
+    }
+
+    @MainActor
+    func testBackgroundSequencePanelStaysOnItsDisplayWithoutAShortcut() throws {
+        let suite = "PanelWindowTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var bounds: CGRect? = CGRect(x: 20_000, y: 100, width: 1600, height: 900)
+        let settings = ShortcutSettings(defaults: defaults)
+        XCTAssertTrue(ClipboardSequencePanel.canUseShortcut(in: settings))
+        let panel = ClipboardSequencePanel(
+            settings: settings, placement: FloatingPanelPlacement(isBackgroundLaunch: true) { bounds }
+        )
+        defer { panel.close() }
+
+        panel.show(completed: 1, total: 3, destination: nil, advance: {}, cancel: {})
+        XCTAssertNil(panel.shortcut)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame.origin, CGPoint(x: 20_605, y: 136))
+
+        bounds = nil
+        panel.show(completed: 2, total: 3, destination: nil, advance: {}, cancel: {})
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    @MainActor
+    func testBackgroundCaptureFeedbackStaysOnItsDisplay() throws {
+        var bounds: CGRect? = CGRect(x: 20_000, y: 100, width: 1600, height: 900)
+        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let hud = CaptureHUDController(placement: FloatingPanelPlacement(isBackgroundLaunch: true) { bounds })
+        hud.show(message: "Saved", symbol: "scissors")
+        let panel = try XCTUnwrap(NSApp.windows.first { !existing.contains(ObjectIdentifier($0)) })
+        defer { panel.orderOut(nil) }
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame.midX, 20_800)
+        XCTAssertEqual(panel.frame.minY, 136)
+
+        bounds = nil
+        hud.show(message: "Saved", symbol: "scissors")
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    @MainActor
     func testSnipSnapPanelKeepsModalWindowEligibleForKeyboardFocus() {
         let panel = SnipSnapPanel.make(
             contentViewController: NSViewController(),

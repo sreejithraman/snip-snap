@@ -297,6 +297,10 @@ start_app() {
         --env "SNIP_SNAP_STORE_PATH=$store_path"
         --env "SNIP_SNAP_SHOW_PANEL_ON_LAUNCH=1"
     )
+    if [[ -n "${SNIP_SNAP_BACKGROUND_DISPLAY_ID:-}" ]]; then
+        # Opens the panel on this display and leaves the user's app in front.
+        launch_arguments+=(-g --env "SNIP_SNAP_BACKGROUND_DISPLAY_ID=$SNIP_SNAP_BACKGROUND_DISPLAY_ID")
+    fi
     if [[ -n "$simulated_store_dir" ]]; then
         # Otherwise diagnostics land in the slot's bundle-ID log, which normal runs show and export.
         launch_arguments+=(--env "SNIP_SNAP_DIAGNOSTICS_DIRECTORY=$simulated_store_dir/Diagnostics")

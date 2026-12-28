@@ -7,14 +7,16 @@ import SwiftUI
 final class ClipboardSequencePanel: NSPanel {
     static let advanceKey = ShortcutKeyChord(keyCode: kVK_Return, modifiers: controlKey | cmdKey, keyLabel: "↩")
     private let settings: ShortcutSettings
-    private var shortcut: EventHotKeyRef?
+    private let placement: FloatingPanelPlacement
+    private(set) var shortcut: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var onAdvance: (() -> Void)?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    init(settings: ShortcutSettings) {
+    init(settings: ShortcutSettings, placement: FloatingPanelPlacement = .activeScreen) {
         self.settings = settings
+        self.placement = placement
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 390, height: 64),
             styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true
@@ -31,12 +33,7 @@ final class ClipboardSequencePanel: NSPanel {
     func show(completed: Int, total: Int, destination: NSRunningApplication?,
               advance: @escaping () -> Void, cancel: @escaping () -> Void) {
         onAdvance = advance
-        if completed == 1 {
-            installShortcut()
-            if let screen = NSScreen.main {
-                setFrameOrigin(.init(x: screen.visibleFrame.midX - frame.width / 2, y: screen.visibleFrame.minY + 36))
-            }
-        }
+        if completed == 1, !placement.isBackgroundLaunch { installShortcut() }
         let paste = destination != nil
         let hasShortcut = shortcut != nil
         let detail = destination?.localizedName ?? (paste ? String(localized: "Previous app") : String(localized: "Use ⌘V to paste"))
@@ -70,7 +67,8 @@ final class ClipboardSequencePanel: NSPanel {
         .background(SnipSnapColors.clipboardGlassBacking, in: shape)
         .panelGlassSurface(in: shape)
         contentView = NSHostingView(rootView: view)
-        orderFrontRegardless()
+        // Later steps keep the position the user dragged it to.
+        placement.show(self, repositioning: completed == 1)
     }
 
     func hide() {
