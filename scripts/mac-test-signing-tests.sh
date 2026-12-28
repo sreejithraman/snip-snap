@@ -38,6 +38,7 @@ CODE_SIGN_ENTITLEMENTS = Config/LocalMac.entitlements' > "$test_root/Config/Loca
             -project "$test_root/SnipSnap.xcodeproj" \
             -target SnipSnapTests \
             -configuration "$configuration" \
+            -IDECustomDerivedDataLocation="$test_root/DerivedData" \
             -showBuildSettings > "$settings" 2>&1 || {
             /bin/cat "$settings"
             exit 1
@@ -52,4 +53,9 @@ CODE_SIGN_ENTITLEMENTS = Config/LocalMac.entitlements' > "$test_root/Config/Loca
         assert_setting ASSETCATALOG_COMPILER_APPICON_NAME ""
     done
 done
+# Without a location of its own, each run leaves about 100 MB in Xcode's shared DerivedData.
+[[ -n "$(/bin/ls "$test_root/DerivedData")" ]] || {
+    print -u2 "Mac test signing: Xcode did not use this test's DerivedData folder"
+    exit 1
+}
 print "Mac test signing settings checks passed."

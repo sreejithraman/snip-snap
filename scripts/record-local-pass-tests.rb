@@ -47,6 +47,7 @@ class RecordLocalPassTest < Minitest::Test
     bin="$(cat .fixture)"
     echo "$1" >> "$bin/tested"
     env > "$bin/environment"
+    if [[ -n "${DIRHELPER_USER_DIR_SUFFIX:-}" ]]; then touch "$TMPDIR/leftover"; fi
     group="${1#--}"; group="${group%-only}"
     if [[ "$group" != policy ]]; then
         result="$SNIP_SNAP_DERIVED_DATA/$group/Logs/Test/Test.xcresult"
@@ -55,6 +56,11 @@ class RecordLocalPassTest < Minitest::Test
         cp "$bin/$group-tests.json" "$result/tests"
     fi
     if [[ "$group" == mac ]]; then cat "$bin/package.log"; fi
+    if [[ -f "$bin/protect" ]]; then
+        mkdir "$TMPDIR/A" "$TMPDIR/TemporaryItems" "$TMPDIR/Z"
+        touch "$TMPDIR/TemporaryItems/item"
+        chmod 000 "$TMPDIR/TemporaryItems"
+    fi
     if [[ -f "$bin/later.json" ]]; then mv "$bin/later.json" "$bin/answers.json"; fi
     if [[ -f "$bin/interrupt" ]]; then kill -TERM $PPID; sleep 5; fi
     if [[ -f "$bin/edit" ]]; then echo changed > README; fi
@@ -71,6 +77,10 @@ class RecordLocalPassTest < Minitest::Test
     tool('xcrun', FAKE_XCRUN)
     # The system's git on a Mac runs through the selected Xcode, and this one is empty.
     tool('git', "#!/bin/bash\nunset DEVELOPER_DIR\nexec /usr/bin/git \"$@\"\n")
+    @user = File.join(@root, 'user')
+    FileUtils.mkdir_p(File.join(@user, 'DARWIN_USER_TEMP_DIR/existing'))
+    %w[DARWIN_USER_CACHE_DIR DARWIN_USER_DIR].each { |name| FileUtils.mkdir_p(File.join(@user, name)) }
+    tool('getconf', "#!/bin/bash\necho '#{@user}'/\"$1\"/\n")
     tool('xcode-select', "#!/bin/bash\necho '#{@bin}/Xcode.app/Contents/Developer'\n")
     @receipt = File.join(@bin, 'Xcode.app/Contents/_MASReceipt/receipt')
     FileUtils.mkdir_p([File.dirname(@receipt), File.join(@bin, 'Xcode.app/Contents/Developer')])
@@ -223,8 +233,58 @@ class RecordLocalPassTest < Minitest::Test
     environment = lines('environment')
     assert_includes environment, 'SNIP_SNAP_IOS_TEST_DESTINATION=platform=iOS Simulator,id=LEASED'
     assert_includes environment, 'SIMLOCK_IOS_DEVICE_SET=/devices'
+    assert_empty environment.grep(/\ATEST_RUNNER_/), 'A Simulator keeps its own temporary folder'
     assert_includes environment, "DEVELOPER_DIR=#{@bin}/Xcode.app/Contents/Developer"
     assert_empty environment.grep(/\A(CI|TEST_RUNNER_X|GITHUB_REPOSITORY)=/)
+  end
+
+  def test_the_run_keeps_its_temporary_files_to_itself
+    %w[0 65].each do |ends|
+      File.write(File.join(@bin, 'ends'), ends)
+      output, = record('mac')
+      work = output[%r{Log: (.+)/mac\.log}, 1]
+      environment = lines('environment').map { |line| line.split('=', 2) }.to_h
+      suffix = environment.fetch('DIRHELPER_USER_DIR_SUFFIX')
+      assert_match(/\Asnip-snap-\h{8}\z/, suffix)
+      assert_equal suffix, environment.fetch('TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX')
+      assert_equal File.join(@user, 'DARWIN_USER_TEMP_DIR', suffix), environment.fetch('TMPDIR')
+      assert_equal "#{work}/derived-data", environment.fetch('SNIP_SNAP_DERIVED_DATA')
+      refute File.exist?(work)
+      # Only the run's own folders go.
+      assert_equal %w[DARWIN_USER_TEMP_DIR/existing], Dir.glob('*/*', base: @user)
+    end
+  end
+
+  def test_an_item_macos_protects_does_not_keep_the_others
+    FileUtils.touch(File.join(@bin, 'protect'))
+    output, = record('mac')
+    kept = Dir.glob('DARWIN_USER_TEMP_DIR/snip-snap-*/*', base: @user)
+    assert_equal ['TemporaryItems'], kept.map { |path| File.basename(path) }
+    assert_equal 1, lines('posts').grep(/state=success/).length, output
+    assert_includes output, 'macOS kept part of'
+  ensure
+    FileUtils.chmod(0o700, Dir.glob(File.join(@user, 'DARWIN_USER_TEMP_DIR/snip-snap-*/TemporaryItems')))
+  end
+
+  def test_recorded_passes_restart_a_check_that_still_needs_it
+    output, status = record
+    assert status.success?, output
+    assert_empty lines('tested')
+    assert_equal ['actions/jobs/4/rerun --method POST'], lines('posts')
+
+    run = @answers["actions/runs/#{RUN}"]
+    { { 'conclusion' => 'success' } => 'CI already passed', { 'status' => 'queued', 'conclusion' => nil } => 'CI is still running' }
+      .each do |change, reason|
+      @answers["actions/runs/#{RUN}"] = run.merge(change)
+      # A run still going has not listed its check yet.
+      jobs = @answers["actions/runs/#{RUN}/attempts/1/jobs"]['jobs']
+      jobs.reject! { |job| job['name'] == J::GATE } if change['status']
+      @answers["actions/runs/#{RUN}/attempts/1/jobs"]['total_count'] = jobs.length
+      output, status = record
+      assert status.success?, output
+      assert_includes output, reason
+      assert_empty lines('posts')
+    end
   end
 
   def test_runs_the_selected_groups_that_have_no_pass_yet
@@ -269,6 +329,8 @@ class RecordLocalPassTest < Minitest::Test
     assert_failure_recorded 'ios'
     ["\t Executed 4 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n",
      "✘ Test run with 3 tests in 1 suite failed after 0.1 seconds with 1 issue.\n",
+     "\u{10105E} Test run with 1 test failed after 0.1 seconds with 1 issue.\n",
+     "error: Process '/x/xctest /y.xctest' exited with unexpected signal code 6\n",
      "Policy checks failed (status 1).\n"].each do |line|
       File.write(File.join(@bin, 'package.log'), line)
       assert_failure_recorded 'mac'

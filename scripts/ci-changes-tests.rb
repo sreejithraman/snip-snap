@@ -157,6 +157,29 @@ class CIChangesTest < Minitest::Test
     assert_equal ['current=false'], selection('current', source)
   end
 
+  # Evaluates the delivery's own condition for each kind of run that can trigger it.
+  def test_only_a_candidate_from_main_of_this_repository_starts_a_delivery
+    jobs = YAML.load_file(File.expand_path('../.github/workflows/beta.yml', __dir__)).fetch('jobs')
+    condition = jobs.fetch('prepare').fetch('if')
+    assert_empty jobs.reject { |name, job| name == 'prepare' || Array(job['needs']).any? }.keys, 'Every other job must follow prepare'
+    starts = lambda do |run|
+      values = { 'github.repository' => 'example/app', 'github.event.workflow_run.conclusion' => 'success',
+                 'github.event.workflow_run.head_repository.full_name' => 'example/app',
+                 'github.event.workflow_run.head_branch' => 'main', 'github.event.workflow_run.event' => 'push' }
+               .merge(run.transform_keys { |key| "github.event.workflow_run.#{key}" })
+      expression = condition.gsub(/github\.[a-z_.]+/) { |name| values.fetch(name).inspect }
+      assert_match(/\A(?:"[^"]*"|'[a-z_]*'|==|&&|\|\||[()\s])+\z/, expression)
+      eval(expression)
+    end
+    assert starts.call({})
+    assert starts.call('event' => 'workflow_dispatch')
+    [{ 'conclusion' => 'failure' }, { 'event' => 'pull_request' }, { 'event' => 'pull_request_target' },
+     { 'head_branch' => 'next' }, { 'head_repository.full_name' => 'someone/app' },
+     { 'event' => 'pull_request', 'head_repository.full_name' => 'someone/app' }].each do |run|
+      refute starts.call(run), run.inspect
+    end
+  end
+
   def test_delivery_step_uses_fetched_main_and_preserves_tested_checkout
     FileUtils.mkdir_p(File.join(@repo, 'scripts'))
     FileUtils.cp([SCRIPT, File.join(__dir__, 'release-build-number.sh'), File.join(__dir__, 'release-automation.sh')],

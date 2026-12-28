@@ -180,6 +180,7 @@ if [[ "$run_ios_app_tests" == YES ]]; then
         exit "$test_status"
     fi
 
+    # zsh skips the EXIT cleanup when set -e stops inside a function, so exit here instead.
     snip_snap_check_ios_bundle \
-        "$derived_data/ios/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app"
+        "$derived_data/ios/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app" || exit $?
 fi
