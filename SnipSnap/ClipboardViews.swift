@@ -641,7 +641,7 @@ struct ClipboardEntryRow: View {
 
     var body: some View {
         PanelContentCard(
-            state: .init(isSelected: isSelected),
+            state: .init(isSelected: isSelected && editor == nil),
             surface: editor == nil ? .row : .card,
             alignment: .top
         ) {

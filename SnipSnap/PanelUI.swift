@@ -149,6 +149,23 @@ enum PanelListHeaderStyle {
 private enum PanelListHeaderMetrics {
     /// Stays the same while the title shrinks, so scrolling never shifts the rows.
     static let pageHeight: CGFloat = 48
+    static let largeTitleSize = NSFont.preferredFont(forTextStyle: .title1).pointSize
+    static let compactTitleSize = NSFont.preferredFont(forTextStyle: .headline).pointSize
+}
+
+/// Resizes one title in place; switching between two texts would crossfade them.
+private struct PanelListTitleSize: ViewModifier, Animatable {
+    var size: CGFloat
+
+    var animatableData: CGFloat {
+        get { size }
+        set { size = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        // Half points keep the shared font cache small.
+        content.font(AppTypography.font(size: (size * 2).rounded() / 2, weight: .bold))
+    }
 }
 
 struct PanelListHeader<Actions: View>: View {
@@ -183,7 +200,12 @@ struct PanelListHeader<Actions: View>: View {
     var body: some View {
         let showsPinnedSurface = hasScrolledFromTop
         HStack(spacing: SnipSnapSpacing.relatedContent) {
-            titleText
+            Text(title)
+                .modifier(PanelListTitleSize(
+                    size: isLarge ? PanelListHeaderMetrics.largeTitleSize : PanelListHeaderMetrics.compactTitleSize
+                ))
+                .foregroundStyle(titleColor)
+                .lineLimit(1)
             Spacer(minLength: SnipSnapSpacing.relatedContent)
             actions
         }
@@ -231,19 +253,9 @@ struct PanelListHeader<Actions: View>: View {
         return nil
     }
 
-    @ViewBuilder
-    private var titleText: some View {
-        if case .page(let color) = style, isLarge {
-            Text(title)
-                .appFont(.title, weight: .bold)
-                .foregroundStyle(color)
-                .lineLimit(1)
-        } else {
-            Text(title)
-                .appFont(.headline)
-                .foregroundStyle(SnipSnapColors.textPrimary)
-                .lineLimit(1)
-        }
+    private var titleColor: Color {
+        if case .page(let color) = style, isLarge { return color }
+        return .primary
     }
 }
 
