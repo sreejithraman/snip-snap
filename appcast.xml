@@ -4,6 +4,44 @@
         <title>Snip Snap</title>
         <item>
             <title>0.7.0</title>
+            <pubDate>Mon, 28 Dec 2026 18:55:08 -0500</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.427</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.427-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>427</sparkle:version>
+            <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.7.0-beta.427/Snip-Snap-0.7.0.zip" length="19384051" type="application/octet-stream" sparkle:edSignature="n+R9nsQ+2oOVsvDupxUIb6mxHbjMIFsWmJF3NY4OJvgffJOmtnFq2okHPFtzuKgTs68jmEcqmwupq/l3LVBKDA=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.7.0 Beta 427 — Mac
+
+- Fetch new snips when the app opens or returns to the front
+- Sync large snip libraries with iCloud much faster, especially on a new device.
+- Keep `snipsnap` commands fast no matter how many you have run before.
+- Use less CPU when syncing saved snips with iCloud, especially with a large library.
+- Stop `snipsnap` commands with a clear error when they can't reach the command queue for 10 seconds, instead of hanging.
+- 10WH (10x Win Hunt): Stop re-reading clipboard history on idle sync passes
+- 10WH (10x Win Hunt): Stop two devices re-uploading the same clipboard files
+- 10WH (10x Win Hunt): Stop downloading the whole clipboard at every launch
+- 10WH (10x Win Hunt): Wait longer between clipboard uploads iCloud refuses
+- 10WH (10x Win Hunt): Resume a partly failed clipboard upload
+- 10WH (10x Win Hunt): Read the library once per sync plan
+- 10WH (10x Win Hunt): Skip decoding synced snips that haven't changed
+- Show new snips from your other devices as soon as they download.
+- 10WH (10x Win Hunt): Load the snip library once per action
+- 10WH (10x Win Hunt): Save only the snips a command changes
+- 10WH (10x Win Hunt): Read the snip library without building SwiftData objects
+- 10WH (10x Win Hunt): Skip reading the snip library when nothing changed
+- 10WH (10x Win Hunt): Read iCloud's accepted records without SwiftData objects
+- 10WH (10x Win Hunt): Stop rewriting the whole clipboard history on every copy
+- Clean up unused attachment files with every Mac library change
+- Give each device's iCloud sync one owner
+- Keep a Mac snip's row in step when it moves in or out of Done
+- Let Dev launches open the panel on another display without taking focus
+- Show Mac snips and Clipboard entries as flat rows, like iOS
+</description>
+        </item>
+        <item>
+            <title>0.7.0</title>
             <pubDate>Mon, 28 Dec 2026 03:02:54 +0000</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.404</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.404-mac.txt</sparkle:fullReleaseNotesLink>
