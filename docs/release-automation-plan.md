@@ -27,7 +27,7 @@ changes skip iOS. Docs and release-feed changes need no Mac runners. The
 selection job always runs the repository-wide tracked-input policy and
 release-history checks, including for docs-only and feed-only PRs. The required gate rejects missing selections and
 failed or canceled work, except a job that got no Mac from GitHub and has a
-[local pass](agents/workflow.md#sparing-githubs-macs). Drafts skip both groups and
+[local pass](agents/workflow.md#when-github-has-no-mac). Drafts skip both groups and
 fail the gate. Manual CI runs both groups.
 
 Do not load signing files or release secrets. Official Mac and TestFlight betas
