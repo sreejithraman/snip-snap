@@ -257,7 +257,7 @@ final class SnipCLIApplicationHandler {
                 throw cliApplicationError("Settings is still opening. Try again.")
             }
             openSettings()
-            NSApp.activate()
+            cliActivate()
             return receipt(cliApplicationStatus(), message: "Opened Settings.")
         case .captureSelection:
             let snip = try await coordinator.captureSelectionForCLI(
@@ -453,6 +453,13 @@ final class SnipCLIApplicationHandler {
     private func cliShowPanel() throws {
         guard let mainPanel = panel() else { throw cliApplicationError("Snip Snap is still opening. Try again.") }
         mainPanel.makeKeyAndOrderFront(nil)
+        cliActivate()
+    }
+
+    private func cliActivate() {
+#if DEBUG
+        guard BackgroundPanelLaunch.requestedDisplayID() == nil else { return }
+#endif
         NSApp.activate()
     }
 
