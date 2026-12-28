@@ -24,7 +24,7 @@ class LostMacJobsTest < Minitest::Test
   BY_HAND = 'The run was canceled by @someone.'.freeze
 
   FAKE_GH = <<~'RUBY'.freeze
-    #!/usr/bin/ruby
+    #!/usr/bin/ruby --disable-gems
     require 'json'
     here = File.dirname(__FILE__)
     path = ARGV.fetch(1).delete_prefix('repos/example/app/')
@@ -44,6 +44,7 @@ class LostMacJobsTest < Minitest::Test
     @next_id = 100
     attempt(1, mac: lost, ios: passed)
     statuses(COMMIT, status)
+    ci_runs(run_record)
   end
 
   def teardown
@@ -69,10 +70,10 @@ class LostMacJobsTest < Minitest::Test
     job('cancelled', runner: '', steps: [], notes: notes, at: at)
   end
 
-  def attempt(number, mac:, ios:, gate: failed)
+  def attempt(number, mac:, ios:, gate: failed, run: RUN)
     jobs = { J::SELECT => passed, J::MAC => mac, J::IOS => ios, J::GATE => gate }
            .compact.map { |name, job| job.merge('name' => name) }
-    @answers["actions/runs/#{RUN}/attempts/#{number}/jobs"] = { 'total_count' => jobs.length, 'jobs' => jobs }
+    @answers["actions/runs/#{run}/attempts/#{number}/jobs"] = { 'total_count' => jobs.length, 'jobs' => jobs }
   end
 
   def status(state: 'success', context: 'Local Mac tests', creator: OWNER, type: 'User', id: 1)
@@ -83,6 +84,11 @@ class LostMacJobsTest < Minitest::Test
   # gh --slurp wraps each page in a list.
   def statuses(commit, *entries)
     @answers["commits/#{commit}/statuses"] = [entries]
+  end
+
+  def ci_runs(*runs)
+    @answers["actions/runs/#{RUN}"] = runs.find { |run| run.fetch('id') == RUN }
+    @answers['actions/workflows/ci.yml/runs'] = { 'total_count' => runs.length, 'workflow_runs' => runs }
   end
 
   def script(mode, environment)
@@ -159,7 +165,7 @@ class LostMacJobsTest < Minitest::Test
     output, status = gate
     assert status.success?, output
     assert_includes output, '::warning title=Mac and shared tests did not run on GitHub'
-    assert_includes File.read(File.join(@root, 'summary')), '9 passed, 0 skipped.'
+    assert_includes File.read(File.join(@root, 'summary')), 'ran the same test group on the same commit: 9 passed, 0 skipped.'
     # GitHub words a lost job's result in more than one way; only its record counts.
     assert_accepted gate(mac: 'abandoned')
   end
@@ -233,6 +239,47 @@ class LostMacJobsTest < Minitest::Test
     attempt(1, mac: lost(at: 'then'), ios: passed)
     attempt(2, mac: lost(notes: [], at: 'then'), ios: passed)
     assert_accepted gate(attempts: 2)
+  end
+
+  # Reopening a PR, or marking it ready, starts a second run on the same head.
+  def test_a_failure_in_another_run_of_the_same_head_is_refused
+    other = RUN - 1
+    ci_runs(run_record, run_record(id: other))
+    timed_out = job('cancelled', runner: 'GitHub Actions 1', notes: ['The job has exceeded the maximum execution time of 20m0s'])
+    [failed, timed_out, job('timed_out', runner: 'GitHub Actions 1')].each do |result|
+      attempt(1, mac: result, ios: passed, run: other)
+      assert_refused gate, 'did not pass. Fix it and push.'
+    end
+    # A later attempt that passed does not undo it, and another job's failure says nothing about this one.
+    ci_runs(run_record, run_record(id: other, run_attempt: 2))
+    attempt(1, mac: failed, ios: passed, run: other)
+    attempt(2, mac: passed, ios: passed, run: other)
+    assert_refused gate, 'did not pass. Fix it and push.'
+    attempt(1, mac: passed, ios: failed, run: other)
+    assert_accepted gate
+  end
+
+  def test_other_runs_that_did_not_fail_the_job_do_not_block
+    other = RUN - 1
+    ci_runs(run_record, run_record(id: other))
+    superseded = job('cancelled', runner: 'GitHub Actions 1', notes: [SUPERSEDED, 'The operation was canceled.'])
+    [passed, superseded, lost, lost(notes: [SUPERSEDED]), job('skipped', runner: nil, steps: []), nil].each do |result|
+      attempt(1, mac: result, ios: passed, run: other)
+      assert_accepted gate
+    end
+  end
+
+  def test_an_incomplete_history_of_the_head_is_refused
+    other = RUN - 1
+    ci_runs(run_record, run_record(id: other))
+    assert_refused gate, 'GitHub did not answer'
+    attempt(1, mac: passed, ios: passed, run: other)
+    @answers['actions/workflows/ci.yml/runs']['total_count'] = 3
+    assert_refused gate, 'incomplete'
+    ci_runs(run_record, run_record(id: other, status: 'in_progress'))
+    assert_refused gate, 'has not ended'
+    @answers['actions/workflows/ci.yml/runs'] = { 'total_count' => 0, 'workflow_runs' => [] }
+    assert_refused gate, 'incomplete'
   end
 
   def test_missing_and_partial_answers_are_refused_after_asking_again
@@ -320,7 +367,7 @@ class LostMacJobsTest < Minitest::Test
     step = gate.fetch('steps').last
     assert_equal '/usr/bin/ruby scripts/lost-mac-jobs.rb gate', step.fetch('run')
     # YAML reads the key `on` as true.
-    assert_includes ci.fetch(true).fetch('pull_request').fetch('types'), 'ready_for_review'
+    assert_equal({ 'types' => %w[opened synchronize reopened ready_for_review] }, ci.fetch(true).fetch('pull_request'))
     restart = YAML.load_file(File.join(workflows, 'restart.yml'))
     assert_equal({ 'workflow_run' => { 'workflows' => [ci.fetch('name')], 'types' => ['completed'] } }, restart.fetch(true))
   end

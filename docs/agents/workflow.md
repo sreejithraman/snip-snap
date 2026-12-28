@@ -24,8 +24,8 @@ GitHub runs at most five Mac jobs at once and sometimes gives a job no Mac at al
 - Run benchmarks and throwaway measurements on a local Mac, never in GitHub Actions.
 
 When GitHub loses a Mac job, [restart.yml](../../.github/workflows/restart.yml)
-starts it again once per CI run. If it is lost again, the repository owner can
-record a local pass:
+starts it again once per CI run, if nothing else in the run failed. If it is lost
+again, the repository owner can record a local pass:
 
 ```sh
 scripts/record-local-pass.rb PR --simulator UDID --simulator-set PATH
@@ -37,7 +37,12 @@ each full pass there as a commit status, and restarts the required check. Name
 [lease one](../ios-testing.md#run-the-ios-test-gate-on-a-lease) on a shared Mac.
 The PR's code runs as you, so the script refuses forks. The required check accepts
 a record only from the owner, only for that commit, and only for a job GitHub never
-gave a Mac.
+gave a Mac. A failure on GitHub in any CI run of the same head blocks a record until
+the next push, and a local test failure replaces an earlier local pass.
+
+The recorder needs an App Store copy of Xcode with the major version CI pins, at that
+version or later. It may be newer than CI's; the beta candidate then checks the merged
+change on CI's own version.
 
 A local Mac run skips the tests that need a key window, because they take the
 keyboard. The record counts them as skipped. They next run on GitHub in the beta

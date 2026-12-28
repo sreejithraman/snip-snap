@@ -2,6 +2,7 @@
 # Runs the test groups CI selected for a PR on this Mac, from a clean checkout of the exact commit
 # its newest CI run tests, and records each full pass on that commit. CI's required check accepts the
 # record only for a job that GitHub never gave a Mac. The code runs as you, so PRs from forks are refused.
+require 'erb'
 require 'fileutils'
 require 'tmpdir'
 require_relative 'lost-mac-jobs'
@@ -38,11 +39,14 @@ class RecordLocalPass
       Integer(capture(gh, 'api', 'user', '--jq', '.id')) == @owner
 
     find_run
+    require_merge
+    require_xcode
     choose_groups
     return puts('Nothing to record: every selected job passed or has a local pass.') if @groups.empty?
 
     refuse 'Lease a simulator from SimLock and pass --simulator and --simulator-set.' if
       @groups.include?('ios') && !@simulator && on_path?('simlock')
+    @groups.each { |group| require_never_failed(group) }
     test
     rerun_gate
   end
@@ -57,8 +61,8 @@ class RecordLocalPass
     ENV.fetch('SNIP_SNAP_GH', 'gh')
   end
 
-  def capture(*command, **options)
-    output, status = Open3.capture2(*command, **options)
+  def capture(*command)
+    output, status = Open3.capture2(*command)
     refuse "#{command.first(3).join(' ')} failed." unless status.success?
     output.strip
   end
@@ -92,7 +96,48 @@ class RecordLocalPass
 
     @commit = match[1]
     @head = head.fetch('sha')
+    @base = pull.fetch('base').fetch('ref')
     @selected = LostMacJobs.groups(*match.captures.drop(1))
+  end
+
+  # The CI run only claims which commit it tests, and that commit's code will run as you. So prove it is
+  # nothing but the merge of the PR's head into its current base branch before checking it out.
+  def require_merge
+    branch = @base.split('/').map { |part| ERB::Util.url_encode(part) }.join('/')
+    tip = LostMacJobs.api("git/ref/heads/#{branch}").fetch('object').fetch('sha')
+    here('fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', @commit, @head, tip)
+    parents = here('rev-parse', "#{@commit}^@").split
+    refuse "#{@commit} does not merge the newest commit of PR #{@number}." unless parents.length == 2 && parents.last == @head
+    refuse "#{@commit} does not merge into #{@base}. Push again." unless
+      system('git', '-C', __dir__, 'merge-base', '--is-ancestor', parents.first, tip)
+
+    merged, status = Open3.capture2('git', '-C', __dir__, 'merge-tree', '--write-tree', parents.first, @head)
+    refuse "#{@commit} holds more than the merge of PR #{@number}." unless
+      status.success? && merged.strip == here('rev-parse', "#{@commit}^{tree}")
+  end
+
+  # A stable Xcode of the major version CI pins, and no older. A release candidate can differ from the
+  # release yet names itself the same, so only a copy from the App Store, which has no others, counts.
+  def require_xcode
+    pins = here('show', "#{@commit}:.github/actions/xcode/action.yml").scan(%r{/Xcode_(\d+(?:\.\d+)*)\.app/}).flatten.uniq
+    refuse 'CI does not pin one Xcode version.' unless pins.length == 1
+
+    @developer = ENV['DEVELOPER_DIR'] = capture('xcode-select', '-p')
+    version = capture('xcodebuild', '-version')[/\AXcode (\d+(?:\.\d+)*)$/, 1]
+    refuse "Select Xcode #{pins.first} or a later release of the same major version." unless
+      version && version.to_i == pins.first.to_i && Gem::Version.new(version) >= Gem::Version.new(pins.first)
+    refuse 'Select an Xcode from the App Store. Betas and release candidates do not count.' unless
+      @developer.end_with?('.app/Contents/Developer') && File.file?(File.join(@developer, '../_MASReceipt/receipt'))
+
+    @xcode = "Xcode #{version}"
+  end
+
+  def here(*arguments)
+    capture('git', '-C', __dir__, *arguments)
+  end
+
+  def require_never_failed(group)
+    LostMacJobs.asking { LostMacJobs.require_never_failed(@run.fetch('id'), @selected.key(group)) }
   end
 
   def choose_groups
@@ -110,17 +155,20 @@ class RecordLocalPass
   def test
     @work = Dir.mktmpdir('snip-snap-local-pass-', File.realpath('/tmp'))
     @source = File.join(@work, 'source')
-    remote = capture('git', '-C', __dir__, 'remote', 'get-url', 'origin')
+    remote = here('remote', 'get-url', 'origin')
     capture('git', 'init', '--quiet', @source)
     git('remote', 'add', 'origin', remote)
     git('fetch', '--quiet', '--no-tags', '--depth', '1', 'origin', @commit)
     git('checkout', '--quiet', '--detach', @commit)
-    parents = git('cat-file', 'commit', @commit).split("\n\n").first.scan(/^parent (\h{40})$/).flatten
-    refuse "#{@commit} is not GitHub's merge of the PR's newest commit." unless parents.length == 2 && parents.last == @head
 
-    @groups.each { |group| record(group, test_group(group)) }
+    @groups.each do |group|
+      passed = test_group(group)
+      # GitHub may have run the job meanwhile.
+      require_never_failed(group)
+      record(group, 'success', passed)
+    end
     FileUtils.rm_rf(@work)
-  rescue LostMacJobs::Refused
+  rescue LostMacJobs::Refused, LostMacJobs::Unanswered
     if @work
       FileUtils.rm_rf(derived_data)
       warn "The log and any failure evidence are in #{@work}."
@@ -138,9 +186,9 @@ class RecordLocalPass
 
   # Nothing else from this shell reaches the build or the tests, CI included.
   def environment
-    kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR', 'DEVELOPER_DIR')
+    kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR')
     kept.merge!('PATH' => '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG' => 'en_US.UTF-8',
-                'SNIP_SNAP_DERIVED_DATA' => derived_data)
+                'SNIP_SNAP_DERIVED_DATA' => derived_data, 'DEVELOPER_DIR' => @developer)
     kept['SNIP_SNAP_IOS_TEST_DESTINATION'] = "platform=iOS Simulator,id=#{@simulator}" if @simulator
     kept['SIMLOCK_IOS_DEVICE_SET'] = @simulator_set if @simulator_set
     kept
@@ -152,26 +200,46 @@ class RecordLocalPass
     puts "Running scripts/test.sh --#{group}-only on #{@commit}. Log: #{log}"
     child = Process.spawn(environment, './scripts/test.sh', "--#{group}-only",
                           chdir: @source, in: File::NULL, out: log, err: %i[child out], unsetenv_others: true)
-    previous = %w[INT TERM].map { |signal| [signal, trap(signal) { Process.kill('TERM', child) }] }
+    stopped = false
+    previous = %w[INT TERM].map do |signal|
+      [signal, trap(signal) do
+        stopped = true
+        Process.kill('TERM', child)
+      end]
+    end
     _, status = Process.wait2(child)
     previous.each { |signal, handler| trap(signal, handler) }
-    refuse "The #{group} tests failed (#{status.exitstatus || "signal #{status.termsig}"})." unless status.success?
+    refuse "The #{group} run was stopped." if stopped || status.signaled?
+    if tests_failed?(group, log)
+      record(group, 'failure', 'The tests failed.')
+      refuse "The #{group} tests failed."
+    end
+    refuse "The #{group} run ended before its tests did (#{status.exitstatus})." unless status.success?
     refuse 'The checkout changed while it was tested.' unless
       git('rev-parse', 'HEAD') == @commit && git('status', '--porcelain').empty?
 
-    system = "#{capture('sysctl', '-n', 'hw.model')}, macOS #{capture('sw_vers', '-productVersion')}"
     case group
-    when 'policy' then "Policy checks passed. #{system}"
+    when 'policy' then 'Policy checks passed.'
     when 'mac'
       app = app_tests('mac')
-      counts(app.fetch(:passed) + package_tests(log), app.fetch(:skips)) + " #{system}"
+      counts(app.fetch(:passed) + package_tests(log), app.fetch(:skips))
     when 'ios'
       app = app_tests('ios')
       device = app.fetch(:devices).first
       refuse "The iOS tests must run on one #{IPHONE}, as on GitHub." unless
         app.fetch(:devices).length == 1 && device.fetch('modelName') == IPHONE
-      counts(app.fetch(:passed), app.fetch(:skips)) + " #{IPHONE}, iOS #{device.fetch('osVersion')}"
+      counts(app.fetch(:passed), app.fetch(:skips)) + " #{IPHONE}, iOS #{device.fetch('osVersion')}."
     end
+  end
+
+  # Only a test that ran and failed says anything about the commit; a failed build or boot may not.
+  def tests_failed?(group, log)
+    return true if File.readlines(log, encoding: 'UTF-8').any? { |line| line.scrub.start_with?('Policy checks failed', 'iOS bundle check: ') }
+    return true if package_lines(log).any? do |line|
+      line.match?(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?|✘ Test run with |Exited with unexpected signal code/)
+    end
+
+    Dir.glob(File.join(derived_data, group, 'Logs/Test/*.xcresult')).any? { |bundle| result(bundle, 'summary').fetch('failedTests').positive? }
   end
 
   def counts(passed, skips)
@@ -184,9 +252,7 @@ class RecordLocalPass
     bundles = Dir.glob(File.join(derived_data, group, 'Logs/Test/*.xcresult'))
     refuse "Expected one #{group} test result, found #{bundles.length}." unless bundles.length == 1
 
-    summary, tests = %w[summary tests].map do |kind|
-      JSON.parse(capture('xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', bundles.first, '--compact'))
-    end
+    summary, tests = %w[summary tests].map { |kind| result(bundles.first, kind) }
     skips = skip_reasons(tests.fetch('testNodes'))
     unknown = skips - EXPECTED_SKIPS
     refuse "Tests skipped for a reason this script does not expect: #{unknown.uniq.join('; ')}" unless unknown.empty?
@@ -196,6 +262,10 @@ class RecordLocalPass
       summary.fetch('result') == 'Passed' && summary.fetch('failedTests').zero? && passed.positive? &&
       summary.fetch('skippedTests') == skips.length && summary.fetch('totalTestCount') == passed + skips.length
     { passed: passed, skips: skips, devices: summary.fetch('devicesAndConfigurations').map { |entry| entry.fetch('device') } }
+  end
+
+  def result(bundle, kind)
+    JSON.parse(capture('xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', bundle, '--compact'))
   end
 
   def skip_reasons(nodes)
@@ -209,11 +279,15 @@ class RecordLocalPass
     end
   end
 
+  # The policy checks print beside the package tests, and the app tests come after both.
+  def package_lines(log)
+    File.readlines(log, encoding: 'UTF-8').map(&:scrub)
+        .take_while { |line| !line.start_with?('Command line invocation:') }
+        .reject { |line| line.start_with?('policy: ') }
+  end
+
   def package_tests(log)
-    # The policy checks print beside the package tests, and the app tests come after both.
-    lines = File.readlines(log, encoding: 'UTF-8').map(&:scrub)
-                .take_while { |line| !line.start_with?('Command line invocation:') }
-                .reject { |line| line.start_with?('policy: ') }
+    lines = package_lines(log)
     xctest = lines.each_cons(2).map do |suite, total|
       total[/Executed (\d+) tests?, with 0 failures/, 1] if suite.match?(/\ATest Suite 'All tests' passed at /)
     end
@@ -224,11 +298,11 @@ class RecordLocalPass
     counted
   end
 
-  def record(group, passed)
-    description = "#{passed}, #{capture('xcodebuild', '-version').lines.first.strip}."
-    LostMacJobs.api("statuses/#{@commit}", '-f', 'state=success', '-f', "context=#{LostMacJobs::RECORDS.fetch(group)}",
+  def record(group, state, result)
+    description = "#{result} #{@xcode}."
+    LostMacJobs.api("statuses/#{@commit}", '-f', "state=#{state}", '-f', "context=#{LostMacJobs::RECORDS.fetch(group)}",
                     '-f', "description=#{description}")
-    puts "Recorded #{group}: #{description}"
+    puts "Recorded #{state} for #{group}: #{description}"
   end
 
   # Starts only the required check again, and only once it would pass.
@@ -243,7 +317,9 @@ class RecordLocalPass
     end
     return puts('CI is still running. Its required check will read the record if GitHub loses a Mac job.') unless run.fetch('status') == 'completed'
     return puts('CI already passed.') if run.fetch('conclusion') == 'success'
-    return puts('A newer CI run replaced this one, so its check was left alone.') unless LostMacJobs.newest?(run)
+
+    replaced = 'A newer CI run or attempt replaced this one, so its check was left alone.'
+    return puts(replaced) unless LostMacJobs.newest?(run)
 
     attempt = run.fetch('run_attempt')
     listed = LostMacJobs.jobs(id, attempt)
@@ -253,6 +329,9 @@ class RecordLocalPass
       LostMacJobs.asking { LostMacJobs.replacement(id, attempt, name, group, @commit, @owner) }
     end
     gate = listed.find { |job| job.fetch('name') == LostMacJobs::GATE }
+    # Again, because a rerun of an older run would cancel a newer one that started meanwhile.
+    return puts(replaced) unless LostMacJobs.newest?(run)
+
     LostMacJobs.api("actions/jobs/#{gate.fetch('id')}/rerun", '--method', 'POST')
     puts "Started #{LostMacJobs::GATE} again."
   end

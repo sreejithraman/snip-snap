@@ -9,6 +9,7 @@ require 'uri'
 
 module LostMacJobs
   LOST = 'The job was not acquired by Runner of type hosted even after multiple attempts'.freeze
+  SUPERSEDED = 'Canceling since a higher priority waiting request for '.freeze
   SELECT = 'Select PR checks'.freeze
   MAC = 'Mac and shared tests'.freeze
   IOS = 'iOS tests and bundle checks'.freeze
@@ -94,6 +95,35 @@ module LostMacJobs
     raise Refused, "#{name} did not pass, and GitHub does not say that it never got a Mac in any attempt."
   end
 
+  # A job that ran on a machine and did not pass, unless a newer run cancelled it.
+  def failed?(job)
+    conclusion = job.fetch('conclusion')
+    return false if %w[success skipped].include?(conclusion) || machineless?(job)
+    return true unless conclusion == 'cancelled'
+
+    notes = api("check-runs/#{Integer(job.fetch('id'))}/annotations?per_page=100")
+    notes.none? { |note| note.fetch('message').start_with?(SUPERSEDED) }
+  end
+
+  # Reopening a PR, or marking it ready, starts a new run on the same source. A failure in any run of
+  # the PR's head counts until a new push.
+  def require_never_failed(id, name)
+    head = api("actions/runs/#{id}").fetch('head_sha')
+    answer = api("actions/workflows/ci.yml/runs?event=pull_request&head_sha=#{head}&per_page=100")
+    runs = answer.fetch('workflow_runs')
+    raise Unanswered, "GitHub's list of CI runs for #{head} is incomplete" unless
+      answer.fetch('total_count') == runs.length && runs.any? { |run| run.fetch('id') == id }
+
+    runs.each do |run|
+      raise Unanswered, "Another CI run for #{head} has not ended" unless run.fetch('id') == id || run.fetch('status') == 'completed'
+
+      ended = (1..run.fetch('run_attempt')).flat_map { |attempt| jobs(run.fetch('id'), attempt) }
+                                           .select { |job| job.fetch('name') == name && job.fetch('status') == 'completed' }
+                                           .uniq { |job| job.values_at('started_at', 'completed_at') }
+      raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if ended.any? { |job| failed?(job) }
+    end
+  end
+
   # The owner's newest record for exactly this commit, if it is a pass. Anyone who can push, and some
   # workflows, can also write a status, so only the owner's user ID counts.
   def local_pass(commit, group, owner)
@@ -114,6 +144,7 @@ module LostMacJobs
 
   def replacement(run, attempts, name, group, commit, owner)
     require_lost(run, attempts, name)
+    require_never_failed(run, name)
     local_pass(commit, group, owner) ||
       raise(Refused, "GitHub never gave #{name} a Mac, and there is no local pass for #{commit}. " \
                      'On your own Mac, run scripts/record-local-pass.rb with the PR number.')
@@ -140,7 +171,7 @@ module LostMacJobs
       [name, asking { replacement(run, attempts, name, group, ENV.fetch('GITHUB_SHA'), owner) }]
     end
     records.each do |name, record|
-      note = "GitHub never gave this job a Mac. The owner's own Mac passed the same tests on the same commit: " \
+      note = "GitHub never gave this job a Mac. The owner's own Mac ran the same test group on the same commit: " \
              "#{record.fetch('description')} Recorded #{record.fetch('created_at')}."
       puts "::warning title=#{name} did not run on GitHub::#{note}"
       File.write(ENV.fetch('GITHUB_STEP_SUMMARY'), "### #{name} did not run on GitHub\n\n#{note}\n", mode: 'a')

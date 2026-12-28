@@ -18,7 +18,7 @@ class RecordLocalPassTest < Minitest::Test
   OWNER = 42
 
   FAKE_GH = <<~'RUBY'.freeze
-    #!/usr/bin/ruby
+    #!/usr/bin/ruby --disable-gems
     require 'json'
     here = File.dirname(__FILE__)
     answers = JSON.parse(File.read(File.join(here, 'answers.json')))
@@ -31,6 +31,11 @@ class RecordLocalPassTest < Minitest::Test
       File.open(File.join(here, 'posts'), 'a') { |file| file.puts(([path] + ARGV.drop(2)).join(' ')) }
       puts '{}'
       exit
+    end
+    # A newer run can appear before the branch's newest run is asked for the third time.
+    if path.include?('&branch=') && File.exist?(File.join(here, 'newer-at-third.json'))
+      File.open(File.join(here, 'asked'), 'a') { |file| file.puts(path) }
+      answers = JSON.parse(File.read(File.join(here, 'newer-at-third.json'))) if File.readlines(File.join(here, 'asked')).length == 3
     end
     key = path.split('?').first.to_s
     abort 'HTTP 404' unless answers.key?(key)
@@ -50,6 +55,8 @@ class RecordLocalPassTest < Minitest::Test
         cp "$bin/$group-tests.json" "$result/tests"
     fi
     if [[ "$group" == mac ]]; then cat "$bin/package.log"; fi
+    if [[ -f "$bin/later.json" ]]; then mv "$bin/later.json" "$bin/answers.json"; fi
+    if [[ -f "$bin/interrupt" ]]; then kill -TERM $PPID; sleep 5; fi
     if [[ -f "$bin/edit" ]]; then echo changed > README; fi
     exit "$(cat "$bin/ends")"
   BASH
@@ -62,9 +69,13 @@ class RecordLocalPassTest < Minitest::Test
     FileUtils.mkdir_p([@bin, File.join(@repo, 'scripts')])
     tool('gh', FAKE_GH)
     tool('xcrun', FAKE_XCRUN)
-    tool('xcodebuild', "#!/bin/bash\nprintf 'Xcode 27.3\\nBuild version 27C47\\n'\n")
-    tool('sysctl', "#!/bin/bash\necho MacBookPro18,1\n")
-    tool('sw_vers', "#!/bin/bash\necho 27.2\n")
+    # The system's git on a Mac runs through the selected Xcode, and this one is empty.
+    tool('git', "#!/bin/bash\nunset DEVELOPER_DIR\nexec /usr/bin/git \"$@\"\n")
+    tool('xcode-select', "#!/bin/bash\necho '#{@bin}/Xcode.app/Contents/Developer'\n")
+    @receipt = File.join(@bin, 'Xcode.app/Contents/_MASReceipt/receipt')
+    FileUtils.mkdir_p([File.dirname(@receipt), File.join(@bin, 'Xcode.app/Contents/Developer')])
+    FileUtils.touch(@receipt)
+    xcode('27.3')
     File.write(File.join(@bin, 'ends'), '0')
     File.write(File.join(@bin, 'package.log'), <<~LOG)
       Test Suite 'All tests' passed at 2026-01-01 00:00:00.000.
@@ -88,6 +99,10 @@ class RecordLocalPassTest < Minitest::Test
   def tool(name, text)
     File.write(File.join(@bin, name), text)
     File.chmod(0o755, File.join(@bin, name))
+  end
+
+  def xcode(version)
+    tool('xcodebuild', "#!/bin/bash\nprintf 'Xcode #{version}\\nBuild version 27C47\\n'\n")
   end
 
   def results(group, passed:, skips: [], failed: 0, device: 'iPhone 18 Pro')
@@ -120,14 +135,25 @@ class RecordLocalPassTest < Minitest::Test
     File.chmod(0o755, File.join(@repo, 'scripts/test.sh'))
     File.write(File.join(@repo, '.fixture'), @bin)
     File.write(File.join(@repo, 'README'), 'base')
+    FileUtils.mkdir_p(File.join(@repo, '.github/actions/xcode'))
+    File.write(File.join(@repo, '.github/actions/xcode/action.yml'),
+               "run: echo DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer\n")
     git('add', '.')
     git('commit', '-qm', 'Base')
-    base = git('rev-parse', 'HEAD')
+    @base = git('rev-parse', 'HEAD')
     git('checkout', '-qb', 'fix')
     git('commit', '-q', '--allow-empty', '-m', 'Head')
     @head = git('rev-parse', 'HEAD')
-    @commit = git('commit-tree', "#{@head}^{tree}", '-p', base, '-p', @head, '-m', 'Merge')
+    @commit = merge(@base, @head)
     git('remote', 'add', 'origin', @repo)
+  end
+
+  def merge(*parents, tree: "#{@head}^{tree}")
+    git('commit-tree', tree, *parents.flat_map { |parent| ['-p', parent] }, '-m', 'Merge')
+  end
+
+  def tested(commit)
+    @answers['check-runs/1/annotations'].first['message'] = "commit=#{commit} mac=true mac_tests=true ios=true"
   end
 
   def job(id, name, conclusion, runner: 'GitHub Actions 1', steps: [{}])
@@ -146,8 +172,10 @@ class RecordLocalPassTest < Minitest::Test
     end
     @answers = {
       'user' => OWNER, '' => { 'owner' => { 'id' => OWNER } },
-      'pulls/7' => { 'state' => 'open', 'head' => { 'sha' => @head, 'ref' => 'fix', 'repo' => source } },
-      'actions/workflows/ci.yml/runs' => { 'workflow_runs' => [run] }, "actions/runs/#{RUN}" => run,
+      'pulls/7' => { 'state' => 'open', 'head' => { 'sha' => @head, 'ref' => 'fix', 'repo' => source },
+                     'base' => { 'ref' => 'main' } },
+      'git/ref/heads/main' => { 'object' => { 'sha' => @base } },
+      'actions/workflows/ci.yml/runs' => { 'total_count' => 1, 'workflow_runs' => [run] }, "actions/runs/#{RUN}" => run,
       "actions/runs/#{RUN}/attempts/1/jobs" => { 'total_count' => jobs.length, 'jobs' => jobs },
       'check-runs/1/annotations' => [{ 'title' => 'Tested commit', 'message' => "commit=#{@commit} #{selected}" }],
       'check-runs/2/annotations' => [{ 'message' => J::LOST }], 'check-runs/3/annotations' => [{ 'message' => J::LOST }],
@@ -186,15 +214,16 @@ class RecordLocalPassTest < Minitest::Test
     assert_equal %w[--mac-only --ios-only], lines('tested')
     assert_equal [
       "statuses/#{@commit} -f state=success -f context=Local Mac tests -f description=12 passed, 2 skipped " \
-      '(1 need a key window and run only on GitHub). MacBookPro18,1, macOS 27.2, Xcode 27.3.',
+      '(1 need a key window and run only on GitHub). Xcode 27.3.',
       "statuses/#{@commit} -f state=success -f context=Local iOS tests -f description=6 passed, 1 skipped. " \
-      'iPhone 18 Pro, iOS 27.0, Xcode 27.3.',
+      'iPhone 18 Pro, iOS 27.0. Xcode 27.3.',
       'actions/jobs/4/rerun --method POST'
     ], lines('posts')
     assert lines('posts').all? { |post| post[/description=(.*)/, 1].to_s.length <= 140 }
     environment = lines('environment')
     assert_includes environment, 'SNIP_SNAP_IOS_TEST_DESTINATION=platform=iOS Simulator,id=LEASED'
     assert_includes environment, 'SIMLOCK_IOS_DEVICE_SET=/devices'
+    assert_includes environment, "DEVELOPER_DIR=#{@bin}/Xcode.app/Contents/Developer"
     assert_empty environment.grep(/\A(CI|TEST_RUNNER_X|GITHUB_REPOSITORY)=/)
   end
 
@@ -214,17 +243,88 @@ class RecordLocalPassTest < Minitest::Test
   end
 
   def test_records_nothing_without_a_full_pass
+    # A build or a Simulator that failed says nothing about the tests.
     File.write(File.join(@bin, 'ends'), '65')
-    assert_nothing_recorded record('mac'), 'tests failed (65)'
+    assert_nothing_recorded record('mac'), 'ended before its tests did (65)'
     File.write(File.join(@bin, 'ends'), '0')
-    results('mac', passed: 5, failed: 1)
-    assert_nothing_recorded record('mac'), 'not a full pass'
     results('mac', passed: 5, skips: ['A new reason'])
     assert_nothing_recorded record('mac'), 'A new reason'
     results('ios', passed: 5, device: 'iPad mini')
     assert_nothing_recorded record('ios'), 'must run on one iPhone 18 Pro'
     FileUtils.touch(File.join(@bin, 'edit'))
     assert_nothing_recorded record('ios'), 'checkout changed'
+  end
+
+  def assert_failure_recorded(group)
+    output, status = record(group)
+    refute status.success?, output
+    assert_includes output, "The #{group} tests failed."
+    assert_equal ["statuses/#{@commit} -f state=failure -f context=#{J::RECORDS.fetch(group)} " \
+                  '-f description=The tests failed. Xcode 27.3.'], lines('posts')
+  end
+
+  def test_failed_tests_replace_an_earlier_pass
+    File.write(File.join(@bin, 'ends'), '65')
+    results('ios', passed: 5, failed: 1)
+    assert_failure_recorded 'ios'
+    ["\t Executed 4 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n",
+     "✘ Test run with 3 tests in 1 suite failed after 0.1 seconds with 1 issue.\n",
+     "Policy checks failed (status 1).\n"].each do |line|
+      File.write(File.join(@bin, 'package.log'), line)
+      assert_failure_recorded 'mac'
+    end
+  end
+
+  def test_an_interrupted_run_records_nothing
+    results('mac', passed: 5, failed: 1)
+    File.write(File.join(@bin, 'interrupt'), '')
+    assert_nothing_recorded record('mac'), 'The mac run was stopped'
+  end
+
+  def test_a_failure_on_github_blocks_a_pass
+    github(mac: 'failure')
+    assert_nothing_recorded record('mac'), 'did not pass. Fix it and push.', tested: false
+    # GitHub's own job failed while the tests ran here.
+    github
+    late = @answers.dup
+    github(mac: 'failure')
+    File.write(File.join(@bin, 'later.json'), JSON.generate(@answers))
+    @answers = late
+    assert_nothing_recorded record('mac'), 'did not pass. Fix it and push.'
+    assert_equal %w[--mac-only], lines('tested')
+  end
+
+  def test_only_a_stable_xcode_that_ci_could_pin_counts
+    %w[27.0.1 26.9 28.0].each do |version|
+      xcode(version)
+      assert_nothing_recorded record('mac'), 'Select Xcode 27.1 or a later release', tested: false
+    end
+    xcode('27.10')
+    assert record('mac').last.success?
+    FileUtils.rm(@receipt)
+    assert_nothing_recorded record('mac'), 'Betas and release candidates', tested: false
+  end
+
+  def test_only_the_real_merge_into_the_current_base_is_tested
+    git('checkout', '-q', '--orphan', 'other')
+    git('commit', '-qm', 'Unrelated')
+    unrelated = git('rev-parse', 'HEAD')
+    git('checkout', '-q', 'fix')
+    File.write(File.join(@repo, 'README'), 'extra')
+    extra = git('commit-tree', git('stash', 'create') + '^{tree}', '-m', 'Extra')
+    git('checkout', '-q', '.')
+    { @head => 'does not merge the newest commit', merge(@base) => 'does not merge the newest commit',
+      merge(@head, @base) => 'does not merge the newest commit', merge(@base, @head, unrelated) => 'does not merge the newest commit',
+      merge(unrelated, @head) => 'does not merge into main',
+      merge(@base, @head, tree: "#{extra}^{tree}") => 'holds more than the merge' }.each do |commit, reason|
+      tested(commit)
+      assert_nothing_recorded record('mac'), reason, tested: false
+    end
+    # Retargeted since its CI run.
+    tested(@commit)
+    @answers['pulls/7']['base']['ref'] = 'next/one'
+    @answers['git/ref/heads/next/one'] = { 'object' => { 'sha' => unrelated } }
+    assert_nothing_recorded record('mac'), 'does not merge into next/one', tested: false
   end
 
   def test_a_skipped_package_test_records_nothing
@@ -245,9 +345,6 @@ class RecordLocalPassTest < Minitest::Test
     @answers['user'] = 41
     assert_nothing_recorded record('mac'), 'Only the owner', tested: false
     github
-    @answers['check-runs/1/annotations'].first['message'].sub!(@commit, @head)
-    assert_nothing_recorded record('mac'), "is not GitHub's merge", tested: false
-    github
     @answers['check-runs/1/annotations'] = []
     assert_nothing_recorded record('mac'), 'does not name its commit', tested: false
   end
@@ -262,9 +359,22 @@ class RecordLocalPassTest < Minitest::Test
     github
     newer = @answers["actions/runs/#{RUN}"].merge('id' => RUN + 1, 'head_sha' => 'b' * 40)
     @answers['actions/workflows/ci.yml/runs']['workflow_runs'] << newer
+    @answers['actions/workflows/ci.yml/runs']['total_count'] = 2
+    @answers["actions/runs/#{RUN + 1}/attempts/1/jobs"] = { 'total_count' => 0, 'jobs' => [] }
     output, status = record('mac')
     assert status.success?, output
-    assert_includes output, 'A newer CI run replaced this one'
+    assert_includes output, 'A newer CI run or attempt replaced this one'
+    assert_equal 1, lines('posts').length
+  end
+
+  def test_a_run_that_starts_just_before_the_restart_is_left_alone
+    newer = @answers["actions/runs/#{RUN}"].merge('id' => RUN + 1)
+    changed = @answers.merge('actions/workflows/ci.yml/runs' => { 'total_count' => 1, 'workflow_runs' => [newer] })
+    File.write(File.join(@bin, 'newer-at-third.json'), JSON.generate(changed))
+    output, status = record('mac')
+    assert status.success?, output
+    assert_equal 3, lines('asked').length
+    assert_includes output, 'A newer CI run or attempt replaced this one'
     assert_equal 1, lines('posts').length
   end
 

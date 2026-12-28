@@ -739,7 +739,9 @@ abort 'The required check must use the tested gate' unless step['run'] == '/usr/
 workflow = YAML.load_file(ARGV.fetch(0))
 events = workflow.fetch('on', workflow[true])
 abort 'Main must not run duplicate CI' if events.key?('push')
-abort 'PR checks must not be path-filtered at workflow level' unless events.fetch('pull_request').keys == ['types']
+abort 'PR checks must not be path-filtered at workflow level' unless events.fetch('pull_request') == {
+  'types' => %w[opened synchronize reopened ready_for_review]
+}
 
 RUBY
 

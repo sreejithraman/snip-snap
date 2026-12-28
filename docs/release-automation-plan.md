@@ -26,7 +26,9 @@ tooling skips iOS. Unlisted tooling runs both test groups. Package-test-only
 changes skip iOS. Docs and release-feed changes need no Mac runners. The
 selection job always runs the repository-wide tracked-input policy and
 release-history checks, including for docs-only and feed-only PRs. The required gate rejects missing selections and
-failed or canceled work. Manual CI runs both groups.
+failed or canceled work, except a job GitHub never gave a Mac that has a
+[local pass](agents/workflow.md#sparing-githubs-macs). Drafts skip both groups and
+fail the gate. Manual CI runs both groups.
 
 Do not load signing files or release secrets. Official Mac and TestFlight betas
 start after merge to protected `main`, never from an unmerged PR.
