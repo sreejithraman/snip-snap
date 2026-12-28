@@ -141,6 +141,56 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(cancel.isHittable)
     }
 
+    func testEditingCardScrollsBelowTheBarWithLargeTextAndTheKeyboardInLandscape() throws {
+        continueAfterFailure = false
+        for size in [UIContentSizeCategory.accessibilityLarge, .accessibilityExtraExtraExtraLarge] {
+            XCUIDevice.shared.orientation = .portrait
+            let app = launchApp(contentSizeCategory: size)
+            try requireCompactSelector(in: app)
+            let composer = app.descendants(matching: .any)["composer-text"].firstMatch
+            XCTAssertTrue(composer.waitForExistence(timeout: 3))
+            composer.tap()
+            composer.typeText("Line 1")
+            app.buttons["composer-send"].tap()
+            let savedRow = row(named: "Line 1", in: app)
+            XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
+            try visibleTouchCenter(of: savedRow, in: app).tap()
+            let editor = app.descendants(matching: .any)["edit-snip-text"]
+            XCTAssertTrue(editor.waitForExistence(timeout: 3))
+
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let window = app.windows.firstMatch
+            let landscape = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in window.frame.width > window.frame.height }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 3), .completed)
+            if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { editor.tap() }
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+
+            let card = app.scrollViews["edit-snip-card"]
+            let keepsClear = XCTNSPredicateExpectation(
+                predicate: NSPredicate { [self] _, _ in card.frame.minY >= barBottom(in: app) }, object: nil)
+            let result = XCTWaiter.wait(for: [keepsClear], timeout: 3)
+            keepScreenshot(of: app, named: "Card With Keyboard \(size.rawValue)")
+            XCTAssertEqual(result, .completed, "The card's top is \(card.frame.minY); the bar ends at \(barBottom(in: app))")
+            // The scroll view's own frame continues under the keyboard, so check what it shows.
+            let save = app.buttons["edit-snip-save"]
+            XCTAssertTrue(save.isHittable, "Save shows first")
+            XCTAssertLessThanOrEqual(save.frame.maxY, app.keyboards.firstMatch.frame.minY)
+
+            let cancel = app.buttons["edit-snip-cancel"]
+            // Save can be taller than the card, so start inside the card's visible top.
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: save.frame.midX, dy: card.frame.minY + 20))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 240)))
+            keepScreenshot(of: app, named: "Card Scrolled To Its Header \(size.rawValue)")
+            XCTAssertTrue(cancel.isHittable, "Scrolling the card reaches Cancel")
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Scrolling the card keeps the keyboard")
+            cancel.tap()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
+            app.terminate()
+        }
+    }
+
     func testMarkdownSnipRendersAndPreservesSourceForEditingAndCopying() throws {
         continueAfterFailure = false
         let storeName = "markdown-\(UUID().uuidString)"
@@ -270,6 +320,37 @@ extension SnipSnapiOSUITests {
         app = launchApp(storeName: storeName, withCopyShareFixtures: true)
         XCTAssertTrue(row(named: "Copy mixed fixture saved", in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["compact-attachment-preview-sample.png"].exists)
+    }
+
+    func testRowMenuClosesAnUnchangedEditAndWaitsForAChangedOne() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        createSnip("Stays here", in: app)
+        createSnip("Goes away", in: app)
+        let editor = app.descendants(matching: .any)["edit-snip-text"]
+        let leaving = row(named: "Goes away", in: app)
+        let staying = row(named: "Stays here", in: app)
+
+        try visibleTouchCenter(of: leaving, in: app).tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        try visibleTouchCenter(of: leaving, in: app).press(forDuration: 1)
+        XCTAssertTrue(app.buttons["delete-context-snip"].waitForExistence(timeout: 3))
+        app.buttons["delete-context-snip"].tap()
+        XCTAssertTrue(leaving.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 3), "Deleting the open snip closes its unchanged edit")
+
+        try visibleTouchCenter(of: staying, in: app).tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 3))
+        try visibleTouchCenter(of: editor, in: app).tap()
+        editor.typeText(" edited")
+        try visibleTouchCenter(of: staying, in: app).press(forDuration: 1)
+        XCTAssertFalse(app.buttons["delete-context-snip"].waitForExistence(timeout: 1))
+        let completion = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "completion-")).firstMatch
+        let state = completion.value as? String
+        completion.tap()
+        XCTAssertFalse(editor.waitForNonExistence(timeout: 1))
+        XCTAssertEqual(completion.value as? String, state, "Done waits for the changed edit")
+        XCTAssertTrue((editor.value as? String)?.contains("edited") == true, "The changed edit stays open")
     }
 
     func testCreatesAndEditsTextSnip() throws {

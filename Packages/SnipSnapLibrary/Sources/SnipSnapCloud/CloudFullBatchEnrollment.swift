@@ -32,7 +32,7 @@ extension CloudFullBatchPlanner {
   ) -> CloudFullFetchOutcome {
     if fetched.databaseEvents.contains(where: isDestructiveReset) { return .destructiveReset }
     if hasMissingZone(fetched, ownedZones: ownedZones) { return .ownedZoneMissing }
-    guard fetchRecoveryKind(fetched) == nil else { return .incomplete }
+    guard fetchRecoveryKind(fetched) == nil, fetched.deferredFailure == nil else { return .incomplete }
     let recordZones = fetched.items.compactMap { item -> CloudZoneID? in
       guard case .record(let snapshot) = item else { return nil }
       return snapshot.id.zone
