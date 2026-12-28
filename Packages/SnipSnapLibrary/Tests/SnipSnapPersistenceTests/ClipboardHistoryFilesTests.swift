@@ -305,17 +305,17 @@ import SnipSnapCore
         try await folder.store().insert(text("kept", time: 1))
         let leftover = folder.url.appendingPathComponent("clipboard-content/staged-leftover")
         try Data("leftover".utf8).write(to: leftover)
-        let blocker = folder.url.appendingPathComponent("clipboard-quarantine-folder.json")
-        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
         let flushes = Mutex(false)
         let store = folder.store { step in
             if step == .barrierFlush || step == .fullFlush, !flushes.withLock({ $0 }) { throw POSIXError(.EIO) }
         }
         _ = try await store.load()
-        #expect(try folder.contains("leftover"))
+        #expect(try folder.contains("leftover"), "The history isn't flushed yet")
+        let blocker = folder.url.appendingPathComponent("clipboard-quarantine-folder.json")
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
         flushes.withLock { $0 = true }
         _ = try await store.load()
-        #expect(try folder.contains("leftover"))
+        #expect(try folder.contains("leftover"), "The set-aside history can't be read")
         try FileManager.default.removeItem(at: blocker)
         _ = try await store.load()
         #expect(try !folder.contains("leftover"), "The same store tries again")

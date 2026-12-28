@@ -643,14 +643,16 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
 
         let older = entry("first generation")
         let resume = DispatchSemaphore(value: 0)
-        let (isStaged, staged) = AsyncStream<Void>.makeStream()
+        let (isStaged, staged) = AsyncThrowingStream<Void, any Error>.makeStream()
         let otherCopy = ClipboardHistoryStore(url: client.store.url, onStep: { step in
             guard step == .indexStaged else { return }
             staged.finish()
             _ = resume.wait(timeout: .now() + 10)
         })
-        let saving = Task { try await otherCopy.insert(older) }
-        for await _ in isStaged {}
+        let saving = Task {
+            do { return try await otherCopy.insert(older) } catch { staged.finish(throwing: error); throw error }
+        }
+        for try await _ in isStaged {}
         let resetting = Task { try await client.sync.resetAccountBinding() }
         try await Task.sleep(for: .milliseconds(300))
         #expect(FileManager.default.fileExists(atPath: bindingURL.path), "The reset didn't wait")
