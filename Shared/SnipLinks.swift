@@ -64,7 +64,7 @@ enum SnipLinks {
         fragment.query = components.fragment
         return !((components.queryItems ?? []) + (fragment.queryItems ?? [])).contains { item in
             // Matching too much only means the pill shows the site's name.
-            item.value != nil && privateParameters.contains { item.name.localizedCaseInsensitiveContains($0) }
+            item.value != nil && privateParameters.contains { item.name.range(of: $0, options: .caseInsensitive) != nil }
         }
     }
 }

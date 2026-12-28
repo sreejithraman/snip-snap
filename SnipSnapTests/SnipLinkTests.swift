@@ -31,7 +31,7 @@ final class SnipLinksTests: XCTestCase {
         for refused in [
             "http://a.example", "https://localhost:3000", "https://printer.local", "https://192.168.1.1/admin", "https://[::1]/",
             "https://user:pass@a.example", "https://a.example/reset?token=abc", "https://a.example/login?auth_code=1",
-            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc", "https://a.example/?sessionId=abc",
+            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc", "https://a.example/?sessionId=abc", "https://a.example/?SESSION=abc",
             "https://a.example/welcome#access_token=abc", "https://printer.loc%61l/", "https://127.0.0.%31/", "https://0x7f.0.0.0x1/",
         ] {
             XCTAssertFalse(SnipLinks.allowsPreview(of: try XCTUnwrap(URL(string: refused))), refused)
@@ -183,16 +183,23 @@ final class LinkPreviewStoreTests: XCTestCase {
 
     func testTurningBackOnLoadsAgainWhileTheOldVisitStops() async throws {
         let site = Site()
+        site.result = LinkPreview(title: "Old")
         site.isSlow = true
         let store = store(site)
         store.request(link)
         try await wait("the visit starts") { site.holds.count == 1 }
         store.isEnabled = false
         store.isEnabled = true
-        store.request(link)
         site.isSlow = false
+        site.result = LinkPreview(title: "New")
+        store.request(link)
+        try await wait("the new preview is saved") { store.previews[link]?.title == "New" && savedFiles() == 1 }
+
+        site.result = LinkPreview(title: "Old")
         site.holds.removeFirst().resume()
-        try await wait("the new preview is saved") { store.previews[link] != nil && savedFiles() == 1 }
+        try await wait("the old visit ends") { site.cancelled == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.previews[link]?.title, "New")
         XCTAssertEqual(site.visits, [link, link])
     }
 
