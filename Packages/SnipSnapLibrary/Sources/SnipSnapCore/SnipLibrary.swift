@@ -451,6 +451,15 @@ public protocol SnipLibrary: Sendable {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate
 
+    /// Applies the command `decide` picks for the current library and reports what it changed.
+    /// Deciding nil changes nothing. After a change, attachment files that no snip uses are
+    /// removed, except the ones `retainingAttachments` names; nil removes none.
+    func performWithResult(
+        sortedBy sortMode: SnipSortMode,
+        retainingAttachments: SnipAttachmentRetention?,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult
+
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
 
     func previewTransferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
@@ -488,7 +497,68 @@ public protocol SnipLibrary: Sendable {
     func archive() async throws -> SnipLibraryArchive
 }
 
+/// A library's contents and the recovery scope of the store they came from.
+public struct ScopedSnipLibraryRead: Sendable {
+    public let snapshot: SnipLibrarySnapshot
+    public let recoveryScope: SnipRecoveryScope?
+
+    public init(snapshot: SnipLibrarySnapshot, recoveryScope: SnipRecoveryScope?) {
+        self.snapshot = snapshot
+        self.recoveryScope = recoveryScope
+    }
+}
+
+/// A library nothing has read yet. Its store can be replaced before the first read, so only that
+/// read can say which recovery scope the contents belong to.
+public struct UnreadSnipLibrary: Sendable {
+    public let library: any SnipLibrary
+    public let read: @Sendable (SnipSortMode) async throws -> ScopedSnipLibraryRead
+
+    public init(
+        library: any SnipLibrary,
+        read: @escaping @Sendable (SnipSortMode) async throws -> ScopedSnipLibraryRead
+    ) {
+        self.library = library
+        self.read = read
+    }
+
+    /// For a library whose store is never replaced.
+    public init(library: any SnipLibrary, recoveryScope: SnipRecoveryScope?) {
+        self.init(library: library) { sortMode in
+            ScopedSnipLibraryRead(
+                snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
+                recoveryScope: recoveryScope
+            )
+        }
+    }
+}
+
+/// Picks a command from the library it will change.
+public typealias SnipLibraryDecision = @Sendable (SnipLibrarySnapshot) throws -> SnipLibraryCommand?
+
+/// Names the attachments to keep, given the library before the change.
+public typealias SnipAttachmentRetention = @Sendable (SnipLibrarySnapshot) -> Set<UUID>
+
 public extension SnipLibrary {
+    func performWithResult(
+        sortedBy sortMode: SnipSortMode,
+        retainingAttachments: SnipAttachmentRetention?,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult {
+        let before = try await checkedSnapshot(sortedBy: sortMode)
+        guard let command = try decide(before) else {
+            return SnipLibraryCommandResult(before: before)
+        }
+        let update = try await perform(command, sortedBy: sortMode)
+        let result = SnipLibraryCommandResult(before: before, update: update)
+        if result.didChange, let retainingAttachments {
+            _ = try? await perform(
+                .pruneAttachments(retaining: retainingAttachments(before)), sortedBy: sortMode
+            )
+        }
+        return result
+    }
+
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot {
         throw SnipLibraryError.transferUnsupported
     }

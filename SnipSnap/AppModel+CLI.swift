@@ -53,14 +53,12 @@ extension AppModel {
                 return SnipCLIReceipt(request: request, status: .success,
                                       snips: [snip], lists: [list])
             }) {
-                let archive = try await session.checkedSnapshot(sortedBy: sortMode)
-                let listID = try selector.map { try cliList($0, in: archive.lists).id }
-                    ?? SnipList.inboxID
-                let update = try await session.performLibraryCommand(
-                    .add(content: content, origin: .agent, source: source, listID: listID,
-                         attachmentURLs: [], requestID: request.requestID, now: now),
-                    sortedBy: sortMode
-                )
+                let update = try await session.performLibraryCommand(sortedBy: sortMode) { library in
+                    let listID = try selector.map { try self.cliList($0, in: library.lists).id }
+                        ?? SnipList.inboxID
+                    return .add(content: content, origin: .agent, source: source, listID: listID,
+                                attachmentURLs: [], requestID: request.requestID, now: now)
+                }
                 guard case .add(.added) = update.outcome else {
                     throw SnipCLIRequestError.conflictingRequestID
                 }
@@ -259,7 +257,7 @@ extension AppModel {
         return try result.get()
     }
 
-    func cliList(_ selector: String, in lists: [SnipList]) throws -> SnipList {
+    nonisolated func cliList(_ selector: String, in lists: [SnipList]) throws -> SnipList {
         guard let list = SnipListNameAllocator.matching(selector, in: lists) else {
             throw SnipLibraryError.invalidList
         }

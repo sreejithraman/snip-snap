@@ -330,6 +330,16 @@ package actor SwiftDataSyncModePersistence {
 
   /// The only library later app assembly should retain.
   package func libraryForTransition(storeID: UUID) throws -> SwiftDataSnipLibrary {
+    try openLibrary(storeID: storeID, readsOnOpen: true)
+  }
+
+  /// Opens a store for one operation, which then does the only full read, or none if it needs
+  /// just the sync rows.
+  package func libraryForOneOperation(storeID: UUID) throws -> SwiftDataSnipLibrary {
+    try openLibrary(storeID: storeID, readsOnOpen: false)
+  }
+
+  private func openLibrary(storeID: UUID, readsOnOpen: Bool) throws -> SwiftDataSnipLibrary {
     if storeID == manifest.activeStoreID, let initialLocalLibrary { return initialLocalLibrary }
     guard let store = manifest.stores.first(where: { $0.id == storeID }) else {
       throw SyncModePersistenceError.missingStore
@@ -356,6 +366,7 @@ package actor SwiftDataSyncModePersistence {
         storeID: store.id
       ),
       checksCloudEnrollment: store.quarantinedNamespace == nil,
+      readsOnOpen: readsOnOpen,
       afterMutationBeforeSave: afterMutationBeforeSave,
       diagnostics: diagnostics
     )
