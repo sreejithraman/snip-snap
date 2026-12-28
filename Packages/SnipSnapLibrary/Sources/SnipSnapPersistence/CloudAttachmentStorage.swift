@@ -261,7 +261,9 @@ package enum CloudAttachmentTransition: Codable, Equatable, Sendable {
     systemFields: Data,
     payloadIdentity: CloudTextStorageIdentity
   )
-  case remoteMetadataDeleted(metadataIdentity: CloudTextStorageIdentity)
+  /// `expectedRevision` is set when a failed save, not a fetch, revealed the deletion. The
+  /// deletion then applies only while the publication and its file are unchanged.
+  case remoteMetadataDeleted(metadataIdentity: CloudTextStorageIdentity, expectedRevision: UInt64? = nil)
   case cleanupAccepted(identity: CloudTextStorageIdentity, expectedRevision: UInt64)
   case cleanupConflict(
     identity: CloudTextStorageIdentity, expectedRevision: UInt64, shadowData: Data

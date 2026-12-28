@@ -16,6 +16,7 @@ struct CloudFullAttachmentBatchPlanner {
   private let publicationByPayloadIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
+  private let snipsWithUnsentFiles: Set<UUID>
 
   init(
     dataZone: CloudZoneID,
@@ -27,6 +28,10 @@ struct CloudFullAttachmentBatchPlanner {
     snipHasUnsentEdit: @escaping (UUID) -> Bool
   ) {
     self.snipHasUnsentEdit = snipHasUnsentEdit
+    snipsWithUnsentFiles = Set(storage.publications.filter {
+      $0.isLocallyPresent
+        && (!$0.payloadAccepted || $0.metadataShadowData == nil || $0.priorPayloadIdentity != nil)
+    }.map(\.metadata.snipID))
     self.dataZone = dataZone
     self.payloadZone = payloadZone
     self.outboundOperations = outboundOperations
@@ -188,8 +193,8 @@ struct CloudFullAttachmentBatchPlanner {
               expectedRevision: local.revision
             ))
           }
-          if !snipAwaitsSave(local.metadata.snipID), hasNoFileEdit(local, sent: draft) {
-            return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
+          if !snipMayComeBack(local.metadata.snipID), hasNoFileEdit(local, sent: draft) {
+            return .handled(.remoteMetadataDeleted(metadataIdentity: identity, expectedRevision: local.revision))
           }
           return .handled(metadataUnknown(local))
         }
@@ -224,11 +229,11 @@ struct CloudFullAttachmentBatchPlanner {
     ))
   }
 
-  /// An edited snip the peer deleted comes back, and needs its attachments then.
-  private func snipAwaitsSave(_ snipID: UUID) -> Bool {
+  /// If the peer deleted the whole snip, an unsent edit or file brings it back with its attachments.
+  private func snipMayComeBack(_ snipID: UUID) -> Bool {
     switch sentItemResults[.snip(snipID, in: dataZone)] {
     case .saved, .conflict: false
-    default: snipHasUnsentEdit(snipID)
+    default: snipHasUnsentEdit(snipID) || snipsWithUnsentFiles.contains(snipID)
     }
   }
 
@@ -240,11 +245,12 @@ struct CloudFullAttachmentBatchPlanner {
       let base = try? CloudAttachmentRecordCodec.metadata(from: record, metadataZone: dataZone, payloadZone: payloadZone),
       let sent = try? CloudAttachmentRecordCodec.metadata(from: draft, metadataZone: dataZone, payloadZone: payloadZone)
     else { return false }
-    if let file = local.localSourceURL, (try? AttachmentFileIO.digest(at: file)) != base.sha256 { return false }
-    return [sent, local.metadata].allSatisfy {
+    let sameMetadata = [sent, local.metadata].allSatisfy {
       $0.snipID == base.snipID && $0.fileName == base.fileName && $0.contentType == base.contentType
         && $0.payloadIdentity == base.payloadIdentity && $0.sha256 == base.sha256 && $0.byteCount == base.byteCount
     }
+    guard sameMetadata, let file = local.localSourceURL else { return sameMetadata }
+    return (try? AttachmentFileIO.digest(at: file)) == base.sha256
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {

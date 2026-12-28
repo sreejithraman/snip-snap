@@ -175,7 +175,7 @@ struct CloudFullBatchPlanner {
       ($0.metadata.attachmentID, $0)
     })
     let deletedMetadata = Set(attachmentTransitions.compactMap { transition -> CloudTextStorageIdentity? in
-      if case .remoteMetadataDeleted(let identity) = transition { return identity }
+      if case .remoteMetadataDeleted(let identity, _) = transition { return identity }
       return nil
     })
     let incomingParents = Dictionary(attachmentTransitions.compactMap { transition -> (UUID, UUID)? in
