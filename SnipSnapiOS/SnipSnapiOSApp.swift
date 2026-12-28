@@ -11,6 +11,7 @@ struct SnipSnapiOSApp: App {
     @UIApplicationDelegateAdaptor(IOSRuntimeTraceDelegate.self) private var runtimeTraceDelegate
     @Environment(\.scenePhase) private var scenePhase
     private let sessions: IOSLibrarySessions
+    private let linkPreviews = LinkPreviewStore.live()
     private let uiTestAttachmentURLs: [URL]
     private let seedsCopyShareFixtures: Bool
     private let shareProcessToken: String?
@@ -97,6 +98,7 @@ struct SnipSnapiOSApp: App {
                 shareProcessToken: shareProcessToken
             )
             .environment(\.libraryAccounts, sessions.accounts)
+            .environment(\.linkPreviews, linkPreviews)
             .appFont(.body)
             .preferredColorScheme(Self.uiTestColorScheme)
             .task {

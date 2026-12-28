@@ -185,6 +185,7 @@ struct SnipCardRow: View {
                     isRecovered: isRecovered,
                     showsPin: false
                 )
+                SnipLinkPills(text: snip.content)
             }
         }
     }

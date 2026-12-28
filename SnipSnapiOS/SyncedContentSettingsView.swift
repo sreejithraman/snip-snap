@@ -11,6 +11,7 @@ struct SyncedContentSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.libraryAccounts) private var accounts
+    @Environment(\.linkPreviews) private var linkPreviews
     @ScaledMetric(relativeTo: .body) private var settingsIconWidth: CGFloat = 24
     @Bindable var model: SyncedContentSettingsModel
     var clipboard: IOSClipboardModel?
@@ -37,6 +38,16 @@ struct SyncedContentSettingsView: View {
                         settingsLabel("Haptics", systemImage: "waveform")
                     }
                     .accessibilityIdentifier("haptics-toggle")
+                }
+
+                if let linkPreviews {
+                    Section {
+                        LinkPreviewSettingToggle(store: linkPreviews) {
+                            settingsLabel("Show link previews", systemImage: "link")
+                        }
+                    } footer: {
+                        LinkPreviewSettingNote()
+                    }
                 }
 
                 Section(accounts?.accounts.isEmpty == false ? LibraryAccountMenu.deviceName : String(localized: "iCloud")) {

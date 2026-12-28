@@ -69,6 +69,7 @@ struct SnipSnapApp: App {
             .background(BackgroundWindowPlacement())
 #endif
             .environment(\.libraryAccounts, appDelegate.accounts)
+            .environment(\.linkPreviews, appDelegate.linkPreviews)
             .appFont(.body)
         }
         .defaultSize(width: 560, height: 500)
@@ -102,6 +103,7 @@ private struct SelectedLibraryCommands: Commands {
 }
 
 private struct AppSettingsContent: View {
+    @Environment(\.linkPreviews) private var linkPreviews
     @ObservedObject var model: AppModel
     let shortcutSettings: ShortcutSettings
     let syncedContentSettings: SyncedContentSettingsModel
@@ -126,6 +128,15 @@ private struct AppSettingsContent: View {
                     .accessibilityIdentifier("settings-appearance")
                 }
                 PanelUseSettingSection(use: coordinator.panelUse)
+                if let linkPreviews {
+                    Section {
+                        LinkPreviewSettingToggle(store: linkPreviews) { Text("Show link previews") }
+                    } header: {
+                        Text("Links")
+                    } footer: {
+                        LinkPreviewSettingNote()
+                    }
+                }
             }
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
@@ -171,6 +182,7 @@ private struct AppSettingsContent: View {
 
 @MainActor
 final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
+    let linkPreviews = LinkPreviewStore.live()
     let accounts: LibraryAccounts
     private var deviceModel: AppModel { coordinator.libraries.device }
     let shortcutSettings: ShortcutSettings
@@ -420,6 +432,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         .appFont(.body)
         .environment(\.libraryAccounts, accounts)
+        .environment(\.linkPreviews, linkPreviews)
         .environmentObject(shortcutSettings)
         let hostingView = PanelFileDropHostingView(
             rootView: rootView,
