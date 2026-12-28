@@ -216,9 +216,12 @@ final class PendingSnipSaves {
         await save(requestID, using: model)
     }
 
-    /// Moves a failed snip's attachments into `stagingDirectory` and returns its text and their new places,
-    /// or nil once it's no longer failed. Its folder stays until `discard`, once a draft holds them.
-    func takeBack(_ requestID: UUID, into stagingDirectory: URL) throws -> (content: String, attachments: [URL])? {
+    /// Moves a failed snip's attachments into `stagingDirectory` and returns its text, their new places, and the
+    /// names of those whose files are gone, or nil once it's no longer failed. Its folder stays until `discard`,
+    /// once a draft holds them.
+    func takeBack(
+        _ requestID: UUID, into stagingDirectory: URL
+    ) throws -> (content: String, attachments: [URL], missing: [String])? {
         guard let snip = snips.first(where: { $0.requestID == requestID && $0.phase == .failed }) else { return nil }
         // An attachment whose file is gone fails every retry, so the rest comes back without it.
         let attachments = snip.attachments.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -230,7 +233,8 @@ final class PendingSnipSaves {
         try Self.move(attachments, to: destinations)
         // A second tap before the list redraws finds nothing to take back.
         snips.removeAll { $0.requestID == requestID }
-        return (snip.content, destinations)
+        let missing = snip.attachments.filter { !attachments.contains($0) }.map(\.lastPathComponent)
+        return (snip.content, destinations, missing)
     }
 
     func discard(_ requestID: UUID) {

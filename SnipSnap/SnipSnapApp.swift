@@ -405,7 +405,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             await cloudServices.syncSession?.scheduleAutomaticSync()
         }
         let lifecycleScheduleAction: SnipSnapCloudLifecycleHooks.SyncAction = {
-            await scheduleAction()
+            await cloudServices.syncSession?.requestRemoteChanges()
             model.clipboardHistory.requestSync()
         }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks(
@@ -588,6 +588,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard mainPanel != nil else { return }
         accounts.foreground()
+        // A finished reload runs the lifecycle hook, which asks for remote changes.
         Task { await self.reloadActiveLibrary() }
     }
 
@@ -647,6 +648,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.reload()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:

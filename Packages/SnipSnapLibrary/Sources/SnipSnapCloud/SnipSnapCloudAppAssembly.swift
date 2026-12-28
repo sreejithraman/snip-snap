@@ -94,6 +94,7 @@ public enum SnipSnapCloudAppAssembly {
       synchronize: { try await lifecycle.synchronize() },
       retry: { try await lifecycle.retrySynchronization() },
       scheduleAutomaticSync: { try await lifecycle.scheduleAutomaticSync() },
+      requestRemoteChanges: { try await lifecycle.requestRemoteChanges() },
       enable: { try await lifecycle.enableICloudSync() },
       cancelEnable: { try await lifecycle.cancelPendingEnable() },
       disable: { choice in try await lifecycle.disableICloudSync(choice) },
@@ -239,6 +240,7 @@ public enum SnipSnapCloudAppAssembly {
     let session = SnipSnapCloudSyncSession(
       synchronize: { try await lifecycle.synchronize() },
       scheduleAutomaticSync: { try await lifecycle.scheduleAutomaticSync() },
+      requestRemoteChanges: { try await lifecycle.requestRemoteChanges() },
       enable: { try await lifecycle.enableICloudSync() },
       disable: { choice in try await lifecycle.disableICloudSync(choice) },
       activeLibrary: { try await lifecycle.activeLibrary() },
