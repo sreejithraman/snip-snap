@@ -630,6 +630,42 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
         #expect(try Data(contentsOf: bindingURL) == JSONEncoder().encode(second))
     }
+    /// Another copy of the Mac app can be inside its first save, with no history file there yet.
+    @Test func aFirstSaveInAnotherAppCopyIsSetAsideByAReset() async throws {
+        let first = namespaceKey(account: "account-A", generation: UUID())
+        let second = namespaceKey(account: "account-A", generation: UUID())
+        let firstCloud = ClipboardTestCloud(); let secondCloud = ClipboardTestCloud()
+        let client = ClipboardClient(makeTransport: { $0 == first ? firstCloud : secondCloud })
+        defer { try? FileManager.default.removeItem(at: client.root) }
+        let bindingURL = client.root.appendingPathComponent("clipboard-account-binding.json")
+        try await client.run(scope: first)
+        #expect(!FileManager.default.fileExists(atPath: client.store.url.path))
+
+        let older = entry("first generation")
+        let resume = DispatchSemaphore(value: 0)
+        let (isStaged, staged) = AsyncThrowingStream<Void, any Error>.makeStream()
+        let otherCopy = ClipboardHistoryStore(url: client.store.url, onStep: { step in
+            guard step == .indexStaged else { return }
+            staged.finish()
+            _ = resume.wait(timeout: .now() + 10)
+        })
+        let saving = Task {
+            do { return try await otherCopy.insert(older) } catch { staged.finish(throwing: error); throw error }
+        }
+        for try await _ in isStaged {}
+        let resetting = Task { try await client.sync.resetAccountBinding() }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(FileManager.default.fileExists(atPath: bindingURL.path), "The reset didn't wait")
+        resume.signal()
+        _ = try await saving.value
+        try await resetting.value
+
+        #expect(try await client.store.load().entries.isEmpty)
+        #expect(try await setAsideEntryIDs(in: client.root) == [[older.id]])
+        try await client.run(scope: second)
+        #expect(try await secondCloud.fetch().entries.isEmpty)
+        #expect(try Data(contentsOf: bindingURL) == JSONEncoder().encode(second))
+    }
     @Test func relaunchedServiceFollowsANewSyncGenerationAfterSettingHistoryAside() async throws {
         let first = namespaceKey(account: "account-A", generation: UUID())
         let second = namespaceKey(account: "account-A", generation: UUID())
