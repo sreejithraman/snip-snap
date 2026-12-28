@@ -420,6 +420,40 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForADeletedClipboardEntryUndoCanRestore() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        let copied = await model.placeOnClipboardNow(
+            .snips([snip]), feedback: .silent, to: history.pasteboard
+        )
+        XCTAssertTrue(copied)
+        history.pasteboard.clearContents()
+        model.deleteClipboardEntries([try XCTUnwrap(history.entries.first).id])
+        await history.flushPersistence()
+
+        // Changed past the model, so its Undo stays open.
+        _ = try await model.session.perform(
+            .update(
+                id: snip.id, content: snip.content, attachmentURLs: [], expectedUpdatedAt: nil, now: Date()
+            ),
+            sortedBy: .manual
+        )
+        try await addSnip(to: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        await model.performUndoAction(try XCTUnwrap(model.toast))
+        try await addSnip(to: model)
+        XCTAssertEqual(history.entries.first?.fileURLs, [stored])
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        model.deleteClipboardEntries([try XCTUnwrap(history.entries.first).id])
+        await history.flushPersistence()
+        model.closeSnackbar(try XCTUnwrap(model.toast))
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
     func testRemovingAnAttachmentKeepsItsFileForAnOpenInlineEdit() async throws {
         let (model, snip, stored) = try await modelWithStoredAttachment()
         let opened = await model.beginEditing(snip.id)
@@ -433,6 +467,7 @@ extension AppModelTests {
             ),
             sortedBy: .manual
         )
+        try await addSnip(to: model)
         XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
 
         model.cancelEditing()
@@ -474,6 +509,8 @@ extension AppModelTests {
     private func removeAttachments(from snip: Snip, in model: AppModel) async throws {
         let edited = await model.update(id: snip.id, content: snip.content, attachmentURLs: [])
         XCTAssertTrue(edited)
+        // A change keeps the files it drops; the next one removes them if nothing uses them.
+        try await addSnip(to: model)
     }
 
     @MainActor

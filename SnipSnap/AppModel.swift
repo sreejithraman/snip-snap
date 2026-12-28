@@ -533,7 +533,10 @@ final class AppModel: ObservableObject {
         self.diagnostics = diagnostics
         self.publishShareDestinations = publishShareDestinations
         legacyDraftCount = composerDrafts.unattributedLegacyDrafts().count
-        attachmentFilesInUse.filesInInlineEdit = { [weak self] in self?.inlineEditAttachments ?? [] }
+        attachmentFilesInUse.filesHeldOnScreen = { [weak self] in
+            guard let self else { return [] }
+            return inlineEditAttachments + (clipboardUndo?.deletion.entries.flatMap(\.fileURLs) ?? [])
+        }
         presentError(
             initialError,
             operation: "app.startup",

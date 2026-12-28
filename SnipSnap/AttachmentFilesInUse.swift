@@ -7,7 +7,8 @@ import SnipSnapCore
 final class AttachmentFilesInUse {
     private let drafts: ComposerDraftStore
     private let history: ClipboardHistory
-    var filesInInlineEdit: () -> [URL] = { [] }
+    /// Files in an open inline edit or a deletion the user can still undo.
+    var filesHeldOnScreen: () -> [URL] = { [] }
 
     init(drafts: ComposerDraftStore, history: ClipboardHistory) {
         self.drafts = drafts
@@ -20,7 +21,7 @@ final class AttachmentFilesInUse {
         guard let filesInHistory = await history.filesInUse(),
               let offered = history.pasteboard.pasteboardItems,
               !offered.contains(where: { $0.types.contains(.fileURL) }) else { return nil }
-        let files = Array(drafts.attachmentURLs) + filesInHistory + filesInInlineEdit()
+        let files = Array(drafts.attachmentURLs) + filesInHistory + filesHeldOnScreen()
         // A stored file's folder is named for its attachment.
         return Set(files.compactMap { UUID(uuidString: $0.deletingLastPathComponent().lastPathComponent) })
     }

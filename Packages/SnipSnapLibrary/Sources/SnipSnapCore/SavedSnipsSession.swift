@@ -67,7 +67,8 @@ public struct SavedSnipsDoneChange: Sendable {
 }
 
 /// Owns saved-snips changes and their short Undo windows. A change that alters the library ends the
-/// window and removes attachment files nothing refers to; a failed command or no-op keeps both.
+/// window and removes attachment files that nothing referred to before it; a failed command or no-op
+/// keeps both.
 /// `attachmentsInUse` names attachments whose files something besides a snip still points at. Nil
 /// means that's unknown, so nothing is removed.
 /// Callers that change snips hold `withExclusiveAccess` so changes can't interleave.
@@ -191,9 +192,6 @@ public actor SavedSnipsSession {
         if result.didChange {
             pendingDoneUndo = nil
             pendingDeletion = nil
-            let before = Set(result.before.snips.flatMap(\.attachments).map(\.id))
-            let after = Set(result.update.snapshot.snips.flatMap(\.attachments).map(\.id))
-            if !before.isSubset(of: after) { await pruneAttachments(sortedBy: sortMode) }
         }
         return result
     }
@@ -406,8 +404,8 @@ public actor SavedSnipsSession {
     }
 
     /// The library removes unused files in the same step as a change, so what's in use is asked first.
-    /// Someone can start using a file while that change saves, so the change keeps every file its
-    /// snips had. Undo needs those too.
+    /// Someone can start using a file until the app shows that change, so the change keeps every file
+    /// its snips had. Undo needs those too. A later change removes the ones still unused.
     private func attachmentRetention() async -> SnipAttachmentRetention? {
         guard let inUse = await attachmentsInUse() else { return nil }
         return { before in
