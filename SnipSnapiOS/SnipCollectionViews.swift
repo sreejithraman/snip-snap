@@ -107,7 +107,7 @@ struct SnipCollectionView: View {
         .attachmentPreview($selectedPreviewURL, in: previewURLs)
         .modifier(CollectionScreenPresentation(
             title: isEditingList ? "" : displayedList.name,
-            titleColor: displayedList.accent.color,
+            titleColor: displayedList.accent.titleColor,
             showsControls: !model.isSearchPresented,
             recedesControls: showsListEditor,
             trailingControls: ListViewOptionsMenu(model: model),
@@ -301,7 +301,7 @@ struct SnipCollectionView: View {
             || !model.canReorderVisibleSnips || !pending.isEmpty
         return List {
             if case .shared = navigationBar {
-                PageTitleRow(title: displayedList.name, color: displayedList.accent.color, isHidden: isEditingList)
+                PageTitleRow(title: displayedList.name, color: displayedList.accent.titleColor, isHidden: isEditingList)
             }
             ForEach(recoveries) { recovery in
                 Button {

@@ -7,6 +7,33 @@ import SwiftUI
 @testable import SnipSnap
 
 final class SnipListModelsTests: XCTestCase {
+    func testListTitlesReadOnALightBackground() {
+        var light = EnvironmentValues()
+        light.colorScheme = .light
+        for preset in SnipListColorPreset.allCases {
+            let color = SnipListAppearance(preset: preset).titleColor.resolve(in: light)
+            let luminance = 0.2126 * color.linearRed + 0.7152 * color.linearGreen + 0.0722 * color.linearBlue
+            // 3:1 against white is the WCAG minimum for large text.
+            XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 2.99, "\(preset)")
+        }
+    }
+
+    func testListTitlesKeepAColorThatAlreadyReads() {
+        var light = EnvironmentValues()
+        light.colorScheme = .light
+        let appearance = SnipListAppearance(preset: .blue)
+        XCTAssertEqual(appearance.titleColor.resolve(in: light), appearance.color.resolve(in: light))
+    }
+
+    func testListTitlesKeepTheListColorInDarkMode() {
+        var dark = EnvironmentValues()
+        dark.colorScheme = .dark
+        for preset in SnipListColorPreset.allCases {
+            let appearance = SnipListAppearance(preset: preset)
+            XCTAssertEqual(appearance.titleColor.resolve(in: dark), appearance.color.resolve(in: dark), "\(preset)")
+        }
+    }
+
     @MainActor
     func testSelectionDragPreviewUsesThePreparedSourceCardAndKeepsTheFullExport() async {
         let first = Snip(content: "**Drag First**", origin: .quickEntry)

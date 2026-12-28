@@ -6,7 +6,7 @@ Snip Snap floats over other apps, so its chrome must remain clear over backgroun
 
 ## Decision
 
-Use macOS 26 Liquid Glass for top-level panel controls and navigation. Put nearby custom glass in a shared `GlassEffectContainer` when they form one visual group. Use named semantic color roles for text, state, edges, cards, and actions. Let native glass adapt to its backdrop and the selected System, Light, or Dark appearance. Do not add a window-wide blur plate to the main panel or draw a custom halo. Keep content cards as a separate content surface.
+Use macOS 26 Liquid Glass for top-level panel controls and navigation. Put nearby custom glass in a shared `GlassEffectContainer` when they form one visual group. Use named semantic color roles for text, state, edges, cards, and actions. Let native glass adapt to its backdrop and the selected System, Light, or Dark appearance. Do not add a window-wide blur plate to the main panel or draw a custom halo. Keep content cards as a separate content surface; [ADR 0034](0034-show-mac-rows-flat-like-ios.md) replaces them with flat rows for saved snips and clipboard entries.
 
 The pinned header and small secondary controls share the `NestedGlassTint` color asset. Its light variant uses about 10% black; its dark variant uses 20% black. The composer uses regular interactive glass. Text and Send occupy separate slots in a bottom-aligned row. The input background and Send use separate glass containers to keep their presses separate. Keep the input's corner radius consistent with the Send capsule and its inset at every text height.
 

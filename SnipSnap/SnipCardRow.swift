@@ -42,9 +42,11 @@ struct SnipCardRow: View {
     var body: some View {
         PanelContentCard(
             state: PanelContentCardState(
-                isSelected: isSelected,
+                // The raised card marks the row being edited; a selection fill would gray it.
+                isSelected: isSelected && !isEditing,
                 isSubdued: snip.isDone && !snip.isPinned && !isEditing
-            )
+            ),
+            surface: isEditing ? .card : .row
         ) {
             if snip.isPinned {
                 PanelUseReader(useSource) { label in

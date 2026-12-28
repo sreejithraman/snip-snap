@@ -857,7 +857,7 @@ struct InlineListEditor: View {
 
                 TextField(list.displayName, text: $draft.name)
                     .appFont(.title, weight: .bold)
-                    .foregroundStyle(draftPreview.accent.color)
+                    .foregroundStyle(draftPreview.accent.titleColor)
                     .textFieldStyle(.plain)
                     .lineLimit(1)
                     .textInputAutocapitalization(.words)

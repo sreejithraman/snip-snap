@@ -139,9 +139,50 @@ enum PinnedListHeaderSurface {
     }
 }
 
+enum PanelListHeaderStyle {
+    /// The page's own title: large in its list's color, compact once the page scrolls.
+    case page(Color)
+    /// One group among several, such as a list's matches in Search.
+    case section
+}
+
+private enum PanelListHeaderMetrics {
+    /// Stays the same while the title shrinks, so scrolling never shifts the rows.
+    static let pageHeight: CGFloat = 48
+    static let largeTitleSize = NSFont.preferredFont(forTextStyle: .title1).pointSize
+    static let compactTitleSize = NSFont.preferredFont(forTextStyle: .headline).pointSize
+}
+
+/// Resizes and recolors one title in place; switching between two texts would crossfade them.
+nonisolated private struct PanelListTitleStyle: ViewModifier, Animatable {
+    /// 0 is the compact title, 1 the large one.
+    var progress: CGFloat
+    let compactSize: CGFloat
+    let largeSize: CGFloat
+    let largeColor: Color
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let size = compactSize + (largeSize - compactSize) * progress
+        // Half points keep the shared font cache small.
+        content
+            .font(AppTypography.font(size: (size * 2).rounded() / 2, weight: .bold))
+            .foregroundStyle(Color.primary.mix(with: largeColor, by: progress))
+            // Otherwise each font change crossfades the old and new text.
+            .contentTransition(.identity)
+    }
+}
+
 struct PanelListHeader<Actions: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
+    let style: PanelListHeaderStyle
     let hasScrolledFromTop: Bool
+    let dragSessionController: PanelDragSessionController
     private let actions: Actions
 
     private var backgroundShape: UnevenRoundedRectangle {
@@ -156,11 +197,15 @@ struct PanelListHeader<Actions: View>: View {
 
     init(
         _ title: String,
+        style: PanelListHeaderStyle = .section,
         hasScrolledFromTop: Bool,
+        dragSessionController: PanelDragSessionController,
         @ViewBuilder actions: () -> Actions
     ) {
         self.title = title
+        self.style = style
         self.hasScrolledFromTop = hasScrolledFromTop
+        self.dragSessionController = dragSessionController
         self.actions = actions()
     }
 
@@ -168,8 +213,13 @@ struct PanelListHeader<Actions: View>: View {
         let showsPinnedSurface = hasScrolledFromTop
         HStack(spacing: SnipSnapSpacing.relatedContent) {
             Text(title)
-                .appFont(.headline)
-                .foregroundStyle(SnipSnapColors.textPrimary)
+                .modifier(PanelListTitleStyle(
+                    progress: isLarge ? 1 : 0,
+                    compactSize: PanelListHeaderMetrics.compactTitleSize,
+                    largeSize: PanelListHeaderMetrics.largeTitleSize,
+                    largeColor: pageColor
+                ))
+                .lineLimit(1)
             Spacer(minLength: SnipSnapSpacing.relatedContent)
             actions
         }
@@ -180,7 +230,7 @@ struct PanelListHeader<Actions: View>: View {
         )
         .frame(
             maxWidth: .infinity,
-            minHeight: PanelControlMetrics.floatingRowHeight,
+            minHeight: isLarge ? PanelListHeaderMetrics.pageHeight : PanelControlMetrics.floatingRowHeight,
             alignment: .leading
         )
         .background {
@@ -202,13 +252,40 @@ struct PanelListHeader<Actions: View>: View {
                 }
                 .allowsHitTesting(false)
             PanelDragRegion()
+            // Covers only the drawn bar: rows show in the space the compact title leaves.
+            PanelDragBlockingRegion(controller: dragSessionController)
         }
+        .frame(minHeight: reservedHeight, alignment: .top)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isLarge)
+    }
+
+    private var isLarge: Bool {
+        if case .page = style { return !hasScrolledFromTop }
+        return false
+    }
+
+    private var reservedHeight: CGFloat? {
+        if case .page = style { return PanelListHeaderMetrics.pageHeight }
+        return nil
+    }
+
+    private var pageColor: Color {
+        if case .page(let color) = style { return color }
+        return .primary
     }
 }
 
 extension PanelListHeader where Actions == EmptyView {
-    init(_ title: String, hasScrolledFromTop: Bool) {
-        self.init(title, hasScrolledFromTop: hasScrolledFromTop) { EmptyView() }
+    init(
+        _ title: String,
+        style: PanelListHeaderStyle = .section,
+        hasScrolledFromTop: Bool,
+        dragSessionController: PanelDragSessionController
+    ) {
+        self.init(
+            title, style: style, hasScrolledFromTop: hasScrolledFromTop,
+            dragSessionController: dragSessionController
+        ) { EmptyView() }
     }
 }
 
