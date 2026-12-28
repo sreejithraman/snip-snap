@@ -202,8 +202,8 @@ final class IOSShareImportTests: IOSModelTestCase {
 
         await session.foreground()
 
-        let scheduled = await TestReadiness.wait { await cloudSession.scheduleCount() > 0 }
-        XCTAssertTrue(scheduled)
+        let requested = await TestReadiness.wait { await cloudSession.remoteChangeRequests() > 0 }
+        XCTAssertTrue(requested)
         let syncCount = await cloudSession.syncCount()
         let remoteChangeRequests = await cloudSession.remoteChangeRequests()
         XCTAssertEqual(syncCount, 0)
