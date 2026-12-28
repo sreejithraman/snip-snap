@@ -182,11 +182,17 @@ class RecordLocalPass
     end
     raise
   ensure
-    if @user_folders
-      FileUtils.rm_rf(@user_folders)
-      kept = @user_folders.select { |folder| File.exist?(folder) }
-      warn "Could not remove #{kept.join(', ')}." unless kept.empty?
+    remove_user_folders(@user_folders) if @user_folders
+  end
+
+  # One item at a time, because macOS lets nothing remove the TemporaryItems folder that apps use here.
+  def remove_user_folders(folders)
+    folders.each do |folder|
+      Dir.children(folder).each { |name| FileUtils.rm_rf(File.join(folder, name)) }
+      Dir.rmdir(folder) if Dir.empty?(folder)
     end
+    kept = folders.select { |folder| File.exist?(folder) }
+    warn "macOS kept part of #{kept.join(', ')}." unless kept.empty?
   end
 
   # macOS ignores TMPDIR when an app asks for its temporary folder. This suffix instead gives everything

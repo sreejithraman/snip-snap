@@ -56,6 +56,11 @@ class RecordLocalPassTest < Minitest::Test
         cp "$bin/$group-tests.json" "$result/tests"
     fi
     if [[ "$group" == mac ]]; then cat "$bin/package.log"; fi
+    if [[ -f "$bin/protect" ]]; then
+        mkdir "$TMPDIR/A" "$TMPDIR/TemporaryItems" "$TMPDIR/Z"
+        touch "$TMPDIR/TemporaryItems/item"
+        chmod 000 "$TMPDIR/TemporaryItems"
+    fi
     if [[ -f "$bin/later.json" ]]; then mv "$bin/later.json" "$bin/answers.json"; fi
     if [[ -f "$bin/interrupt" ]]; then kill -TERM $PPID; sleep 5; fi
     if [[ -f "$bin/edit" ]]; then echo changed > README; fi
@@ -248,6 +253,17 @@ class RecordLocalPassTest < Minitest::Test
       # Only the run's own folders go.
       assert_equal %w[DARWIN_USER_TEMP_DIR/existing], Dir.glob('*/*', base: @user)
     end
+  end
+
+  def test_an_item_macos_protects_does_not_keep_the_others
+    FileUtils.touch(File.join(@bin, 'protect'))
+    output, = record('mac')
+    kept = Dir.glob('DARWIN_USER_TEMP_DIR/snip-snap-*/*', base: @user)
+    assert_equal ['TemporaryItems'], kept.map { |path| File.basename(path) }
+    assert_equal 1, lines('posts').grep(/state=success/).length, output
+    assert_includes output, 'macOS kept part of'
+  ensure
+    FileUtils.chmod(0o700, Dir.glob(File.join(@user, 'DARWIN_USER_TEMP_DIR/snip-snap-*/TemporaryItems')))
   end
 
   def test_recorded_passes_restart_a_check_that_still_needs_it
