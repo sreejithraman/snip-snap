@@ -132,8 +132,17 @@ struct PanelContentCardState: Equatable {
     var isSubdued = false
 }
 
+enum PanelContentCardSurface {
+    /// Raised off the panel: drag images, notices and a row being edited.
+    case card
+    /// Flat on the panel, with a fill only while selected.
+    case row
+}
+
 struct PanelContentCard<Leading: View, Main: View>: View {
+    @Environment(\.colorSchemeContrast) private var contrast
     let state: PanelContentCardState
+    let surface: PanelContentCardSurface
     let alignment: VerticalAlignment
     private let hasLeading: Bool
     private let leading: Leading
@@ -141,11 +150,13 @@ struct PanelContentCard<Leading: View, Main: View>: View {
 
     init(
         state: PanelContentCardState = .init(),
+        surface: PanelContentCardSurface = .card,
         alignment: VerticalAlignment = .top,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder main: () -> Main
     ) {
         self.state = state
+        self.surface = surface
         self.alignment = alignment
         hasLeading = true
         self.leading = leading()
@@ -169,27 +180,44 @@ struct PanelContentCard<Leading: View, Main: View>: View {
         }
         .padding(SnipSnapSpacing.cardContentInset)
         .background {
-            shape
-                .fill(.regularMaterial)
-                .overlay {
-                    if state.isSelected {
-                        shape.fill(SnipSnapTheme.selectionFill)
-                    }
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        edge.color,
-                        lineWidth: edge.width
-                    )
-                }
-                .shadow(
-                    color: SnipSnapColors.contentCardShadow(isSelected: state.isSelected),
-                    radius: state.isSelected ? 8 : 7,
-                    y: 3
-                )
+            switch surface {
+            case .card: cardSurface
+            case .row: if state.isSelected { rowSelection }
+            }
         }
         .contentShape(shape)
         .opacity(state.isSubdued ? SnipSnapColors.doneCardOpacity : 1)
+    }
+
+    private var cardSurface: some View {
+        shape
+            .fill(.regularMaterial)
+            .overlay {
+                if state.isSelected {
+                    shape.fill(SnipSnapTheme.selectionFill)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    edge.color,
+                    lineWidth: edge.width
+                )
+            }
+            .shadow(
+                color: SnipSnapColors.contentCardShadow(isSelected: state.isSelected),
+                radius: state.isSelected ? 8 : 7,
+                y: 3
+            )
+    }
+
+    private var rowSelection: some View {
+        shape
+            .fill(SnipSnapTheme.selectionFill)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(edge.color, lineWidth: edge.width)
+                }
+            }
     }
 
     private var shape: RoundedRectangle {
@@ -211,6 +239,7 @@ extension PanelContentCard where Leading == EmptyView {
         @ViewBuilder main: () -> Main
     ) {
         self.state = state
+        surface = .card
         self.alignment = alignment
         hasLeading = false
         leading = EmptyView()

@@ -44,7 +44,8 @@ struct SnipCardRow: View {
             state: PanelContentCardState(
                 isSelected: isSelected,
                 isSubdued: snip.isDone && !snip.isPinned && !isEditing
-            )
+            ),
+            surface: isEditing ? .card : .row
         ) {
             if snip.isPinned {
                 PanelUseReader(useSource) { label in

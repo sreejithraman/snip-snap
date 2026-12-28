@@ -187,7 +187,7 @@ struct ClipboardListView: View {
                     .padding(.top, PanelListMetrics.verticalContentInset)
                     .padding(.bottom, PanelOverlayLayout.listBottomPadding(composerHeight: 0))
                 } header: {
-                    PanelListHeader("Clipboard", hasScrolledFromTop: hasScrolledFromTop) {
+                    PanelListHeader("Clipboard", style: .page(.primary), hasScrolledFromTop: hasScrolledFromTop) {
                         if model.clipboardViewOptions.contentType != .all {
                             ClearClipboardTypeButton(selection: $model.clipboardViewOptions.contentType)
                         }
@@ -640,7 +640,11 @@ struct ClipboardEntryRow: View {
     }
 
     var body: some View {
-        PanelContentCard(state: .init(isSelected: isSelected), alignment: .top) {
+        PanelContentCard(
+            state: .init(isSelected: isSelected),
+            surface: editor == nil ? .row : .card,
+            alignment: .top
+        ) {
             PanelUseReader(useSource) { label in
                 PanelCopySlot(
                     isCopied: isShowingCopyConfirmation,

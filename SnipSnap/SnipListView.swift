@@ -155,7 +155,7 @@ struct SnipListView: View {
                                 }
                             }
                         } header: {
-                            listSectionHeader(displayedList.displayName)
+                            listSectionHeader(displayedList.displayName, style: .page(displayedList.accent.titleColor))
                         }
                     }
                     if !clipboardEntries.isEmpty {
@@ -312,8 +312,8 @@ struct SnipListView: View {
             )
     }
 
-    private func listSectionHeader(_ title: String) -> some View {
-        PanelListHeader(title, hasScrolledFromTop: hasScrolledFromTop)
+    private func listSectionHeader(_ title: String, style: PanelListHeaderStyle = .section) -> some View {
+        PanelListHeader(title, style: style, hasScrolledFromTop: hasScrolledFromTop)
             .background {
                 PanelDragBlockingRegion(
                     controller: dragSessionController

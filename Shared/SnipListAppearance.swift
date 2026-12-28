@@ -41,16 +41,50 @@ struct SnipListAppearance {
     }
 
     var color: Color {
-        guard let pair = preset?.color else { return .primary }
+        guard let color = preset?.color else { return .primary }
+        return Self.adaptive(light: Self.components(color.light), dark: Self.components(color.dark))
+    }
+
+    /// The list color for a large title: light colors darken until they read on a light background.
+    var titleColor: Color {
+        guard let color = preset?.color else { return .primary }
+        return Self.adaptive(
+            light: Self.darkened(Self.components(color.light), maximumLuminance: Self.titleMaximumLuminance),
+            dark: Self.components(color.dark)
+        )
+    }
+
+    /// 3:1 against white, the WCAG minimum for large text.
+    private static let titleMaximumLuminance: CGFloat = 1.05 / 3 - 0.05
+
+    private static func darkened(
+        _ components: (CGFloat, CGFloat, CGFloat), maximumLuminance: CGFloat
+    ) -> (CGFloat, CGFloat, CGFloat) {
+        func linear(_ value: CGFloat) -> CGFloat {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        func encoded(_ value: CGFloat) -> CGFloat {
+            value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+        }
+        let (r, g, b) = (linear(components.0), linear(components.1), linear(components.2))
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        guard luminance > maximumLuminance else { return components }
+        let scale = maximumLuminance / luminance
+        return (encoded(r * scale), encoded(g * scale), encoded(b * scale))
+    }
+
+    private static func adaptive(
+        light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)
+    ) -> Color {
 #if os(macOS)
         return Color(nsColor: NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let (r, g, b) = Self.components(dark ? pair.dark : pair.light)
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let (r, g, b) = isDark ? dark : light
             return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
         })
 #else
         return Color(uiColor: UIColor { traits in
-            let (r, g, b) = Self.components(traits.userInterfaceStyle == .dark ? pair.dark : pair.light)
+            let (r, g, b) = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: r, green: g, blue: b, alpha: 1)
         })
 #endif
