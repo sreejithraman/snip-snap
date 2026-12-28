@@ -185,7 +185,7 @@ final class SnipCLIAppReadinessTests: XCTestCase {
       launch: { _, _ in
         await system.launch()
         // The app isn't visible yet when the second command looks for it.
-        while await !system.secondHasTried { try await Task.sleep(for: .milliseconds(1)) }
+        await Self.wait(for: "the second command to look") { await system.secondHasTried }
         try await newApp.beginAppSession(current)
         try await newApp.publishActiveScopeToken("local")
         await system.register(
@@ -195,7 +195,7 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     )
     let second = SnipCLIApplicationRuntime(
       applications: { _ in
-        while await system.launches == 0 { try? await Task.sleep(for: .milliseconds(1)) }
+        await Self.wait(for: "the first launch") { await system.launches > 0 }
         return await system.applications
       },
       launch: { _, _ in
@@ -216,6 +216,16 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     XCTAssertEqual(ready.map { $0?.instance }, [current, current])
     let launches = await system.launches
     XCTAssertEqual(launches, 1)
+  }
+
+  /// Gives up after five seconds, so a broken launch fails the test instead of hanging it.
+  private static func wait(for event: String, until isDone: @Sendable () async -> Bool) async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while await !isDone() {
+      guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(1))) != nil else {
+        return XCTFail("Stopped waiting for \(event).")
+      }
+    }
   }
 
   private actor SlowLaunch {
