@@ -454,6 +454,38 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForACopyStillBeingPrepared() async throws {
+        let exportGate = PausingPasteboardExportPreparer()
+        let (model, snip, stored) = try await modelWithStoredAttachment(
+            preparePasteboardExport: exportGate.prepare
+        )
+        let pasteboard = model.clipboardHistory.pasteboard
+        let copying = Task { await model.placeOnClipboardNow(.snips([snip]), feedback: .silent, to: pasteboard) }
+        await exportGate.waitUntilPreparationStarts()
+
+        try await removeAttachments(from: snip, in: model)
+        await exportGate.release()
+
+        let copied = await copying.value
+        XCTAssertTrue(copied)
+        XCTAssertEqual(model.clipboardHistory.entries.first?.fileURLs, [stored])
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileWhileACaptureHoldsTheClipboard() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let capture = model.clipboardHistory.beginSuppression()
+
+        try await removeAttachments(from: snip, in: model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+
+        model.clipboardHistory.endSuppression(capture)
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
     func testRemovingAnAttachmentKeepsItsFileForAnOpenInlineEdit() async throws {
         let (model, snip, stored) = try await modelWithStoredAttachment()
         let opened = await model.beginEditing(snip.id)
@@ -477,7 +509,10 @@ extension AppModelTests {
 
     @MainActor
     private func modelWithStoredAttachment(
-        clipboardHistoryData: Data? = nil
+        clipboardHistoryData: Data? = nil,
+        preparePasteboardExport: @escaping @Sendable (String, [URL]) async throws -> SnipPasteboardExport = {
+            try await SnipPasteboardExport.preparingClipboardExport(text: $0, attachmentURLs: $1)
+        }
     ) async throws -> (AppModel, Snip, stored: URL) {
         let root = try storeURL().deletingLastPathComponent()
         let source = root.appendingPathComponent("stored.txt")
@@ -499,7 +534,10 @@ extension AppModelTests {
             defaults: defaults(),
             storeURL: historyURL
         )
-        let model = AppModel(library: library, defaults: defaults(), clipboardHistory: history)
+        let model = AppModel(
+            library: library, defaults: defaults(), clipboardHistory: history,
+            preparePasteboardExport: preparePasteboardExport
+        )
         await model.reload()
         await history.waitForInitialLoad()
         return (model, snip, stored)

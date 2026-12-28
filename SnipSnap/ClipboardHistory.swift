@@ -982,9 +982,11 @@ final class ClipboardHistory: ObservableObject {
     }
 
     /// Files the history needs, including what another copy of the app saved. Nil when that's
-    /// unknown: the history can't be read, or it's being set aside while new copies wait.
+    /// unknown: the history can't be read, it's being set aside while new copies wait, or a capture
+    /// is holding the clipboard's contents to put back.
     func filesInUse() async -> [URL]? {
-        guard let stored = try? await sharedStore.load(), handoff == .none else { return nil }
+        guard let stored = try? await sharedStore.load(), handoff == .none,
+              captureHolds.suppressions.isEmpty else { return nil }
         return (stored.entries + entries + restoring.values.flatMap(\.entries)).flatMap(\.fileURLs)
     }
 
