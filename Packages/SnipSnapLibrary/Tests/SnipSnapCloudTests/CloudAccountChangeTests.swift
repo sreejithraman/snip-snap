@@ -92,7 +92,9 @@ final class CloudAccountChangeTests: XCTestCase {
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
       XCTAssertNil(kept.transition)
-      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      // The refresh downloads before the copy, where the account switches.
+      XCTAssertEqual(results.withLock { $0 },
+        choice == .refreshThenCopy ? [.contentUpdated, .iCloudAccountChanged] : [.iCloudAccountChanged])
       do {
         _ = try await fixture.lifecycle.enableICloudSync()
         XCTFail("Another account must not enroll the kept library")
