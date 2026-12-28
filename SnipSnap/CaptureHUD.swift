@@ -10,8 +10,10 @@ final class CaptureHUDController {
     }
 
     private let panel: NSPanel
+    private let placement: FloatingPanelPlacement
     private var dismissWorkItem: DispatchWorkItem?
-    init() {
+    init(placement: FloatingPanelPlacement = .activeScreen) {
+        self.placement = placement
         panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 310, height: 58),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -45,16 +47,7 @@ final class CaptureHUDController {
                 .appFont(.body)
         )
         panel.contentView = hostingView
-        if let screen = NSScreen.main {
-            let frame = screen.visibleFrame
-            panel.setFrameOrigin(
-                NSPoint(
-                    x: frame.midX - panel.frame.width / 2,
-                    y: frame.minY + 36
-                )
-            )
-        }
-        panel.orderFrontRegardless()
+        placement.show(panel)
 
         let workItem = DispatchWorkItem { [weak panel] in
             panel?.orderOut(nil)

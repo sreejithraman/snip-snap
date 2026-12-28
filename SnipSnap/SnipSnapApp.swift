@@ -65,6 +65,9 @@ struct SnipSnapApp: App {
                     diagnostics: diagnosticSettings
                 )
             }
+#if DEBUG
+            .background(BackgroundWindowPlacement())
+#endif
             .environment(\.libraryAccounts, appDelegate.accounts)
             .appFont(.body)
         }
@@ -329,13 +332,17 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         let fileDropController = PanelFileDropController()
         let dragSessionController = PanelDragSessionController()
 #if DEBUG
-        if BackgroundPanelLaunch.requestedDisplayID() != nil {
-            // The user's own shortcuts must not reach this copy.
+        if let displayID = BackgroundPanelLaunch.requestedDisplayID() {
+            // The user's own shortcuts must not reach this copy, and permission prompts must not
+            // open over their work.
             coordinator = AppCoordinator(
                 model: model,
                 shortcutSettings: shortcutSettings,
                 makeHotKeyManager: { _ in InactiveHotKeyManager() },
-                applicationFocus: .neverMoving
+                requestAccessibilityTrust: {},
+                openAccessibilitySettings: {},
+                applicationFocus: .neverMoving,
+                floatingPanels: BackgroundPanelLaunch.floatingPanels(on: displayID)
             )
         } else {
             coordinator = AppCoordinator(model: model, shortcutSettings: shortcutSettings)
@@ -423,14 +430,13 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         hostingController.view = hostingView
 #if DEBUG
         let backgroundDisplayID = BackgroundPanelLaunch.requestedDisplayID()
-        let isBackgroundLaunch = backgroundDisplayID != nil
+        let frameAutosaveName = backgroundDisplayID == nil ? AppWindowDefaults.frameAutosaveName : nil
 #else
-        let isBackgroundLaunch = false
+        let frameAutosaveName: NSWindow.FrameAutosaveName? = AppWindowDefaults.frameAutosaveName
 #endif
         let panel = SnipSnapPanel.make(
             contentViewController: hostingController,
-            // The next normal launch must not reopen on the background display.
-            frameAutosaveName: isBackgroundLaunch ? nil : AppWindowDefaults.frameAutosaveName
+            frameAutosaveName: frameAutosaveName
         )
 #if DEBUG
         // Before start(), which can show the panel. Without the display, quit instead of opening
@@ -513,12 +519,12 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 await self.restoreCLIAvailabilityIfNeeded()
             }
         }
-        if !panel.restoredSavedFrame && !isBackgroundLaunch {
+        if !panel.restoredSavedFrame && frameAutosaveName != nil {
             panel.center()
         }
         mainPanel = panel
 #if DEBUG
-        if isBackgroundLaunch {
+        if backgroundDisplayID != nil {
             panel.orderFrontRegardless()
         } else if ProcessInfo.processInfo.environment["SNIP_SNAP_SHOW_PANEL_ON_LAUNCH"] == "1" {
             panel.makeKeyAndOrderFront(nil)

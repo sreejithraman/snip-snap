@@ -125,7 +125,8 @@ final class AppCoordinator {
     private let makeHotKeyManager: (@escaping (GlobalHotKeyAction) -> Void) -> any GlobalHotKeyManaging
     let accessibilityPermissions: AccessibilityPermissionController
     private var selectionReader = AccessibilitySelectionReader()
-    private let hud = CaptureHUDController()
+    private let hud: CaptureHUDController
+    private let floatingPanels: FloatingPanelPlacement
     let panelFocusRequests = PassthroughSubject<PanelFocusRequest, Never>()
     private var hotKeys: (any GlobalHotKeyManaging)?
     private var hasStarted = false
@@ -180,7 +181,8 @@ final class AppCoordinator {
         cancelFilePanel: @escaping (NSSavePanel) -> Void = { panel in
             panel.cancel(nil)
         },
-        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus
+        applicationFocus: ApplicationFocus = AppCoordinator.defaultApplicationFocus,
+        floatingPanels: FloatingPanelPlacement = .activeScreen
     ) {
         libraries = MacLibrarySelection(device: model)
         panelUse = PanelUseState(defaults: accessibilitySetupDefaults)
@@ -189,6 +191,8 @@ final class AppCoordinator {
         self.beginFilePanel = beginFilePanel
         self.cancelFilePanel = cancelFilePanel
         self.applicationFocus = applicationFocus
+        self.floatingPanels = floatingPanels
+        hud = CaptureHUDController(placement: floatingPanels)
         accessibilityPermissions = AccessibilityPermissionController(
             defaults: accessibilitySetupDefaults,
             notificationCenter: accessibilityNotificationCenter,
@@ -518,7 +522,8 @@ final class AppCoordinator {
         hidePanel()
         let sequence = ClipboardSequence(
             entries: entries, history: clipboardHistory, destination: destination,
-            focus: applicationFocus, controls: hasStarted ? ClipboardSequencePanel(settings: shortcutSettings) : nil,
+            focus: applicationFocus,
+            controls: hasStarted ? ClipboardSequencePanel(settings: shortcutSettings, placement: floatingPanels) : nil,
             canPaste: { [weak self] in self?.accessibilityPermissions.hasCurrentAccess == true },
             write: { [weak self] entry, count in
                 self?.model.writeClipboardEntry(entry, feedback: .silent, asPlainText: false, ifChangeCountIs: count)
@@ -1061,6 +1066,8 @@ final class AppCoordinator {
     }
 
     func savePanelWindowFrame(using frameAutosaveName: NSWindow.FrameAutosaveName) {
+        // The next normal launch must not reopen on the background display.
+        guard !floatingPanels.isBackgroundLaunch else { return }
         requestedPanelComposerExpansion = 0
         applyPanelComposerExpansion()
         panelWindow?.saveFrame(usingName: frameAutosaveName)
