@@ -413,7 +413,8 @@ package actor CloudFullSyncCoordinator {
     case .fetched(let fetched):
       state.fetched = true
       state.fetchDeferred = fetched.deferredFailure != nil
-      state.fetchIssue = issue
+      // A quiet background failure can't clear an issue this run already found.
+      if issue != nil || !state.fetchDeferred { state.fetchIssue = issue }
       if !CloudSyncIssueError.blocksOutbound(in: batch), batch.engineState?.requiresInitialFetch == false {
         session.completeInitialFetch()
       }

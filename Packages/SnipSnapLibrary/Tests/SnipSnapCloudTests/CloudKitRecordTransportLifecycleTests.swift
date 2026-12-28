@@ -1191,6 +1191,7 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         let engine = try fixture.engine(0)
         let zone = CloudKitRecordMapper.zoneID(for: fixture.zones[0])
         let starts = Mutex<[Duration]>([])
+        let finishes = Mutex(0)
         engine.onFetch { engine, _ in
             let attempt = starts.withLock { $0.append(clock.elapsed); return $0.count }
             let error = attempt == 1 ? ckError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 30]) : nil
@@ -1200,10 +1201,11 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
                 .didFetchRecordZoneChanges(zoneID: zone, error: error), .didFetchChanges,
                 from: engine
             )
+            finishes.withLock { $0 += 1 }
         }
 
         await transport.requestFetch()
-        _ = try await waitForValue { starts.withLock { $0.count == 2 ? true : nil } }
+        _ = try await waitForValue { finishes.withLock { $0 == 2 ? true : nil } }
         XCTAssertEqual(starts.withLock { $0 }, [.zero, .seconds(30)])
         let batches = try await transport.confirmAllEvents().compactMap(\.fetchedBatch)
         XCTAssertTrue(batches.allSatisfy { CloudSyncIssueError.issue(in: .fetched($0)) == nil })

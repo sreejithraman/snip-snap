@@ -158,6 +158,23 @@ final class CloudAutomaticSyncCoordinatorTests: XCTestCase {
     }
   }
 
+  func testPartialRequestedFetchDoesNotHideAFailedTryAgain() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    let transport = AutomaticSyncTransportProbe(fetched: CloudFetchedBatch(
+      id: UUID(), items: [], zoneEvents: [.failed(zone, .networkUnavailable)], engineState: completedFetchState()
+    ))
+    await transport.setBatchAfterFetch(CloudFetchedBatch(
+      id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+      engineState: completedFetchState(), deferredFailure: .rateLimited
+    ))
+    let coordinator = CloudFullSyncCoordinator(
+      store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport)
+
+    let outcome = try await coordinator.fetchThenSend()
+
+    XCTAssertEqual(outcome.issue, .waitingForConnection)
+  }
+
   func testPreparingAutomaticSyncRecoversStagedEngineStateBeforeStarting() async throws {
     let stagedID = UUID()
     let nextState = CloudEngineStateEnvelope(
@@ -818,6 +835,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
   private let sendSucceeds: Bool
   private var cyclePause: AutomaticSyncPause?
   private var fetchCheckpoint: CloudEngineStateEnvelope?
+  private var batchAfterFetch: CloudFetchedBatch?
 
   init(
     pending: CloudSyncBatch? = nil,
@@ -850,6 +868,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
     guard !fetchedBatches.isEmpty else { throw AutomaticSyncTestError.unsupported }
     let batch = fetchedBatches.removeFirst()
     enqueue(.batch(CloudPendingBatch(batch: .fetched(batch), outbound: nil)))
+    if let batchAfterFetch { enqueue(.batch(CloudPendingBatch(batch: .fetched(batchAfterFetch), outbound: nil))) }
     return batch
   }
   func send(_ batch: CloudOutboundBatch) throws -> CloudSentBatch {
@@ -873,6 +892,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
   func enqueue(_ event: CloudRecordTransportEvent) { mailbox.append(event) }
   func setWorkAvailable(_ action: @escaping @Sendable () async -> Void) { mailbox.configure(workAvailable: action) }
   func setFetchCheckpoint(_ state: CloudEngineStateEnvelope) { fetchCheckpoint = state }
+  func setBatchAfterFetch(_ batch: CloudFetchedBatch) { batchAfterFetch = batch }
   func pauseCurrentCycle(_ pause: AutomaticSyncPause) { cyclePause = pause }
   func finishCurrentSyncCycle() async { await cyclePause?.suspend() }
   @discardableResult
