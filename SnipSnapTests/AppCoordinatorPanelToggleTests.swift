@@ -75,6 +75,28 @@ extension AppCoordinatorTests {
     }
 
     @MainActor
+    func testReopeningShowsAHiddenPanelAndLeavesAnOpenOneAlone() throws {
+        let model = AppModel(library: try JSONSnipLibrary(fileURL: storeURL()), defaults: defaults())
+        let coordinator = AppCoordinator(
+            model: model,
+            shortcutSettings: ShortcutSettings(defaults: defaults()),
+            isAccessibilityTrusted: { true },
+            accessibilitySetupDefaults: isolatedDefaults()
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        defer { panel.orderOut(nil) }
+
+        coordinator.reopenPanel()
+        XCTAssertTrue(panel.isVisible)
+
+        model.showClipboard()
+        coordinator.reopenPanel()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(model.isShowingClipboard)
+    }
+
+    @MainActor
     func testTestHostRunsInTheBackground() {
         // Tests that show panels rely on this to leave the user's app in front.
         XCTAssertEqual(NSApp.activationPolicy(), .prohibited)

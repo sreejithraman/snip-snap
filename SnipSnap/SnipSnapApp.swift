@@ -590,6 +590,12 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A Dock click, or opening the app while it's running.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        coordinator.reopenPanel()
+        return false
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }

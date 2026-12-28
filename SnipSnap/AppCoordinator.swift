@@ -293,14 +293,24 @@ final class AppCoordinator {
         return session.panel.isKeyWindow
     }
 
-    func togglePanel() {
-        guard let panelWindow else { return }
-        if Self.shouldHidePanel(
+    /// Opens the panel as its shortcut does, but never hides it or changes what it's showing.
+    func reopenPanel() {
+        guard let panelWindow, !togglingHides(panelWindow) else { return }
+        togglePanel()
+    }
+
+    private func togglingHides(_ panelWindow: NSWindow) -> Bool {
+        Self.shouldHidePanel(
             isDialogPresented: panelDialogs.isPresented,
             isVisible: panelWindow.isVisible,
             isMiniaturized: panelWindow.isMiniaturized,
             isOnActiveSpace: panelWindow.isOnActiveSpace
-        ) {
+        )
+    }
+
+    func togglePanel() {
+        guard let panelWindow else { return }
+        if togglingHides(panelWindow) {
             hidePanel(
                 restoringPreviousApplication: Self.shouldRestorePreviousApplication(
                     panelIsKey: panelWindow.isKeyWindow,

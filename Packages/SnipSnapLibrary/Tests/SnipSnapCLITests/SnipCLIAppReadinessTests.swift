@@ -127,6 +127,52 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     XCTAssertEqual(ready?.instance, current)
   }
 
+  func testARunningAppIsOnlyLaunchedOnceItHasQuit() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    let app = URL(fileURLWithPath: "/tmp/Example.app")
+    let current = SnipCLIAppInstance(pid: 456, launchDate: Date(timeIntervalSince1970: 20), applicationURL: app)
+    let system = QuittingApp(
+      old: SnipCLIAppProcess(pid: 123, launchDate: Date(timeIntervalSince1970: 10), applicationURL: app),
+      new: SnipCLIAppProcess(pid: current.pid, launchDate: current.launchDate, applicationURL: app)
+    )
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = SnipCLIApplicationRuntime(
+      applications: { _ in await system.applications },
+      launch: { _, _ in
+        await system.launch()
+        try await newApp.beginAppSession(current)
+        try await newApp.publishActiveScopeToken("local")
+      },
+      wait: { await system.wait() }
+    )
+    let location = try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
+
+    let ready = try await location.launchIfNeeded(store: store, runtime: runtime)
+
+    XCTAssertEqual(ready?.instance, current)
+    let launchedAfterWaits = await system.launchedAfterWaits
+    XCTAssertEqual(launchedAfterWaits, [2])
+  }
+
+  /// Runs until the second wait.
+  private actor QuittingApp {
+    let old: SnipCLIAppProcess
+    let new: SnipCLIAppProcess
+    private var waits = 0
+    private(set) var launchedAfterWaits: [Int] = []
+
+    init(old: SnipCLIAppProcess, new: SnipCLIAppProcess) {
+      self.old = old
+      self.new = new
+    }
+
+    var applications: [SnipCLIAppProcess] { launchedAfterWaits.isEmpty ? (waits < 2 ? [old] : []) : [new] }
+    func launch() { launchedAfterWaits.append(waits) }
+    func wait() { waits += 1 }
+  }
+
   func testAdmissionRejectsPreviousLaunchEvenWhenScopeAndPIDAreUnchanged() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
