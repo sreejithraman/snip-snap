@@ -138,6 +138,32 @@ final class CloudAutomaticSyncCoordinatorTests: XCTestCase {
     XCTAssertEqual(saved, completed)
   }
 
+  func testBackgroundDownloadIsReportedBeforeLaterEventsFinish() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    let transport = AutomaticSyncTransportProbe()
+    let results = AutomaticSyncReports()
+    let pause = AutomaticSyncPause()
+    let coordinator = CloudFullSyncCoordinator(
+      store: AutomaticSyncStoreProbe(engineState: completedFetchState()), transport: transport,
+      accountChanged: { await pause.suspend() }, reportResult: { await results.append($0) })
+    try await coordinator.prepareAutomaticSync()
+    let before = await results.values()
+    XCTAssertFalse(before.contains(.contentUpdated))
+    await transport.enqueue(.batch(CloudPendingBatch(batch: .fetched(CloudFetchedBatch(
+      id: UUID(), items: [.deleted(CloudRecordID(zone: zone, name: "gone"))],
+      engineState: completedFetchState()
+    )), outbound: nil)))
+    await transport.enqueue(.accountChange(UUID()))
+
+    let work = Task { try await coordinator.processAutomaticChanges() }
+    await pause.waitUntilSuspended()
+    let during = await results.values()
+    XCTAssertTrue(during.contains(.contentUpdated))
+
+    await pause.resume()
+    _ = try await work.value
+  }
+
   func testPartialRequestedFetchDoesNotReportCompletedSync() async throws {
     let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
     for (deferred, expected) in [

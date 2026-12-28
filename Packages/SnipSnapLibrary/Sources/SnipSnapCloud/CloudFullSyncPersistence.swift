@@ -401,6 +401,10 @@ package actor CloudFullSyncCoordinator {
       throw error
     }
     recordCommittedBatch(batch)
+    // Later events and uploads can be slow, fail, or wait while iOS suspends the app.
+    if case .fetched(let fetched) = batch, !fetched.items.isEmpty {
+      try? await reportResult(.contentUpdated)
+    }
     if CloudSyncIssueError.requiresEngineReset(batch) {
       try await store.clearEngineState()
       await transport.reset()

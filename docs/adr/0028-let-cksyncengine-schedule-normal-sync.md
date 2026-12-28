@@ -8,9 +8,11 @@ Launch and a return to the front also ask that engine to fetch once in the
 background, because a push can arrive late or not at all.
 Try Again uses that same engine for one checked fetch, then sends each ready
 follow-up batch until work settles, a batch reports an issue, or the run reaches
-a fixed limit. It waits for that result. The sync session orders app requests and coalesces repeated
-requests; the record module owns the first-fetch check and durable stage, apply,
-and confirm work.
+a fixed limit. It waits for that result. Both paths report each download as it
+commits, so later events or a slow or failed upload cannot keep new snips off the
+screen. The sync session orders app requests and coalesces repeated requests; the
+record module owns the first-fetch check and durable stage, apply, and confirm
+work.
 
 This narrows the choice in [ADR 0016](0016-use-swiftdata-with-cksyncengine.md):
 explicit transfers remain available when a storage change or user retry needs a

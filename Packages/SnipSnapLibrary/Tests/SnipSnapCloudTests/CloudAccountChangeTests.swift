@@ -60,7 +60,8 @@ final class CloudAccountChangeTests: XCTestCase {
       for case .sent in events.dropFirst(before) {
         XCTFail("The old account must not send after the switch")
       }
-      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      // Downloads before the switch only ask the app to reload.
+      XCTAssertEqual(results.withLock { $0.filter { $0 != .contentUpdated } }, [.iCloudAccountChanged])
       let kept = try await fixture.persistence.snapshot()
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.kind, .localOnly)
@@ -90,7 +91,8 @@ final class CloudAccountChangeTests: XCTestCase {
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
       XCTAssertNil(kept.transition)
-      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      // Downloads before the switch only ask the app to reload.
+      XCTAssertEqual(results.withLock { $0.filter { $0 != .contentUpdated } }, [.iCloudAccountChanged])
       do {
         _ = try await fixture.lifecycle.enableICloudSync()
         XCTFail("Another account must not enroll the kept library")
@@ -124,6 +126,7 @@ final class CloudAccountChangeTests: XCTestCase {
     let update = try await add("base", to: library)
     let snip = try XCTUnwrap(update.snapshot.snips.first)
     _ = try await fixture.lifecycle.retrySynchronization()
+    results.withLock { $0.removeAll() }
     let other = try SwiftDataSnipLibrary(storeURL: fixture.root.appendingPathComponent("peer.store"))
     let peer = CloudFullSyncCoordinator(
       store: CloudFullSyncPersistence(library: other, namespace: fixture.namespace,
@@ -146,7 +149,8 @@ final class CloudAccountChangeTests: XCTestCase {
         defer { values.removeAll() }
         return values
       }
-      XCTAssertEqual(delivered, [.contentUpdated])
+      // The refresh reports its download, then the review it left behind.
+      XCTAssertEqual(delivered, choice == .refreshThenCopy ? [.contentUpdated, .contentUpdated] : [.contentUpdated])
       let active = try await fixture.lifecycle.activeLibrary()
       let scope = try XCTUnwrap(active.recoveryScope)
       let live = try await active.library.recoverySnapshot(in: scope)

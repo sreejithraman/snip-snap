@@ -366,6 +366,54 @@ extension CloudCollectionCoordinatorTests {
     XCTAssertEqual(events.filter { $0 == "started" }.count, 1)
   }
 
+  func testTryAgainReportsADownloadBeforeItsUploadFinishes() async throws {
+    let root = temporaryRoot("CloudDownloadBeforeUpload")
+    let current = CloudCollectionDescriptor.fresh(ownerName: "owner")
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    try await persistence.seedEmptyActiveStore(namespace: binding(current))
+    let server = FakeCloudServer()
+    let control = FakeCloudControlTransport(server: server)
+    await control.seedControl(current)
+    let snipID = UUID()
+    _ = try await server.send(CloudOutboundBatch(
+      operations: [.save(.text(
+        id: .snip(snipID, in: current.metadataZone), snipID: snipID, text: "from the Mac"
+      ))],
+      zonesToSave: current.zones
+    ), failures: [:])
+    let records = FakeCloudRecordTransport(server: server, namespace: namespace(current))
+    let delivered = expectation(description: "The download is reported while the upload is paused")
+    let lifecycle = SnipSnapICloudSyncLifecycle(
+      rootURL: root, sourceLibrary: try JSONSnipLibrary(fileURL: root.appendingPathComponent("source.json")),
+      syncModeStore: SnipSyncModeStore(persistence),
+      cloudScope: "private", accountLineage: "account-a", ownerName: "owner",
+      controlTransport: control, makeRecordTransport: { _ in records }, makeDescriptor: { current },
+      automaticResultHandler: { if $0 == .contentUpdated { delivered.fulfill() } }
+    )
+    let library = try await lifecycle.activeLibrary().library
+    _ = try await library.perform(
+      .add(
+        content: "waiting to upload", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: Date(timeIntervalSince1970: 1)
+      ),
+      sortedBy: .manual
+    )
+    await records.pauseNextSend()
+    await records.failNextSend()
+
+    let retry = Task { try await lifecycle.retrySynchronization() }
+    await records.waitUntilSendPauses()
+    await fulfillment(of: [delivered], timeout: 2)
+    let visible = try await library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+    XCTAssertEqual(Set(visible), ["from the Mac", "waiting to upload"])
+
+    await records.resumeSend()
+    do {
+      _ = try await retry.value
+      XCTFail("The failed upload must still be reported")
+    } catch {}
+  }
+
   func testQueuedOldPurgeCannotPublishAResultAfterTheDeviceKeepsItsLibrary() async throws {
     try await verifyReplacedRecordWork(purge: true)
   }
