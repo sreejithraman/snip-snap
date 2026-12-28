@@ -15,21 +15,19 @@ private enum SnipListScrollTarget {
 }
 
 private enum SnipListRow: Identifiable {
-    enum ID: Hashable {
-        case snip(UUID)
-        case doneHeader
-        case doneFooter
-    }
+    private static let doneHeaderID = UUID()
+    private static let doneFooterID = UUID()
 
     case snip(Snip)
     case doneHeader(SnipDoneSection)
     case doneFooter(SnipDoneSection)
 
-    var id: ID {
+    /// A snip keeps its own ID, which is how the list scrolls to a row it hasn't built yet.
+    var id: UUID {
         switch self {
-        case .snip(let snip): .snip(snip.id)
-        case .doneHeader: .doneHeader
-        case .doneFooter: .doneFooter
+        case .snip(let snip): snip.id
+        case .doneHeader: Self.doneHeaderID
+        case .doneFooter: Self.doneFooterID
         }
     }
 
