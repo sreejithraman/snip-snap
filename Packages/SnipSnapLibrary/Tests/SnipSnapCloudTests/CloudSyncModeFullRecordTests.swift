@@ -344,8 +344,7 @@ extension ICloudSyncModeCoordinatorTests {
             transport: FakeCloudRecordTransport(server: server, namespace: namespace),
             maximumCacheBytes: Int64(firstBytes.count)
         )
-        let recoveredMissingBytes = try await downloads.preserveAllAttachmentsForLocalCopy()
-        XCTAssertTrue(recoveredMissingBytes)
+        try await downloads.preserveAllAttachmentsForLocalCopy()
         let preserved = await activeLibrary.snapshot(sortedBy: .manual)
         let preservedFirst = try XCTUnwrap(preserved.attachmentURLs[firstAttachmentID])
         let preservedSecond = try XCTUnwrap(preserved.attachmentURLs[secondAttachmentID])
@@ -797,14 +796,14 @@ extension ICloudSyncModeCoordinatorTests {
     }
 
     func testFullOptOutCarriesReadyAndDeferredBasesButNoLiveSyncState() async throws {
+        let namespace = makeNamespace()
         for choice in [
-            ICloudSyncOptOutChoice.refreshThenCopy,
+            ICloudSyncOptOutChoice.refreshed(namespace),
             .useCurrentCacheAfterStaleDataWarning,
         ] {
             let root = temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: root) }
             let persistence = try SwiftDataSyncModePersistence(rootURL: root)
-            let namespace = makeNamespace()
             let zone = textZone(namespace)
             let server = FakeCloudServer()
             let coordinator = ICloudSyncModeCoordinator(

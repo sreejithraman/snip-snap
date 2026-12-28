@@ -27,14 +27,21 @@ extension ICloudSyncModeCoordinatorTests {
         let cloudStoreID = try await persistence.snapshot().activeStore.id
         let callsBefore = await transport.events()
 
-        let canceled = try await coordinator.optOut(.cancel)
-        let afterCancel = try await persistence.snapshot()
+        let otherGeneration = CloudSyncNamespace(
+            cloudScope: namespace.cloudScope, accountLineage: namespace.accountLineage,
+            generation: UUID(), zones: namespace.zones
+        )
+        do {
+            _ = try await coordinator.optOut(.refreshed(otherGeneration))
+            XCTFail("A refresh for another generation must not authorize a local copy.")
+        } catch SyncModePersistenceError.namespaceMismatch {}
+        let afterMismatch = try await persistence.snapshot()
         let optedOut = try await coordinator.optOut(.useCurrentCacheAfterStaleDataWarning)
         let deletionCount = await server.acceptedDeletionCount()
         let cloudTexts = await server.storedTextValues()
         let callsAfter = await transport.events()
-        XCTAssertEqual(canceled.state, .on)
-        XCTAssertEqual(afterCancel.activeStore.id, cloudStoreID)
+        XCTAssertEqual(afterMismatch.activeStore.id, cloudStoreID)
+        XCTAssertNil(afterMismatch.transition)
         XCTAssertEqual(optedOut.state, .off)
         XCTAssertEqual(deletionCount, 0)
         XCTAssertEqual(cloudTexts, ["cached"])
@@ -157,7 +164,7 @@ extension ICloudSyncModeCoordinatorTests {
         XCTAssertEqual(serverTexts, ["survives merge crash"])
     }
 
-    func testFreshOptOutFetchesRemoteChangesIntoANewLocalCopyWithoutCloudDelete() async throws {
+    func testRefreshedOptOutCopiesRemoteChangesWithoutRefetchingOrDeleting() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -185,7 +192,14 @@ extension ICloudSyncModeCoordinatorTests {
             textZone: textZone(namespace),
             makeTransport: { refreshTransport }
         )
-        let result = try await coordinator.optOut(.refreshThenCopy)
+        try await publishActiveStore(
+            persistence: persistence, namespace: namespace, textZone: textZone(namespace),
+            transport: refreshTransport
+        )
+        let beforeCopy = await refreshTransport.events()
+        let result = try await coordinator.optOut(.refreshed(namespace))
+        let afterCopy = await refreshTransport.events()
+        XCTAssertEqual(afterCopy, beforeCopy)
         let active = try await persistence.activeLibrary()
         let texts = await active.snapshot(sortedBy: .chronological).snips.map(\.content).sorted()
         let deletes = await server.acceptedDeletionCount()

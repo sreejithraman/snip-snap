@@ -83,9 +83,8 @@ final class IOSSnipCopyTests: IOSModelTestCase {
             attachments.map { ($0.id, .waiting) }))
         let model = IOSAppModel(library: library, cloudSyncHandler: handler)
         await model.load()
-        let name = UIPasteboard.Name("SnipSnap-two-file-\(UUID())")
-        let pasteboard = try XCTUnwrap(UIPasteboard(name: name, create: true))
-        defer { UIPasteboard.remove(withName: name) }
+        // The Simulator's pasteboard service sometimes can't open what it stored, so read the providers directly.
+        let pasteboard = SilentItemProviderPasteboard()
         let writer = IOSSystemPasteboard(pasteboard: pasteboard, stagingRoot: root.appendingPathComponent("Clipboard"))
         let coordinator = IOSCopyShareCoordinator(pasteboard: writer)
         let copying = Task { await coordinator.copy(snips: [snip], model: model) }
@@ -101,7 +100,13 @@ final class IOSSnipCopyTests: IOSModelTestCase {
         await handler.finishPrepare(with: .success(secondFile))
         let copied = await copying.value
         XCTAssertTrue(copied)
-        XCTAssertEqual(pasteboard.string, "Original captured text")
+        let text = try XCTUnwrap(pasteboard.itemProviders.first)
+        let loadedText = await withCheckedContinuation { continuation in
+            _ = text.loadObject(ofClass: NSString.self) { object, _ in
+                continuation.resume(returning: object as? String)
+            }
+        }
+        XCTAssertEqual(loadedText, "Original captured text")
         XCTAssertEqual(pasteboard.itemProviders.count, 3)
         var received: [Data?] = []
         for provider in pasteboard.itemProviders.dropFirst() {
@@ -1400,8 +1405,10 @@ private func leaseDirectories(in stagingRoot: URL) -> [URL] {
 private final class SilentItemProviderPasteboard: IOSItemProviderPasteboard {
     let name = UIPasteboard.Name("SnipSnapTests.\(UUID().uuidString)")
     private(set) var changeCount = 0
+    private(set) var itemProviders: [NSItemProvider] = []
 
     func setItemProviders(_ itemProviders: [NSItemProvider], localOnly: Bool, expirationDate: Date?) {
+        self.itemProviders = itemProviders
         changeCount += 1
     }
 }
