@@ -30,6 +30,7 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
     private var prepareCalls = 0
     private var scheduleCalls = 0
     private let onSchedule: (@Sendable () -> Void)?
+    private let beforeActiveRead: (@Sendable () async -> Void)?
 
     init(
         states: [UUID: SyncedAttachmentTransferState],
@@ -37,7 +38,8 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         activeReadFails: Bool = false,
         activeReadFailsAfterFirst: Bool = false,
         stateReadFails: Bool = false,
-        onSchedule: (@Sendable () -> Void)? = nil
+        onSchedule: (@Sendable () -> Void)? = nil,
+        beforeActiveRead: (@Sendable () async -> Void)? = nil
     ) {
         self.states = states
         active = isActive
@@ -45,6 +47,7 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         self.activeReadFailsAfterFirst = activeReadFailsAfterFirst
         self.stateReadFails = stateReadFails
         self.onSchedule = onSchedule
+        self.beforeActiveRead = beforeActiveRead
     }
 
     func syncWhenPossible() async { syncCalls += 1 }
@@ -53,6 +56,7 @@ actor IOSCloudSyncHandlerProbe: OptionalCloudSyncHandling {
         onSchedule?()
     }
     func isCloudSyncActive() async throws -> Bool {
+        await beforeActiveRead?()
         defer { activeReadCount += 1 }
         if activeReadFails || (activeReadFailsAfterFirst && activeReadCount > 0) {
             throw SnipLibraryError.storeUnavailable

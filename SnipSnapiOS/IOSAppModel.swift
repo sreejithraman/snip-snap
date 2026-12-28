@@ -639,6 +639,12 @@ final class IOSAppModel {
         await refreshAttachmentTransferStates()
     }
 
+    /// Loads without waiting for attachment states, whose read waits for a running sync to end.
+    func loadDuringSync() async {
+        await session.withExclusiveAccess { _ in await loadUnlocked() }
+        scheduleAttachmentTransferStateRefresh()
+    }
+
     func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?,

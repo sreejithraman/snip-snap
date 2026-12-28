@@ -41,6 +41,7 @@ final class CloudAccountChangeTests: XCTestCase {
       let library = try await fixture.persistence.activeLibrary()
       _ = try await add("original library", to: library)
       _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
       let original = try await fixture.persistence.snapshot().activeStore
       let added = try await add("unsent", to: library)
       let unsent = try XCTUnwrap(added.snapshot.snips.first { $0.content == "unsent" })
@@ -83,6 +84,7 @@ final class CloudAccountChangeTests: XCTestCase {
       defer { try? FileManager.default.removeItem(at: fixture.root) }
       _ = try await add("original", to: fixture.persistence.activeLibrary())
       _ = try await fixture.lifecycle.retrySynchronization()
+      results.withLock { $0.removeAll() }
       let original = try await fixture.persistence.snapshot().activeStore
       armed.withLock { $0 = true }
       try await fixture.lifecycle.disableICloudSync(choice)
@@ -90,7 +92,9 @@ final class CloudAccountChangeTests: XCTestCase {
       XCTAssertEqual(kept.activeStore.id, original.id)
       XCTAssertEqual(kept.activeStore.quarantinedNamespace, fixture.namespace.binding)
       XCTAssertNil(kept.transition)
-      XCTAssertEqual(results.withLock { $0 }, [.iCloudAccountChanged])
+      // The refresh downloads before the copy, where the account switches.
+      XCTAssertEqual(results.withLock { $0 },
+        choice == .refreshThenCopy ? [.contentUpdated, .iCloudAccountChanged] : [.iCloudAccountChanged])
       do {
         _ = try await fixture.lifecycle.enableICloudSync()
         XCTFail("Another account must not enroll the kept library")
@@ -124,6 +128,7 @@ final class CloudAccountChangeTests: XCTestCase {
     let update = try await add("base", to: library)
     let snip = try XCTUnwrap(update.snapshot.snips.first)
     _ = try await fixture.lifecycle.retrySynchronization()
+    results.withLock { $0.removeAll() }
     let other = try SwiftDataSnipLibrary(storeURL: fixture.root.appendingPathComponent("peer.store"))
     let peer = CloudFullSyncCoordinator(
       store: CloudFullSyncPersistence(library: other, namespace: fixture.namespace,
@@ -146,7 +151,8 @@ final class CloudAccountChangeTests: XCTestCase {
         defer { values.removeAll() }
         return values
       }
-      XCTAssertEqual(delivered, [.contentUpdated])
+      // The refresh reports its download, then the review it left behind.
+      XCTAssertEqual(delivered, choice == .refreshThenCopy ? [.contentUpdated, .contentUpdated] : [.contentUpdated])
       let active = try await fixture.lifecycle.activeLibrary()
       let scope = try XCTUnwrap(active.recoveryScope)
       let live = try await active.library.recoverySnapshot(in: scope)
