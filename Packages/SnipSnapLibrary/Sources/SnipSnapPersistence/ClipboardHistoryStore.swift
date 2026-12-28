@@ -1,10 +1,35 @@
 import Foundation
 import SnipSnapCore
 
+/// One version of the history file. Every save replaces the file, and a rewrite in place moves its
+/// change time, which no process can set back.
+package struct ClipboardHistoryRevision: Equatable, Sendable {
+    private let device: dev_t
+    private let inode: ino_t
+    private let size: off_t
+    private let modified: [Int]
+    private let changed: [Int]
+
+    /// Nil when the file is missing or unreadable.
+    fileprivate init?(fileAt url: URL) {
+        var status = stat()
+        guard stat(url.path, &status) == 0 else { return nil }
+        device = status.st_dev
+        inode = status.st_ino
+        size = status.st_size
+        modified = [status.st_mtimespec.tv_sec, status.st_mtimespec.tv_nsec]
+        changed = [status.st_ctimespec.tv_sec, status.st_ctimespec.tv_nsec]
+    }
+}
+
 public actor ClipboardHistoryStore {
     private static let setAsidePrefix = "clipboard-quarantine-"
     public nonisolated let url: URL
     public nonisolated let files: ClipboardFileStore
+    /// How many times this store read and decoded the history file.
+    package private(set) var loadCount = 0
+    package var revision: ClipboardHistoryRevision? { ClipboardHistoryRevision(fileAt: url) }
+
     public init(url: URL, fileStore: ClipboardFileStore? = nil) {
         self.url = url
         files = fileStore ?? ClipboardFileStore(rootURL: url.deletingLastPathComponent().appendingPathComponent("ClipboardFiles", isDirectory: true))
@@ -12,7 +37,15 @@ public actor ClipboardHistoryStore {
 
     public func load() throws -> ClipboardHistoryState {
         guard FileManager.default.fileExists(atPath: url.path) else { return ClipboardHistoryState() }
+        loadCount += 1
         return try Self.decodeHistory(Data(contentsOf: url))
+    }
+
+    /// The history with the revision it was read from, or no revision if the file changed meanwhile.
+    package func loadWithRevision() throws -> (ClipboardHistoryState, ClipboardHistoryRevision?) {
+        let before = revision
+        let state = try load()
+        return (state, before == revision ? before : nil)
     }
 
     /// Reads only the object format every tagged build since v0.5.0-beta.50 writes. Anything else,
