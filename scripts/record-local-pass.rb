@@ -4,6 +4,7 @@
 # record only for a job that got no Mac from GitHub. The code runs as you, so PRs from forks are refused.
 require 'erb'
 require 'fileutils'
+require 'securerandom'
 require 'tmpdir'
 require_relative 'local-xcode'
 
@@ -42,7 +43,10 @@ class RecordLocalPass
     require_merge
     require_xcode
     choose_groups
-    return puts('Nothing to record: every selected job passed or has a local pass.') if @groups.empty?
+    if @groups.empty?
+      puts 'Nothing to record: every selected job passed or has a local pass.'
+      return rerun_gate
+    end
 
     refuse 'Lease a simulator from SimLock and pass --simulator and --simulator-set.' if
       @groups.include?('ios') && !@simulator && on_path?('simlock')
@@ -166,6 +170,28 @@ class RecordLocalPass
       warn "The log and any failure evidence are in #{@work}."
     end
     raise
+  ensure
+    remove_user_folders(@user_folders) if @user_folders
+  end
+
+  # One item at a time, because macOS lets nothing remove the TemporaryItems folder that apps use here.
+  def remove_user_folders(folders)
+    folders.each do |folder|
+      Dir.children(folder).each { |name| FileUtils.rm_rf(File.join(folder, name)) }
+      Dir.rmdir(folder) if Dir.empty?(folder)
+    end
+    kept = folders.select { |folder| File.exist?(folder) }
+    warn "macOS kept part of #{kept.join(', ')}." unless kept.empty?
+  end
+
+  # macOS ignores TMPDIR when an app asks for its temporary folder. This suffix instead gives everything
+  # the run starts new folders inside the user's own three, which are removed when it ends.
+  def claim_user_folders
+    @suffix = "snip-snap-#{SecureRandom.hex(4)}"
+    folders = %w[DARWIN_USER_TEMP_DIR DARWIN_USER_CACHE_DIR DARWIN_USER_DIR].map { |name| File.join(capture('getconf', name), @suffix) }
+    # Made here first, because macOS protects one that it makes itself from removal.
+    folders.each { |folder| Dir.mkdir(folder, 0o700) }
+    @user_folders = folders
   end
 
   def git(*arguments)
@@ -177,10 +203,16 @@ class RecordLocalPass
   end
 
   # Nothing else from this shell reaches the build or the tests, CI included.
-  def environment
+  def environment(group)
     kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR')
     kept.merge!('PATH' => '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG' => 'en_US.UTF-8',
                 'SNIP_SNAP_DERIVED_DATA' => derived_data, 'DEVELOPER_DIR' => @developer)
+    # xcodebuild hands the Mac test host only its TEST_RUNNER_ variables. A Simulator keeps its own files.
+    unless group == 'ios'
+      claim_user_folders unless @user_folders
+      kept.merge!('TMPDIR' => @user_folders.first, 'DIRHELPER_USER_DIR_SUFFIX' => @suffix,
+                  'TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX' => @suffix)
+    end
     kept['SNIP_SNAP_IOS_TEST_DESTINATION'] = "platform=iOS Simulator,id=#{@simulator}" if @simulator
     kept['SIMLOCK_IOS_DEVICE_SET'] = @simulator_set if @simulator_set
     kept
@@ -190,7 +222,7 @@ class RecordLocalPass
   def test_group(group)
     log = File.join(@work, "#{group}.log")
     puts "Running scripts/test.sh --#{group}-only on #{@commit}. Log: #{log}"
-    child = Process.spawn(environment, './scripts/test.sh', "--#{group}-only",
+    child = Process.spawn(environment(group), './scripts/test.sh', "--#{group}-only",
                           chdir: @source, in: File::NULL, out: log, err: %i[child out], unsetenv_others: true)
     stopped = false
     previous = %w[INT TERM].map do |signal|
@@ -225,10 +257,11 @@ class RecordLocalPass
   end
 
   # Only a test that ran and failed says anything about the commit; a failed build or boot may not.
+  # Swift Testing starts its lines with a symbol that depends on the fonts installed.
   def tests_failed?(group, log)
     return true if File.readlines(log, encoding: 'UTF-8').any? { |line| line.scrub.start_with?('Policy checks failed', 'iOS bundle check: ') }
     return true if package_lines(log).any? do |line|
-      line.match?(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?|✘ Test run with |Exited with unexpected signal code/)
+      line.match?(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?| Test run with \d+ tests? .*failed after |exited with unexpected signal code/i)
     end
 
     Dir.glob(File.join(derived_data, group, 'Logs/Test/*.xcresult')).any? { |bundle| result(bundle, 'summary').fetch('failedTests').positive? }

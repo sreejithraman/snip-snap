@@ -20,7 +20,13 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release source
-    if: github.event.workflow_run.conclusion == 'success'
+    # A fork's PR can run a workflow with the candidate's name from a branch named main. A real candidate
+    # is a push to main or a dispatch on it.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
     permissions:
       contents: read
       pull-requests: read
