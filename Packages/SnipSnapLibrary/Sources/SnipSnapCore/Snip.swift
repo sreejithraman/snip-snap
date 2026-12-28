@@ -250,30 +250,28 @@ public struct Snip: Identifiable, Codable, Equatable, Sendable {
     }
 
     public static func sorted(_ snips: [Snip], by mode: SnipSortMode) -> [Snip] {
-        snips.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            if let left = lhs.pinnedAt, let right = rhs.pinnedAt, left != right {
-                return left > right
+        // Sorting positions avoids moving whole snips at every step.
+        snips.indices.sorted { left, right in
+            let isPinned = snips[left].isPinned
+            if isPinned != snips[right].isPinned { return isPinned }
+            if let first = snips[left].pinnedAt, let second = snips[right].pinnedAt, first != second {
+                return first > second
             }
+            if snips[left].isDone != snips[right].isDone { return !snips[left].isDone }
             switch mode {
             case .chronological, .oldestFirst:
-                if lhs.isDone != rhs.isDone {
-                    return !lhs.isDone
-                }
-                if lhs.createdAt != rhs.createdAt {
-                    return mode == .oldestFirst && !lhs.isPinned
-                        ? lhs.createdAt < rhs.createdAt : lhs.createdAt > rhs.createdAt
+                if snips[left].createdAt != snips[right].createdAt {
+                    return mode == .oldestFirst && !isPinned
+                        ? snips[left].createdAt < snips[right].createdAt
+                        : snips[left].createdAt > snips[right].createdAt
                 }
             case .manual:
-                if lhs.isDone != rhs.isDone {
-                    return !lhs.isDone
-                }
-                if lhs.manualSortKey != rhs.manualSortKey {
-                    return lhs.manualSortKey < rhs.manualSortKey
+                if snips[left].manualSortKey != snips[right].manualSortKey {
+                    return snips[left].manualSortKey < snips[right].manualSortKey
                 }
             }
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
+            return snips[left].id.uuidString < snips[right].id.uuidString
+        }.map { snips[$0] }
     }
 
     private enum CodingKeys: String, CodingKey {

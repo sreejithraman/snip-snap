@@ -52,7 +52,7 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let context = Self.makeContext(container: container)
-    let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
+    let loaded = try readSaved(container: container)
     guard let attachment = try context.fetch(
       FetchDescriptor<StoredAttachmentRecord>(predicate: #Predicate { $0.id == attachmentID })
     ).first else {
@@ -137,7 +137,7 @@ extension SwiftDataSnipLibrary {
       durableCopy?.rollBack()
       throw error
     }
-    let refreshed = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
+    let refreshed = try readSaved(container: container)
     lastKnownState = refreshed.state
     rememberAttachments(in: refreshed.state)
     return true
