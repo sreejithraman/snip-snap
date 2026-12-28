@@ -64,16 +64,32 @@ private struct SnipLinkPill: View {
     let url: URL
 
     var body: some View {
-        SnipLinkButton(url: url) { preview in
-            HStack(spacing: 5) {
-                SnipLinkIcon(data: preview?.icon, side: SnipLinkPillMetrics.icon)
-                Text(verbatim: preview?.title ?? SnipLinks.siteName(of: url)).lineLimit(1)
+        CappedWidth(maximum: SnipLinkPillMetrics.maximumWidth) {
+            SnipLinkButton(url: url) { preview in
+                HStack(spacing: 5) {
+                    SnipLinkIcon(data: preview?.icon, side: SnipLinkPillMetrics.icon)
+                    Text(verbatim: preview?.title ?? SnipLinks.siteName(of: url)).lineLimit(1)
+                }
+                .modifier(SnipLinkPillSurface())
             }
-            .modifier(SnipLinkPillSurface())
         }
-        .frame(maxWidth: SnipLinkPillMetrics.maximumWidth, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .layoutPriority(-1)
+    }
+}
+
+/// Limits its content's width without growing to fill it, as `frame(maxWidth:)` would.
+private struct CappedWidth: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(capped(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: capped(proposal))
+    }
+
+    private func capped(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? maximum, maximum), height: proposal.height)
     }
 }
 
@@ -117,10 +133,10 @@ private struct SnipLinkList: View {
                                     // Links without a title often share a site, so show where each one goes.
                                     Text(verbatim: SnipLinks.siteName(of: url)).appFont(.subheadline, weight: .medium)
                                     Text(verbatim: url.path(percentEncoded: false)).appFont(.caption).foregroundStyle(.secondary)
+                                        .truncationMode(.middle)
                                 }
                             }
                             .lineLimit(1)
-                            .truncationMode(.middle)
                             Spacer(minLength: 0)
                         }
                         .padding(8)

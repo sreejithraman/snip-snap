@@ -95,7 +95,7 @@ final class LinkPreviewStoreTests: XCTestCase {
         XCTAssertEqual(site.visits, [link])
     }
 
-    func testAPageWithoutAPreviewIsNotVisitedAgain() async throws {
+    func testAPageWithoutAPreviewIsVisitedAgainOnlyAfterADay() async throws {
         let site = Site()
         site.result = .unavailable
         let first = store(site)
@@ -106,6 +106,13 @@ final class LinkPreviewStoreTests: XCTestCase {
         second.request(link)
         try await wait("the saved result returns") { second.previews[link] == LinkPreview() }
         XCTAssertEqual(site.visits, [link])
+
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -25 * 60 * 60)], ofItemAtPath: file.path)
+        site.result = .loaded(LinkPreview(title: "Back online"))
+        let third = store(site)
+        third.request(link)
+        try await wait("the page is visited again") { third.previews[link]?.title == "Back online" }
     }
 
     func testAnOfflineAttemptIsTriedAgain() async throws {

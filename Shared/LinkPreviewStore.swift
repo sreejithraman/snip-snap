@@ -72,8 +72,18 @@ final class LinkPreviewStore {
 
     func request(_ url: URL) {
         guard isEnabled, SnipLinks.allowsPreview(of: url), requested.insert(url).inserted else { return }
-        waiting.append(url)
-        loadNext()
+        let generation = generation
+        Task {
+            await clearing?.value
+            let saved = await archive.preview(for: url)
+            guard generation == self.generation else { return }
+            if let saved {
+                previews[url] = saved
+            } else {
+                waiting.append(url)
+                loadNext()
+            }
+        }
     }
 
     private func loadNext() {
@@ -82,20 +92,14 @@ final class LinkPreviewStore {
             let generation = generation
             loadingCount += 1
             Task {
-                await resolve(url, generation: generation)
+                await visit(url, generation: generation)
                 loadingCount -= 1
                 loadNext()
             }
         }
     }
 
-    private func resolve(_ url: URL, generation: Int) async {
-        await clearing?.value
-        if let saved = await archive.preview(for: url) {
-            if generation == self.generation { previews[url] = saved }
-            return
-        }
-        guard generation == self.generation else { return }
+    private func visit(_ url: URL, generation: Int) async {
         let result = await load(url)
         guard generation == self.generation else { return }
         switch result {
@@ -103,7 +107,7 @@ final class LinkPreviewStore {
             previews[url] = preview
             await archive.save(preview, for: url)
         case .unavailable:
-            // Saved like any other result, so the site isn't asked again.
+            // Saved too, so the site isn't asked again until the archive forgets it.
             previews[url] = LinkPreview()
             await archive.save(LinkPreview(), for: url)
         case .offline:
@@ -122,6 +126,8 @@ extension EnvironmentValues {
 /// One file per link, named by a hash of its address.
 actor LinkPreviewArchive {
     private static let limit = 1_000
+    /// A page may have been down, so an empty result only counts this long.
+    static let emptyLifetime: TimeInterval = 24 * 60 * 60
     private let directory: URL
     private var hasPruned = false
 
@@ -135,8 +141,12 @@ actor LinkPreviewArchive {
     }
 
     func preview(for url: URL) -> LinkPreview? {
-        guard let data = try? Data(contentsOf: file(for: url)) else { return nil }
-        return try? JSONDecoder().decode(LinkPreview.self, from: data)
+        let file = file(for: url)
+        guard let data = try? Data(contentsOf: file),
+              let preview = try? JSONDecoder().decode(LinkPreview.self, from: data) else { return nil }
+        guard preview == LinkPreview() else { return preview }
+        let saved = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        return Date().timeIntervalSince(saved ?? .distantPast) < Self.emptyLifetime ? preview : nil
     }
 
     func save(_ preview: LinkPreview, for url: URL) {
@@ -198,7 +208,7 @@ enum LinkPreviewLoader {
         while let current = next {
             if current.domain == NSURLErrorDomain, [
                 NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
-                NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff, NSURLErrorCancelled,
+                NSURLErrorDNSLookupFailed, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff, NSURLErrorCancelled,
             ].contains(current.code) { return true }
             if current.domain == LPErrorDomain,
                [LPError.metadataFetchTimedOut.rawValue, LPError.metadataFetchCancelled.rawValue].contains(current.code) { return true }
