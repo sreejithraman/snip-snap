@@ -27,6 +27,9 @@ private enum SnipLinkPillMetrics {
 struct SnipLinkPills: View {
     let text: String
     @State private var showsAll = false
+#if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#endif
 
     var body: some View {
         let links = SnipLinks.links(in: text)
@@ -59,7 +62,8 @@ struct SnipLinkPills: View {
             }
             .padding(.top, 2)
 #if os(iOS)
-            .padding(.vertical, (SnipLinkPillMetrics.height - SnipLinkPillMetrics.touchHeight) / 2)
+            // Hides the tap area's extra height. At accessibility sizes the pill fills it.
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : (SnipLinkPillMetrics.height - SnipLinkPillMetrics.touchHeight) / 2)
 #endif
         }
     }

@@ -159,7 +159,12 @@ enum LinkPreviewLoader {
     private static let iconPixels = 64
     private static let titleLength = 200
 
-    private static let session = URLSession(configuration: .ephemeral)
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
 
     @MainActor
     static func load(_ url: URL) async -> LinkPreview? {

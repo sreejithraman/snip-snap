@@ -20,7 +20,7 @@ final class SnipLinksTests: XCTestCase {
     }
 
     func testALinkCutOffByTheScanLimitIsLeftOut() {
-        let padding = String(repeating: "a ", count: 9_990)
+        let padding = String(repeating: "a ", count: 9_978)
         XCTAssertEqual(links("https://a.example/one " + padding + "https://b.example/a/long/path?and=query"), ["https://a.example/one"])
     }
 
@@ -31,7 +31,7 @@ final class SnipLinksTests: XCTestCase {
         for refused in [
             "http://a.example", "https://localhost:3000", "https://printer.local", "https://192.168.1.1/admin", "https://[::1]/",
             "https://user:pass@a.example", "https://a.example/reset?token=abc", "https://a.example/login?auth_code=1",
-            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc", "https://a.example/?sessionId=abc",
+            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc", "https://a.example/?sessionId=abc", "https://zoom.example/j/1?pwd=abc",
             "https://a.example/welcome#access_token=abc", "https://printer.loc%61l/", "https://127.0.0.%31/", "https://0x7f.0.0.0x1/",
         ] {
             XCTAssertFalse(SnipLinks.allowsPreview(of: try XCTUnwrap(URL(string: refused))), refused)

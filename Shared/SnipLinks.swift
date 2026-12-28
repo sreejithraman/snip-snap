@@ -47,7 +47,7 @@ enum SnipLinks {
 
     private static let privateSuffixes = ["localhost", "local", "internal", "intranet", "lan", "home", "corp", "test", "arpa"]
     private static let privateParameters = [
-        "token", "code", "key", "sig", "signature", "secret", "password", "auth", "otp", "ticket", "session", "credential",
+        "token", "code", "key", "sig", "signature", "secret", "password", "passcode", "pwd", "auth", "otp", "ticket", "session", "credential",
     ]
 
     /// Whether loading this page in the background is safe. Local addresses stay unvisited, and so do
