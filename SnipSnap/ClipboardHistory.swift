@@ -644,7 +644,7 @@ final class ClipboardHistory: ObservableObject {
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, case .scheduled(let scheduledID, _, _) = self.syncRequest,
                   scheduledID == id else { return }
-            await syncNow()
+            await syncNow(automatically: true)
             if case .scheduled(let scheduledID, let requestedAt, _) = syncRequest, scheduledID == id {
                 syncRequest = .idle(lastRequestedAt: requestedAt)
             }
@@ -652,7 +652,10 @@ final class ClipboardHistory: ObservableObject {
         syncRequest = .scheduled(id: id, requestedAt: Date(), task: task)
     }
 
-    func syncNow() async {
+    /// An automatic sync leaves an upload iCloud refused to its growing delay. The user's doesn't,
+    /// even when it joins a sync already running.
+    func syncNow(automatically: Bool = false) async {
+        if !automatically { cloudService?.endUploadDelay() }
         guard let cloudService, !isSyncing else { return }
         guard clipboardSyncEnabled, mainSyncEnabled?() == true else { cloudService.stop(); return }
         let run = ClipboardSyncPhase.syncing(id: UUID())

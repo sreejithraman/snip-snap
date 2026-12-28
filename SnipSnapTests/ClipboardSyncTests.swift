@@ -323,6 +323,50 @@ extension ClipboardHistoryTests {
         XCTAssertEqual(history.entries.map(\.text), ["synced"])
     }
 
+    func testTheTimerWaitsAfterARefusedUploadAndTryAgainDoesNot() async throws {
+        let context = try makeContext()
+        let history = context.history
+        let root = context.storeURL.deletingLastPathComponent().appendingPathComponent("SyncMode", isDirectory: true)
+        let cloud = ClipboardFullCloud()
+        let (heldGeneration, releaseGeneration) = AsyncStream<Void>.makeStream()
+        var holdsGeneration = false
+        let start = ContinuousClock.now
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: root,
+            mainEnabled: { true },
+            generation: {
+                if holdsGeneration { for await _ in heldGeneration {} }
+                return "account-generation-A"
+            },
+            makeCloudService: { store, _, rootURL in
+                ClipboardCloudSyncService(store: store, syncRootURL: rootURL, makeTransport: { _ in cloud }, now: { start })
+            }
+        )
+        try await history.sharedStore.insert(clipboardEntry("refused"))
+        history.setSyncEnabled(true)
+        try await waitUntil { !history.hasPendingSyncRequest }
+        history.requestSync()
+        try await waitUntil { !history.hasPendingSyncRequest }
+        var tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 1)
+        XCTAssertNotNil(history.syncError)
+
+        await history.syncNow()
+        tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 2)
+
+        // Try Again joins a timer's sync that is already running.
+        holdsGeneration = true
+        history.requestSync()
+        try await waitUntil { history.isSyncing }
+        await history.syncNow()
+        releaseGeneration.finish()
+        try await waitUntil { !history.hasPendingSyncRequest }
+        tries = await cloud.uploadTries
+        XCTAssertEqual(tries, 3)
+    }
+
     private func makeSyncedHistory(_ gate: ClipboardSyncGenerationGate) throws -> ClipboardHistory {
         let context = try makeContext()
         context.history.configureSync(

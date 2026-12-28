@@ -421,7 +421,7 @@ struct IOSAppRootView: View {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
             guard !Task.isCancelled else { return }
-            await session.clipboard.synchronize()
+            await session.clipboard.synchronize(automatically: true)
         }
     }
 
