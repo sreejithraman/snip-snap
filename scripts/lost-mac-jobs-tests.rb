@@ -51,11 +51,19 @@ class LostMacJobsTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def job(conclusion, runner:, steps: [{ 'name' => 'Run tests' }], notes: [], at: nil)
+  def job(conclusion, runner:, steps: [{ 'name' => 'Run tests' }], notes: [])
     id = @next_id += 1
     @notes[id] = notes
     { 'id' => id, 'status' => 'completed', 'conclusion' => conclusion, 'runner_name' => runner, 'steps' => steps,
-      'started_at' => at || "start #{id}", 'completed_at' => at || "end #{id}" }
+      'started_at' => "start #{id}", 'completed_at' => "end #{id}" }
+  end
+
+  # How GitHub lists a job in an attempt that did not repeat it.
+  def relisted(job)
+    again = job.merge('id' => @next_id += 1)
+    again.merge!('runner_name' => nil, 'started_at' => "start #{again.fetch('id')}") if job.fetch('runner_name').empty?
+    @notes[again.fetch('id')] = []
+    again
   end
 
   def passed
@@ -66,8 +74,8 @@ class LostMacJobsTest < Minitest::Test
     job('failure', runner: 'GitHub Actions 1', notes: ['Process completed with exit code 65.'])
   end
 
-  def lost(notes: [J::LOST], at: nil)
-    job('cancelled', runner: '', steps: [], notes: notes, at: at)
+  def lost(notes: [J::LOST])
+    job('cancelled', runner: '', steps: [], notes: notes)
   end
 
   def attempt(number, mac:, ios:, gate: failed, run: RUN)
@@ -234,11 +242,45 @@ class LostMacJobsTest < Minitest::Test
     assert_accepted gate(attempts: 2)
   end
 
-  # Re-running only the required check lists the lost job again under a new ID, without annotations.
-  def test_an_attempt_that_did_not_repeat_the_job_adds_nothing
-    attempt(1, mac: lost(at: 'then'), ios: passed)
-    attempt(2, mac: lost(notes: [], at: 'then'), ios: passed)
+  def test_a_pass_recorded_after_the_loss_is_accepted_when_only_the_check_runs_again
+    mac = lost
+    ios = passed
+    statuses(COMMIT)
+    attempt(1, mac: mac, ios: ios)
+    assert_refused gate, 'there is no local pass'
+
+    statuses(COMMIT, status)
+    ci_runs(run_record(run_attempt: 2))
+    attempt(2, mac: relisted(mac), ios: relisted(ios))
     assert_accepted gate(attempts: 2)
+
+    # Lost again after a restart of the job, then only the check again.
+    ci_runs(run_record(run_attempt: 4))
+    again = lost
+    attempt(3, mac: again, ios: relisted(ios))
+    attempt(4, mac: relisted(again), ios: relisted(ios))
+    assert_accepted gate(attempts: 4)
+  end
+
+  def test_a_relisted_job_keeps_its_first_reason
+    stopped = lost(notes: [BY_HAND])
+    ci_runs(run_record(run_attempt: 2))
+    attempt(1, mac: stopped, ios: passed)
+    attempt(2, mac: relisted(stopped), ios: passed)
+    assert_refused gate(attempts: 2), 'did not pass'
+
+    other = RUN - 1
+    superseded = job('cancelled', runner: 'GitHub Actions 1', notes: [SUPERSEDED])
+    ci_runs(run_record, run_record(id: other, run_attempt: 2))
+    attempt(1, mac: lost, ios: passed)
+    attempt(1, mac: superseded, ios: passed, run: other)
+    attempt(2, mac: relisted(superseded), ios: passed, run: other)
+    assert_accepted gate
+  end
+
+  def test_a_job_without_an_end_is_refused
+    attempt(1, mac: lost.merge('completed_at' => nil), ios: passed)
+    assert_refused gate, 'does not say when'
   end
 
   # Reopening a PR, or marking it ready, starts a second run on the same head.

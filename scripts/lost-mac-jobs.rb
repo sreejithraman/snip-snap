@@ -83,14 +83,21 @@ module LostMacJobs
     messages.all?(LOST)
   end
 
-  # Every attempt counts, so a job that once ran and failed is never replaced. A job that an attempt
-  # did not repeat is listed there again under a new ID, with its old times.
+  # The jobs that really ended, from one job's listings in the order of their attempts. An attempt that
+  # does not repeat a job lists it again with its old end, but with a new ID, no annotations and, if it
+  # never got a machine, a new start.
+  def distinct(listings)
+    listings.group_by do |job|
+      job.fetch('completed_at') || raise(Unanswered, "GitHub does not say when #{job.fetch('name')} ended")
+    end.values.map(&:first)
+  end
+
+  # Every attempt counts, so a job that once ran and failed is never replaced.
   def require_lost(run, attempts, name)
     found = (1..attempts).map { |attempt| job(run, attempt, name) }
     raise Unanswered, "#{name} has not ended" unless found.all? { |entry| entry.fetch('status') == 'completed' }
 
-    distinct = found.uniq { |entry| [entry.fetch('started_at'), entry.fetch('completed_at')] }
-    return if found.all? { |entry| machineless?(entry) } && distinct.all? { |entry| lost?(entry) }
+    return if found.all? { |entry| machineless?(entry) } && distinct(found).all? { |entry| lost?(entry) }
 
     raise Refused, "#{name} did not pass, and GitHub does not say that it never got a Mac in any attempt."
   end
@@ -119,8 +126,7 @@ module LostMacJobs
 
       ended = (1..run.fetch('run_attempt')).flat_map { |attempt| jobs(run.fetch('id'), attempt) }
                                            .select { |job| job.fetch('name') == name && job.fetch('status') == 'completed' }
-                                           .uniq { |job| job.values_at('started_at', 'completed_at') }
-      raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if ended.any? { |job| failed?(job) }
+      raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if distinct(ended).any? { |job| failed?(job) }
     end
   end
 
