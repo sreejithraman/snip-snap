@@ -83,13 +83,13 @@ and package-test-only changes skip iOS; docs-only changes skip both. iOS-only
 changes, and release, delivery and local tooling the test jobs never run, run
 only the policy checks on the Mac runner; that tooling skips iOS too. The existing required check,
 `Tests and iOS compile check`, requires selection and all selected groups to pass.
-Draft PRs skip both groups and fail that check. See
-[Sparing GitHub's Macs](agents/workflow.md#sparing-githubs-macs) for jobs GitHub loses.
 It needs no second iPhone build. Both groups set `CODE_SIGNING_ALLOWED=NO` for
 app builds. After merge, Beta candidate runs all tests and the full build matrix
 once, including the separate iPhone and iPad builds and their extra simulator
 architecture coverage. See [release automation](release-automation-plan.md) for
 delivery and rapid-merge behavior.
+Draft PRs skip both groups and fail that check. See
+[Sparing GitHub's Macs](agents/workflow.md#sparing-githubs-macs) for jobs GitHub loses.
 
 Run the same release tests on an iPhone and iPad Simulator:
 
