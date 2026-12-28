@@ -49,7 +49,7 @@ struct SnipLinkPills: View {
                     // Opens downward, clear of the snip it belongs to.
                     .popover(isPresented: $showsAll, arrowEdge: .bottom) {
                         SnipLinkList(links: links)
-                            .modifier(ClosesOnEscape(isPresented: $showsAll))
+                            .background(EscapeCloser { showsAll = false })
                     }
 #else
                     .popover(isPresented: $showsAll) { SnipLinkList(links: links) }
@@ -57,6 +57,7 @@ struct SnipLinkPills: View {
                 }
                 Spacer(minLength: 0)
             }
+            .padding(.top, 2)
 #if os(iOS)
             .padding(.vertical, (SnipLinkPillMetrics.height - SnipLinkPillMetrics.touchHeight) / 2)
 #endif
@@ -67,24 +68,33 @@ struct SnipLinkPills: View {
 #if os(macOS)
 /// The panel's text field keeps the keyboard while the list is open, so without this Escape would reach the
 /// panel and hide it.
-private struct ClosesOnEscape: ViewModifier {
-    @Binding var isPresented: Bool
-    @State private var monitor: Any?
+private struct EscapeCloser: NSViewRepresentable {
+    let close: () -> Void
 
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                guard monitor == nil else { return }
-                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                    guard event.keyCode == UInt16(kVK_Escape) else { return event }
-                    isPresented = false
-                    return nil
-                }
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+    func updateNSView(_ view: MonitorView, context: Context) { view.close = close }
+
+    final class MonitorView: NSView {
+        var close: () -> Void = {}
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            monitor.map(NSEvent.removeMonitor)
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, closes(for: event) else { return event }
+                close()
+                return nil
             }
-            .onDisappear {
-                monitor.map(NSEvent.removeMonitor)
-                monitor = nil
-            }
+        }
+
+        /// Only plain Escape, only in the list's window or the panel under it, and not while an input method uses it.
+        private func closes(for event: NSEvent) -> Bool {
+            guard let window, window.isVisible, let target = event.window, target === window || target === window.parent,
+                  event.keyCode == UInt16(kVK_Escape),
+                  event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return false }
+            return (target.firstResponder as? NSTextView)?.hasMarkedText() != true
+        }
     }
 }
 #endif
@@ -133,6 +143,7 @@ private struct SnipLinkPillSurface: ViewModifier {
             .appFont(.caption, weight: .medium)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)
+            .padding(.vertical, 3)
             .frame(minHeight: SnipLinkPillMetrics.height)
             .background(.primary.opacity(colorScheme == .dark ? 0.12 : 0.06), in: shape)
             .overlay { shape.strokeBorder(.primary.opacity(edge), lineWidth: 1) }
@@ -161,8 +172,10 @@ private struct SnipLinkList: View {
                                 } else {
                                     // Links without a title often share a site, so show where each one goes.
                                     Text(verbatim: SnipLinks.siteName(of: url)).appFont(.subheadline, weight: .medium)
-                                    Text(verbatim: url.path(percentEncoded: false)).appFont(.caption).foregroundStyle(.secondary)
-                                        .truncationMode(.middle)
+                                    let path = url.path(percentEncoded: false)
+                                    if path.count > 1 {
+                                        Text(verbatim: path).appFont(.caption).foregroundStyle(.secondary).truncationMode(.middle)
+                                    }
                                 }
                             }
                             .lineLimit(1)

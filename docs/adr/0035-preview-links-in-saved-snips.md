@@ -8,11 +8,11 @@ A snip's links show as raw addresses, which say little about where they lead. Sh
 
 Show each snip's first two links as pills under its date, and the rest behind a count. A pill shows the page's title and icon, or the site name while there is no preview. Pills open the link and never select or edit the snip.
 
-Load each page with Apple's Link Presentation framework, once per device, when its row is first created. On the Mac that can happen while the panel is hidden, for example when an agent adds a snip. Keep the title and a small icon in the caches directory. Don't sync previews. A page that gives nothing is tried again after a day. A failed connection isn't remembered. For YouTube links, also ask YouTube's oEmbed address for the title, because Link Presentation returns the channel's name.
+Load each page with Apple's Link Presentation framework, once per device, when its row is first created. On the Mac that can happen while the panel is hidden, for example when an agent adds a snip. Keep the title and a small icon in the caches directory, with no limit, because dropping one would mean another visit. Don't sync previews. A page that gives nothing is tried again after a day. A failed connection isn't remembered. For YouTube links, also ask YouTube's oEmbed address for the title, because Link Presentation returns the channel's name.
 
-Never load links from clipboard history, links without HTTPS, or local addresses. Skip links whose parameters suggest a sign-in, a signature or a single use, because loading one could spend it. This check can't recognize a secret in a link's path.
+Never load links from clipboard history, links without HTTPS, or local addresses. Skip links whose parameters or fragment suggest a sign-in, a signature or a single use, because loading one could spend it. This check can't recognize a secret in a link's path.
 
-Turn previews on by default. The Settings switch stops all loading and deletes saved previews. Links then show by site name.
+Turn previews on by default. The Settings switch stops all loading, including pages already underway, and deletes saved previews. Links then show by site name.
 
 ## Consequences
 

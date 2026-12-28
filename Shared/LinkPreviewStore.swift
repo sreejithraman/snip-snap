@@ -13,108 +13,104 @@ struct LinkPreview: Codable, Equatable, Sendable {
     var icon: Data?
 }
 
-enum LinkPreviewResult: Equatable, Sendable {
-    case loaded(LinkPreview)
-    /// The page can't be previewed.
-    case unavailable
-    /// The device couldn't reach the network, so this says nothing about the page.
-    case offline
-}
-
 /// Loads each saved snip's links once per device and keeps the results in the caches directory.
 @MainActor
 @Observable
 final class LinkPreviewStore {
-    typealias Loader = @MainActor (URL) async -> LinkPreviewResult
+    /// Nil when the device couldn't reach the network, which says nothing about the page.
+    typealias Loader = @MainActor (URL) async -> LinkPreview?
 
-    static let defaultsKey = "showsLinkPreviews"
+    private static let defaultsKey = "showsLinkPreviews"
     private static let concurrentLoads = 2
 
     private(set) var previews: [URL: LinkPreview] = [:]
-    /// Turning this off also deletes the previews on this device.
+    /// Turning this off also stops loading and deletes the previews on this device.
     var isEnabled: Bool {
         didSet {
             guard isEnabled != oldValue else { return }
             defaults.set(isEnabled, forKey: Self.defaultsKey)
-            guard !isEnabled else { return }
-            previews = [:]
-            waiting = []
-            requested = []
-            generation += 1
-            let archive = archive
-            clearing = Task { await archive.removeAll() }
+            if !isEnabled { clear() }
         }
     }
 
     @ObservationIgnored private let archive: LinkPreviewArchive
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let load: Loader
-    @ObservationIgnored private var requested: Set<URL> = []
-    @ObservationIgnored private var waiting: [URL] = []
-    @ObservationIgnored private var loadingCount = 0
-    /// Marks loads that began before previews were turned off, so their results are dropped.
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var tasks: [URL: Task<Void, Never>] = [:]
     @ObservationIgnored private var clearing: Task<Void, Never>?
+    @ObservationIgnored private var freeLoads = concurrentLoads
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(directory: URL, defaults: UserDefaults = .standard, load: @escaping Loader = LinkPreviewLoader.load) {
         archive = LinkPreviewArchive(directory: directory)
         self.defaults = defaults
         self.load = load
         isEnabled = defaults.object(forKey: Self.defaultsKey) as? Bool ?? true
+        // The app may have quit before it finished deleting.
+        if !isEnabled { clear() }
     }
 
+    /// Nil in automated tests, so they never load a page.
     static func live() -> LinkPreviewStore? {
-        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        return LinkPreviewStore(directory: caches
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "SnipSnap", isDirectory: true)
-            .appendingPathComponent("LinkPreviews", isDirectory: true))
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["XCTestConfigurationFilePath"] == nil, environment["SNIP_SNAP_UI_TESTING"] == nil else { return nil }
+        return LinkPreviewStore(directory: URL.cachesDirectory
+            .appending(path: Bundle.main.bundleIdentifier ?? "SnipSnap", directoryHint: .isDirectory)
+            .appending(path: "LinkPreviews", directoryHint: .isDirectory))
     }
 
     func request(_ url: URL) {
-        guard isEnabled, SnipLinks.allowsPreview(of: url), requested.insert(url).inserted else { return }
-        let generation = generation
-        Task {
+        guard isEnabled, tasks[url] == nil, previews[url] ?? LinkPreview() == LinkPreview(),
+              SnipLinks.allowsPreview(of: url) else { return }
+        let clearing = clearing
+        tasks[url] = Task {
             await clearing?.value
-            let saved = await archive.preview(for: url)
-            guard generation == self.generation else { return }
-            if let saved {
-                previews[url] = saved
-            } else {
-                waiting.append(url)
-                loadNext()
-            }
+            await find(url)
+            // Once this is cancelled, the entry belongs to a newer request.
+            if !Task.isCancelled { tasks[url] = nil }
         }
     }
 
-    private func loadNext() {
-        while loadingCount < Self.concurrentLoads, !waiting.isEmpty {
-            let url = waiting.removeFirst()
-            let generation = generation
-            loadingCount += 1
-            Task {
-                await visit(url, generation: generation)
-                loadingCount -= 1
-                loadNext()
-            }
+    private func find(_ url: URL) async {
+        if let saved = await archive.preview(for: url) {
+            if !Task.isCancelled, previews[url] != saved { previews[url] = saved }
+            return
+        }
+        await startLoad()
+        defer { endLoad() }
+        guard !Task.isCancelled, let preview = await load(url), !Task.isCancelled else { return }
+        previews[url] = preview
+        await archive.save(preview, for: url)
+    }
+
+    private func startLoad() async {
+        if freeLoads > 0 {
+            freeLoads -= 1
+        } else {
+            await withCheckedContinuation { waiting.append($0) }
         }
     }
 
-    private func visit(_ url: URL, generation: Int) async {
-        let result = await load(url)
-        guard generation == self.generation else { return }
-        switch result {
-        case .loaded(let preview):
-            previews[url] = preview
-            await archive.save(preview, for: url)
-        case .unavailable:
-            // Saved too, so the site isn't asked again until the archive forgets it.
-            previews[url] = LinkPreview()
-            await archive.save(LinkPreview(), for: url)
-        case .offline:
-            requested.remove(url)
+    private func endLoad() {
+        if waiting.isEmpty {
+            freeLoads += 1
+        } else {
+            waiting.removeFirst().resume()
         }
-        // Previews were turned off while this one was being written.
-        if generation != self.generation { await archive.remove(url) }
+    }
+
+    private func clear() {
+        let stopped = Array(tasks.values)
+        tasks = [:]
+        previews = [:]
+        stopped.forEach { $0.cancel() }
+        let archive = archive
+        // Deletes last, so a load that was already being saved doesn't stay.
+        clearing = Task { [clearing] in
+            await clearing?.value
+            for task in stopped { await task.value }
+            await archive.removeAll()
+        }
     }
 }
 
@@ -125,11 +121,9 @@ extension EnvironmentValues {
 
 /// One file per link, named by a hash of its address.
 actor LinkPreviewArchive {
-    private static let limit = 1_000
     /// A page may have been down, so an empty result only counts this long.
-    static let emptyLifetime: TimeInterval = 24 * 60 * 60
+    private static let emptyLifetime: TimeInterval = 24 * 60 * 60
     private let directory: URL
-    private var hasPruned = false
 
     init(directory: URL) {
         self.directory = directory
@@ -153,28 +147,10 @@ actor LinkPreviewArchive {
         guard let data = try? JSONEncoder().encode(preview) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: file(for: url), options: .atomic)
-        prune()
-    }
-
-    func remove(_ url: URL) {
-        try? FileManager.default.removeItem(at: file(for: url))
     }
 
     func removeAll() {
         try? FileManager.default.removeItem(at: directory)
-    }
-
-    /// Drops the oldest previews past the limit, once per launch.
-    private func prune() {
-        guard !hasPruned else { return }
-        hasPruned = true
-        let key = URLResourceKey.contentModificationDateKey
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [key]),
-              files.count > Self.limit else { return }
-        let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [key]))?.contentModificationDate ?? .distantPast) }
-        for (file, _) in dated.sorted(by: { $0.1 < $1.1 }).prefix(files.count - Self.limit) {
-            try? FileManager.default.removeItem(at: file)
-        }
     }
 }
 
@@ -183,29 +159,42 @@ enum LinkPreviewLoader {
     private static let iconPixels = 64
     private static let titleLength = 200
 
+    private static let session = URLSession(configuration: .ephemeral)
+
     @MainActor
-    static func load(_ url: URL) async -> LinkPreviewResult {
-        let provider = LPMetadataProvider()
+    static func load(_ url: URL) async -> LinkPreview? {
+        // Cancelling is the one call made from elsewhere.
+        nonisolated(unsafe) let provider = LPMetadataProvider()
         provider.timeout = timeout
         do {
-            let metadata = try await provider.startFetchingMetadata(for: url)
-            let pageTitle = await youTubeTitle(of: url) ?? metadata.title
-            let title = pageTitle.map(cleaned).flatMap { $0.isEmpty ? nil : $0 }
+            try Task.checkCancellation()
+            let metadata = try await withTaskCancellationHandler {
+                try await provider.startFetchingMetadata(for: url)
+            } onCancel: {
+                provider.cancel()
+            }
+            try Task.checkCancellation()
+            let title = (try await youTubeTitle(of: url) ?? metadata.title).map(cleaned)
             var icon: Data?
             if let provider = metadata.iconProvider { icon = await iconData(from: provider) }
-            return title == nil && icon == nil ? .unavailable : .loaded(LinkPreview(title: title, icon: icon))
+            return LinkPreview(title: title?.isEmpty == true ? nil : title, icon: icon)
         } catch {
-            return isOffline(error) ? .offline : .unavailable
+            return isOffline(error) ? nil : LinkPreview()
         }
     }
 
     /// Link Presentation titles a YouTube video with its channel's name, so ask YouTube for the video's own.
-    private static func youTubeTitle(of url: URL) async -> String? {
-        guard let request = youTubeTitleRequest(for: url),
-              let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+    private static func youTubeTitle(of url: URL) async throws -> String? {
+        guard let request = youTubeTitleRequest(for: url) else { return nil }
+        let (data, response) = try await session.data(for: request)
+        return try youTubeTitle(from: data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    /// Nil when YouTube has no title for the link. Throws when it may have one later, so the channel's name isn't kept.
+    static func youTubeTitle(from data: Data, status: Int) throws -> String? {
         struct Video: Decodable { let title: String }
-        return try? JSONDecoder().decode(Video.self, from: data).title
+        if status == 429 || status >= 500 { throw URLError(.badServerResponse) }
+        return status == 200 ? try? JSONDecoder().decode(Video.self, from: data).title : nil
     }
 
     static func youTubeTitleRequest(for url: URL) -> URLRequest? {

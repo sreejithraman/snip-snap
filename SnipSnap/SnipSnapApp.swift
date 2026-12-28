@@ -182,8 +182,7 @@ private struct AppSettingsContent: View {
 
 @MainActor
 final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
-    /// Tests host this app, so they never load a page.
-    let linkPreviews = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? LinkPreviewStore.live() : nil
+    let linkPreviews = LinkPreviewStore.live()
     let accounts: LibraryAccounts
     private var deviceModel: AppModel { coordinator.libraries.device }
     let shortcutSettings: ShortcutSettings

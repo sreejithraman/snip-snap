@@ -120,17 +120,6 @@ struct SnipContentView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            rowContent
-            if showsLinks {
-                // A row being selected takes the tap itself.
-                SnipLinkPills(text: snip.content)
-                    .allowsHitTesting(onPreviewAttachment != nil)
-            }
-        }
-    }
-
-    private var rowContent: some View {
         ItemRowContent {
             if hasVisibleText {
                 ItemRowText(
@@ -153,6 +142,11 @@ struct SnipContentView: View {
                 isRecovered: isRecovered,
                 showsPin: showsPin
             )
+            if showsLinks {
+                // While snips are being selected, the row takes the tap, as it does over attachments.
+                SnipLinkPills(text: snip.content)
+                    .allowsHitTesting(onPreviewAttachment != nil)
+            }
         }
     }
 

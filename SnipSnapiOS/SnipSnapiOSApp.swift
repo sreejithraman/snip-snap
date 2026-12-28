@@ -11,7 +11,7 @@ struct SnipSnapiOSApp: App {
     @UIApplicationDelegateAdaptor(IOSRuntimeTraceDelegate.self) private var runtimeTraceDelegate
     @Environment(\.scenePhase) private var scenePhase
     private let sessions: IOSLibrarySessions
-    private let linkPreviews: LinkPreviewStore?
+    private let linkPreviews = LinkPreviewStore.live()
     private let uiTestAttachmentURLs: [URL]
     private let seedsCopyShareFixtures: Bool
     private let shareProcessToken: String?
@@ -87,10 +87,6 @@ struct SnipSnapiOSApp: App {
             shareRootURL: startup.shareImports == nil ? nil : startup.clipboardRootURL
         )
         sessions = IOSLibrarySessions(device: device, accounts: accounts)
-        // Automated tests never load a page.
-        let testing = ProcessInfo.processInfo.environment
-        linkPreviews = testing["SNIP_SNAP_UI_TESTING"] == nil && testing["XCTestConfigurationFilePath"] == nil
-            ? LinkPreviewStore.live() : nil
     }
 
     var body: some Scene {

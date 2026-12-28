@@ -19,14 +19,20 @@ final class SnipLinksTests: XCTestCase {
         XCTAssertEqual(links("notes.md is described at https://a.example"), ["https://a.example"])
     }
 
+    func testALinkCutOffByTheScanLimitIsLeftOut() {
+        let padding = String(repeating: "a ", count: 9_990)
+        XCTAssertEqual(links("https://a.example/one " + padding + "https://b.example/a/long/path?and=query"), ["https://a.example/one"])
+    }
+
     func testPreviewsStayAwayFromLocalAndPrivateLinks() throws {
-        for allowed in ["https://en.wikipedia.org/wiki/Fallingwater", "https://www.youtube.com/watch?v=abc", "https://a.example/?page=2"] {
+        for allowed in ["https://en.wikipedia.org/wiki/Fallingwater", "https://www.youtube.com/watch?v=abc", "https://a.example/?page=2", "https://a.example/guide#keyboard"] {
             XCTAssertTrue(SnipLinks.allowsPreview(of: try XCTUnwrap(URL(string: allowed))), allowed)
         }
         for refused in [
             "http://a.example", "https://localhost:3000", "https://printer.local", "https://192.168.1.1/admin", "https://[::1]/",
             "https://user:pass@a.example", "https://a.example/reset?token=abc", "https://a.example/login?auth_code=1",
-            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc",
+            "https://a.example/file?X-Amz-Signature=abc", "https://a.example/?apiKey=abc", "https://a.example/?sessionId=abc",
+            "https://a.example/welcome#access_token=abc", "https://printer.loc%61l/", "https://127.0.0.%31/", "https://0x7f.0.0.0x1/",
         ] {
             XCTAssertFalse(SnipLinks.allowsPreview(of: try XCTUnwrap(URL(string: refused))), refused)
         }
@@ -42,13 +48,15 @@ final class LinkPreviewStoreTests: XCTestCase {
     @MainActor
     private final class Site {
         var visits: [URL] = []
-        var result = LinkPreviewResult.loaded(LinkPreview(title: "Fallingwater", icon: Data([1])))
-        var holds: CheckedContinuation<Void, Never>?
+        var result: LinkPreview? = LinkPreview(title: "Fallingwater", icon: Data([1]))
+        var holds: [CheckedContinuation<Void, Never>] = []
+        var cancelled = 0
         var isSlow = false
 
-        func load(_ url: URL) async -> LinkPreviewResult {
+        func load(_ url: URL) async -> LinkPreview? {
             visits.append(url)
-            if isSlow { await withCheckedContinuation { holds = $0 } }
+            if isSlow { await withCheckedContinuation { holds.append($0) } }
+            if Task.isCancelled { cancelled += 1 }
             return result
         }
     }
@@ -98,7 +106,7 @@ final class LinkPreviewStoreTests: XCTestCase {
 
     func testAPageWithoutAPreviewIsVisitedAgainOnlyAfterADay() async throws {
         let site = Site()
-        site.result = .unavailable
+        site.result = LinkPreview()
         let first = store(site)
         first.request(link)
         try await wait("the result is saved") { savedFiles() == 1 }
@@ -110,15 +118,15 @@ final class LinkPreviewStoreTests: XCTestCase {
 
         let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -25 * 60 * 60)], ofItemAtPath: file.path)
-        site.result = .loaded(LinkPreview(title: "Back online"))
-        let third = store(site)
-        third.request(link)
-        try await wait("the page is visited again") { third.previews[link]?.title == "Back online" }
+        site.result = LinkPreview(title: "Back online")
+        // The same launch asks again too, so an app that stays open isn't stuck.
+        second.request(link)
+        try await wait("the page is visited again") { second.previews[link]?.title == "Back online" }
     }
 
     func testAnOfflineAttemptIsTriedAgain() async throws {
         let site = Site()
-        site.result = .offline
+        site.result = nil
         let store = store(site)
         try await wait("a second visit") {
             store.request(link)
@@ -150,12 +158,56 @@ final class LinkPreviewStoreTests: XCTestCase {
         site.isSlow = true
         let store = store(site)
         store.request(link)
-        try await wait("the visit starts") { site.holds != nil }
+        try await wait("the visit starts") { site.holds.count == 1 }
         store.isEnabled = false
-        site.holds?.resume()
+        site.holds.removeFirst().resume()
+        try await wait("the visit is told to stop") { site.cancelled == 1 }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(store.previews.isEmpty)
         XCTAssertEqual(savedFiles(), 0)
+    }
+
+    func testTurningBackOnLoadsAgainAfterTheOldVisitStops() async throws {
+        let site = Site()
+        site.isSlow = true
+        let store = store(site)
+        store.request(link)
+        try await wait("the visit starts") { site.holds.count == 1 }
+        store.isEnabled = false
+        store.isEnabled = true
+        store.request(link)
+        site.isSlow = false
+        site.holds.removeFirst().resume()
+        try await wait("the new preview is saved") { store.previews[link] != nil && savedFiles() == 1 }
+        XCTAssertEqual(site.visits, [link, link])
+    }
+
+    func testALaunchWithPreviewsOffFinishesDeletingThem() async throws {
+        let site = Site()
+        let first = store(site)
+        first.request(link)
+        try await wait("the preview is saved") { savedFiles() == 1 }
+
+        defaults.set(false, forKey: "showsLinkPreviews")
+        let second = store(site)
+        try await wait("the leftover preview is deleted") { savedFiles() == 0 }
+        XCTAssertTrue(second.previews.isEmpty)
+    }
+
+    func testLoadsTwoPagesAtATime() async throws {
+        let site = Site()
+        site.isSlow = true
+        let store = store(site)
+        let links = (0..<4).compactMap { URL(string: "https://a.example/\($0)") }
+        links.forEach(store.request)
+        try await wait("two visits start") { site.holds.count == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(site.visits.count, 2)
+
+        site.isSlow = false
+        while !site.holds.isEmpty { site.holds.removeFirst().resume() }
+        try await wait("the rest follow") { store.previews.count == 4 }
+        XCTAssertEqual(Set(site.visits), Set(links))
     }
 
     func testPrivateLinksAreNeverVisited() async throws {
@@ -183,6 +235,15 @@ final class LinkPreviewStoreTests: XCTestCase {
         }
         for link in ["https://a.example/watch?v=abc", "https://notyoutube.com/watch?v=abc", "https://youtube.com.a.example/"] {
             XCTAssertNil(LinkPreviewLoader.youTubeTitleRequest(for: try XCTUnwrap(URL(string: link))), link)
+        }
+    }
+
+    func testAYouTubeTitleThatMayComeLaterIsNotReplacedByTheChannel() throws {
+        let video = Data(#"{"title":"Me at the zoo","author_name":"jawed"}"#.utf8)
+        XCTAssertEqual(try LinkPreviewLoader.youTubeTitle(from: video, status: 200), "Me at the zoo")
+        XCTAssertNil(try LinkPreviewLoader.youTubeTitle(from: Data("Not Found".utf8), status: 404))
+        for status in [429, 503] {
+            XCTAssertThrowsError(try LinkPreviewLoader.youTubeTitle(from: Data(), status: status))
         }
     }
 
