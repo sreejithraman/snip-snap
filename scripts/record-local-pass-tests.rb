@@ -158,7 +158,7 @@ class RecordLocalPassTest < Minitest::Test
 
   def job(id, name, conclusion, runner: 'GitHub Actions 1', steps: [{}])
     { 'id' => id, 'name' => name, 'status' => 'completed', 'conclusion' => conclusion, 'runner_name' => runner,
-      'steps' => steps, 'started_at' => "start #{id}", 'completed_at' => "end #{id}" }
+      'steps' => steps, 'run_attempt' => 1 }
   end
 
   def github(selected: 'mac=true mac_tests=true ios=true', mac: 'cancelled', ios: 'cancelled')
@@ -176,9 +176,9 @@ class RecordLocalPassTest < Minitest::Test
                      'base' => { 'ref' => 'main' } },
       'git/ref/heads/main' => { 'object' => { 'sha' => @base } },
       'actions/workflows/ci.yml/runs' => { 'total_count' => 1, 'workflow_runs' => [run] }, "actions/runs/#{RUN}" => run,
+      "actions/runs/#{RUN}/jobs" => { 'total_count' => jobs.length, 'jobs' => jobs },
       "actions/runs/#{RUN}/attempts/1/jobs" => { 'total_count' => jobs.length, 'jobs' => jobs },
       'check-runs/1/annotations' => [{ 'title' => 'Tested commit', 'message' => "commit=#{@commit} #{selected}" }],
-      'check-runs/2/annotations' => [{ 'message' => J::LOST }], 'check-runs/3/annotations' => [{ 'message' => J::LOST }],
       "commits/#{@commit}/statuses" => [J::RECORDS.values.map.with_index do |context, index|
         { 'id' => index, 'state' => 'success', 'context' => context, 'creator' => { 'id' => OWNER, 'type' => 'User' } }
       end]
@@ -353,14 +353,14 @@ class RecordLocalPassTest < Minitest::Test
     github(ios: 'failure')
     output, status = record('mac')
     refute status.success?
-    assert_includes output, 'iOS tests and bundle checks did not pass'
+    assert_includes output, 'iOS tests and bundle checks ran on GitHub'
     assert_equal 1, lines('posts').length
 
     github
     newer = @answers["actions/runs/#{RUN}"].merge('id' => RUN + 1, 'head_sha' => 'b' * 40)
     @answers['actions/workflows/ci.yml/runs']['workflow_runs'] << newer
     @answers['actions/workflows/ci.yml/runs']['total_count'] = 2
-    @answers["actions/runs/#{RUN + 1}/attempts/1/jobs"] = { 'total_count' => 0, 'jobs' => [] }
+    @answers["actions/runs/#{RUN + 1}/jobs"] = { 'total_count' => 0, 'jobs' => [] }
     output, status = record('mac')
     assert status.success?, output
     assert_includes output, 'A newer CI run or attempt replaced this one'

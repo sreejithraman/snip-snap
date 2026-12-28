@@ -36,9 +36,9 @@ each full pass there as a commit status, and restarts the required check. Name
 `mac`, `policy` or `ios` to run only those. The iOS group needs an iPhone 18 Pro;
 [lease one](../ios-testing.md#run-the-ios-test-gate-on-a-lease) on a shared Mac.
 The PR's code runs as you, so the script refuses forks. The required check accepts
-a record only from the owner, only for that commit, and only for a job GitHub never
-gave a Mac. A failure on GitHub in any CI run of the same head blocks a record until
-the next push, and a local test failure replaces an earlier local pass.
+a record only from the owner and only for that commit. If GitHub ran the job on a Mac
+in any CI run of the same head, and it failed or was stopped, no record counts until
+the next push. A local test failure replaces an earlier local pass.
 
 The recorder needs an App Store copy of Xcode with the major version CI pins, at that
 version or later. It may be newer than CI's; the beta candidate then checks the merged
@@ -55,7 +55,7 @@ locally). A dependent PR targets its intended parent branch.
 
 The required gate, `Tests and iOS compile check`, requires the path-selection
 job and each selected Mac/shared or iOS test job in [ci.yml](../../.github/workflows/ci.yml),
-or a [local pass](#sparing-githubs-macs) for a job GitHub lost.
+or a [local pass](#sparing-githubs-macs) for a job that got no Mac.
 
 Merges into `main` that affect the watched paths in
 [beta-candidate.yml](../../.github/workflows/beta-candidate.yml) start the beta

@@ -1,7 +1,7 @@
 #!/usr/bin/ruby
 # Runs the test groups CI selected for a PR on this Mac, from a clean checkout of the exact commit
 # its newest CI run tests, and records each full pass on that commit. CI's required check accepts the
-# record only for a job that GitHub never gave a Mac. The code runs as you, so PRs from forks are refused.
+# record only for a job that got no Mac from GitHub. The code runs as you, so PRs from forks are refused.
 require 'erb'
 require 'fileutils'
 require 'tmpdir'
@@ -46,7 +46,7 @@ class RecordLocalPass
 
     refuse 'Lease a simulator from SimLock and pass --simulator and --simulator-set.' if
       @groups.include?('ios') && !@simulator && on_path?('simlock')
-    @groups.each { |group| require_never_failed(group) }
+    @groups.each { |group| require_no_other_result(group) }
     test
     rerun_gate
   end
@@ -87,9 +87,9 @@ class RecordLocalPass
     refuse "CI has not started for the newest commit of PR #{@number}." unless @run
 
     # A later attempt keeps the run's commit, and lists the job again without its annotations.
-    select = LostMacJobs.job(@run.fetch('id'), 1, LostMacJobs::SELECT)
-    named = LostMacJobs.api("check-runs/#{select.fetch('id')}/annotations?per_page=100")
-                       .select { |note| note['title'] == 'Tested commit' }.map { |note| note.fetch('message') }
+    selections = LostMacJobs.jobs(@run.fetch('id'), 1).select { |job| job.fetch('name') == LostMacJobs::SELECT }
+    named = selections.flat_map { |job| LostMacJobs.api("check-runs/#{job.fetch('id')}/annotations?per_page=100") }
+                      .select { |note| note['title'] == 'Tested commit' }.map { |note| note.fetch('message') }
     match = named.length == 1 &&
             named.first.match(/\Acommit=(\h{40}) mac=(true|false) mac_tests=(true|false) ios=(true|false)\z/)
     refuse 'This CI run does not name its commit yet. Let Select PR checks finish, or push again.' unless match
@@ -136,8 +136,11 @@ class RecordLocalPass
     capture('git', '-C', __dir__, *arguments)
   end
 
-  def require_never_failed(group)
-    LostMacJobs.asking { LostMacJobs.require_never_failed(@run.fetch('id'), @selected.key(group)) }
+  def require_no_other_result(group)
+    LostMacJobs.asking do
+      attempt = LostMacJobs.api("actions/runs/#{@run.fetch('id')}").fetch('run_attempt')
+      LostMacJobs.require_no_other_result(@run.fetch('id'), attempt, @selected.key(group))
+    end
   end
 
   def choose_groups
@@ -164,7 +167,7 @@ class RecordLocalPass
     @groups.each do |group|
       passed = test_group(group)
       # GitHub may have run the job meanwhile.
-      require_never_failed(group)
+      require_no_other_result(group)
       record(group, 'success', passed)
     end
     FileUtils.rm_rf(@work)

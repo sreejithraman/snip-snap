@@ -41,6 +41,7 @@ class LostMacJobsTest < Minitest::Test
     File.chmod(0o755, File.join(@root, 'gh'))
     @notes = {}
     @answers = {}
+    @listed = {}
     @next_id = 100
     attempt(1, mac: lost, ios: passed)
     statuses(COMMIT, status)
@@ -58,7 +59,8 @@ class LostMacJobsTest < Minitest::Test
       'started_at' => "start #{id}", 'completed_at' => "end #{id}" }
   end
 
-  # How GitHub lists a job in an attempt that did not repeat it.
+  # How GitHub lists a job in an attempt that did not repeat it: a new ID and no annotations, and a new
+  # start and no runner if it never had one.
   def relisted(job)
     again = job.merge('id' => @next_id += 1)
     again.merge!('runner_name' => nil, 'started_at' => "start #{again.fetch('id')}") if job.fetch('runner_name').empty?
@@ -81,7 +83,10 @@ class LostMacJobsTest < Minitest::Test
   def attempt(number, mac:, ios:, gate: failed, run: RUN)
     jobs = { J::SELECT => passed, J::MAC => mac, J::IOS => ios, J::GATE => gate }
            .compact.map { |name, job| job.merge('name' => name) }
+    @listed[run] = @listed.fetch(run, {}).merge(number => jobs.map { |job| job.merge('run_attempt' => number) })
     @answers["actions/runs/#{run}/attempts/#{number}/jobs"] = { 'total_count' => jobs.length, 'jobs' => jobs }
+    every = @listed.fetch(run).values.flatten(1)
+    @answers["actions/runs/#{run}/jobs"] = { 'total_count' => every.length, 'jobs' => every }
   end
 
   def status(state: 'success', context: 'Local Mac tests', creator: OWNER, type: 'User', id: 1)
@@ -201,7 +206,7 @@ class LostMacJobsTest < Minitest::Test
 
   def test_each_group_needs_its_own_pass
     attempt(1, mac: lost, ios: lost)
-    assert_refused gate(ios: 'cancelled'), 'GitHub never gave iOS tests and bundle checks a Mac'
+    assert_refused gate(ios: 'cancelled'), 'GitHub gave iOS tests and bundle checks no Mac'
     statuses(COMMIT, status, status(context: 'Local iOS tests'))
     assert_accepted gate(ios: 'cancelled')
     # A policy-only run doesn't stand in for the Mac tests.
@@ -215,31 +220,48 @@ class LostMacJobsTest < Minitest::Test
     assert_refused gate, 'there is no local pass'
   end
 
-  def test_a_real_failure_is_refused
-    attempt(1, mac: failed, ios: passed)
-    assert_refused gate(mac: 'failure'), 'did not pass'
+  def stopped(*notes)
+    job('cancelled', runner: 'GitHub Actions 1', notes: notes)
   end
 
-  def test_a_failure_in_any_attempt_is_refused
-    attempt(1, mac: failed, ios: passed)
-    attempt(2, mac: lost, ios: passed)
-    assert_refused gate(attempts: 2), 'did not pass'
-  end
-
-  def test_cancelled_jobs_are_refused
-    [SUPERSEDED, BY_HAND].each do |reason|
-      attempt(1, mac: lost(notes: [reason]), ios: passed)
-      assert_refused gate, 'did not pass'
-      attempt(1, mac: lost(notes: [J::LOST, reason]), ios: passed)
-      assert_refused gate, 'did not pass'
+  def test_a_job_that_ran_and_did_not_pass_is_refused
+    timed_out = 'The job has exceeded the maximum execution time of 20m0s'
+    [failed, job('timed_out', runner: 'GitHub Actions 1'), stopped(BY_HAND), stopped(SUPERSEDED), stopped(timed_out),
+     job('cancelled', runner: '')].each do |result|
+      attempt(1, mac: result, ios: passed)
+      assert_refused gate, 'did not pass. Fix it and push.'
     end
-    attempt(1, mac: job('cancelled', runner: 'GitHub Actions 1', notes: [J::LOST]), ios: passed)
-    assert_refused gate, 'did not pass'
   end
 
-  def test_a_job_lost_in_every_attempt_is_accepted
+  def test_a_bad_result_in_an_earlier_attempt_or_run_is_refused
+    ci_runs(run_record(run_attempt: 2))
+    attempt(1, mac: failed, ios: passed)
     attempt(2, mac: lost, ios: passed)
-    assert_accepted gate(attempts: 2)
+    assert_refused gate(attempts: 2), 'did not pass. Fix it and push.'
+
+    # Reopening a PR, or marking it ready, starts a second run on the same head.
+    other = RUN - 1
+    @listed.clear
+    attempt(1, mac: lost, ios: passed)
+    ci_runs(run_record, run_record(id: other, run_attempt: 2))
+    attempt(1, mac: failed, ios: passed, run: other)
+    attempt(2, mac: passed, ios: passed, run: other)
+    assert_refused gate, 'did not pass. Fix it and push.'
+  end
+
+  def test_results_that_hide_nothing_do_not_block
+    other = RUN - 1
+    ci_runs(run_record, run_record(id: other))
+    # Another job's failure says nothing about this one.
+    [passed, lost, lost(notes: [BY_HAND]), job('skipped', runner: nil, steps: []), nil].each do |result|
+      attempt(1, mac: result, ios: failed, run: other)
+      assert_accepted gate
+    end
+    # Without a machine there is no result, whoever cancelled the job.
+    [BY_HAND, SUPERSEDED].each do |reason|
+      attempt(1, mac: lost(notes: [reason]), ios: passed)
+      assert_accepted gate
+    end
   end
 
   def test_a_pass_recorded_after_the_loss_is_accepted_when_only_the_check_runs_again
@@ -253,96 +275,39 @@ class LostMacJobsTest < Minitest::Test
     ci_runs(run_record(run_attempt: 2))
     attempt(2, mac: relisted(mac), ios: relisted(ios))
     assert_accepted gate(attempts: 2)
-
-    # Lost again after a restart of the job, then only the check again.
-    ci_runs(run_record(run_attempt: 4))
-    again = lost
-    attempt(3, mac: again, ios: relisted(ios))
-    attempt(4, mac: relisted(again), ios: relisted(ios))
-    assert_accepted gate(attempts: 4)
-  end
-
-  def test_a_relisted_job_keeps_its_first_reason
-    stopped = lost(notes: [BY_HAND])
-    ci_runs(run_record(run_attempt: 2))
-    attempt(1, mac: stopped, ios: passed)
-    attempt(2, mac: relisted(stopped), ios: passed)
-    assert_refused gate(attempts: 2), 'did not pass'
-
-    other = RUN - 1
-    superseded = job('cancelled', runner: 'GitHub Actions 1', notes: [SUPERSEDED])
-    ci_runs(run_record, run_record(id: other, run_attempt: 2))
-    attempt(1, mac: lost, ios: passed)
-    attempt(1, mac: superseded, ios: passed, run: other)
-    attempt(2, mac: relisted(superseded), ios: passed, run: other)
-    assert_accepted gate
-  end
-
-  def test_a_job_without_an_end_is_refused
-    attempt(1, mac: lost.merge('completed_at' => nil), ios: passed)
-    assert_refused gate, 'does not say when'
-  end
-
-  # Reopening a PR, or marking it ready, starts a second run on the same head.
-  def test_a_failure_in_another_run_of_the_same_head_is_refused
-    other = RUN - 1
-    ci_runs(run_record, run_record(id: other))
-    timed_out = job('cancelled', runner: 'GitHub Actions 1', notes: ['The job has exceeded the maximum execution time of 20m0s'])
-    [failed, timed_out, job('timed_out', runner: 'GitHub Actions 1')].each do |result|
-      attempt(1, mac: result, ios: passed, run: other)
-      assert_refused gate, 'did not pass. Fix it and push.'
-    end
-    # A later attempt that passed does not undo it, and another job's failure says nothing about this one.
-    ci_runs(run_record, run_record(id: other, run_attempt: 2))
-    attempt(1, mac: failed, ios: passed, run: other)
-    attempt(2, mac: passed, ios: passed, run: other)
-    assert_refused gate, 'did not pass. Fix it and push.'
-    attempt(1, mac: passed, ios: failed, run: other)
-    assert_accepted gate
-  end
-
-  def test_other_runs_that_did_not_fail_the_job_do_not_block
-    other = RUN - 1
-    ci_runs(run_record, run_record(id: other))
-    superseded = job('cancelled', runner: 'GitHub Actions 1', notes: [SUPERSEDED, 'The operation was canceled.'])
-    [passed, superseded, lost, lost(notes: [SUPERSEDED]), job('skipped', runner: nil, steps: []), nil].each do |result|
-      attempt(1, mac: result, ios: passed, run: other)
-      assert_accepted gate
-    end
-  end
-
-  def test_an_incomplete_history_of_the_head_is_refused
-    other = RUN - 1
-    ci_runs(run_record, run_record(id: other))
-    assert_refused gate, 'GitHub did not answer'
-    attempt(1, mac: passed, ios: passed, run: other)
-    @answers['actions/workflows/ci.yml/runs']['total_count'] = 3
-    assert_refused gate, 'incomplete'
-    ci_runs(run_record, run_record(id: other, status: 'in_progress'))
-    assert_refused gate, 'has not ended'
-    @answers['actions/workflows/ci.yml/runs'] = { 'total_count' => 0, 'workflow_runs' => [] }
-    assert_refused gate, 'incomplete'
   end
 
   def test_missing_and_partial_answers_are_refused_after_asking_again
     @answers.delete("commits/#{COMMIT}/statuses")
     assert_refused gate, 'GitHub did not answer'
     assert_equal 3, calls.count { |call| call.include?('/statuses') }
+    statuses(COMMIT, { 'state' => 'success' })
+    assert_refused gate, 'incomplete'
     statuses(COMMIT, status)
 
-    attempt(1, mac: lost(notes: []), ios: passed)
-    assert_refused gate, 'does not say why'
+    attempt(1, mac: failed.merge('status' => 'in_progress', 'conclusion' => nil), ios: passed)
+    assert_refused gate, 'still running'
     attempt(1, mac: nil, ios: passed)
-    assert_refused gate, 'lists 0 jobs'
-    attempt(1, mac: lost, ios: passed)
-    @answers.fetch("actions/runs/#{RUN}/attempts/1/jobs")['total_count'] = 5
-    assert_refused gate, 'incomplete'
-    @answers.delete("actions/runs/#{RUN}/attempts/1/jobs")
-    assert_refused gate, 'GitHub did not answer'
+    assert_refused gate, 'does not list Mac and shared tests in this attempt yet'
     attempt(1, mac: lost.reject { |key, _| key == 'runner_name' }, ios: passed)
     assert_refused gate, 'incomplete'
     attempt(1, mac: lost, ios: passed)
-    statuses(COMMIT, { 'state' => 'success' })
+    # The new attempt's failure may not be listed yet.
+    assert_refused gate(attempts: 2), 'in this attempt yet'
+    @answers.fetch("actions/runs/#{RUN}/jobs")['total_count'] = 5
+    assert_refused gate, 'incomplete'
+    @answers.delete("actions/runs/#{RUN}/jobs")
+    assert_refused gate, 'GitHub did not answer'
+  end
+
+  def test_an_incomplete_list_of_runs_is_refused
+    other = RUN - 1
+    ci_runs(run_record, run_record(id: other))
+    assert_refused gate, 'GitHub did not answer'
+    attempt(1, mac: passed, ios: passed, run: other)
+    @answers['actions/workflows/ci.yml/runs']['total_count'] = 3
+    assert_refused gate, 'incomplete'
+    @answers['actions/workflows/ci.yml/runs'] = { 'total_count' => 0, 'workflow_runs' => [] }
     assert_refused gate, 'incomplete'
   end
 
@@ -405,7 +370,7 @@ class LostMacJobsTest < Minitest::Test
     jobs = ci.fetch('jobs')
     assert_equal [J::SELECT, J::MAC, J::IOS, J::GATE], %w[changes mac ios test].map { |id| jobs.fetch(id).fetch('name') }
     gate = jobs.fetch('test')
-    assert_equal({ 'actions' => 'read', 'checks' => 'read', 'contents' => 'read', 'statuses' => 'read' }, gate.fetch('permissions'))
+    assert_equal({ 'actions' => 'read', 'contents' => 'read', 'statuses' => 'read' }, gate.fetch('permissions'))
     step = gate.fetch('steps').last
     assert_equal '/usr/bin/ruby scripts/lost-mac-jobs.rb gate', step.fetch('run')
     # YAML reads the key `on` as true.
