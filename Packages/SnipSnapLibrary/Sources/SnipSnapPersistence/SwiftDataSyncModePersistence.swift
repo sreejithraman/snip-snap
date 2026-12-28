@@ -180,6 +180,7 @@ package actor SwiftDataSyncModePersistence {
   let readHook: ReadHook
   let afterMutationBeforeSave: @Sendable () throws -> Void
   let diagnostics: AppDiagnosticRecorder
+  private let readCache = LibraryReadCache()
   var manifest: Manifest
   /// Until first setup, the original SwiftData file is still the local store.
   private var initialLocalLibrary: SwiftDataSnipLibrary?
@@ -367,6 +368,7 @@ package actor SwiftDataSyncModePersistence {
       ),
       checksCloudEnrollment: store.quarantinedNamespace == nil,
       readsOnOpen: readsOnOpen,
+      readCache: readCache,
       afterMutationBeforeSave: afterMutationBeforeSave,
       diagnostics: diagnostics
     )
