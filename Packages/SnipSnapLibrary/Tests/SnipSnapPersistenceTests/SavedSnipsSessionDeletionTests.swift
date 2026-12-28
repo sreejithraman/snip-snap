@@ -1,6 +1,7 @@
 import Foundation
 import SnipSnapCore
 import SwiftData
+import Synchronization
 import XCTest
 
 @testable import SnipSnapPersistence
@@ -125,6 +126,38 @@ final class SavedSnipsSessionDeletionTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
     XCTAssertEqual(try Data(contentsOf: file), Data("Note".utf8))
+  }
+
+  func testAFilePutToUseWhileAChangeSavesIsKeptUntilItIsUnused() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let used = Mutex<Set<UUID>>([])
+    let nowUsed = Mutex<Set<UUID>>([])
+    let library = try SwiftDataSnipLibrary(
+      storeURL: root.appendingPathComponent("snips.store"),
+      afterMutationBeforeSave: { nowUsed.withLock { ids in used.withLock { $0 = ids } } }
+    )
+    let input = root.appendingPathComponent("note.txt")
+    try Data("Note".utf8).write(to: input)
+    let added = try await add("Attached", attachmentURLs: [input], to: library)
+    let storedURL = try XCTUnwrap(added.attachmentURLs.first)
+    let session = SavedSnipsSession(library: library, attachmentsInUse: { used.withLock { $0 } })
+
+    nowUsed.withLock { $0 = Set(added.snip.attachments.map(\.id)) }
+    _ = try await session.perform(
+      .update(id: added.snip.id, content: "Attached", attachmentURLs: [], expectedUpdatedAt: nil, now: Date()),
+      sortedBy: .manual
+    )
+    XCTAssertTrue(FileManager.default.fileExists(atPath: storedURL.path))
+
+    nowUsed.withLock { $0 = [] }
+    used.withLock { $0 = [] }
+    _ = try await session.perform(
+      .update(id: added.snip.id, content: "Edited", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
+      sortedBy: .manual
+    )
+    XCTAssertFalse(FileManager.default.fileExists(atPath: storedURL.path))
   }
 
   func testAChangeKeepsTheFileOfAnAttachmentWhoseSnipHasNotSyncedYet() async throws {

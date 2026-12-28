@@ -334,6 +334,7 @@ extension AppModelTests {
         history.clear()
         let cleared = await waitUntil { history.entries.isEmpty }
         XCTAssertTrue(cleared)
+        await history.flushPersistence()
         try await addSnip(to: model)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
     }
@@ -350,6 +351,7 @@ extension AppModelTests {
         history.clear()
         let cleared = await waitUntil { history.entries.isEmpty }
         XCTAssertTrue(cleared)
+        await history.flushPersistence()
 
         try await removeAttachments(from: snip, in: model)
         XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
@@ -384,11 +386,24 @@ extension AppModelTests {
         let (model, snip, stored) = try await modelWithStoredAttachment(
             clipboardHistoryData: Data("not clipboard history".utf8)
         )
-        XCTAssertFalse(model.clipboardHistory.hasReadStoredHistory)
-
         try await removeAttachments(from: snip, in: model)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForHistoryAnotherAppCopySaved() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let root = stored.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let otherCopy = ClipboardHistoryStore(url: root.appendingPathComponent("held-clipboard.json"))
+        try await otherCopy.insert(ClipboardEntry(items: [ClipboardPayloadItem(representations: [
+            ClipboardRepresentation(type: "public.file-url", data: Data(stored.absoluteString.utf8))
+        ])]))
+        XCTAssertTrue(model.clipboardHistory.entries.isEmpty)
+
+        try await removeAttachments(from: snip, in: model)
+
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
     }
 
     @MainActor
@@ -400,6 +415,27 @@ extension AppModelTests {
         XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
 
         model.clearDraft(for: SnipList.inboxID)
+        try await addSnip(to: model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
+    }
+
+    @MainActor
+    func testRemovingAnAttachmentKeepsItsFileForAnOpenInlineEdit() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let opened = await model.beginEditing(snip.id)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.inlineEditAttachments, [stored])
+
+        // Another part of the app removes it while the edit still shows it.
+        _ = try await model.session.perform(
+            .update(
+                id: snip.id, content: snip.content, attachmentURLs: [], expectedUpdatedAt: nil, now: Date()
+            ),
+            sortedBy: .manual
+        )
+        XCTAssertEqual(try Data(contentsOf: stored), Data("stored".utf8))
+
+        model.cancelEditing()
         try await addSnip(to: model)
         XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
     }

@@ -367,8 +367,6 @@ final class ClipboardHistory: ObservableObject {
     @Published private(set) var pendingUploadIDs: Set<UUID> = [] {
         didSet { defaults.set(pendingUploadIDs.map(\.uuidString), forKey: "clipboardPendingUploadIDs") }
     }
-    /// False until the history file has been read, so `entries` may be missing some.
-    private(set) var hasReadStoredHistory = false
     private var cloudService: ClipboardCloudSyncService?
     /// The entries in the last history the service returned, which an unchanged pass confirms again.
     private var syncedEntryIDs: Set<UUID> = []
@@ -856,7 +854,6 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func mergeCommittedHistory(_ committed: ClipboardHistoryState) {
-        hasReadStoredHistory = true
         state.merge(committed)
         if publishHistory() { persist() }
     }
@@ -980,6 +977,13 @@ final class ClipboardHistory: ObservableObject {
     func ignoreCopy(on pasteboard: NSPasteboard, changeCount: Int) {
         guard pasteboard.name == self.pasteboard.name, !isCaptureHeld else { return }
         resumeAfterInternalChange(changeCount)
+    }
+
+    /// Files the history needs, including what another copy of the app saved. Nil when that's
+    /// unknown: the history can't be read, or it's being set aside while new copies wait.
+    func filesInUse() async -> [URL]? {
+        guard let stored = try? await sharedStore.load(), handoff == .none else { return nil }
+        return (stored.entries + entries).flatMap(\.fileURLs)
     }
 
     func entry(id: UUID) -> ClipboardEntry? {

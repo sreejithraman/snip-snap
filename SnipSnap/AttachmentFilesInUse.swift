@@ -17,11 +17,10 @@ final class AttachmentFilesInUse {
     /// Nil when that's unknown: clipboard history can't be read, or the clipboard offers a file.
     /// The file isn't looked up, since asking another app for its data can stall.
     func attachmentIDs() async -> Set<UUID>? {
-        await history.waitForInitialLoad()
-        guard history.hasReadStoredHistory,
+        guard let filesInHistory = await history.filesInUse(),
               let offered = history.pasteboard.pasteboardItems,
               !offered.contains(where: { $0.types.contains(.fileURL) }) else { return nil }
-        let files = Array(drafts.attachmentURLs) + history.entries.flatMap(\.fileURLs) + filesInInlineEdit()
+        let files = Array(drafts.attachmentURLs) + filesInHistory + filesInInlineEdit()
         // A stored file's folder is named for its attachment.
         return Set(files.compactMap { UUID(uuidString: $0.deletingLastPathComponent().lastPathComponent) })
     }

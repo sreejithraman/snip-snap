@@ -191,6 +191,9 @@ public actor SavedSnipsSession {
         if result.didChange {
             pendingDoneUndo = nil
             pendingDeletion = nil
+            let before = Set(result.before.snips.flatMap(\.attachments).map(\.id))
+            let after = Set(result.update.snapshot.snips.flatMap(\.attachments).map(\.id))
+            if !before.isSubset(of: after) { await pruneAttachments(sortedBy: sortMode) }
         }
         return result
     }
@@ -285,11 +288,8 @@ public actor SavedSnipsSession {
         let deletedSnips: @Sendable (SnipLibrarySnapshot) -> [Snip] = { before in
             before.snips.filter { ids.contains($0.id) }
         }
-        let retention = await attachmentRetention { before in
-            Set(deletedSnips(before).flatMap(\.attachments).flatMap { [$0.id, $0.folderID ?? $0.id] })
-        }
         let result = try await library.performWithResult(
-            sortedBy: sortMode, retainingAttachments: retention, decide: { _ in command }
+            sortedBy: sortMode, retainingAttachments: await attachmentRetention(), decide: { _ in command }
         )
         if result.didChange {
             pendingDoneUndo = nil
@@ -336,7 +336,9 @@ public actor SavedSnipsSession {
         guard let recoveryScope else { return nil }
         let saved = try await library.resolveRecovery(id, in: recoveryScope, choice: choice,
                                                       expectation: expectation)
-        await endUndoWindow(sortedBy: sortMode)
+        // Without a deletion to end, cleanup can wait for the next change.
+        if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
+        pendingDoneUndo = nil
         let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
         return SavedSnipsSessionState(
             library: SnipLibrarySnapshot(
@@ -403,12 +405,14 @@ public actor SavedSnipsSession {
         _ = try? await library.perform(.pruneAttachments(retaining: inUse), sortedBy: sortMode)
     }
 
-    /// Asked before a change, because the library removes unused files in the same step.
-    private func attachmentRetention(
-        alsoKeeping kept: @escaping SnipAttachmentRetention = { _ in [] }
-    ) async -> SnipAttachmentRetention? {
+    /// The library removes unused files in the same step as a change, so what's in use is asked first.
+    /// Someone can start using a file while that change saves, so the change keeps every file its
+    /// snips had. Undo needs those too.
+    private func attachmentRetention() async -> SnipAttachmentRetention? {
         guard let inUse = await attachmentsInUse() else { return nil }
-        return { inUse.union(kept($0)) }
+        return { before in
+            inUse.union(before.snips.flatMap(\.attachments).flatMap { [$0.id, $0.folderID ?? $0.id] })
+        }
     }
 
     private func isPreviewing(_ id: UUID) -> Bool {
