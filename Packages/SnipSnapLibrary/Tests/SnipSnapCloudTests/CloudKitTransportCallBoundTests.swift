@@ -385,6 +385,10 @@ private func recordingCalls(
             log.append("record", kind, reading: id)
             return try await read(id)
         },
+        recordMetadata: { _, kind in
+            log.append("recordMetadata", kind)
+            return [:]
+        },
         modifyRecords: { saving, deleting, policy, atomically, kind in
             log.append("modifyRecords", kind, writing: RecordWrite(
                 recordTypes: saving.map(\.recordType), policy: policy, atomically: atomically
