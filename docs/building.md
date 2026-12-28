@@ -143,6 +143,18 @@ With no local signing setup, this command uses ad hoc signing. The Dev app
 uses local data and receives no CloudKit entitlement. macOS may ask for a new
 Accessibility grant after the app changes.
 
+To check the panel without interrupting whoever is using the Mac, name another
+display by its `CGDirectDisplayID`:
+
+```sh
+SNIP_SNAP_BACKGROUND_DISPLAY_ID=<display-id> ./scripts/run.sh
+```
+
+The app launches behind the current app, opens its panel only on that display, and
+quits if the display is missing. It registers no global shortcuts and does not save
+the panel's position. Reopen the panel with `snipsnap app show`. Only Debug builds
+read this setting.
+
 Each worktree gets a numbered Dev slot. Claiming a slot or running
 `./scripts/dev-slot.sh list` moves unused Mac, iOS and Cloud Dev build products
 and compiler caches to the Mac's Trash. Cleanup requires an unclaimed slot and

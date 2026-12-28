@@ -421,13 +421,18 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         )
         let hostingController = NSViewController()
         hostingController.view = hostingView
-        let panel = SnipSnapPanel.make(
-            contentViewController: hostingController,
-            frameAutosaveName: AppWindowDefaults.frameAutosaveName
-        )
 #if DEBUG
         let backgroundDisplayID = BackgroundPanelLaunch.requestedDisplayID()
         let isBackgroundLaunch = backgroundDisplayID != nil
+#else
+        let isBackgroundLaunch = false
+#endif
+        let panel = SnipSnapPanel.make(
+            contentViewController: hostingController,
+            // The next normal launch must not reopen on the background display.
+            frameAutosaveName: isBackgroundLaunch ? nil : AppWindowDefaults.frameAutosaveName
+        )
+#if DEBUG
         // Before start(), which can show the panel. Without the display, quit instead of opening
         // where someone is working.
         if let displayID = backgroundDisplayID {
@@ -437,8 +442,6 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             }
             panel.setFrame(frame, display: false)
         }
-#else
-        let isBackgroundLaunch = false
 #endif
         coordinator.attachPanelWindow(panel)
         coordinator.start()
