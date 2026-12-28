@@ -189,13 +189,31 @@ enum LinkPreviewLoader {
         provider.timeout = timeout
         do {
             let metadata = try await provider.startFetchingMetadata(for: url)
-            let title = metadata.title.map(cleaned).flatMap { $0.isEmpty ? nil : $0 }
+            let pageTitle = await youTubeTitle(of: url) ?? metadata.title
+            let title = pageTitle.map(cleaned).flatMap { $0.isEmpty ? nil : $0 }
             var icon: Data?
             if let provider = metadata.iconProvider { icon = await iconData(from: provider) }
             return title == nil && icon == nil ? .unavailable : .loaded(LinkPreview(title: title, icon: icon))
         } catch {
             return isOffline(error) ? .offline : .unavailable
         }
+    }
+
+    /// Link Presentation titles a YouTube video with its channel's name, so ask YouTube for the video's own.
+    private static func youTubeTitle(of url: URL) async -> String? {
+        guard let request = youTubeTitleRequest(for: url),
+              let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        struct Video: Decodable { let title: String }
+        return try? JSONDecoder().decode(Video.self, from: data).title
+    }
+
+    static func youTubeTitleRequest(for url: URL) -> URLRequest? {
+        guard let host = url.host()?.lowercased(),
+              host == "youtu.be" || host == "youtube.com" || host.hasSuffix(".youtube.com"),
+              let endpoint = URL(string: "https://www.youtube.com/oembed") else { return nil }
+        let query = [URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "url", value: url.absoluteString)]
+        return URLRequest(url: endpoint.appending(queryItems: query), timeoutInterval: timeout)
     }
 
     /// One line, because the title goes in a pill.

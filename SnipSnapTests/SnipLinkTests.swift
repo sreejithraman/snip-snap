@@ -174,6 +174,18 @@ final class LinkPreviewStoreTests: XCTestCase {
         XCTAssertFalse(LinkPreviewLoader.isOffline(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost)))
     }
 
+    func testOnlyYouTubeLinksAskYouTubeForTheirTitle() throws {
+        for link in ["https://www.youtube.com/watch?v=abc&t=5", "https://youtu.be/abc", "https://m.youtube.com/shorts/abc"] {
+            let request = try XCTUnwrap(LinkPreviewLoader.youTubeTitleRequest(for: XCTUnwrap(URL(string: link))), link)
+            let parts = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
+            XCTAssertEqual(parts.host, "www.youtube.com")
+            XCTAssertEqual(parts.queryItems?.first { $0.name == "url" }?.value, link)
+        }
+        for link in ["https://a.example/watch?v=abc", "https://notyoutube.com/watch?v=abc", "https://youtube.com.a.example/"] {
+            XCTAssertNil(LinkPreviewLoader.youTubeTitleRequest(for: try XCTUnwrap(URL(string: link))), link)
+        }
+    }
+
     func testTitlesBecomeOneLine() {
         XCTAssertEqual(LinkPreviewLoader.cleaned("  Falling\n  water \t house "), "Falling water house")
     }
