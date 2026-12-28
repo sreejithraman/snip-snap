@@ -234,6 +234,31 @@ final class IOSComposerTests: IOSModelTestCase {
         XCTAssertEqual(draft.attachments, [])
         XCTAssertTrue(storage.pendingSnips.snips.isEmpty)
         XCTAssertEqual(try pendingFolders(storage), [])
+        XCTAssertEqual(model.inlineFailure?.message, "Couldn’t restore gone.txt. Add it again.")
+    }
+
+    func testPuttingASnipBackClosesAnUnchangedEditAndWaitsForAChangedOne() async throws {
+        let library = ModelTestLibrary()
+        let (storage, model) = try await makeComposer(library: library) { _, _, _ in [] }
+        let created = await model.createSnip(content: "Saved", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        storage.draftStore.setText("Unsaved", for: SnipList.inboxID)
+        await library.failNextAdd()
+        await storage.send(SnipList.inboxID, to: SnipList.inboxID, model: model)
+        let failed = try XCTUnwrap(storage.pendingSnips.snips.first)
+
+        let saved = try XCTUnwrap(model.snips.first)
+        XCTAssertTrue(model.beginInlineSnipEdit(saved))
+        let edit = try XCTUnwrap(model.snipEditorDraft)
+        edit.content = "Changed"
+        XCTAssertFalse(storage.canRestore(failed, model: model))
+        storage.restore(failed, model: model)
+        XCTAssertEqual(storage.pendingSnips.snips.map(\.requestID), [failed.requestID], "The snip waits")
+
+        edit.content = "Saved"
+        storage.restore(failed, model: model)
+        XCTAssertNil(model.snipEditorDraft, "The composer shows what came back")
+        XCTAssertEqual(storage.draftStore.draft(for: SnipList.inboxID).text, "Unsaved")
     }
 
     func testPuttingASnipBackTwiceAddsItOnce() async throws {

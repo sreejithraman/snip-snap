@@ -272,6 +272,27 @@ final class IOSSyncModelTests: IOSModelTestCase {
         XCTAssertTrue(settled)
     }
 
+    func testDownloadedSnipAppearsWhileAnotherSyncIssueRemains() async {
+        let settings = SyncedContentSettingsModel(mode: .iCloudSync)
+        let automatic = AsyncStream.makeStream(of: SnipSnapCloudSyncResult.self)
+        let library = ModelTestLibrary(snips: [Snip(content: "Downloaded", origin: .quickEntry)])
+        let session = IOSAppSession(
+            library: library,
+            syncedContentSettings: settings,
+            cloudSyncSession: IOSCloudSyncSessionProbe(
+                result: .noChange, activeLibrary: library, automaticSyncResults: automatic.stream
+            )
+        )
+
+        automatic.continuation.yield(.syncIssue(.attachmentUnavailable))
+
+        let shown = await TestReadiness.wait {
+            session.model.snips.map(\.content) == ["Downloaded"]
+                && settings.state == .failed(.attachmentUnavailable)
+        }
+        XCTAssertTrue(shown)
+    }
+
     func testScheduledSyncEndsItsTransientStatusAndKeepsEarlierFailures() async {
         let settings = SyncedContentSettingsModel(mode: .iCloudSync)
         let fixture = AutomaticSyncFixture(settings: settings, manualResult: .syncScheduled)

@@ -61,6 +61,8 @@ final class SnipStoreFileLock {
 /// What a snip store was asked to do. Tests count these for work their own task starts.
 enum SnipStoreUse {
   case open, fullRead
+  /// A read of every record iCloud has accepted.
+  case acceptedRead
   /// A full read that builds a SwiftData object for every row.
   case objectRead
 
@@ -523,7 +525,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
-  private func makeSnapshot(
+  func makeSnapshot(
     state: SnipLibraryState,
     sortedBy sortMode: SnipSortMode
   ) -> SnipLibrarySnapshot {
