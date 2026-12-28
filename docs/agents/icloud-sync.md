@@ -37,8 +37,8 @@ A skip or a prior run against changed code is not proof of the current change.
   0028.
 - **Try Again:** this is an awaited fetch followed by all ready send steps on the
   current engine, not a request to schedule later work. Test that launch and
-  foreground only schedule, while Try Again can finish a two-step attachment,
-  stops when a batch reports a retry issue, sends an edit made during an earlier
+  foreground schedule and request one background fetch without waiting, while
+  Try Again can finish a two-step attachment, stops when a batch reports a retry issue, sends an edit made during an earlier
   send, and returns its current result. When the control record no longer
   describes the active collection, test that it keeps the library and reports
   the iCloud data reset without fetching or sending.

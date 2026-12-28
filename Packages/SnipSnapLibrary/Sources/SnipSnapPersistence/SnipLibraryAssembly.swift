@@ -17,6 +17,13 @@ public enum SnipRecoveryScopeFactory {
   }
 }
 
+extension SyncModeStore {
+  /// The scope of this store's recovery choices while it is active.
+  package var recoveryScope: SnipRecoveryScope? {
+    SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace ?? quarantinedNamespace)
+  }
+}
+
 public struct SnipLibraryAssembly: Sendable {
   public let library: any SnipLibrary
   public let userActions: any SnipLibraryUserActions

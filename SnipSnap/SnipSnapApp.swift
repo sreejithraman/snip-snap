@@ -405,7 +405,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             await cloudServices.syncSession?.scheduleAutomaticSync()
         }
         let lifecycleScheduleAction: SnipSnapCloudLifecycleHooks.SyncAction = {
-            await scheduleAction()
+            await cloudServices.syncSession?.requestRemoteChanges()
             model.clipboardHistory.requestSync()
         }
         cloudLifecycleHooks = SnipSnapCloudLifecycleHooks(
@@ -515,10 +515,11 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         }, reconcile: { [self] in
             let token = try await coordinator.libraries.reconcileCLI {
                 if let cloudSyncSession {
-                    let active = try await cloudSyncSession.activeLibrary()
-                    await deviceModel.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+                    try await deviceModel.replaceLibraryIfReadable(
+                        try await cloudSyncSession.unreadActiveLibrary()
+                    )
                 } else {
-                    await deviceModel.reload()
+                    try await deviceModel.reloadIfReadable()
                 }
                 shareListCatalogPublisher?.enqueue(deviceModel.lists, force: true)
             }
@@ -533,7 +534,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             } catch is CancellationError {
                 // Normal termination cancels an unfinished startup check.
             } catch {
-                if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
+                if !isFlushingBeforeTermination { coordinator.libraries.presentReadinessFailure(error) }
             }
         }
         if let cloudSyncSession {
@@ -587,6 +588,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard mainPanel != nil else { return }
         accounts.foreground()
+        // A finished reload runs the lifecycle hook, which asks for remote changes.
         Task { await self.reloadActiveLibrary() }
     }
 
@@ -604,7 +606,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             }
         } catch is CancellationError {
         } catch {
-            if !isFlushingBeforeTermination { coordinator.libraries.model.presentError(error, operation: "cli.readiness") }
+            if !isFlushingBeforeTermination { coordinator.libraries.presentReadinessFailure(error) }
         }
     }
 
@@ -646,6 +648,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             let issue = result.syncStopIssue ?? .iCloudAccountChanged
             syncedContentSettings.recordSyncStopped(issue)
         case .syncIssue(let issue):
+            // An unresolved issue can arrive with downloaded snips.
+            await model.reload()
             syncedContentSettings.recordSyncFailure(issue)
             return
         default:

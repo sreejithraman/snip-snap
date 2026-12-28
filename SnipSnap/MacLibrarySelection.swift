@@ -116,11 +116,18 @@ final class MacLibrarySelection: ObservableObject {
                 try await reloadDevice()
             } catch {
                 needsDeviceReconciliation = true
+                device.presentLibraryFailure(error)
                 throw error
             }
         }
         let selected = model
         await selected.waitForInitialLoad()
         return selected.cliScopeToken
+    }
+
+    /// The device library shows its own error when it can't be read.
+    func presentReadinessFailure(_ error: any Error) {
+        guard !device.showsLibraryFailure else { return }
+        model.presentError(error, operation: "cli.readiness")
     }
 }

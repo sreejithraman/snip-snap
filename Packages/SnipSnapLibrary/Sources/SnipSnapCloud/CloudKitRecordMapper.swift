@@ -55,6 +55,15 @@ package enum CloudKitRecordMapper {
         _ record: CKRecord,
         desiredFields: Set<String>? = nil
     ) throws -> CloudRecordSnapshot {
+        snapshot(record, desiredFields: desiredFields, shadow: try CloudRecordShadow.archive(record))
+    }
+
+    /// Reads a record that already has a shadow, and keeps that shadow without archiving again.
+    static func snapshot(
+        _ record: CKRecord,
+        desiredFields: Set<String>? = nil,
+        shadow: CloudRecordShadow
+    ) -> CloudRecordSnapshot {
         let version = record["schemaVersion"] as? Int64 ?? 0
         let routingKeys = Set(record.allKeys()).filter { desiredFields?.contains($0) ?? true }
         let encryptedKeys = Set(record.encryptedValues.allKeys()).filter {
@@ -82,7 +91,7 @@ package enum CloudKitRecordMapper {
             routingFields: routing,
             encryptedFields: encrypted,
             assetFields: assets,
-            shadow: try CloudRecordShadow.archive(record),
+            shadow: shadow,
             completeness: desiredFields == nil ? .full : .projected
         )
     }

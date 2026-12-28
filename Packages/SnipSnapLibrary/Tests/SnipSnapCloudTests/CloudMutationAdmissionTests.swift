@@ -304,12 +304,14 @@ final class CloudMutationAdmissionTests: XCTestCase {
   private func prepareAutomaticConsumer(_ fixture: AdmissionFixture) async throws -> XCTestExpectation {
     let completion = expectation(description: "Automatic work completes when admission releases")
     let coordinator = CloudFullSyncCoordinator(store: fixture.store, transport: fixture.transport,
-      reportResult: { result in
-        await fixture.results.append(result)
-        if result != .syncScheduled { completion.fulfill() }
-      })
+      reportResult: { await fixture.results.append($0) })
     try await coordinator.prepareAutomaticSync()
-    await fixture.transport.setWorkAvailable { _ = try? await coordinator.processAutomaticChanges() }
+    await fixture.transport.setWorkAvailable {
+      // A download is reported as it commits, so only the returned outcome marks the end.
+      guard let outcome = try? await coordinator.processAutomaticChanges(),
+        outcome.result != .syncScheduled else { return }
+      completion.fulfill()
+    }
     return completion
   }
 
