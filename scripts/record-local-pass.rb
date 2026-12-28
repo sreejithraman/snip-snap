@@ -42,7 +42,10 @@ class RecordLocalPass
     require_merge
     require_xcode
     choose_groups
-    return puts('Nothing to record: every selected job passed or has a local pass.') if @groups.empty?
+    if @groups.empty?
+      puts 'Nothing to record: every selected job passed or has a local pass.'
+      return rerun_gate
+    end
 
     refuse 'Lease a simulator from SimLock and pass --simulator and --simulator-set.' if
       @groups.include?('ios') && !@simulator && on_path?('simlock')
@@ -158,6 +161,7 @@ class RecordLocalPass
   def test
     @work = Dir.mktmpdir('snip-snap-local-pass-', File.realpath('/tmp'))
     @source = File.join(@work, 'source')
+    Dir.mkdir(temporary)
     remote = here('remote', 'get-url', 'origin')
     capture('git', 'init', '--quiet', @source)
     git('remote', 'add', 'origin', remote)
@@ -173,7 +177,7 @@ class RecordLocalPass
     FileUtils.rm_rf(@work)
   rescue LostMacJobs::Refused, LostMacJobs::Unanswered
     if @work
-      FileUtils.rm_rf(derived_data)
+      FileUtils.rm_rf([derived_data, temporary])
       warn "The log and any failure evidence are in #{@work}."
     end
     raise
@@ -187,11 +191,17 @@ class RecordLocalPass
     File.join(@work, 'derived-data')
   end
 
+  def temporary
+    File.join(@work, 'tmp')
+  end
+
   # Nothing else from this shell reaches the build or the tests, CI included.
-  def environment
-    kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR')
+  def environment(group)
+    kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME')
     kept.merge!('PATH' => '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG' => 'en_US.UTF-8',
-                'SNIP_SNAP_DERIVED_DATA' => derived_data, 'DEVELOPER_DIR' => @developer)
+                'SNIP_SNAP_DERIVED_DATA' => derived_data, 'DEVELOPER_DIR' => @developer, 'TMPDIR' => temporary)
+    # xcodebuild hands the Mac test host only its TEST_RUNNER_ variables. A Simulator has its own folder.
+    kept['TEST_RUNNER_TMPDIR'] = temporary if group == 'mac'
     kept['SNIP_SNAP_IOS_TEST_DESTINATION'] = "platform=iOS Simulator,id=#{@simulator}" if @simulator
     kept['SIMLOCK_IOS_DEVICE_SET'] = @simulator_set if @simulator_set
     kept
@@ -201,7 +211,7 @@ class RecordLocalPass
   def test_group(group)
     log = File.join(@work, "#{group}.log")
     puts "Running scripts/test.sh --#{group}-only on #{@commit}. Log: #{log}"
-    child = Process.spawn(environment, './scripts/test.sh', "--#{group}-only",
+    child = Process.spawn(environment(group), './scripts/test.sh', "--#{group}-only",
                           chdir: @source, in: File::NULL, out: log, err: %i[child out], unsetenv_others: true)
     stopped = false
     previous = %w[INT TERM].map do |signal|
@@ -236,10 +246,11 @@ class RecordLocalPass
   end
 
   # Only a test that ran and failed says anything about the commit; a failed build or boot may not.
+  # Swift Testing starts its lines with a symbol that depends on the fonts installed.
   def tests_failed?(group, log)
     return true if File.readlines(log, encoding: 'UTF-8').any? { |line| line.scrub.start_with?('Policy checks failed', 'iOS bundle check: ') }
     return true if package_lines(log).any? do |line|
-      line.match?(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?|✘ Test run with |Exited with unexpected signal code/)
+      line.match?(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?[1-9]\d* failures?| Test run with \d+ tests? .*failed after |Exited with unexpected signal code/)
     end
 
     Dir.glob(File.join(derived_data, group, 'Logs/Test/*.xcresult')).any? { |bundle| result(bundle, 'summary').fetch('failedTests').positive? }

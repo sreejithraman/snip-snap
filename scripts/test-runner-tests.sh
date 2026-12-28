@@ -612,6 +612,11 @@ do
         exit 1
     fi
     /usr/bin/grep -F 'iOS bundle check:' "$test_root/output" >/dev/null
+    leftover="$(/usr/bin/sed -nE 's#.*-derivedDataPath (/private/tmp/snip-snap-derived-data\.[^/ ]+)/.*#\1#p' "$SNIP_SNAP_TEST_CALLS" | /usr/bin/head -1)"
+    [[ -n "$leftover" && ! -e "$leftover" ]] || {
+        print -u2 "A failed bundle check kept its DerivedData: ${leftover:-unknown}"
+        exit 1
+    }
 done
 
 /usr/bin/ruby -ryaml -rtmpdir -rfileutils - "$script_dir/../.github/workflows/ci.yml" <<'RUBY'

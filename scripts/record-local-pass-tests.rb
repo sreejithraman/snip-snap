@@ -47,6 +47,7 @@ class RecordLocalPassTest < Minitest::Test
     bin="$(cat .fixture)"
     echo "$1" >> "$bin/tested"
     env > "$bin/environment"
+    touch "$TMPDIR/leftover"
     group="${1#--}"; group="${group%-only}"
     if [[ "$group" != policy ]]; then
         result="$SNIP_SNAP_DERIVED_DATA/$group/Logs/Test/Test.xcresult"
@@ -223,8 +224,40 @@ class RecordLocalPassTest < Minitest::Test
     environment = lines('environment')
     assert_includes environment, 'SNIP_SNAP_IOS_TEST_DESTINATION=platform=iOS Simulator,id=LEASED'
     assert_includes environment, 'SIMLOCK_IOS_DEVICE_SET=/devices'
+    assert_empty environment.grep(/\ATEST_RUNNER_/), 'A Simulator keeps its own temporary folder'
     assert_includes environment, "DEVELOPER_DIR=#{@bin}/Xcode.app/Contents/Developer"
     assert_empty environment.grep(/\A(CI|TEST_RUNNER_X|GITHUB_REPOSITORY)=/)
+  end
+
+  def test_the_run_keeps_its_temporary_files_to_itself
+    output, status = record('mac')
+    assert status.success?, output
+    work = output[%r{Log: (.+)/mac\.log}, 1]
+    assert_includes lines('environment'), "TMPDIR=#{work}/tmp"
+    assert_includes lines('environment'), "TEST_RUNNER_TMPDIR=#{work}/tmp"
+    assert_includes lines('environment'), "SNIP_SNAP_DERIVED_DATA=#{work}/derived-data"
+    refute File.exist?(work)
+  end
+
+  def test_recorded_passes_restart_a_check_that_still_needs_it
+    output, status = record
+    assert status.success?, output
+    assert_empty lines('tested')
+    assert_equal ['actions/jobs/4/rerun --method POST'], lines('posts')
+
+    run = @answers["actions/runs/#{RUN}"]
+    { { 'conclusion' => 'success' } => 'CI already passed', { 'status' => 'queued', 'conclusion' => nil } => 'CI is still running' }
+      .each do |change, reason|
+      @answers["actions/runs/#{RUN}"] = run.merge(change)
+      # A run still going has not listed its check yet.
+      jobs = @answers["actions/runs/#{RUN}/attempts/1/jobs"]['jobs']
+      jobs.reject! { |job| job['name'] == J::GATE } if change['status']
+      @answers["actions/runs/#{RUN}/attempts/1/jobs"]['total_count'] = jobs.length
+      output, status = record
+      assert status.success?, output
+      assert_includes output, reason
+      assert_empty lines('posts')
+    end
   end
 
   def test_runs_the_selected_groups_that_have_no_pass_yet
@@ -269,6 +302,7 @@ class RecordLocalPassTest < Minitest::Test
     assert_failure_recorded 'ios'
     ["\t Executed 4 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n",
      "✘ Test run with 3 tests in 1 suite failed after 0.1 seconds with 1 issue.\n",
+     "\u{10105E} Test run with 1 test failed after 0.1 seconds with 1 issue.\n",
      "Policy checks failed (status 1).\n"].each do |line|
       File.write(File.join(@bin, 'package.log'), line)
       assert_failure_recorded 'mac'
