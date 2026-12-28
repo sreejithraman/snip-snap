@@ -60,7 +60,11 @@ actor SimulatedCloudCollectionReset {
   }
 
   func disableICloudSync(_ choice: SyncedContentDisableChoice) async throws {
-    _ = try await prepare()
+    let collection = try await prepare()
+    if choice == .refreshThenCopy {
+      let status = try await collection.synchronize()
+      if status == .purged { return }
+    }
     let namespace = old.namespace(
       cloudScope: "private",
       accountLineage: "ui-test-account"
@@ -74,9 +78,8 @@ actor SimulatedCloudCollectionReset {
         FakeCloudRecordTransport(server: server, namespace: namespace)
       }
     )
-    let mapped: ICloudSyncOptOutChoice = choice == .refreshThenCopy
-      ? .refreshThenCopy : .useCurrentCacheAfterStaleDataWarning
-    let status = try await mode.optOut(mapped)
+    // The simulated collection has no record engine or enrolled records.
+    let status = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
     guard status.state == .off else { throw CloudSyncRetryableError.itemFailure }
   }
 
