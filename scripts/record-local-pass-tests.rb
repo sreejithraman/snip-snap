@@ -47,7 +47,7 @@ class RecordLocalPassTest < Minitest::Test
     bin="$(cat .fixture)"
     echo "$1" >> "$bin/tested"
     env > "$bin/environment"
-    touch "$TMPDIR/leftover"
+    if [[ -n "${DIRHELPER_USER_DIR_SUFFIX:-}" ]]; then touch "$TMPDIR/leftover"; fi
     group="${1#--}"; group="${group%-only}"
     if [[ "$group" != policy ]]; then
         result="$SNIP_SNAP_DERIVED_DATA/$group/Logs/Test/Test.xcresult"
@@ -72,6 +72,10 @@ class RecordLocalPassTest < Minitest::Test
     tool('xcrun', FAKE_XCRUN)
     # The system's git on a Mac runs through the selected Xcode, and this one is empty.
     tool('git', "#!/bin/bash\nunset DEVELOPER_DIR\nexec /usr/bin/git \"$@\"\n")
+    @user = File.join(@root, 'user')
+    FileUtils.mkdir_p(File.join(@user, 'DARWIN_USER_TEMP_DIR/existing'))
+    %w[DARWIN_USER_CACHE_DIR DARWIN_USER_DIR].each { |name| FileUtils.mkdir_p(File.join(@user, name)) }
+    tool('getconf', "#!/bin/bash\necho '#{@user}'/\"$1\"/\n")
     tool('xcode-select', "#!/bin/bash\necho '#{@bin}/Xcode.app/Contents/Developer'\n")
     @receipt = File.join(@bin, 'Xcode.app/Contents/_MASReceipt/receipt')
     FileUtils.mkdir_p([File.dirname(@receipt), File.join(@bin, 'Xcode.app/Contents/Developer')])
@@ -230,13 +234,20 @@ class RecordLocalPassTest < Minitest::Test
   end
 
   def test_the_run_keeps_its_temporary_files_to_itself
-    output, status = record('mac')
-    assert status.success?, output
-    work = output[%r{Log: (.+)/mac\.log}, 1]
-    assert_includes lines('environment'), "TMPDIR=#{work}/tmp"
-    assert_includes lines('environment'), "TEST_RUNNER_TMPDIR=#{work}/tmp"
-    assert_includes lines('environment'), "SNIP_SNAP_DERIVED_DATA=#{work}/derived-data"
-    refute File.exist?(work)
+    %w[0 65].each do |ends|
+      File.write(File.join(@bin, 'ends'), ends)
+      output, = record('mac')
+      work = output[%r{Log: (.+)/mac\.log}, 1]
+      environment = lines('environment').map { |line| line.split('=', 2) }.to_h
+      suffix = environment.fetch('DIRHELPER_USER_DIR_SUFFIX')
+      assert_match(/\Asnip-snap-\h{8}\z/, suffix)
+      assert_equal suffix, environment.fetch('TEST_RUNNER_DIRHELPER_USER_DIR_SUFFIX')
+      assert_equal File.join(@user, 'DARWIN_USER_TEMP_DIR', suffix), environment.fetch('TMPDIR')
+      assert_equal "#{work}/derived-data", environment.fetch('SNIP_SNAP_DERIVED_DATA')
+      refute File.exist?(work)
+      # Only the run's own folders go.
+      assert_equal %w[DARWIN_USER_TEMP_DIR/existing], Dir.glob('*/*', base: @user)
+    end
   end
 
   def test_recorded_passes_restart_a_check_that_still_needs_it
@@ -303,6 +314,7 @@ class RecordLocalPassTest < Minitest::Test
     ["\t Executed 4 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\n",
      "✘ Test run with 3 tests in 1 suite failed after 0.1 seconds with 1 issue.\n",
      "\u{10105E} Test run with 1 test failed after 0.1 seconds with 1 issue.\n",
+     "error: Process '/x/xctest /y.xctest' exited with unexpected signal code 6\n",
      "Policy checks failed (status 1).\n"].each do |line|
       File.write(File.join(@bin, 'package.log'), line)
       assert_failure_recorded 'mac'
