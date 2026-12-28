@@ -99,9 +99,8 @@ Without a set, the runner uses the default set as before.
 
 When `simlock` is on `PATH`, a local `scripts/test.sh` run that includes iOS
 tests (`--ios-only`, `--without-mac-app-tests`, or no option) needs an explicit
-`SNIP_SNAP_IOS_TEST_DESTINATION`. It doesn't fall back to booting the default
-iPhone 18 Pro by name, which would collide with other agents' leases. Without a
-destination, it stops with exit status 2 before building. For `./scripts/test.sh --ios-only`, it
+`SNIP_SNAP_IOS_TEST_DESTINATION`. Without a destination, it stops with exit
+status 2 before building. For `./scripts/test.sh --ios-only`, it
 prints:
 
 ```text
@@ -109,10 +108,9 @@ SimLock is installed, so run the iOS tests on a simulator you lease from it:
   SNIP_SNAP_IOS_TEST_DESTINATION='platform=iOS Simulator,id=<UDID>' SIMLOCK_IOS_DEVICE_SET='<device set>' ./scripts/test.sh --ios-only
 ```
 
-On a shared Mac, pass a leased Simulator's destination and device set. Lease a
-Simulator and read its UDID and set as in
-[Launch the Dev app on a leased Duo](#launch-the-dev-app-on-a-leased-duo), then
-run the gate on it:
+Pass a leased Simulator's destination and device set. Lease one and read its
+UDID and set as in [Launch the Dev app on a leased
+Duo](#launch-the-dev-app-on-a-leased-duo), then run the gate on it:
 
 ```sh
 SNIP_SNAP_IOS_TEST_DESTINATION="platform=iOS Simulator,id=$UDID" \

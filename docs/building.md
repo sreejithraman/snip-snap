@@ -20,8 +20,7 @@ and both app test builds under a fresh DerivedData folder. iOS tests default to
 the iPhone 18 Pro Simulator. The iOS 27.1 runtime offers only iPhone Duo, so
 install the iOS 27.0 or 27.2 runtime in Xcode Settings > Components, or set
 `SNIP_SNAP_IOS_TEST_DESTINATION` to use another installed iOS Simulator.
-On a Mac that shares Simulators through SimLock, local iOS tests need an
-explicit destination, normally a Simulator you lease; see
+If SimLock is installed, local iOS tests need an explicit destination; see
 [Run the iOS test gate on a lease](ios-testing.md#run-the-ios-test-gate-on-a-lease).
 After iOS tests pass, it checks the built app's Share extension and both privacy
 manifests.
@@ -89,7 +88,7 @@ once, including the separate iPhone and iPad builds and their extra simulator
 architecture coverage. See [release automation](release-automation-plan.md) for
 delivery and rapid-merge behavior.
 Draft PRs skip both groups and fail that check. See
-[Sparing GitHub's Macs](agents/workflow.md#sparing-githubs-macs) for jobs GitHub loses.
+[When GitHub has no Mac](agents/workflow.md#when-github-has-no-mac).
 
 Run the same release tests on an iPhone and iPad Simulator:
 
@@ -583,7 +582,7 @@ export SNIP_SNAP_MAC_PROVISIONING_PROFILE_SPECIFIER='YOUR_DEVELOPER_ID_PROFILE_N
 ```
 
 The release command runs `scripts/test.sh` after its signing preflight and
-before archiving. On a SimLock Mac, give it a leased Simulator as described in
+before archiving. If SimLock is installed, give it a Simulator as described in
 [Run the iOS test gate on a lease](ios-testing.md#run-the-ios-test-gate-on-a-lease).
 
 The identity can come from the local Keychain instead of the first variable;
@@ -629,7 +628,7 @@ Create and inspect a release archive:
 ```
 
 The command runs the public policy and package tests, then the Simulator build
-matrix. On a SimLock Mac, its iOS tests need a leased Simulator, as for the
+matrix. If SimLock is installed, its iOS tests need a Simulator, as for the
 release command. The iOS release gate leaves the Mac app-host tests to their normal CI
 job. It checks the signed app and embedded Share extension for the expected
 bundle IDs, team, App Group, production CloudKit access, version, build,
