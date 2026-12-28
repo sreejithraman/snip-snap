@@ -533,8 +533,9 @@ final class AppModel: ObservableObject {
         self.diagnostics = diagnostics
         self.publishShareDestinations = publishShareDestinations
         legacyDraftCount = composerDrafts.unattributedLegacyDrafts().count
-        attachmentFilesInUse.filesHeldOnScreen = { [weak self] in
+        attachmentFilesInUse.filesHeldByModel = { [weak self] in
             guard let self else { return [] }
+            guard clipboardWrites.pendingTask == nil else { return nil }
             return inlineEditAttachments + (clipboardUndo?.deletion.entries.flatMap(\.fileURLs) ?? [])
         }
         presentError(
