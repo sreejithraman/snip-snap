@@ -683,7 +683,7 @@ final class ClipboardHistory: ObservableObject {
             if case .unchanged = result { enterSyncPhase(.idle, restoredFiles: false) }
         } catch is CancellationError { }
         catch {
-            guard syncPhase == run else { return }
+            guard syncPhase == run, syncIsActive else { return }
             diagnostics.record(.failure(
                 operation: "clipboard.sync",
                 error: error,

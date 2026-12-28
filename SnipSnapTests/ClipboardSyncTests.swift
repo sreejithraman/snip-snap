@@ -96,6 +96,28 @@ extension ClipboardHistoryTests {
         await disabling.value
     }
 
+    func testTurningICloudSyncOffDuringAFailingSyncShowsNoClipboardError() async throws {
+        var iCloudSyncIsOn = true
+        let context = try makeContext()
+        let history = context.history
+        history.configureSync(
+            containerIdentifier: "iCloud.org.example.snipsnap",
+            rootURL: context.storeURL.deletingLastPathComponent()
+                .appendingPathComponent("SyncMode", isDirectory: true),
+            mainEnabled: { iCloudSyncIsOn },
+            generation: {
+                iCloudSyncIsOn = false
+                throw ClipboardSyncTestFailure()
+            }
+        )
+        history.setSyncEnabled(true)
+        await history.syncNow()
+
+        XCTAssertFalse(iCloudSyncIsOn, "The sync never reached the failing step")
+        XCTAssertFalse(history.isSyncing)
+        XCTAssertNil(history.syncError)
+    }
+
     func testSyncSetsAsideHistoryAndFollowsANewSyncGeneration() async throws {
         let diagnostics = ClipboardDiagnosticProbe()
         let older = clipboardEntry("first generation")
