@@ -512,15 +512,24 @@ extension ClipboardHistoryTests {
     func testTurningSyncOffBeforeTheRunStartsKeepsEntriesWaitingToSync() async throws {
         let context = try makeContext()
         let history = context.history
+        // Sync is off only as the run starts, like a turn-off that then fails.
         let mainSync = ClipboardMainSyncSwitch()
+        let cloud = ClipboardHeldUploadCloud(holdsFirstUpload: false)
+        var turnsOffAsTheRunStarts = true
         history.configureSync(
             containerIdentifier: "iCloud.org.example.snipsnap",
             rootURL: context.storeURL.deletingLastPathComponent()
                 .appendingPathComponent("SyncMode", isDirectory: true),
-            mainEnabled: { mainSync.isOn },
+            mainEnabled: {
+                defer { mainSync.isOn = true }
+                return mainSync.isOn
+            },
             generation: {
-                await MainActor.run { mainSync.isOn = false }
+                if turnsOffAsTheRunStarts { await MainActor.run { mainSync.isOn = false } }
                 return "account-generation-A"
+            },
+            makeCloudService: { store, _, rootURL in
+                ClipboardCloudSyncService(store: store, syncRootURL: rootURL, makeTransport: { _ in cloud })
             }
         )
         writeText("not uploaded yet", to: context.pasteboard)
@@ -535,6 +544,15 @@ extension ClipboardHistoryTests {
 
         XCTAssertTrue(history.pendingUploadIDs.contains(entry.id))
         XCTAssertNil(history.syncError)
+        let uploadedWhileOff = await cloud.uploadedEntryIDs
+        XCTAssertEqual(uploadedWhileOff, [])
+
+        turnsOffAsTheRunStarts = false
+        await history.syncNow()
+
+        let uploaded = await cloud.uploadedEntryIDs
+        XCTAssertEqual(uploaded, [entry.id])
+        XCTAssertFalse(history.pendingUploadIDs.contains(entry.id))
     }
 
     func testCopyOfASetAsideEntryDuringTheSetAsideIsNotRecapturedIntoTheNewHistory() async throws {

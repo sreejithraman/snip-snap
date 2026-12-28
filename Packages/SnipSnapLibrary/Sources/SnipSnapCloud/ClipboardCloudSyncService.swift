@@ -91,6 +91,8 @@ public enum ClipboardSyncResult: Sendable {
     case updated(ClipboardHistoryState)
     /// Neither the stored history nor iCloud changed since the last result, so nothing was read.
     case unchanged
+    /// Sync was off before the run began, so this local history wasn't compared with iCloud.
+    case skipped(ClipboardHistoryState)
 }
 
 /// How the stored binding relates to the generation a sync asks for.
@@ -233,12 +235,8 @@ package enum ClipboardBindingResetStep: Sendable {
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> ClipboardHistoryState {
-        try await history(from: synchronizeChanges(generation: generation, isEnabled: isEnabled))
-    }
-
-    private func history(from result: ClipboardSyncResult) async throws -> ClipboardHistoryState {
-        switch result {
-        case .updated(let history): history
+        switch try await synchronizeChanges(generation: generation, isEnabled: isEnabled) {
+        case .updated(let history), .skipped(let history): history
         case .unchanged: try await store.load()
         }
     }
@@ -249,10 +247,10 @@ package enum ClipboardBindingResetStep: Sendable {
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool
     ) async throws -> ClipboardSyncResult {
-        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
+        guard isEnabled() else { return .skipped(try await stopAndLoadLocalHistory()) }
         try await waitForStoppedRun()
         try await checkAccountBeforeRun(generation)
-        guard isEnabled() else { return .updated(try await stopAndLoadLocalHistory()) }
+        guard isEnabled() else { return .skipped(try await stopAndLoadLocalHistory()) }
         let (run, transport) = try beginRun(generation: generation)
         let runID = run.id
         let optInWatch = Task { [weak self] in
@@ -268,17 +266,6 @@ package enum ClipboardBindingResetStep: Sendable {
     /// Syncs, following the bound account to a new sync generation. `settingAside` runs first there
     /// and must finish `resetAccountBinding()`, so history from the old generation never uploads
     /// into the new one. It throws `CancellationError` when the caller's run ended meanwhile.
-    public func synchronize(
-        generation: String,
-        isEnabled: @escaping @MainActor @Sendable () -> Bool,
-        settingAside: @MainActor () async throws -> Void
-    ) async throws -> ClipboardHistoryState {
-        try await history(from: synchronizeChanges(
-            generation: generation, isEnabled: isEnabled, settingAside: settingAside
-        ))
-    }
-
-    /// Like `synchronize(generation:isEnabled:settingAside:)`, for a caller that keeps the last result.
     public func synchronizeChanges(
         generation: String,
         isEnabled: @escaping @MainActor @Sendable () -> Bool,

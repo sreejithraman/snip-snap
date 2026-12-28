@@ -75,6 +75,7 @@ final class DeviceLibrarySyncTests: XCTestCase {
     fixture.sync.startApplyingAutomaticResults()
 
     await fixture.deliverAutomatic(.syncIssue(.retryingSoon), until: [.reloaded(duringSync: true)])
+    await fixture.waitForState(.failed(.retryingSoon))
     await fixture.deliverAutomatic(
       .syncCompleted,
       until: [
@@ -82,6 +83,16 @@ final class DeviceLibrarySyncTests: XCTestCase {
         .syncedClipboard(.automaticSyncSettled),
       ]
     )
+    XCTAssertEqual(fixture.settings.state, .ready)
+  }
+
+  func testRemoteChangesAreRequestedFromTheSession() async {
+    let requested = expectation(description: "remote changes")
+    let fixture = Fixture(result: .noChange, requestRemoteChanges: { requested.fulfill() })
+
+    await fixture.sync.requestRemoteChanges()
+
+    await fulfillment(of: [requested], timeout: 30)
   }
 
   func testRequestedSyncReportsAnIssueAndItsClipboardMoment() async {
@@ -134,11 +145,15 @@ private final class Fixture {
   let sync: DeviceLibrarySync
   private let automatic = AsyncStream.makeStream(of: SnipSnapCloudSyncResult.self)
 
-  init(result: SnipSnapCloudSyncResult, retryResult: SnipSnapCloudSyncResult = .noChange) {
+  init(
+    result: SnipSnapCloudSyncResult, retryResult: SnipSnapCloudSyncResult = .noChange,
+    requestRemoteChanges: @escaping @Sendable () async throws -> Void = {}
+  ) {
     sync = DeviceLibrarySync(
       session: SnipSnapCloudSyncSession(
         synchronize: { result },
         retry: { retryResult },
+        requestRemoteChanges: requestRemoteChanges,
         enable: { .enabled },
         activeLibrary: { throw SnipLibraryError.storeUnavailable },
         activeRecoveryScope: { nil },
@@ -157,6 +172,15 @@ private final class Fixture {
       try? await Task.sleep(for: .milliseconds(5))
     }
     XCTAssertEqual(host.events, events, "\(result)")
+  }
+
+  /// The warning is recorded just after the reload the host sees.
+  func waitForState(_ state: SyncedContentSettingsState) async {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while settings.state != state, ContinuousClock.now < deadline {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(settings.state, state)
   }
 }
 

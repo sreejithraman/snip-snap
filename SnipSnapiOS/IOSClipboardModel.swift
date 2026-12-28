@@ -128,7 +128,7 @@ final class IOSClipboardModel {
         guard syncIsActive else { cloud.stop(); return }
         do {
             guard let generation = try await generation(), syncPhase == run else { return }
-            let synced = try await cloud.synchronize(
+            let result = try await cloud.synchronizeChanges(
                 generation: generation,
                 // The service checks this before the run and stops the run when it stops holding.
                 isEnabled: { [self] in syncIsActive },
@@ -137,8 +137,12 @@ final class IOSClipboardModel {
                     guard syncPhase == run else { throw CancellationError() }
                 }
             )
-            guard syncPhase == run, syncIsActive else { return }
-            entries = synced.entries
+            guard syncPhase == run else { return }
+            switch result {
+            case .skipped: return
+            case .updated(let synced): entries = synced.entries
+            case .unchanged: break
+            }
             syncErrorMessage = nil
             pendingUploadIDs = []
             savePendingUploads()

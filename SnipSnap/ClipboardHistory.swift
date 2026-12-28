@@ -667,11 +667,16 @@ final class ClipboardHistory: ObservableObject {
                 }
             )
             guard syncPhase == run else { return }
-            if case .updated(let updated) = result { mergeCommittedHistory(updated) }
-            // A sync turned off before it started returns local history without uploading it. Stopping
-            // also makes the next pass return its history, since this one's isn't recorded as synced.
-            guard syncIsActive else { cloudService.stop(); return }
-            if case .updated(let updated) = result { syncedEntryIDs = Set(updated.entries.map(\.id)) }
+            switch result {
+            case .skipped(let local):
+                mergeCommittedHistory(local)
+                return
+            case .updated(let updated):
+                mergeCommittedHistory(updated)
+                syncedEntryIDs = Set(updated.entries.map(\.id))
+            case .unchanged:
+                break
+            }
             // Setting these redraws every clipboard view, so an idle pass leaves them alone.
             if !pendingUploadIDs.isDisjoint(with: syncedEntryIDs) { pendingUploadIDs.subtract(syncedEntryIDs) }
             if syncError != nil { syncError = nil }

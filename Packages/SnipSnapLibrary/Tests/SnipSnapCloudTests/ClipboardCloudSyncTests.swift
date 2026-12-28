@@ -238,7 +238,7 @@ private final class ClipboardTestAccount: ICloudAccountStateSource {
     /// One pass as the Mac app runs it: the history it returned, or nil when nothing changed.
     func runForChanges(scope: String = "account-generation-A") async throws -> ClipboardHistoryState? {
         switch try await sync.synchronizeChanges(generation: scope, isEnabled: { true }) {
-        case .updated(let history): history
+        case .updated(let history), .skipped(let history): history
         case .unchanged: nil
         }
     }
@@ -639,17 +639,29 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let older = entry("first generation"); let newer = entry("second generation")
         try await client.store.insert(older); try await client.run(scope: first)
         var setAsides = 0
+        var settled = false
 
-        let synced = try await client.sync.synchronize(generation: second, isEnabled: { true }, settingAside: {
+        let result = try await client.sync.synchronizeChanges(generation: second, isEnabled: { true }, settingAside: {
             setAsides += 1
             try await client.sync.resetAccountBinding()
             try await client.store.insert(newer)
         })
 
         #expect(setAsides == 1)
+        guard case .updated(let synced) = result else { Issue.record("\(result)"); return }
         #expect(synced.entries.map(\.id) == [newer.id])
         #expect(try await setAsideEntryIDs(in: client.root) == [[older.id]])
         #expect(Set(try await secondCloud.fetch().entries.keys) == [newer.id])
+
+        // The next pass settles what the upload changed; the one after has nothing to report.
+        for _ in 0..<2 {
+            let later = try await client.sync.synchronizeChanges(
+                generation: second, isEnabled: { true }, settingAside: { setAsides += 1 }
+            )
+            settled = if case .unchanged = later { true } else { false }
+        }
+        #expect(settled)
+        #expect(setAsides == 1)
     }
     @Test func turningSyncOffWhileHistoryIsSetAsideEndsTheRunBeforeItUploads() async throws {
         let first = namespaceKey(account: "account-A", generation: UUID())
@@ -661,7 +673,7 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let optIn = ClipboardUnobservedOptIn()
 
         await #expect(throws: CancellationError.self) {
-            try await client.sync.synchronize(generation: second, isEnabled: { optIn.isOn }, settingAside: {
+            _ = try await client.sync.synchronizeChanges(generation: second, isEnabled: { optIn.isOn }, settingAside: {
                 try await client.sync.resetAccountBinding()
                 try await client.store.insert(entry("waiting copy"))
                 optIn.isOn = false
