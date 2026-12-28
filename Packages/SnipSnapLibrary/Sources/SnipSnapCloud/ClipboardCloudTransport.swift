@@ -53,7 +53,21 @@ package final class ClipboardCloudCancellation: @unchecked Sendable {
 
 package protocol ClipboardCloudTransport: Sendable {
     func fetch() async throws -> ClipboardCloudSnapshot
+    /// Like `fetch()`, but takes a payload from `localPayloads` instead of downloading it when the
+    /// bytes match iCloud's digest. `localPayloads` gets entry IDs and returns this device's own
+    /// encoding of each entry it has.
+    func fetch(
+        reusing localPayloads: @escaping @Sendable (Set<UUID>) async throws -> [UUID: Data]
+    ) async throws -> ClipboardCloudSnapshot
     func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) async throws
+}
+
+extension ClipboardCloudTransport {
+    package func fetch(
+        reusing localPayloads: @escaping @Sendable (Set<UUID>) async throws -> [UUID: Data]
+    ) async throws -> ClipboardCloudSnapshot {
+        try await fetch()
+    }
 }
 
 /// Immutable entry assets keep an edit from retransferring the rest of history.
@@ -105,8 +119,13 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         _ = try await calls.saveZone(CKRecordZone(zoneID: zone), .small)
         zoneReady = true
     }
-    /// Reads without creating the zone; only `save` creates it.
     package func fetch() async throws -> ClipboardCloudSnapshot {
+        try await fetch(reusing: { _ in [:] })
+    }
+    /// Reads without creating the zone; only `save` creates it.
+    package func fetch(
+        reusing localPayloads: @escaping @Sendable (Set<UUID>) async throws -> [UUID: Data]
+    ) async throws -> ClipboardCloudSnapshot {
         let record: CKRecord
         do { record = try await transferRecord(CKRecord.ID(recordName: "manifest", zoneID: zone)) }
         catch let error as CKError where error.code == .unknownItem {
@@ -122,6 +141,14 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         fetchedReferences = Set(manifest.entries.values.map(\.recordName))
         uploaded = fetchedReferences
         cache = cache.filter { fetchedReferences.contains($0.key) }
+        // A launch starts with nothing cached, but most payloads match an entry on disk.
+        if cache.isEmpty, !manifest.entries.isEmpty {
+            let local = try await localPayloads(Set(manifest.entries.keys))
+            for (id, reference) in manifest.entries {
+                guard let data = local[id], Self.digest(data) == reference.digest else { continue }
+                cache[reference.recordName] = data
+            }
+        }
         var entries: [UUID: Data] = [:]
         for (id, reference) in manifest.entries {
             let recordName = reference.recordName

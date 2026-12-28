@@ -284,9 +284,9 @@ package enum ClipboardBindingResetStep: Sendable {
         defer { finishRun(run.id) }
         do {
             for _ in 0..<4 {
-                let remote = try await performWithRetry(operationName: "clipboard fetch", owner: run.id) { @MainActor [runID = run.id] in
+                let remote = try await performWithRetry(operationName: "clipboard fetch", owner: run.id) { @MainActor [runID = run.id, worker] in
                     try self.checkCurrentRun(runID, isEnabled: isEnabled)
-                    return try await transport.fetch()
+                    return try await transport.fetch(reusing: { try await worker.storedPayloads(for: $0) })
                 }
                 try checkCurrentRun(run.id, isEnabled: isEnabled)
                 var settledRevision: ClipboardHistoryRevision?
@@ -576,40 +576,60 @@ package actor ClipboardPayloadWorker {
                     unpinnedThrough: local.unpinnedThrough
                 ))
                 var outgoing: [UUID: Data] = [:]
-                let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
                 for entry in shared.entries {
-                    let upload = Self.uploadEntry(for: entry)
                     // iCloud already holds this entry, and the import above took its files from
                     // there. The bytes can still differ, since older builds write files in any order
                     // and newer ones may add fields, so two devices could replace them forever.
-                    if let remoteData = remote.entries[entry.id], decodedCache[entry.id]?.1.entry == upload {
+                    if let remoteData = remote.entries[entry.id], decodedCache[entry.id]?.1.entry == Self.uploadEntry(for: entry) {
                         outgoing[entry.id] = remoteData
                         continue
                     }
-                    if let cached = encodedCache[entry.id], cached.0 == entry,
-                       try entry.ownedFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: try files.url(for: $0).path) }) {
-                        outgoing[entry.id] = cached.1
-                        continue
-                    }
-                    var contents: [UUID: Data] = [:]
-                    var total = entry.byteCount
-                    guard total <= ClipboardHistoryState.entryByteLimit else { throw ClipboardCloudError.payloadTooLarge }
-                    for file in entry.ownedFiles {
-                        let url = try files.url(for: file)
-                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
-                        guard size <= ClipboardHistoryState.entryByteLimit - total else { throw ClipboardCloudError.payloadTooLarge }
-                        total += size
-                        contents[file.id] = try Data(contentsOf: url)
-                    }
                     try cancellation.check()
-                    let data = try encoder.encode(ClipboardCloudPayload(entry: upload, files: contents))
-                    encodeCount += 1
-                    outgoing[entry.id] = data
-                    encodedCache[entry.id] = (entry, data)
+                    outgoing[entry.id] = try encodedPayload(for: entry)
                 }
 
         encodedCache = encodedCache.filter { outgoing[$0.key] != nil }
         return (local, shared, outgoing, Set(outgoing.filter { remote.entries[$0.key] != $0.value }.map(\.key)))
+    }
+
+    /// This device's encoding of its stored entries among `ids`, without any it can't encode, such
+    /// as one with a missing file. Nothing has checked the files yet, so these bytes are only for
+    /// comparing with iCloud's digests and never join the encodings kept for upload.
+    package func storedPayloads(for ids: Set<UUID>) async throws -> [UUID: Data] {
+        guard let stored = try? await store.load() else { return [:] }
+        var payloads: [UUID: Data] = [:]
+        for entry in stored.entries where ids.contains(entry.id) {
+            try Task.checkCancellation()
+            payloads[entry.id] = try? encode(entry)
+        }
+        return payloads
+    }
+
+    private func encodedPayload(for entry: ClipboardEntry) throws -> Data {
+        if let cached = encodedCache[entry.id], cached.0 == entry,
+           try entry.ownedFiles.allSatisfy({ FileManager.default.isReadableFile(atPath: try files.url(for: $0).path) }) {
+            return cached.1
+        }
+        let data = try encode(entry)
+        encodedCache[entry.id] = (entry, data)
+        return data
+    }
+
+    private func encode(_ entry: ClipboardEntry) throws -> Data {
+        var contents: [UUID: Data] = [:]
+        var total = entry.byteCount
+        guard total <= ClipboardHistoryState.entryByteLimit else { throw ClipboardCloudError.payloadTooLarge }
+        for file in entry.ownedFiles {
+            let url = try files.url(for: file)
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
+            guard size <= ClipboardHistoryState.entryByteLimit - total else { throw ClipboardCloudError.payloadTooLarge }
+            total += size
+            contents[file.id] = try Data(contentsOf: url)
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let data = try encoder.encode(ClipboardCloudPayload(entry: Self.uploadEntry(for: entry), files: contents))
+        encodeCount += 1
+        return data
     }
 
     /// Whether the user could copy the file: a readable regular file of the shared size.
