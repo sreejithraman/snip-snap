@@ -14,6 +14,7 @@ enum SnipSnapLauncher {
 
     private static let showRequest = Notification.Name("world.sree.snipsnap.show-open-copy")
     private static let showAnswer = Notification.Name("world.sree.snipsnap.showed-open-copy")
+    private nonisolated static let requestIDKey = "request"
     private static let rootURL = LocalSnipStorePaths(storeURL: SwiftDataSnipLibrary.defaultStoreURL()).rootDirectory
     private static var libraryLock: OpenLibraryLock?
 
@@ -38,8 +39,7 @@ enum SnipSnapLauncher {
                 explainNoAnswer()
                 return false
             case .openInOlderVersion(let instance):
-                showOlderVersion(instance)
-                if isOpen(instance) { return false }
+                if showOlderVersion(instance) { return false }
             }
         }
     }
@@ -64,51 +64,82 @@ enum SnipSnapLauncher {
         func openCopy() -> SnipCLIAppInstance? {
             SnipCLIRequestStore.lastAppInstance(rootURL: rootURL).flatMap { isOpen($0) ? $0 : nil }
         }
-        let start = ContinuousClock.now
-        var nextRequest = start
+        let requestID = UUID().uuidString
+        var openedCopy: SnipCLIAppInstance?
+        var hasSeenOpenCopy = false
+        var waitingSince = ContinuousClock.now
+        var nextRequest = waitingSince
         while true {
             switch OpenLibraryLock.attempt(rootURL: rootURL) {
             case .unavailable: return .open(nil)
             case .locked(let lock):
-                // A copy that just ended can still be listed for a moment. An older version stays.
-                let deadline = ContinuousClock.now + .seconds(1)
-                while let copy = openCopy() {
-                    guard ContinuousClock.now < deadline else { return .openInOlderVersion(copy) }
-                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-                }
+                guard let copy = openCopy() else { return .open(lock) }
+                // A copy that just ended can still be listed for a moment. An older version stays,
+                // unless it's quitting: then it withdraws its record before its last writes.
+                let isRecorded = { SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) == copy }
+                _ = wait(atMost: .seconds(1)) { !isOpen(copy) || !isRecorded() }
+                if isOpen(copy), isRecorded() { return .openInOlderVersion(copy) }
+                _ = wait(atMost: launchOrQuitLimit) { !isOpen(copy) }
                 return .open(lock)
             case .heldByAnotherCopy: break
             }
-            // Checked after the lock, so a copy that answered and then quit doesn't leave none open.
-            if answer.hasArrived { return .shownByOpenCopy }
             let now = ContinuousClock.now
-            guard now < start + (openCopy() == nil ? launchOrQuitLimit : answerLimit) else { return .noAnswer }
+            let copy = openCopy()
+            if copy != openedCopy {
+                // Each copy gets the whole time to answer, and an answer from an earlier one doesn't count.
+                if openedCopy != nil { answer.hasArrived = false }
+                if copy != nil {
+                    waitingSince = now
+                    hasSeenOpenCopy = true
+                }
+                openedCopy = copy
+                nextRequest = now
+            }
+            if answer.hasArrived, copy != nil || !hasSeenOpenCopy { return .shownByOpenCopy }
+            guard now < waitingSince + (copy == nil ? launchOrQuitLimit : answerLimit) else { return .noAnswer }
             if now >= nextRequest {
                 // Asked again because a request can be dropped, or come before the other copy listens.
-                post(showRequest, rootPath: rootURL.path)
+                post(showRequest, rootPath: rootURL.path, requestID: requestID)
                 nextRequest = now + .seconds(1)
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         }
     }
 
+    /// False if `isDone` was still false at the limit.
+    private static func wait(atMost limit: Duration, until isDone: () -> Bool) -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while !isDone() {
+            guard ContinuousClock.now < deadline else { return false }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        return true
+    }
+
     /// Answers when `show` returns true.
     static func answerRequestsToShow(
         rootPath: String = rootURL.path, _ show: @escaping @MainActor @Sendable () -> Bool
     ) -> NSObjectProtocol {
-        DistributedNotificationCenter.default().addObserver(
+        @MainActor final class Handled { var requestID: String? }
+        let handled = Handled()
+        return DistributedNotificationCenter.default().addObserver(
             forName: showRequest, object: rootPath, queue: nil
-        ) { _ in
+        ) { notification in
+            let requestID = notification.userInfo?[requestIDKey] as? String
             MainActor.assumeIsolated {
-                guard show() else { return }
+                // A repeat needs an answer too, but must not bring back a panel hidden since.
+                if requestID == nil || requestID != handled.requestID {
+                    guard show() else { return }
+                    handled.requestID = requestID
+                }
                 post(showAnswer, rootPath: rootPath)
             }
         }
     }
 
-    private static func post(_ name: Notification.Name, rootPath: String) {
+    private static func post(_ name: Notification.Name, rootPath: String, requestID: String? = nil) {
         DistributedNotificationCenter.default().postNotificationName(
-            name, object: rootPath, userInfo: nil, deliverImmediately: true
+            name, object: rootPath, userInfo: requestID.map { [requestIDKey: $0] }, deliverImmediately: true
         )
     }
 
@@ -126,16 +157,40 @@ enum SnipSnapLauncher {
     }
 
     /// An older version doesn't answer requests, but its own command can show its panel.
-    private static func showOlderVersion(_ instance: SnipCLIAppInstance) {
-        let command = Process()
-        command.executableURL = URL(fileURLWithPath: instance.applicationPath)
-            .appendingPathComponent("Contents/MacOS/snipsnap")
-        command.arguments = ["app", "show"]
-        command.environment = ProcessInfo.processInfo.environment.merging(["SNIP_SNAP_CLI_NO_LAUNCH": "1"]) { $1 }
-        command.standardOutput = FileHandle.nullDevice
-        command.standardError = FileHandle.nullDevice
-        if (try? command.run()) != nil { command.waitUntilExit() }
-        activate(instance)
+    /// False when that copy quit meanwhile, so this one can open.
+    private static func showOlderVersion(_ instance: SnipCLIAppInstance) -> Bool {
+        let command = URL(fileURLWithPath: instance.applicationPath).appendingPathComponent("Contents/MacOS/snipsnap")
+        let isRecorded = { SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) == instance }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while isRecorded(), isOpen(instance) {
+            let process = Process()
+            process.executableURL = command
+            process.arguments = ["app", "show"]
+            process.environment = ProcessInfo.processInfo.environment.merging(["SNIP_SNAP_CLI_NO_LAUNCH": "1"]) { $1 }
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else {
+                activate(instance)
+                return true
+            }
+            guard wait(atMost: deadline - ContinuousClock.now, until: { !process.isRunning }) else {
+                process.terminate()
+                break
+            }
+            if process.terminationStatus == 0, isRecorded(), isOpen(instance) {
+                activate(instance)
+                return true
+            }
+            // It may not be ready for commands yet.
+            guard ContinuousClock.now < deadline else { break }
+            _ = wait(atMost: .milliseconds(500)) { false }
+        }
+        if isRecorded(), isOpen(instance) {
+            explainNoAnswer()
+            return true
+        }
+        _ = wait(atMost: .seconds(30)) { !isOpen(instance) }
+        return false
     }
 
     private static func explainNoAnswer() {

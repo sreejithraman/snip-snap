@@ -25,7 +25,8 @@ final class SnipSnapLauncherTests: XCTestCase {
 
     @MainActor
     private final class Listing {
-        var includesTheCopy = true
+        var includesTheCopy: Bool
+        init(includesTheCopy: Bool) { self.includesTheCopy = includesTheCopy }
     }
 
     @MainActor
@@ -79,6 +80,50 @@ final class SnipSnapLauncherTests: XCTestCase {
         withExtendedLifetime(copy) {}
     }
 
+    /// Its record appears after the time that a copy recorded from the start would have had.
+    @MainActor
+    func testACopyThatTookLongToStartGetsTheWholeTimeToAnswer() {
+        let copy = OpenCopy(rootURL: rootURL)
+        recordOpenCopy()
+        let listing = Listing(includesTheCopy: false)
+        after(0.6) {
+            listing.includesTheCopy = true
+            self.answer { copy.requests += 1; return true }
+        }
+
+        guard case .shownByOpenCopy = SnipSnapLauncher.openLibrary(
+            at: rootURL, answerLimit: .milliseconds(500), isOpen: { _ in listing.includesTheCopy }
+        ) else { return XCTFail("The open copy answered") }
+        XCTAssertEqual(copy.requests, 1)
+    }
+
+    @MainActor
+    func testACopyThatAnswersAndThenStartsToQuitLeavesTheLibraryOpen() {
+        let copy = OpenCopy(rootURL: rootURL)
+        recordOpenCopy()
+        let listing = Listing(includesTheCopy: true)
+        answer { listing.includesTheCopy = false; return true }
+        after(1) { copy.lock = nil }
+
+        guard case .open(.some) = SnipSnapLauncher.openLibrary(
+            at: rootURL, isOpen: { _ in listing.includesTheCopy }
+        ) else { return XCTFail("The old copy quit") }
+    }
+
+    @MainActor
+    func testARepeatedRequestDoesNotShowThePanelAgain() {
+        let copy = OpenCopy(rootURL: rootURL)
+        answer { copy.requests += 1; return true }
+        for _ in 0..<2 {
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("world.sree.snipsnap.show-open-copy"), object: rootURL.path,
+                userInfo: ["request": "one"], deliverImmediately: true)
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        XCTAssertEqual(copy.requests, 1)
+    }
+
     /// The new copy arrives just before the old one starts to quit, which then takes longer than an answer may.
     @MainActor
     func testASlowQuitThatStartsWhileWaitingEndsWithTheLibraryOpen() {
@@ -116,12 +161,27 @@ final class SnipSnapLauncherTests: XCTestCase {
     @MainActor
     func testAKilledCopyThatIsStillListedDoesNotKeepTheLibraryClosed() {
         recordOpenCopy()
-        let listing = Listing()
+        let listing = Listing(includesTheCopy: true)
         after(0.3) { listing.includesTheCopy = false }
 
-        guard case .open(.some) = SnipSnapLauncher.openLibrary(at: rootURL, isOpen: { _ in listing.includesTheCopy }) else {
-            return XCTFail("The killed copy holds nothing")
-        }
+        guard case .open(.some) = SnipSnapLauncher.openLibrary(
+            at: rootURL, isOpen: { _ in listing.includesTheCopy }
+        ) else { return XCTFail("The killed copy holds nothing") }
+    }
+
+    /// It withdraws its record first, and still writes until it ends.
+    @MainActor
+    func testAnOlderVersionThatIsQuittingIsWaitedFor() throws {
+        recordOpenCopy()
+        let listing = Listing(includesTheCopy: true)
+        let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
+        after(0.3) { try? FileManager.default.removeItem(at: record) }
+        after(1.5) { listing.includesTheCopy = false }
+
+        guard case .open(.some) = SnipSnapLauncher.openLibrary(
+            at: rootURL, isOpen: { _ in listing.includesTheCopy }
+        ) else { return XCTFail("The older version quit") }
+        XCTAssertFalse(listing.includesTheCopy)
     }
 
     @MainActor

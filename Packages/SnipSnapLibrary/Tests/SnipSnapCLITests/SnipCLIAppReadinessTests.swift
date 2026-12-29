@@ -139,7 +139,7 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     do {
       _ = try await location.launchIfNeeded(store: store, runtime: runtime, timeout: .zero)
       XCTFail("The command must not reach another copy.")
-    } catch SnipSnapCLIError.appUnavailable {}
+    } catch SnipSnapCLIError.otherCopyOpen(let path) { XCTAssertEqual(path, other.applicationPath) }
   }
 
   func testADamagedRecordOfTheLastAppDoesNotStopALaunch() async throws {
