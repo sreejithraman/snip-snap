@@ -199,8 +199,8 @@ extension IOSAppSession: DeviceLibrarySyncHost {
     }
 
     func adoptActiveLibrary() async throws {
-        guard let active = try await cloudSyncSession?.activeLibrary() else { return }
-        await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+        guard let unread = try await cloudSyncSession?.unreadActiveLibrary() else { return }
+        try await model.replaceLibraryIfReadable(unread)
         needsActiveLibrary = false
         syncedContentSettings.showActiveSync()
     }

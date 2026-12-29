@@ -232,6 +232,32 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testAnAdditionalAccountTakesItsScopeFromTheReadThatReturnedItsSnips() async throws {
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let libraries = MacLibrarySelection(
+            device: AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults()))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let work = libraries.model
+        await work.waitForInitialLoad()
+        let snip = Snip(content: "New library", origin: .quickEntry)
+        let scope = SnipRecoveryScope("after-the-mode-change")
+        XCTAssertNotEqual(account.recoveryScope, scope)
+
+        await account.onReload?(UnreadSnipLibrary(
+            library: InMemorySnipLibrary(snips: [snip]), recoveryScope: scope))
+        XCTAssertEqual(work.snips, [snip])
+        XCTAssertEqual(work.recoveryScope, scope)
+
+        await account.onReload?(UnreadSnipLibrary(
+            library: SwiftDataSnipLibrary.unavailable(storeURL: try storeURL()), recoveryScope: scope))
+        XCTAssertNotNil(work.presentedError)
+    }
+
+    @MainActor
     func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
         let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())

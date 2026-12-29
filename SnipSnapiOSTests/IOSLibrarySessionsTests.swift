@@ -299,6 +299,31 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: new))
     }
 
+    func testAnAdditionalAccountTakesItsScopeFromTheReadThatReturnedItsSnips() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = LibraryAccounts(testRootURL: root)
+        let sessions = IOSLibrarySessions(device: try deviceSession(), accounts: accounts)
+        _ = try await addWork(to: accounts)
+        let account = try XCTUnwrap(accounts.selected)
+        let snip = Snip(content: "New library", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let scope = SnipRecoveryScope("after-the-mode-change")
+        XCTAssertNotEqual(account.recoveryScope, scope)
+
+        await account.onReload?(UnreadSnipLibrary(library: library, recoveryScope: scope))
+
+        let model = sessions.active.model
+        XCTAssertEqual(model.snips, [snip])
+        let shown = await model.session.recoveryScope
+        XCTAssertEqual(shown, scope)
+
+        await library.setUnreadable(true)
+        await account.onReload?(UnreadSnipLibrary(library: library, recoveryScope: scope))
+        XCTAssertEqual(model.snips, [snip])
+        XCTAssertNotNil(model.errorMessage)
+    }
+
     private func namespace() -> ICloudSyncNamespaceBinding {
         CloudCollectionDescriptor.fresh(ownerName: "owner")
             .namespace(cloudScope: "private", accountLineage: "account").binding

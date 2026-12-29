@@ -20,7 +20,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
   public let shareImports: ShareImportStore?
   public let settings: SyncedContentSettingsModel
   public private(set) var attachmentHandler: (any SyncedAttachmentHandling)?
-  @ObservationIgnored public var onReload: (@MainActor @Sendable (SnipSnapCloudActiveLibrary?) async -> Void)?
+  @ObservationIgnored public var onReload: (@MainActor @Sendable (UnreadSnipLibrary?) async -> Void)?
 
   let client: CloudWebSession?
   let operationGate = AsyncOperationGate()
@@ -96,6 +96,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
       retry: { try await lifecycle.retrySynchronization() },
       enable: { try await lifecycle.enableICloudSync() },
       activeLibrary: { try await lifecycle.activeLibrary() },
+      unreadActiveLibrary: { try await lifecycle.unreadActiveLibrary() },
       activeRecoveryScope: { try await lifecycle.activeRecoveryScope() },
       operationGate: operationGate
     )
@@ -125,10 +126,11 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
 
   private func reloadStore() async throws {
     guard connected, let session else { return }
-    let active = try await session.activeLibrary()
+    let library = try await session.unreadActiveLibrary()
+    let read = try await library.read(.chronological)
     guard connected else { return }
-    recoveryScope = active.recoveryScope
-    await onReload?(active)
+    recoveryScope = read.recoveryScope
+    await onReload?(library)
   }
 
   /// Nil when this device can't connect the account.

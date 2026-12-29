@@ -4,16 +4,20 @@ public struct SnipLibraryCommandResult: Sendable {
     public let before: SnipLibrarySnapshot
     public let update: SnipLibraryUpdate
     public let didChange: Bool
+    /// The store the command ran in. Nil for a library that never changes stores.
+    public let store: SnipLibraryStore?
 
-    public init(before: SnipLibrarySnapshot, update: SnipLibraryUpdate) {
+    public init(before: SnipLibrarySnapshot, update: SnipLibraryUpdate, store: SnipLibraryStore? = nil) {
         self.before = before
         self.update = update
+        self.store = store
         didChange = before != update.snapshot
     }
 
     /// No command ran.
-    public init(before: SnipLibrarySnapshot) {
+    public init(before: SnipLibrarySnapshot, store: SnipLibraryStore? = nil) {
         self.before = before
+        self.store = store
         update = SnipLibraryUpdate(snapshot: before, outcome: .none)
         didChange = false
     }
@@ -68,18 +72,20 @@ public struct SavedSnipsDoneChange: Sendable {
 
 /// Owns saved-snips changes and their short Undo windows. A change that alters the library ends the
 /// window and removes attachment files that nothing referred to before it; a failed command or no-op
-/// keeps both.
+/// keeps both. Undo changes only the store the original change was made in.
 /// `attachmentsInUse` names attachments whose files something besides a snip still points at. Nil
 /// means that's unknown, so nothing is removed.
 /// Callers that change snips hold `withExclusiveAccess` so changes can't interleave.
 public actor SavedSnipsSession {
     private struct PendingDeletion {
         let token: UUID
+        let store: SnipLibraryStore?
         let snips: [Snip]
     }
 
     private struct PendingDoneUndo {
         let token: UUID
+        let store: SnipLibraryStore?
         let snips: [Snip]
     }
 
@@ -184,10 +190,12 @@ public actor SavedSnipsSession {
 
     private func performWithResult(
         sortedBy sortMode: SnipSortMode,
+        onlyIn store: SnipLibraryStore? = nil,
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {
         let result = try await library.performWithResult(
-            sortedBy: sortMode, retainingAttachments: await attachmentRetention(), decide: decide
+            sortedBy: sortMode, onlyIn: store, retainingAttachments: await attachmentRetention(),
+            decide: decide
         )
         if result.didChange {
             pendingDoneUndo = nil
@@ -223,7 +231,7 @@ public actor SavedSnipsSession {
         guard done else { return SavedSnipsDoneChange(update: update, undo: nil, didChange: true) }
         let newlyDone = update.snapshot.snips.filter { changedIDs.contains($0.id) && $0.isDone }
         let token = UUID()
-        pendingDoneUndo = PendingDoneUndo(token: token, snips: newlyDone)
+        pendingDoneUndo = PendingDoneUndo(token: token, store: result.store, snips: newlyDone)
         return SavedSnipsDoneChange(
             update: update,
             undo: SavedSnipsDoneUndo(id: token, count: newlyDone.count),
@@ -237,7 +245,7 @@ public actor SavedSnipsSession {
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDoneUndo, pendingDoneUndo.token == token else { return nil }
         // Snips changed since they were marked Done stay as they are.
-        let result = try await performWithResult(sortedBy: sortMode) { current in
+        let result = try await undo(in: pendingDoneUndo.store, sortedBy: sortMode) { current in
             let currentByID = Dictionary(uniqueKeysWithValues: current.snips.map { ($0.id, $0) })
             let unchanged = pendingDoneUndo.snips.filter {
                 $0.isDone && !$0.isPinned && currentByID[$0.id] == $0
@@ -247,7 +255,7 @@ public actor SavedSnipsSession {
                 command: .setDone(ids: Set(unchanged.map(\.id)), done: false)
             )
         }
-        guard result.didChange else {
+        guard let result, result.didChange else {
             if self.pendingDoneUndo?.token == token { self.pendingDoneUndo = nil }
             return nil
         }
@@ -287,12 +295,14 @@ public actor SavedSnipsSession {
             before.snips.filter { ids.contains($0.id) }
         }
         let result = try await library.performWithResult(
-            sortedBy: sortMode, retainingAttachments: await attachmentRetention(), decide: { _ in command }
+            sortedBy: sortMode, onlyIn: nil, retainingAttachments: await attachmentRetention(),
+            decide: { _ in command }
         )
         if result.didChange {
             pendingDoneUndo = nil
             let deleted = deletedSnips(result.before)
-            pendingDeletion = deleted.isEmpty ? nil : PendingDeletion(token: token, snips: deleted)
+            pendingDeletion = deleted.isEmpty ? nil
+                : PendingDeletion(token: token, store: result.store, snips: deleted)
         }
         return result
     }
@@ -303,10 +313,25 @@ public actor SavedSnipsSession {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDeletion, pendingDeletion.token == token else { return nil }
-        let update = try await perform(.restore(snips: pendingDeletion.snips), sortedBy: sortMode)
+        let result = try await undo(in: pendingDeletion.store, sortedBy: sortMode) { _ in
+            .restore(snips: pendingDeletion.snips)
+        }
         // Sync may have brought the snips back already, which changes nothing but still ends Undo.
         self.pendingDeletion = nil
-        return update
+        return result?.update
+    }
+
+    /// Nil when the library has moved to another store, where the original change was never made.
+    private func undo(
+        in store: SnipLibraryStore?,
+        sortedBy sortMode: SnipSortMode,
+        decide: @escaping SnipLibraryDecision
+    ) async throws -> SnipLibraryCommandResult? {
+        do {
+            return try await performWithResult(sortedBy: sortMode, onlyIn: store, decide: decide)
+        } catch is SnipLibraryStoreReplaced {
+            return nil
+        }
     }
 
     public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {

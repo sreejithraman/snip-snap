@@ -147,7 +147,7 @@ final class LibraryReadCountTests: XCTestCase {
     let library = persistence.lazyActiveLibrary()
     let id = world.snips[0].id
 
-    let edited = try await library.performWithResult(sortedBy: .manual, retainingAttachments: nil) { _ in
+    let edited = try await library.performWithResult(sortedBy: .manual, onlyIn: nil, retainingAttachments: nil) { _ in
       update(id, "Edited")
     }
     XCTAssertEqual(Set(edited.before.snips.map(\.content)), ["Mine", "Before the edit"])

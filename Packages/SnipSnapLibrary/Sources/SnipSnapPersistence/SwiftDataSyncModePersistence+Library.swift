@@ -107,12 +107,14 @@ extension SwiftDataSyncModePersistence {
 
   fileprivate func managedPerformWithResult(
     sortedBy: SnipSortMode,
+    onlyIn store: SnipLibraryStore?,
     retainingAttachments: SnipAttachmentRetention?,
     decision: TrackedDecision
   ) async throws -> SnipLibraryCommandResult {
     try await managedWrite(readsOnOpen: false, mayChangeStore: { decision.choseCommand }) { library in
       try await library.performWithResult(
-        sortedBy: sortedBy, retainingAttachments: retainingAttachments, decide: { try decision.make($0) }
+        sortedBy: sortedBy, onlyIn: store, retainingAttachments: retainingAttachments,
+        decide: { try decision.make($0) }
       )
     }
   }
@@ -314,6 +316,7 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
 
   func performWithResult(
     sortedBy sortMode: SnipSortMode,
+    onlyIn store: SnipLibraryStore?,
     retainingAttachments: SnipAttachmentRetention?,
     decide: @escaping SnipLibraryDecision
   ) async throws -> SnipLibraryCommandResult {
@@ -322,12 +325,12 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
     let result: SnipLibraryCommandResult
     do {
       result = try await persistence.managedPerformWithResult(
-        sortedBy: sortMode, retainingAttachments: retainingAttachments, decision: decision
+        sortedBy: sortMode, onlyIn: store, retainingAttachments: retainingAttachments, decision: decision
       )
     } catch {
       if decision.wasAsked {
         try? await persistence.clearRecoveredStoreReadFailure(at: attempt)
-      } else if !(error is CancellationError),
+      } else if !(error is CancellationError), !(error is SnipLibraryStoreReplaced),
         error as? SnipLibraryError != .modeTransitionInProgress
       {
         // The store may be unreadable. A read settles that and records it.
