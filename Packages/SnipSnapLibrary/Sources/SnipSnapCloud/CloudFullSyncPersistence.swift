@@ -677,6 +677,7 @@ extension CloudFullSyncPersistence {
       observedDestructiveReset = reason
     }
     do {
+      if Self.keepsOldFileDetails(batch) { throw CloudAttachmentStorageError.staleTransition }
       try await commitStagedBatch(batch)
       try await clearRecoveredFailure(in: batch)
       try await afterCommitHook()
@@ -703,6 +704,18 @@ extension CloudFullSyncPersistence {
       try await clearRecoveredFailure(in: replacement)
       try await afterCommitHook()
     }
+  }
+
+  /// An earlier version planned a file's refused delete without the file's new details. If the
+  /// snip comes back in the same batch, the file needs them, so the batch is planned again.
+  private static func keepsOldFileDetails(_ batch: CloudFullBatchCommit) -> Bool {
+    batch.rawBatchData != nil
+      && batch.attachmentTransitions.contains {
+        if case .metadataDeleteConflict = $0 { true } else { false }
+      }
+      && batch.items.contains {
+        if case .upsertSnip = $0.localMutation { $0.localPrecondition == .requireMissing } else { false }
+      }
   }
 
   private func clearRecoveredFailure(in batch: CloudFullBatchCommit) async throws {

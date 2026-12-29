@@ -785,7 +785,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  /// Files moved within the snip have an unsent change, so a fetch that returns the snip skips them.
+  /// The files' new order is unsent when a fetch returns the snip, so Undo has nothing to add.
   func testUndoReturnsReorderedFilesThatWereNeverDownloaded() async throws {
     let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
@@ -813,7 +813,7 @@ extension CloudAttachmentTransferTests {
     try await peer.sync.fetchRemote()
     let back = try await peer.library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(back.snips.map(\.id), [snip.id])
-    XCTAssertEqual(back.snips.flatMap(\.attachments), [])
+    XCTAssertEqual(back.snips.flatMap(\.attachments).count, 2)
     try await undo()
     for client in [peer, creator, peer, creator] { try await settle(client) }
 

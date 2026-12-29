@@ -168,7 +168,8 @@ extension SwiftDataSnipLibrary {
     source: URL,
     expectedByteCount: Int64,
     expectedSHA256: Data,
-    storedAttachments: [SnipAttachment]
+    storedAttachments: [SnipAttachment],
+    beforeMove: @Sendable () throws -> Void = {}
   ) throws -> CloudAttachmentDurableCopy {
     let safeName = URL(fileURLWithPath: fileName).lastPathComponent
     guard !safeName.isEmpty else { throw SnipLibraryError.attachmentCopyFailed }
@@ -196,17 +197,26 @@ extension SwiftDataSnipLibrary {
     }
     let directory = destination.deletingLastPathComponent()
     let directoryExisted = FileManager.default.fileExists(atPath: directory.path)
+    // The destination can be an attachment's own source, where sync reads a partial file as an
+    // edit. Only complete bytes get that name. A new folder can't hold another attachment's file,
+    // and the sweep of unused attachment folders removes one that a crash leaves behind.
+    let stagingDirectory = attachmentRootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let staged = stagingDirectory.appendingPathComponent("copy")
+    defer { try? FileManager.default.removeItem(at: stagingDirectory) }
     do {
       try DurableFile.createDirectory(directory)
+      try DurableFile.createDirectory(stagingDirectory)
       let copied = try AttachmentFileIO.copyRegularFile(
         from: source,
-        to: destination,
+        to: staged,
         expectedByteCount: expectedByteCount
       )
       guard copied.byteCount == expectedByteCount, copied.digest == expectedSHA256 else {
         throw SnipLibraryError.attachmentCopyFailed
       }
-      try DurableFile.syncFile(destination)
+      try DurableFile.syncFile(staged)
+      try beforeMove()
+      try FileManager.default.moveItem(at: staged, to: destination)
       try DurableFile.syncDirectory(directory)
       return .created(
         relativePath: relativePath,
