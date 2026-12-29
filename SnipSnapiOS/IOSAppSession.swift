@@ -168,10 +168,10 @@ final class IOSAppSession {
     }
 
     func foreground() async {
-        if model.showsReadLibrary {
-            shareDestinationPublisher?.enqueue(model.lists, force: true)
-        } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
+        if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
             // Setup worked this time, and adopting the library also read it.
+        } else if model.showsReadLibrary {
+            shareDestinationPublisher?.enqueue(model.lists, force: true)
         } else if shareImporter == nil {
             // With a share importer, the import below reads the library again.
             await model.load()

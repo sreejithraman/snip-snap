@@ -70,6 +70,20 @@ final class UndoLibraryReplacementTests: XCTestCase {
   }
 
   func testDismissingUndoDeleteAfterTheStoreIsReplacedRemovesNoFilesFromTheNewLibrary() async throws {
+    try await assertKeepsNewLibraryFiles { session, token, _ in
+      await session.discardDeletion(token: token, sortedBy: .manual)
+    }
+  }
+
+  func testShowingTheNewLibraryWithADeletePendingRemovesNoneOfItsFiles() async throws {
+    try await assertKeepsNewLibraryFiles { session, _, library in
+      await session.replaceLibrary(library, recoveryScope: nil, sortedBy: .manual)
+    }
+  }
+
+  private func assertKeepsNewLibraryFiles(
+    after endUndo: (SavedSnipsSession, UUID, any SnipLibrary) async -> Void
+  ) async throws {
     let world = try await World()
     defer { world.remove() }
     let token = UUID()
@@ -83,7 +97,7 @@ final class UndoLibraryReplacementTests: XCTestCase {
     try Data("Unused".utf8).write(to: unused)
     let before = try await world.activeContents()
 
-    await world.session.discardDeletion(token: token, sortedBy: .manual)
+    await endUndo(world.session, token, world.persistence.lazyActiveLibrary())
 
     let after = try await world.activeContents()
     XCTAssertEqual(after, before)

@@ -274,9 +274,24 @@ extension AppModelTests {
         XCTAssertEqual(work.snips, [snip])
         XCTAssertEqual(work.recoveryScope, scope)
 
-        await account.onReload?(UnreadSnipLibrary(
-            library: SwiftDataSnipLibrary.unavailable(storeURL: try storeURL()), recoveryScope: scope))
+        // The mode changes again, but the library can't be read until later.
+        let newest = Snip(content: "Newest library", origin: .quickEntry)
+        let newestScope = SnipRecoveryScope("after-the-next-mode-change")
+        let fails = Mutex(true)
+        await account.onReload?(UnreadSnipLibrary(library: InMemorySnipLibrary(snips: [newest])) { _ in
+            if fails.withLock({ $0 }) { throw SnipLibraryError.storeUnavailable }
+            return ScopedSnipLibraryRead(
+                snapshot: SnipLibrarySnapshot(snips: [newest], lists: [.inbox]), recoveryScope: newestScope)
+        })
         XCTAssertNotNil(work.presentedError)
+        XCTAssertEqual(work.snips, [snip])
+        XCTAssertEqual(work.recoveryScope, scope)
+
+        fails.withLock { $0 = false }
+        await work.reload()
+        XCTAssertNil(work.presentedError)
+        XCTAssertEqual(work.snips, [newest])
+        XCTAssertEqual(work.recoveryScope, newestScope)
     }
 
     @MainActor

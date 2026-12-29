@@ -64,6 +64,8 @@ final class IOSAppModel {
     private static let libraryLoad: StaticString = "library.load"
     /// False until the library is read, and after a read fails. The lists may then not be its own.
     @ObservationIgnored private(set) var showsReadLibrary = false
+    /// A replacement library that couldn't be read. The next load installs it with its own scope.
+    @ObservationIgnored private var unreadReplacement: (library: UnreadSnipLibrary, sameAccount: Bool)?
 
     private(set) var snips: [Snip]
     private(set) var lists: [SnipList]
@@ -671,17 +673,20 @@ final class IOSAppModel {
         haptics.invalidatePendingFeedback()
         let result: Result<Void, Error> = await withSerializedMutation {
             do {
-                let read = try await unread.read(sortMode)
-                _ = await replaceLibraryUnlocked(
-                    unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope,
-                    sameAccount: sameAccount)
-                return .success(())
+                return .success(try await replaceLibraryUnlocked(with: unread, sameAccount: sameAccount))
             } catch {
                 return .failure(error)
             }
         }
         try result.get()
         await refreshAttachmentTransferStates()
+    }
+
+    private func replaceLibraryUnlocked(with unread: UnreadSnipLibrary, sameAccount: Bool) async throws {
+        unreadReplacement = (unread, sameAccount)
+        let read = try await unread.read(sortMode)
+        _ = await replaceLibraryUnlocked(
+            unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope, sameAccount: sameAccount)
     }
 
     /// Reads the library when `snapshot` is nil. False when that fails.
@@ -691,6 +696,7 @@ final class IOSAppModel {
         recoveryScope: SnipRecoveryScope?,
         sameAccount: Bool
     ) async -> Bool {
+        unreadReplacement = nil
         let previousScope = await session.recoveryScope
         let keepsContent = sameAccount || previousScope == recoveryScope
         attachmentSourceRevision = nil
@@ -1094,7 +1100,11 @@ final class IOSAppModel {
     @discardableResult
     private func loadUnlocked() async -> Bool {
         do {
-            showRead(try await session.state(sortedBy: sortMode))
+            if let (unread, sameAccount) = unreadReplacement {
+                try await replaceLibraryUnlocked(with: unread, sameAccount: sameAccount)
+            } else {
+                showRead(try await session.state(sortedBy: sortMode))
+            }
             return true
         } catch {
             showsReadLibrary = false

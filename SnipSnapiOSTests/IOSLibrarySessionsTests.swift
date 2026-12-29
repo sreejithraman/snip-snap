@@ -3,6 +3,7 @@
 import SnipSnapCore
 @testable import SnipSnapPersistence
 import SnipSnapTestSupport
+import Synchronization
 import XCTest
 @testable import SnipSnapiOS
 
@@ -318,6 +319,48 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: new))
     }
 
+    func testALoadAfterAFailedAdoptionShowsTheNewLibraryWithItsOwnScope() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+        let new = namespace()
+        let fails = Mutex(false)
+        let session = IOSAppSession(
+            library: persistence.lazyActiveLibrary(),
+            cloudSyncSession: SnipSnapCloudSyncSession(
+                synchronize: { .noChange }, enable: { .enabled },
+                activeLibrary: { throw SnipLibraryError.storeUnavailable },
+                unreadActiveLibrary: {
+                    let unread = persistence.unreadActiveLibrary()
+                    return UnreadSnipLibrary(library: unread.library) { sortMode in
+                        if fails.withLock({ $0 }) { throw SnipLibraryError.storeUnavailable }
+                        return try await unread.read(sortMode)
+                    }
+                },
+                activeRecoveryScope: { nil }
+            )
+        )
+        await session.model.load()
+        try await persistence.seedEmptyActiveStore(namespace: new)
+        _ = try await persistence.activeLibrary().perform(.add(
+            content: "New library", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+
+        fails.withLock { $0 = true }
+        do {
+            try await session.adoptActiveLibrary()
+            XCTFail("The failed read must be reported")
+        } catch SnipLibraryError.storeUnavailable {}
+        XCTAssertEqual(session.model.snips, [])
+        fails.withLock { $0 = false }
+        await session.model.load()
+
+        XCTAssertEqual(session.model.snips.map(\.content), ["New library"])
+        let scope = await session.model.session.recoveryScope
+        XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: new))
+    }
+
     func testAnAdditionalAccountTakesItsScopeFromTheReadThatReturnedItsSnips() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -334,13 +377,26 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
 
         let model = sessions.active.model
         XCTAssertEqual(model.snips, [snip])
-        let shown = await model.session.recoveryScope
+        var shown = await model.session.recoveryScope
         XCTAssertEqual(shown, scope)
 
-        await library.setUnreadable(true)
-        await account.onReload?(UnreadSnipLibrary(library: library, recoveryScope: scope))
-        XCTAssertEqual(model.snips, [snip])
+        // The mode changes again, but the library can't be read until later.
+        let newest = Snip(content: "Newest library", origin: .quickEntry)
+        let newestScope = SnipRecoveryScope("after-the-next-mode-change")
+        let newestLibrary = ModelTestLibrary(snips: [newest])
+        await newestLibrary.setUnreadable(true)
+        await account.onReload?(UnreadSnipLibrary(library: newestLibrary, recoveryScope: newestScope))
         XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.snips, [snip])
+        shown = await model.session.recoveryScope
+        XCTAssertEqual(shown, scope)
+
+        await newestLibrary.setUnreadable(false)
+        await model.load()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.snips, [newest])
+        shown = await model.session.recoveryScope
+        XCTAssertEqual(shown, newestScope)
     }
 
     private func namespace() -> ICloudSyncNamespaceBinding {

@@ -89,14 +89,14 @@ final class MacLibrarySelection: ObservableObject {
             }
         )
         library.cliDialogIsPresented = device.cliDialogIsPresented
-        account.onReload = { [weak self, weak library, weak account] unread in
+        account.onReload = { [weak self, weak library] unread in
             guard let library else { return }
             if let unread {
                 do {
                     try await library.replaceLibraryIfReadable(unread)
                 } catch {
-                    // Shows the error, and lets a later reload recover.
-                    await library.replaceLibrary(unread.library, recoveryScope: account?.recoveryScope)
+                    // Tries once more, and shows the error if that fails too.
+                    await library.reload()
                 }
                 if self?.model === library { self?.scopeChanged() }
             } else {
