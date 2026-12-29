@@ -210,6 +210,20 @@ actor InMemorySnipLibrary: SnipLibrary {
     }
 
     func resolveRecovery(
+        _ id: UUID,
+        in scope: SnipRecoveryScope,
+        choice: SnipRecoveryChoice,
+        expectation: SnipRecoveryExpectation?
+    ) throws -> SnipLibrarySnapshot {
+        if let expectation, case .snip(let review) = expectation.record {
+            guard expectation.currentSnip == recovery.currentSnip(for: review, in: snips) else {
+                throw SnipLibraryError.recoveryChanged
+            }
+        }
+        return try resolveRecovery(id, in: scope, choice: choice)
+    }
+
+    func resolveRecovery(
         _ recoveryID: UUID,
         in scope: SnipRecoveryScope,
         choice: SnipRecoveryChoice

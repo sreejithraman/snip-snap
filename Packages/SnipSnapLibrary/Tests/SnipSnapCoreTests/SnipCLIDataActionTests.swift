@@ -31,6 +31,18 @@ final class SnipCLIDataActionTests: XCTestCase {
     XCTAssertTrue(SnipCLIDataAction.listRecoveredDrafts.isReadOnly)
   }
 
+  func testRecoveredRecordShowsTheVersionThatKeepCurrentKeeps() throws {
+    let current = Snip(content: "Typed elsewhere", origin: .quickEntry)
+    let recovered = RecoveredSnip(
+      id: UUID(), currentSnipID: current.id,
+      recovered: Snip(content: "Typed here", origin: .quickEntry), conflictingFields: [.text])
+    let record = SnipCLIRecoveredRecord(record: .snip(recovered), currentSnip: current, currentList: nil)
+    let decoded = try JSONDecoder().decode(
+      SnipCLIRecoveredRecord.self, from: JSONEncoder().encode(record))
+    XCTAssertEqual(decoded.currentSnip?.content, "Typed elsewhere")
+    XCTAssertEqual(decoded, record)
+  }
+
   func testDraftRevisionIncludesScopeTextAndAttachmentPaths() {
     let id = UUID()
     let original = SnipCLIDraft(listID: id, text: "First", attachmentPaths: ["/a"], scope: "local")
