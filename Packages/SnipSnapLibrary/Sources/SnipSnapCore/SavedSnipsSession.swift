@@ -194,12 +194,12 @@ public actor SavedSnipsSession {
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {
         let result = try await library.performWithResult(
-            sortedBy: sortMode, onlyIn: store, retainingAttachments: await attachmentRetention(),
-            decide: decide
+            sortedBy: sortMode, onlyIn: store, undo: SnipUndoWindow(ends: pendingDeletion?.token),
+            retainingAttachments: await attachmentRetention(), decide: decide
         )
         if result.didChange {
             pendingDoneUndo = nil
-            pendingDeletion = nil
+            forgetDeletion()
         }
         return result
     }
@@ -295,11 +295,13 @@ public actor SavedSnipsSession {
             before.snips.filter { ids.contains($0.id) }
         }
         let result = try await library.performWithResult(
-            sortedBy: sortMode, onlyIn: nil, retainingAttachments: await attachmentRetention(),
-            decide: { _ in command }
+            sortedBy: sortMode, onlyIn: nil,
+            undo: SnipUndoWindow(starts: token, ends: pendingDeletion?.token),
+            retainingAttachments: await attachmentRetention(), decide: { _ in command }
         )
         if result.didChange {
             pendingDoneUndo = nil
+            forgetDeletion()
             let deleted = deletedSnips(result.before)
             pendingDeletion = deleted.isEmpty ? nil
                 : PendingDeletion(token: token, store: result.store, snips: deleted)
@@ -317,7 +319,7 @@ public actor SavedSnipsSession {
             .undoDelete(snips: pendingDeletion.snips)
         }
         // Sync may have brought the snips back already, which changes nothing but still ends Undo.
-        self.pendingDeletion = nil
+        forgetDeletion()
         guard let result else { return nil }
         if !result.didChange { await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode) }
         return result.update
@@ -338,7 +340,7 @@ public actor SavedSnipsSession {
 
     public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {
         guard let pendingDeletion, pendingDeletion.token == token else { return }
-        self.pendingDeletion = nil
+        forgetDeletion()
         await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode)
     }
 
@@ -422,14 +424,20 @@ public actor SavedSnipsSession {
     private func endUndoWindow(sortedBy sortMode: SnipSortMode) async {
         let store = pendingDeletion?.store
         pendingDoneUndo = nil
-        pendingDeletion = nil
+        forgetDeletion()
         await pruneAttachments(onlyIn: store, sortedBy: sortMode)
+    }
+
+    /// Call when the app quits. The next cleanup removes the deletion's files.
+    public func forgetDeletion() {
+        if let pendingDeletion { pendingDeletion.store?.endUndo(of: pendingDeletion.token) }
+        pendingDeletion = nil
     }
 
     private func pruneAttachments(onlyIn store: SnipLibraryStore?, sortedBy sortMode: SnipSortMode) async {
         guard let inUse = await attachmentsInUse() else { return }
         _ = try? await library.performWithResult(
-            sortedBy: sortMode, onlyIn: store, retainingAttachments: nil,
+            sortedBy: sortMode, onlyIn: store, undo: nil, retainingAttachments: nil,
             decide: { _ in .pruneAttachments(retaining: inUse) }
         )
     }

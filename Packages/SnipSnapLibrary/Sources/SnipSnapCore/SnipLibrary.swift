@@ -459,10 +459,12 @@ public protocol SnipLibrary: Sendable {
     /// Applies the command `decide` picks for the current library and reports what it changed.
     /// Deciding nil changes nothing. After a change, attachment files that no snip uses are
     /// removed, except the ones `retainingAttachments` names; nil removes none.
+    /// `undo` says which deletion the change starts or ends, for other running copies of the app.
     /// Throws `SnipLibraryStoreReplaced`, changing nothing, if `store` is no longer the one in use.
     func performWithResult(
         sortedBy sortMode: SnipSortMode,
         onlyIn store: SnipLibraryStore?,
+        undo: SnipUndoWindow?,
         retainingAttachments: SnipAttachmentRetention?,
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult
@@ -542,6 +544,28 @@ public struct SnipLibraryStore: Hashable, Sendable {
     private let url: URL
 
     package init(url: URL) { self.url = url }
+
+    package func undoRecordURL(for deletion: UUID) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent("PendingUndo", isDirectory: true)
+            .appendingPathComponent("\(deletion.uuidString).json")
+    }
+
+    /// Lets other running copies of the app clean up the deletion's files.
+    func endUndo(of deletion: UUID) {
+        try? FileManager.default.removeItem(at: undoRecordURL(for: deletion))
+    }
+}
+
+/// The deletions whose Undo a saved change starts and ends. While one can be undone, every running
+/// copy of the app keeps its files.
+public struct SnipUndoWindow: Sendable {
+    public let starts: UUID?
+    public let ends: UUID?
+
+    public init(starts: UUID? = nil, ends: UUID?) {
+        self.starts = starts
+        self.ends = ends
+    }
 }
 
 /// The library no longer uses the store a command was meant for.
@@ -562,10 +586,12 @@ public extension SnipLibrary {
         ScopedSnipLibraryRead(snapshot: try await checkedSnapshot(sortedBy: sortMode), recoveryScope: scope)
     }
 
-    /// For a library that never changes stores, so `store` is ignored.
+    /// For a library that no other process opens and that never changes stores, so `store` and `undo`
+    /// are ignored.
     func performWithResult(
         sortedBy sortMode: SnipSortMode,
         onlyIn store: SnipLibraryStore?,
+        undo: SnipUndoWindow?,
         retainingAttachments: SnipAttachmentRetention?,
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {

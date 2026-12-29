@@ -291,7 +291,7 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
       let file = try await store.attachmentURL(relativePath: attachment.relativePath)
 
       let edited = try await store.performWithResult(
-        sortedBy: .manual, onlyIn: nil, retainingAttachments: { _ in [] }
+        sortedBy: .manual, onlyIn: nil, undo: nil, retainingAttachments: { _ in [] }
       ) { _ in
         .editAttachments(
           snipID: current.id, content: "Current", edits: [], expectedUpdatedAt: nil,

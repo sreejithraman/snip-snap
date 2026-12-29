@@ -470,6 +470,44 @@ extension AppModelTests {
         XCTAssertEqual(read, nextScope)
     }
 
+    /// Another running copy of the app keeps a deletion's files while its record is there.
+    @MainActor
+    func testQuittingEndsUndoInEveryLibrary() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let note = root.appending(path: "note.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("Note".utf8).write(to: note)
+        let deviceStore = root.appending(path: "Device/snips.store")
+        let accounts = LibraryAccounts(testRootURL: root.appending(path: "Accounts"))
+        let libraries = MacLibrarySelection(
+            device: AppModel(library: try SwiftDataSnipLibrary(storeURL: deviceStore), defaults: defaults()))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(libraries.model === libraries.device)
+        for model in [libraries.device, libraries.model] {
+            await model.waitForInitialLoad()
+            let added = try await model.session.perform(.add(
+                content: "Attached", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                attachmentURLs: [note], requestID: UUID(), now: Date()
+            ), sortedBy: .manual)
+            let ids = Set(added.snapshot.snips.map(\.id))
+            _ = try await model.session.delete(ids: ids, token: UUID(), sortedBy: .manual)
+        }
+        func records() -> [String] {
+            (FileManager.default.enumerator(atPath: root.path)?.compactMap { $0 as? String } ?? [])
+                .filter { $0.contains("PendingUndo/") }
+        }
+        XCTAssertEqual(records().count, 2)
+
+        await libraries.forgetDeletions()
+
+        XCTAssertEqual(records(), [])
+    }
+
     @MainActor
     func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())

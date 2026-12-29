@@ -460,6 +460,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   public func performWithResult(
     sortedBy sortMode: SnipSortMode,
     onlyIn expectedStore: SnipLibraryStore?,
+    undo: SnipUndoWindow?,
     retainingAttachments: SnipAttachmentRetention?,
     decide: @escaping SnipLibraryDecision
   ) async throws -> SnipLibraryCommandResult {
@@ -468,19 +469,31 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard expectedStore == nil || expectedStore == store else { throw SnipLibraryStoreReplaced() }
     var result: SnipLibraryCommandResult?
     var before: SnipLibrarySnapshot?
+    var isSaved = false
+    let undoRecord = undo?.starts.map(store.undoRecordURL)
+    defer { if !isSaved, let undoRecord { try? FileManager.default.removeItem(at: undoRecord) } }
     let update = try change(
       sortedBy: sortMode,
       keepsRemovedDownloads: true,
+      beforeSave: { loaded, state in
+        guard let undoRecord else { return }
+        let remaining = Set(state.snips.map(\.id))
+        PendingUndoRecord.write(
+          for: loaded.state.snips.filter { !remaining.contains($0.id) }, to: undoRecord)
+      },
       decide: { state in
         let current = makeSnapshot(state: state, sortedBy: sortMode)
         before = current
         return try decide(current)
       },
       afterSave: { update, prune in
+        isSaved = true
         guard let before else { return }
         let change = SnipLibraryCommandResult(before: before, update: update, store: store)
         result = change
-        guard change.didChange, let retainingAttachments else { return }
+        guard change.didChange else { return }
+        if let ended = undo?.ends { try? FileManager.default.removeItem(at: store.undoRecordURL(for: ended)) }
+        guard let retainingAttachments else { return }
         prune(retainingAttachments(before))
       }
     )
@@ -491,9 +504,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// `afterSave` runs before the lock is released, and only when a command ran. The function it gets
   /// removes attachment files nothing uses, except those of the attachments it is given.
   /// `keepsRemovedDownloads` keeps a removed snip's downloaded files here for Undo.
+  /// `beforeSave` runs only when there is something to save, and the save can still fail.
   private func change(
     sortedBy sortMode: SnipSortMode,
     keepsRemovedDownloads: Bool = false,
+    beforeSave: (LoadedStore, SnipLibraryState) -> Void = { _, _ in },
     decide: (SnipLibraryState) throws -> SnipLibraryCommand?,
     afterSave: (SnipLibraryUpdate, (Set<UUID>) -> Void) -> Void = { _, _ in }
   ) throws -> SnipLibraryUpdate {
@@ -547,6 +562,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         || hasNewRequestIDs
       {
         try Self.applyChanges(from: loaded, to: state, context: context)
+        beforeSave(loaded, state)
         try afterMutationBeforeSave()
         try lock.check()
         try context.save()
@@ -579,7 +595,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private func pruneAttachmentFiles(
     retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
   ) {
-    guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context) else { return }
+    guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context),
+      let undoIDs = PendingUndoRecord.attachmentIDs(besideStoreAt: lockURL)
+    else { return }
+    let retainedIDs = retainedIDs.union(undoIDs)
     // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only
     // removes records that a snip used, so these are still stored.
     let linkedIDs = Set(loaded.state.snips.flatMap(\.attachments).map(\.id))

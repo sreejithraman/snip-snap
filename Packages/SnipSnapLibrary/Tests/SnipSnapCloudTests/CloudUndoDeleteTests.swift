@@ -641,7 +641,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  private enum WindowEnd: CaseIterable { case dismissed, anotherChange, undone, alreadyBack, relaunched }
+  private enum WindowEnd: CaseIterable { case dismissed, anotherChange, undone, alreadyBack, relaunched, crashed }
 
   func testKeptFilesAreReleasedWhenUndoEnds() async throws {
     for onCreator in [true, false] {
@@ -671,11 +671,13 @@ extension CloudAttachmentTransferTests {
           if onCreator { continue }
           _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
           _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
-        case .relaunched:
+        case .relaunched, .crashed:
+          if end == .relaunched { await session.forgetDeletion() }
           let relaunched = SavedSnipsSession(library: try reopened(device).library)
           _ = try await relaunched.perform(addsList, sortedBy: .manual)
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "\(label): released")
+        // After a crash, the file waits in case another copy of the app can still undo the deletion.
+        XCTAssertEqual(FileManager.default.fileExists(atPath: folder.path), end == .crashed, "\(label): released")
       }
     }
   }

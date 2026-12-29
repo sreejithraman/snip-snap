@@ -110,12 +110,13 @@ extension SwiftDataSyncModePersistence {
   fileprivate func managedPerformWithResult(
     sortedBy: SnipSortMode,
     onlyIn store: SnipLibraryStore?,
+    undo: SnipUndoWindow?,
     retainingAttachments: SnipAttachmentRetention?,
     decision: TrackedDecision
   ) async throws -> SnipLibraryCommandResult {
     try await managedWrite(readsOnOpen: false, mayChangeStore: { decision.choseCommand }) { library in
       try await library.performWithResult(
-        sortedBy: sortedBy, onlyIn: store, retainingAttachments: retainingAttachments,
+        sortedBy: sortedBy, onlyIn: store, undo: undo, retainingAttachments: retainingAttachments,
         decide: { try decision.make($0) }
       )
     }
@@ -323,6 +324,7 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
   func performWithResult(
     sortedBy sortMode: SnipSortMode,
     onlyIn store: SnipLibraryStore?,
+    undo: SnipUndoWindow?,
     retainingAttachments: SnipAttachmentRetention?,
     decide: @escaping SnipLibraryDecision
   ) async throws -> SnipLibraryCommandResult {
@@ -331,7 +333,7 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
     let result: SnipLibraryCommandResult
     do {
       result = try await persistence.managedPerformWithResult(
-        sortedBy: sortMode, onlyIn: store, retainingAttachments: retainingAttachments, decision: decision
+        sortedBy: sortMode, onlyIn: store, undo: undo, retainingAttachments: retainingAttachments, decision: decision
       )
     } catch {
       if decision.wasAsked {

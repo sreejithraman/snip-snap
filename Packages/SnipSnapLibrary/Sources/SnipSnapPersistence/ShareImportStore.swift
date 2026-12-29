@@ -241,7 +241,7 @@ public actor ShareImportStore {
         // Choosing the list from the library being changed keeps a failed read from looking
         // like a deleted list.
         let result = try await library.performWithResult(
-          sortedBy: .chronological, onlyIn: nil, retainingAttachments: nil
+          sortedBy: .chronological, onlyIn: nil, undo: nil, retainingAttachments: nil
         ) { current in
           .add(
             content: request.content,
