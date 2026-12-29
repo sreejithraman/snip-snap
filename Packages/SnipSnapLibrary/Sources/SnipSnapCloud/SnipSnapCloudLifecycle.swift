@@ -79,8 +79,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private let operationGate: CloudCollectionOperationGate
   private let automaticResultHandler: @Sendable (SnipSnapCloudSyncResult) -> Void
   private var persistence: SwiftDataSyncModePersistence?
-  /// Sync mode already held the library at launch, but its setup failed.
-  private let setupFailedAtLaunch: Bool
+  /// Assembly refused the source because sync mode holds the library but couldn't open it.
+  private let libraryUnavailableAtLaunch: Bool
   private var collectionCoordinator: CloudCollectionCoordinator?
   private var collectionOwnerID: UUID?
 
@@ -89,6 +89,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: any SnipLibrary,
     syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool = false,
     cloudScope: String,
     accountLineage: String,
     accountStateSource: (any ICloudAccountStateSource)? = nil,
@@ -104,8 +105,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     self.attachmentCacheRootURL = attachmentCacheRootURL
     self.sourceLibrary = sourceLibrary
     persistence = syncModeStore?.persistence
-    setupFailedAtLaunch = syncModeStore == nil
-      && SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL)
+    libraryUnavailableAtLaunch = libraryUnavailable
     self.cloudScope = cloudScope
     self.accountLineage = accountLineage
     self.accountStateSource = accountStateSource
@@ -533,7 +533,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private func persistenceRetryingSetup() throws -> SwiftDataSyncModePersistence? {
     if let persistence { return persistence }
     guard SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
-      if setupFailedAtLaunch { throw SnipLibraryError.storeUnavailable }
+      if libraryUnavailableAtLaunch { throw SnipLibraryError.storeUnavailable }
       return nil
     }
     guard let opened = try? SwiftDataSyncModePersistence(

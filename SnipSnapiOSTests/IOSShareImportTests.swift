@@ -380,13 +380,15 @@ final class IOSShareImportTests: IOSModelTestCase {
         let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
         XCTAssertTrue(assembly.libraryUnavailable)
         let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
-            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore)
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable)
         let imports = ShareImportStore(sharedRootURL: root)
         _ = try await imports.save(ShareImportRequest(
             content: "Shared", destinationListID: SnipList.inboxID))
         let session = IOSAppSession(
             library: assembly.library, shareImports: imports,
-            startupError: "The library is unavailable.", cloudSyncSession: cloud.syncSession
+            startupError: "The library is unavailable.",
+            libraryUnavailable: assembly.libraryUnavailable, cloudSyncSession: cloud.syncSession
         )
 
         await session.launch()
@@ -415,13 +417,14 @@ final class IOSShareImportTests: IOSModelTestCase {
         let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
         XCTAssertTrue(assembly.libraryUnavailable)
         let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
-            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore)
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable)
         let imports = ShareImportStore(sharedRootURL: root)
         _ = try await imports.save(ShareImportRequest(
             content: "Shared", destinationListID: SnipList.inboxID))
         let session = IOSAppSession(
             library: assembly.library, shareImports: imports,
-            startupError: "The library is unavailable.",
+            startupError: "The library is unavailable.", libraryUnavailable: assembly.libraryUnavailable,
             syncedContentSettings: cloud.syncedContentSettings, cloudSyncSession: cloud.syncSession
         )
         await session.launch()

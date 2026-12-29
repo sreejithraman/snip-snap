@@ -146,6 +146,7 @@ extension AppModelTests {
             let server = FakeCloudServer()
             return SnipSnapICloudSyncLifecycle(
                 rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 cloudScope: "private", accountLineage: "account", ownerName: "owner",
                 controlTransport: FakeCloudControlTransport(server: server),
                 makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
@@ -201,7 +202,8 @@ extension AppModelTests {
         let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
         XCTAssertTrue(assembly.libraryUnavailable)
         let session = try XCTUnwrap(SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
-            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore).syncSession)
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable).syncSession)
         let model = AppModel(
             library: assembly.library, defaults: defaults(), initialError: "The library is unavailable.",
             recoveryScope: assembly.recoveryScope, previewBackupImport: assembly.previewBackupImport

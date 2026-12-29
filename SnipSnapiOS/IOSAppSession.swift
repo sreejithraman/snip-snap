@@ -13,6 +13,7 @@ struct IOSLibraryStartup {
     let seedsCopyShareFixtures: Bool
     let recoveryScope: SnipRecoveryScope?
     let syncModeStore: SnipSyncModeStore?
+    let libraryUnavailable: Bool
     let syncModeRootURL: URL
     let libraryRootURL: URL
     let clipboardRootURL: URL
@@ -52,6 +53,7 @@ final class IOSAppSession {
             lists: [.inbox]
         ),
         startupError: String? = nil,
+        libraryUnavailable: Bool = false,
         syncedContentSettings: SyncedContentSettingsModel = SyncedContentSettingsModel(
             mode: .localOnly
         ),
@@ -77,7 +79,7 @@ final class IOSAppSession {
             DeviceLibrarySync(session: $0, settings: syncedContentSettings)
         }
         self.deviceSync = deviceSync
-        needsActiveLibrary = startupError != nil && cloudSyncSession != nil
+        needsActiveLibrary = libraryUnavailable && cloudSyncSession != nil
         let librarySync = librarySync ?? deviceSync
         let model = IOSAppModel(
             library: library,
@@ -167,7 +169,6 @@ final class IOSAppSession {
 
     func foreground() async {
         if model.showsReadLibrary {
-            needsActiveLibrary = false
             shareDestinationPublisher?.enqueue(model.lists, force: true)
         } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
             // Setup worked this time, and adopting the library also read it.

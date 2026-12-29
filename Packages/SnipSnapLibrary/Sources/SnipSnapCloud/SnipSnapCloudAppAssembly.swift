@@ -29,6 +29,7 @@ public enum SnipSnapCloudAppAssembly {
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: (any SnipLibrary)? = nil,
     syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool,
     containerIdentifier: String?
   ) -> SnipSnapCloudAppServices {
     let identifier = containerIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -52,6 +53,7 @@ public enum SnipSnapCloudAppAssembly {
       attachmentCacheRootURL: attachmentCacheRootURL,
       sourceLibrary: sourceLibrary,
       syncModeStore: syncModeStore,
+      libraryUnavailable: libraryUnavailable,
       cloudScope: namespace?.scope ?? "private",
       accountLineage: namespace?.accountLineage ?? identifier,
       accountStateSource: accountStateSource,
@@ -208,7 +210,8 @@ public enum SnipSnapCloudAppAssembly {
     rootURL: URL,
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: any SnipLibrary,
-    syncModeStore: SnipSyncModeStore? = nil
+    syncModeStore: SnipSyncModeStore? = nil,
+    libraryUnavailable: Bool = false
   ) -> SnipSnapCloudAppServices {
     let server = FakeCloudServer()
     let lifecycle = SnipSnapICloudSyncLifecycle(
@@ -216,6 +219,7 @@ public enum SnipSnapCloudAppAssembly {
       attachmentCacheRootURL: attachmentCacheRootURL,
       sourceLibrary: sourceLibrary,
       syncModeStore: syncModeStore,
+      libraryUnavailable: libraryUnavailable,
       cloudScope: "private",
       accountLineage: "ui-test-account",
       ownerName: "ui-test-owner",
