@@ -259,6 +259,37 @@ final class IOSAppModelTests: IOSModelTestCase {
         XCTAssertNil(model.failure)
     }
 
+    func testClosingTheRecoveryReviewDuringAFailingSaveShowsThatTheLibraryCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.suspendNextCommand()
+        let saving = Task { await model.resolveRecovery(recovered.id, choice: .keepCurrent) }
+        await library.waitUntilFirstCommandStarts()
+        await library.setUnreadable(true)
+
+        var isClosing = false
+        let closing = Task {
+            isClosing = true
+            await model.endRecoveryReview()
+        }
+        let closed = await TestReadiness.wait(timeout: 2) { isClosing }
+        XCTAssertTrue(closed)
+        await library.resumeFirstCommand()
+        let saved = await saving.value
+        await closing.value
+
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.failure?.operation, "library.load")
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)

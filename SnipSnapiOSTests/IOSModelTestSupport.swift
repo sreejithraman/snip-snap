@@ -294,6 +294,13 @@ actor ModelTestLibrary: SnipLibrary {
         guard recovery.pendingSnips.contains(where: { $0.id == id })
             || recovery.pendingLists.contains(where: { $0.id == id })
         else { throw SnipLibraryError.recoveryNotFound }
+        if suspendsFirstCommand {
+            suspendsFirstCommand = false
+            firstCommandStarted = true
+            firstCommandStartWaiters.forEach { $0.resume() }
+            firstCommandStartWaiters.removeAll()
+            await withCheckedContinuation { firstCommandContinuation = $0 }
+        }
         if failsNextRecoveryChoice {
             failsNextRecoveryChoice = false
             throw SnipLibraryError.storeUnavailable

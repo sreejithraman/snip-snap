@@ -248,6 +248,21 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testACommandLineErrorDoesNotReplaceARecoveryError() async {
+        let probe = MacDiagnosticRecorderProbe()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults(), diagnostics: probe.recorder)
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        model.presentError(SnipLibraryError.storeUnavailable, operation: "recovery.resolve")
+
+        libraries.presentReadinessFailure(CocoaError(.fileWriteOutOfSpace))
+
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+        XCTAssertEqual(
+            probe.events.filter { $0.visibility == .background }.map(\.operation), ["cli.readiness"])
+    }
+
+    @MainActor
     func testReplacingWithAnUnreadableLibraryHidesOnlyAnotherAccountsSnips() async throws {
         let snip = Snip(content: "Kept", origin: .quickEntry)
         let cases: [(accountID: UUID?, scope: String, keeps: Bool)] = [
