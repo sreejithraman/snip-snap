@@ -66,6 +66,39 @@ final class SnipCLILibrarySwitchTests: XCTestCase {
     }
   }
 
+  func testRejectedRetryLeavesTheOtherLibrarysCommandQueued() async throws {
+    let request = SnipCLIRequest(action: .createList(name: "Private"))
+    _ = try await store.enqueue(request.scoped(to: "first"))
+    try await store.publishActiveScopeToken("second")
+    do {
+      _ = try await SnipCLIService.execute(request, store: store)
+      XCTFail("The request ID belongs to the first library.")
+    } catch {
+      XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+    }
+    try await store.publishActiveScopeToken("first")
+    let state = try await store.state(for: request.requestID)
+    XCTAssertEqual(state, .pending)
+  }
+
+  func testAReadClearedByAnotherCommandIsNotReportedAsNeverQueued() async throws {
+    let request = SnipCLIRequest(action: .listLists, scopeToken: "first")
+    let clock = ManualWaitClock()
+    let execution = Task { [store = store!] in
+      try await SnipCLIService.execute(request, store: store, clock: clock)
+    }
+    try await clock.waitUntilSomeoneSleeps()
+    await store.processPending { SnipCLIReceipt(request: $0, status: .success) }
+    try await store.releaseReceipt(request.requestID)
+    clock.advance(by: .seconds(5))
+    do {
+      _ = try await execution.value
+      XCTFail("The result is gone.")
+    } catch {
+      XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+    }
+  }
+
   func testSwitchBeforeAResultIsShownReportsAnUnknownOutcome() async throws {
     let request = SnipCLIRequest(action: .createList(name: "Private"), scopeToken: "first")
     _ = try await store.enqueue(request)
