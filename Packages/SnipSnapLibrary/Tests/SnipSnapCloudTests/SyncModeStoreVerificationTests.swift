@@ -301,6 +301,61 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         XCTAssertEqual(stores.count, 1)
     }
 
+    // MARK: After a failed launch
+
+    func testReopeningAfterAFailedLaunchFinishesAHealthyChange() async throws {
+        let change = try await swappedChange()
+        defer { change.remove() }
+        let lifecycle = try await lifecycleAfterAFailedLaunch(change)
+
+        let active = try await lifecycle.activeLibrary()
+
+        let shown = try await active.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(shown.snips.map(\.content), ["Kept"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: change.oldStoreURL.path))
+        try await assertRelaunchFinishes(change)
+    }
+
+    func testReopeningAfterAFailedLaunchKeepsTheOldStoreUntilTheNewOneReads() async throws {
+        let change = try await swappedChange()
+        defer { change.remove() }
+        try StoreSQL.duplicateFirstRow(of: Self.snips, on: change.newStoreURL)
+        let lifecycle = try await lifecycleAfterAFailedLaunch(change)
+        try await assertOldStoreReads(change)
+
+        _ = try await lifecycle.activeLibrary()
+        try await assertOldStoreReads(change)
+        _ = try? await lifecycle.retrySynchronization()
+        try await assertOldStoreReads(change)
+
+        try StoreSQL.removeLastRow(of: Self.snips, on: change.newStoreURL)
+        _ = try? await lifecycle.retrySynchronization()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: change.oldStoreURL.path))
+        try await assertRelaunchFinishes(change)
+    }
+
+    /// The activation file can't be saved at launch, so the library first opens later.
+    private func lifecycleAfterAFailedLaunch(_ change: Change) async throws -> SnipSnapICloudSyncLifecycle {
+        let source = try SwiftDataSnipLibrary(storeURL: temporaryRoot().appendingPathComponent("snips.store"))
+        func setRootPermissions(_ permissions: Int) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: permissions], ofItemAtPath: change.root.path)
+        }
+        try setRootPermissions(0o500)
+        defer { try? setRootPermissions(0o700) }
+        let assembly = SnipLibraryAssembly(library: source, syncModeRootURL: change.root)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let server = FakeCloudServer()
+        return SnipSnapICloudSyncLifecycle(
+            rootURL: change.root, sourceLibrary: source, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable,
+            cloudScope: "private", accountLineage: "account", ownerName: "owner",
+            controlTransport: FakeCloudControlTransport(server: server),
+            makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
+            makeDescriptor: { CloudCollectionDescriptor.fresh(ownerName: "owner") }
+        )
+    }
+
     // MARK: Fixtures
 
     private struct Change {
@@ -433,7 +488,9 @@ final class SyncModeStoreVerificationTests: XCTestCase {
     }
 
     private func temporaryRoot() -> URL {
-        FileManager.default.temporaryDirectory
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("SyncModeStoreVerificationTests-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
     }
 }
