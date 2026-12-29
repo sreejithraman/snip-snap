@@ -190,6 +190,11 @@ extension CloudFullSyncPersistence {
       acceptedValues.map { ($0.reference, $0) }
     )
     let conflicted = Set(stored.conflicts.map(\.reference))
+    // Delete conflicts stored by earlier builds have no review, so they don't decode here.
+    let reviewedSnips = Set(stored.conflicts.filter {
+      $0.reference.kind == .snip && $0.format == .snipMergeV1
+        && (try? JSONDecoder().decode(CloudSnipConflictPayload.self, from: $0.payload)) != nil
+    }.map(\.reference))
     let archivedReferences = corruptShadowRecovery(in: stored).blockedReferences
     var eligible = stored.enrolledEntities
     if stored.namespaceState.phase == .active {
@@ -260,6 +265,8 @@ extension CloudFullSyncPersistence {
     for reference in eligible.sorted(by: Self.referenceOrder) {
       if archivedReferences.contains(reference) { continue }
       if pendingDeletes[reference] != nil {
+        // Undo can leave a deletion queued beside a review. It waits for the user (ADR 0014).
+        if reviewedSnips.contains(reference) { continue }
         guard let base = accepted[reference] else { throw CloudTransportError.invalidRecord }
         operations.append(.delete(Self.recordID(base.identity), base: try Self.shadow(base)))
         continue

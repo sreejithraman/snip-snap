@@ -300,6 +300,9 @@ final class CloudUndoDeleteTests: XCTestCase {
         if fetchesFirst { try await pair.device.coordinator.fetchRemote() }
         let waiting = try await pair.device.coordinator.sendPendingUntilSettled()
         XCTAssertTrue(waiting.settled, "A review waits for the user, not for sync")
+        // Only the refused save shows that iCloud still has the snip.
+        let queued = try await pendingDeletes(pair.device)
+        XCTAssertEqual(queued, fetchesFirst ? [pair.snip.id] : [], "fetchesFirst=\(fetchesFirst)")
         try await resolveReview(choice, on: pair.device)
 
         try await assertKept(pair, text: text)
@@ -368,6 +371,36 @@ final class CloudUndoDeleteTests: XCTestCase {
 
       try await assertKept(pair, text: text)
     }
+  }
+
+  func testDeletingAgainDuringAReviewKeepsAnotherDevicesEdit() async throws {
+    let pair = try await makeSyncedPair()
+    try await delete(pair.snip, on: pair.device)
+    _ = try await pair.device.store.pendingChanges()
+    try await undoDelete(of: pair.snip, on: pair.device)
+    try await edit(pair.snip, to: "typed after Undo", on: pair.device)
+    try await edit(pair.snip, to: "typed on the peer", on: pair.peer)
+    try await sync(pair.peer)
+    try await pair.device.coordinator.fetchRemote()
+    let merged = await snips(pair.device)
+    let current = try XCTUnwrap(merged.first)
+
+    try await delete(current, on: pair.device)
+    try await sync(pair.device)
+    let reopened = try makeDevice(pair.device.url, server: pair.server)
+    try await sync(reopened)
+    try await sync(pair.peer)
+    let kept = await snips(pair.peer)
+    XCTAssertEqual(kept.map(\.content), ["typed on the peer"])
+    let serverTexts = await pair.server.storedTextValues()
+    XCTAssertEqual(serverTexts, ["typed on the peer"])
+    let deletions = await pair.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+
+    // Undoing the second deletion brings the snip back for its review.
+    try await undoDelete(of: current, on: reopened)
+    try await resolveReview(.useRecovered, on: reopened)
+    try await assertKept(pair, text: "typed after Undo", on: reopened)
   }
 
   private func resolveReview(_ choice: SnipRecoveryChoice, on device: Device) async throws {
