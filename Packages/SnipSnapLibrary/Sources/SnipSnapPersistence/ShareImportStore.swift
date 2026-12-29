@@ -237,25 +237,25 @@ public actor ShareImportStore {
         let attachmentURLs = try request.attachments.map {
           try paths.attachmentURL($0, in: directory)
         }
-        let snapshot = await library.snapshot(sortedBy: .chronological)
-        let destinationID = SnipShareDestination.resolve(
-          rememberedListID: request.destinationListID,
-          in: snapshot.lists
-        )
         operation = "share.import_apply"
-        let update = try await library.perform(
+        // Choosing the list from the library being changed keeps a failed read from looking
+        // like a deleted list.
+        let result = try await library.performWithResult(
+          sortedBy: .chronological, retainingAttachments: nil
+        ) { current in
           .add(
             content: request.content,
             origin: .share,
             source: request.source,
-            listID: destinationID,
+            listID: SnipShareDestination.resolve(
+              rememberedListID: request.destinationListID, in: current.lists
+            ),
             attachmentURLs: attachmentURLs,
             requestID: request.requestID,
             now: request.createdAt
-          ),
-          sortedBy: .chronological
-        )
-        if case .add(.added) = update.outcome {
+          )
+        }
+        if case .add(.added) = result.update.outcome {
           imported += 1
         }
         do {
