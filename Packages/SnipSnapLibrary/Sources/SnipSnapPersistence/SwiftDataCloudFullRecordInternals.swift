@@ -84,16 +84,42 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   }
 
   /// A remote edit can restore a snip this device deleted before CloudKit saw the delete
-  /// (ADR 0014). Attachments whose metadata CloudKit still holds come back with it, which
-  /// withdraws their queued metadata deletes before any payload cleanup is owed.
-  static func restoreRemovedCloudAttachments(
+  /// (ADR 0014). Attachments CloudKit still holds come back with it, which withdraws their queued
+  /// metadata deletes before any payload cleanup is owed.
+  func restoreRemovedCloudAttachments(
     ofSnip snipID: UUID,
     rows: CloudFullBatchRows
   ) throws {
     for row in try rows.publicationsBySnip.all(snipID)
-    where !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
+    where !row.lifecycle.isLocallyPresent && row.lifecycle.canReturnFromCloud
     {
       _ = row.lifecycle.restoreLocalPresence()
+    }
+  }
+
+  /// Before sync plans the deletion, an attachment added here still names its local file, but the
+  /// deletion removed its record. Put the record back, so the attachment links to its snip once
+  /// that is here. Without the file, CloudKit's copy is used.
+  func restoreLocalAttachmentRecords(
+    ofSnip snipID: UUID,
+    rows: CloudFullBatchRows
+  ) throws {
+    for row in try rows.publicationsBySnip.all(snipID) {
+      guard let source = row.lifecycle.localSourceRelativePath,
+        try rows.attachments.records.first(row.attachmentID) == nil
+      else { continue }
+      let file = try Self.validatedChild(relativePath: source, root: attachmentRootURL)
+      guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+        row.lifecycle.forgetLocalSource()
+        continue
+      }
+      rows.attachments.records.insert(StoredAttachmentRecord(SnipAttachment(
+        id: row.attachmentID,
+        fileName: row.fileName,
+        relativePath: source,
+        contentType: row.contentType,
+        byteCount: row.byteCount
+      )))
     }
   }
 

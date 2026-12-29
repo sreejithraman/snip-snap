@@ -16,8 +16,11 @@ extension SwiftDataSnipLibrary {
       context: context
     )
       .filter {
-        $0.lifecycle.materializesFromCloud
-          && (refreshedAttachmentIDs.contains($0.attachmentID) || newSnipIDs.contains($0.snipID))
+        // A snip that comes back can have an attachment change that was never sent.
+        newSnipIDs.contains($0.snipID)
+          ? $0.lifecycle.isLocallyPresent && $0.lifecycle.isPayloadRecoverableFromCloudKit
+            && $0.lifecycle.localSourceRelativePath == nil
+          : $0.lifecycle.materializesFromCloud && refreshedAttachmentIDs.contains($0.attachmentID)
       }
     guard !publications.isEmpty else { return }
     let snipIDs = Array(Set(publications.map(\.snipID)))

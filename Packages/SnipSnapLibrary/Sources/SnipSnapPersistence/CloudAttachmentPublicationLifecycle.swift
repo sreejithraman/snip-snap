@@ -157,6 +157,9 @@ struct CloudAttachmentPublicationLifecycle {
     isLocallyPresent && isMetadataAccepted && localSourceRelativePath == nil
   }
 
+  /// Its snip can come back with this attachment, because CloudKit holds its metadata or its bytes.
+  var canReturnFromCloud: Bool { hasPublishedMetadata || isPayloadAccepted }
+
   /// Present with unpublished metadata, so a cleanup at its location must wait for it.
   var isPresentAwaitingMetadata: Bool { isLocallyPresent && !isMetadataAccepted }
 
@@ -208,6 +211,12 @@ struct CloudAttachmentPublicationLifecycle {
   mutating func setLocalSource(_ relativePath: String) {
     guard case .present = presence else { return }
     presence = .present(localSource: relativePath)
+  }
+
+  /// The local file is gone, so its snip shows the attachment from CloudKit's copy.
+  mutating func forgetLocalSource() {
+    guard case .present = presence, isPayloadAccepted else { return }
+    presence = .present(localSource: nil)
   }
 
   /// An in-flight metadata save may already name an accepted payload. Keep the first on the

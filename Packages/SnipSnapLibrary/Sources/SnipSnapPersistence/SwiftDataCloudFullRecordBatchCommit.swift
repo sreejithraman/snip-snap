@@ -356,6 +356,11 @@ extension SwiftDataSnipLibrary {
           let restoresMissingSnip = if case .upsertSnip = item.localMutation {
             item.localPrecondition == .requireMissing
           } else { false }
+          if restoresMissingSnip,
+            !current.isDeferred || currentDeferredMutation?.wasMaterializedBeforeDeferral == true
+          {
+            try restoreLocalAttachmentRecords(ofSnip: value.reference.domainID, rows: rows)
+          }
           let deferredMutation = plannedDeferredMutation.map {
             let materialized = $0.wasMaterializedBeforeDeferral
               || currentDeferredMutation?.wasMaterializedBeforeDeferral == true
@@ -400,7 +405,7 @@ extension SwiftDataSnipLibrary {
           try Self.applyLocalMutation(item.localMutation, rows: rows)
           if case .upsertSnip(let snip) = item.localMutation, item.localPrecondition == .requireMissing {
             newSnipIDs.insert(snip.snipID)
-            try Self.restoreRemovedCloudAttachments(ofSnip: snip.snipID, rows: rows)
+            try restoreRemovedCloudAttachments(ofSnip: snip.snipID, rows: rows)
           }
           switch item.localMutation {
           case .upsertSnip, .upsertList:
