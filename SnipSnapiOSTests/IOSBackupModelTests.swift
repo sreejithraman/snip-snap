@@ -446,7 +446,8 @@ final class IOSBackupModelTests: IOSModelTestCase {
             return XCTFail("The backup must contain the added snip.")
         }
         let target = try JSONSnipLibrary(fileURL: targetURL)
-        let model = makeImportModel(library: target)
+        let sync = IOSCloudSyncHandlerProbe(states: [:])
+        let model = makeImportModel(library: target, librarySync: sync)
         await model.load()
 
         try await model.previewBackupImport(from: backupURL)
@@ -457,6 +458,8 @@ final class IOSBackupModelTests: IOSModelTestCase {
         try await model.confirmBackupImport()
 
         XCTAssertEqual(model.snips.map(\.id), [importedID])
+        let synced = await TestReadiness.wait(timeout: 2) { await sync.scheduleCount() == 1 }
+        XCTAssertTrue(synced, "The import, and any delete whose Undo it ended, must sync")
     }
 
     func testIOSBackupPickerAndModelImportAnAttachmentBackupFolder() async throws {

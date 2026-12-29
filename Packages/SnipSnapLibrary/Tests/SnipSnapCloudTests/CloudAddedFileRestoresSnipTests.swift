@@ -83,6 +83,34 @@ extension CloudAttachmentTransferTests {
     try await assertNewFileSurvivesAnUnsentDelete(.replaced, .planned, fetchesEverything: true)
   }
 
+  /// The snip was already waiting for its new list when it was deleted here.
+  func testAFileAddedElsewhereSurvivesWhenTheSnipsNewListArrivesLast() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await assertFileOpens(on: peer, "downloaded")
+    let created = try await creator.library.perform(
+      .createList(name: "Later", systemImage: "folder"), sortedBy: .manual)
+    guard case .listCreated(let list) = created.outcome else { return XCTFail("Expected a list") }
+    _ = try await creator.library.perform(
+      .place(ids: [creator.snipID], in: list.id, before: nil, basedOn: .manual), sortedBy: .manual)
+    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
+    try await peer.sync.fetchRemote()
+    _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
+
+    try await editFile(.added, on: creator)
+    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
+    try await peer.sync.fetchRemote()
+    let waiting = try await peer.library.cloudFullStorageSnapshot(namespaceKey: peer.namespace.namespaceKey)
+    XCTAssertTrue(waiting.deferredEntities.contains { $0.reference.domainID == peer.snipID })
+
+    try await settle(creator)
+    try await assertWhole([Self.original, Self.new], on: peer, creator)
+    for client in [peer, creator] {
+      let current = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(current.snips.first?.listID, list.id)
+    }
+  }
+
   // MARK: Changes that leave the delete as it is
 
   func testRemovingAFileElsewhereDoesNotBringTheSnipBack() async throws {
@@ -176,6 +204,25 @@ extension CloudAttachmentTransferTests {
   }
 
   private func changeFile(_ change: FileChange, on client: AttachmentClient) async throws {
+    try await editFile(change, on: client)
+    try await settle(client)
+  }
+
+  /// A file's payload goes first and its metadata in the next batch.
+  private func sendEverything(from client: AttachmentClient, except held: CloudRecordID) async throws {
+    for _ in 0..<4 {
+      let plan = try await client.store.pendingChanges()
+      let batch = CloudOutboundBatch(
+        operations: plan.operations.filter { $0.id != held }, zonesToSave: plan.zonesToSave)
+      if batch.operations.isEmpty { return }
+      let sent = try await client.server.send(batch)
+      try await client.store.stage(.sent(sent), outbound: batch)
+      try await client.store.applyStaged(sent.id)
+    }
+    XCTFail("The other device still has changes to send")
+  }
+
+  private func editFile(_ change: FileChange, on client: AttachmentClient) async throws {
     let source = client.root.appendingPathComponent("new.txt")
     try Data(Self.new.utf8).write(to: source)
     let current = try await client.library.checkedSnapshot(sortedBy: .manual)
@@ -188,7 +235,6 @@ extension CloudAttachmentTransferTests {
     _ = try await client.library.perform(.editAttachments(
       snipID: snip.id, content: snip.content, edits: edits, expectedUpdatedAt: nil, now: Date()
     ), sortedBy: .manual)
-    try await settle(client)
   }
 
   /// The device lost its place in iCloud's changes, so its next fetch reads every record.

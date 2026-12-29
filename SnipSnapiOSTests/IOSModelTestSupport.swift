@@ -18,7 +18,9 @@ class IOSModelTestCase: XCTestCase {
         IOSAppModel(library: library)
     }
 
-    func makeImportModel(library: any SnipLibrary) -> IOSAppModel {
+    func makeImportModel(
+        library: any SnipLibrary, librarySync: (any LibrarySyncing)? = nil
+    ) -> IOSAppModel {
         // The shipped assembly with no sync-mode manifest keeps the library and has no recovery scope.
         let assembly = SnipLibraryAssembly(
             library: library,
@@ -27,7 +29,8 @@ class IOSModelTestCase: XCTestCase {
         )
         return IOSAppModel(
             library: assembly.library,
-            previewBackupImport: assembly.previewBackupImport
+            previewBackupImport: assembly.previewBackupImport,
+            librarySync: librarySync
         )
     }
 
