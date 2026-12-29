@@ -183,7 +183,8 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    // Snips are shown with this, so damage in other tables must not stop it.
+    let context = Self.makeContext(container: container)
     let reviews = try Self.recoveryReviews(namespaceKey: scope.rawValue, context: context)
       .map(\.recovery)
     let snips = reviews.compactMap { review -> RecoveredSnip? in

@@ -137,6 +137,12 @@ extension CloudAttachmentTransferTests {
           "UPDATE \(table.rawValue) SET \(id) = NULL WHERE Z_PK = (SELECT MIN(Z_PK) FROM \(table.rawValue))"
         ], on: client.storeURL)
         try await assertSyncRefused(client, "\(table) \(id)")
+        let shown = try await client.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(shown.snips.map(\.id), [client.snipID], "\(table) \(id): view")
+        _ = try await client.library.recoverySnapshot(
+          in: SnipRecoveryScope(client.namespace.namespaceKey.rawValue))
+        let exported = try await client.library.archive()
+        XCTAssertEqual(exported.snips, shown.snips, "\(table) \(id): export")
         // SwiftData crashes on a missing UUID, so edits stop too. A row without its text ID can't
         // be read, but the snips can.
         let delete = { _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual) }
