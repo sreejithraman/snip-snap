@@ -9,7 +9,7 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     let modeRoot = root.appendingPathComponent("SyncMode")
     let persistence = try SwiftDataSyncModePersistence(rootURL: modeRoot)
-    let namespace = self.namespace()
+    let namespace = namespace()
     try await persistence.seedEmptyActiveStore(namespace: namespace)
     let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
     let fixture = try await seedRecoveries(in: persistence, scope: scope)
@@ -30,7 +30,7 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
       let root = temporaryRoot()
       defer { try? FileManager.default.removeItem(at: root) }
       let persistence = try SwiftDataSyncModePersistence(rootURL: root)
-      let namespace = self.namespace()
+      let namespace = namespace()
       if useCloud { try await persistence.seedEmptyActiveStore(namespace: namespace) }
       let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
       let fixture = try await seedRecoveries(in: persistence, scope: scope)
@@ -226,7 +226,7 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: root) }
     let fault = RecoveryReadFault()
     let persistence = try SwiftDataSyncModePersistence(rootURL: root, readHook: { try await fault.check() })
-    let namespace = self.namespace()
+    let namespace = namespace()
     try await persistence.seedEmptyActiveStore(namespace: namespace)
     let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
     let fixture = try await seedRecoveries(in: persistence, scope: scope)
