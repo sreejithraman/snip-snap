@@ -325,7 +325,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  /// The download is here, but this device can't read it now, as when it's locked.
+  /// The download is here, but this device can't read it. Only that file waits.
   func testAMergedDownloadIsNotLostWhenItCannotBeRead() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
@@ -338,12 +338,28 @@ extension CloudAttachmentTransferTests {
     let stored = try await snapshot(peer.library, peer.namespace)
     let download = try XCTUnwrap(stored.cacheEntries.first).fileURL
     try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: download.path)
-    _ = try? await peer.sync.fetchRemote()
+    for round in 1...3 {
+      _ = try await addTextSnip(to: peer, content: "here \(round)")
+      _ = try await addTextSnip(to: creator, content: "there \(round)")
+      try await syncAll([creator])
+      _ = try await peer.sync.fetchRemote()
+      _ = try await peer.sync.sendPendingUntilSettled()
+      try await creator.sync.fetchRemote()
+      let here = try await peer.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+      let there = try await creator.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+      XCTAssertTrue(here.contains("there \(round)"))
+      XCTAssertTrue(there.contains("here \(round)"))
+      let plan = try await peer.store.pendingChanges()
+      XCTAssertEqual(plan.operations.map(\.id), [], "The file doesn't send again by itself.")
+      let issue = try await peer.store.unresolvedSyncIssue()
+      XCTAssertEqual(issue, .attachmentUnavailable)
+    }
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: download.path)
+    try await peer.store.prepareManualRetry()
     try await syncAll([peer, creator, peer, creator])
     for client in [creator, peer] {
       let files = try await openFiles(on: reopened(client))
-      XCTAssertEqual(Array(files.values), [["original payload"]], client.storeURL.path)
+      XCTAssertEqual(files.values.filter { !$0.isEmpty }, [["original payload"]], client.storeURL.path)
     }
   }
 

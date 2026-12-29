@@ -151,7 +151,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile != true {
         guard let upload = row.lifecycle.queuedUploadRelativePath,
           let staged = try? Self.validatedChild(relativePath: upload, root: uploadRoot),
-          try AttachmentFileIO.isIntact(staged, sha256: row.sha256)
+          (try? AttachmentFileIO.digest(at: staged)) == row.sha256
         else {
           row.lifecycle.forgetLocalSource()
           continue

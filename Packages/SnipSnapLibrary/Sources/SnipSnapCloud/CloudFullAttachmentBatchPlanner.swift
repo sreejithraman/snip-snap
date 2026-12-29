@@ -18,6 +18,7 @@ struct CloudFullAttachmentBatchPlanner {
   private let snipHasUnsentEdit: (UUID) -> Bool
   private let snipWasRemovedHere: (UUID) -> Bool
   private let snipsUsingFile: (UUID) -> [UUID]
+  private let downloads: [UUID: URL]
 
   init(
     dataZone: CloudZoneID,
@@ -45,6 +46,8 @@ struct CloudFullAttachmentBatchPlanner {
       storage.publications.map { ($0.metadata.payloadIdentity, $0) },
       uniquingKeysWith: { first, _ in first }
     )
+    downloads = Dictionary(
+      storage.cacheEntries.map { ($0.attachmentID, $0.fileURL) }, uniquingKeysWith: { first, _ in first })
     cleanupByIdentity = Dictionary(
       storage.cleanups.map { ($0.identity, $0) },
       uniquingKeysWith: { first, _ in first }
@@ -292,6 +295,15 @@ struct CloudFullAttachmentBatchPlanner {
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
+    // A download can be the last copy. If it's here but can't be read, only this file waits, for Try Again.
+    if local.localSourceURL == nil, let download = downloads[local.metadata.attachmentID] {
+      do {
+        _ = try AttachmentFileIO.isIntact(download, sha256: local.metadata.sha256)
+      } catch {
+        return .operationFailed(
+          attachmentID: local.metadata.attachmentID, expectedRevision: local.revision, failure: .localStorage)
+      }
+    }
     let replacementAttachmentID = UUID()
     return .metadataUnknown(
       attachmentID: local.metadata.attachmentID,
