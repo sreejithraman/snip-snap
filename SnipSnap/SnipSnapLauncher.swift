@@ -71,25 +71,31 @@ enum SnipSnapLauncher {
             MainActor.assumeIsolated { answer.hasArrived = true }
         }
         defer { DistributedNotificationCenter.default().removeObserver(observer) }
+        // Kept after a copy withdraws its record, because it still writes until it ends.
+        var seenCopies: [SnipCLIAppInstance] = []
         func openCopy() -> SnipCLIAppInstance? {
-            SnipCLIRequestStore.lastAppInstance(rootURL: rootURL).flatMap { isOpen($0) ? $0 : nil }
+            guard let copy = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL), isOpen(copy) else { return nil }
+            if !seenCopies.contains(copy) { seenCopies.append(copy) }
+            return copy
         }
         let requestID = UUID().uuidString
         var openedCopy: SnipCLIAppInstance?
-        var hasSeenOpenCopy = false
         var waitingSince = ContinuousClock.now
         var nextRequest = waitingSince
         while true {
             switch OpenLibraryLock.attempt(rootURL: rootURL) {
             case .unavailable: return .open(nil)
             case .locked(let lock):
-                guard let copy = openCopy() else { return .open(lock) }
-                // A copy that just ended can still be listed for a moment. An older version stays,
-                // unless it's quitting: then it withdraws its record before its last writes.
-                let isRecorded = { SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) == copy }
-                _ = wait(atMost: .seconds(1)) { !isOpen(copy) || !isRecorded() }
-                if isOpen(copy), isRecorded() { return .openInOlderVersion(copy, lock) }
-                guard wait(atMost: launchOrQuitLimit, until: { !isOpen(copy) }) else { return .noAnswer }
+                if let copy = openCopy() {
+                    // A copy that just ended can still be listed for a moment. An older version stays,
+                    // unless it's quitting: then it withdraws its record before its last writes.
+                    if !wait(atMost: .seconds(1), until: { openCopy() != copy }) {
+                        return .openInOlderVersion(copy, lock)
+                    }
+                }
+                guard wait(atMost: launchOrQuitLimit, until: { !seenCopies.contains { isOpen($0) } }) else {
+                    return .noAnswer
+                }
                 // Another older version may have opened meanwhile.
                 if openCopy() == nil { return .open(lock) }
                 continue
@@ -100,14 +106,11 @@ enum SnipSnapLauncher {
             if copy != openedCopy {
                 // Each copy gets the whole time to answer, and an answer from an earlier one doesn't count.
                 if openedCopy != nil { answer.hasArrived = false }
-                if copy != nil {
-                    waitingSince = now
-                    hasSeenOpenCopy = true
-                }
+                if copy != nil { waitingSince = now }
                 openedCopy = copy
                 nextRequest = now
             }
-            if answer.hasArrived, copy != nil || !hasSeenOpenCopy { return .shownByOpenCopy }
+            if answer.hasArrived, copy != nil || seenCopies.isEmpty { return .shownByOpenCopy }
             guard now < waitingSince + (copy == nil ? launchOrQuitLimit : answerLimit) else { return .noAnswer }
             if now >= nextRequest {
                 // Asked again because a request can be dropped, or come before the other copy listens.

@@ -195,6 +195,30 @@ final class SnipSnapLauncherTests: XCTestCase {
         ) else { return XCTFail("The older version can still write") }
     }
 
+    /// Another waiting copy held the lock, and was killed after the older version withdrew its record.
+    @MainActor
+    func testAnOlderVersionSeenBeforeTheLockWasFreeIsWaitedFor() throws {
+        let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
+        for quits in [false, true] {
+            let waitingCopy = OpenCopy(rootURL: rootURL)
+            recordOpenCopy()
+            let listing = Listing(includesTheCopy: true)
+            after(0.3) { try? FileManager.default.removeItem(at: record) }
+            after(0.6) { waitingCopy.lock = nil }
+            if quits { after(1.5) { listing.includesTheCopy = false } }
+
+            let outcome = SnipSnapLauncher.openLibrary(
+                at: rootURL, launchOrQuitLimit: quits ? .seconds(30) : .seconds(1),
+                isOpen: { _ in listing.includesTheCopy })
+
+            switch outcome {
+            case .open(.some) where quits: XCTAssertFalse(listing.includesTheCopy)
+            case .noAnswer where !quits: break
+            default: XCTFail("\(outcome)")
+            }
+        }
+    }
+
     @MainActor
     func testAnOlderVersionIsShownByItsOwnCommand() throws {
         let app = try olderVersion(command: "exit 0")
