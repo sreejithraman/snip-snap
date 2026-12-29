@@ -105,8 +105,11 @@ struct CloudFullBatchPlanner {
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
       },
       snipWasRemovedHere: { snipID in
-        byReference[CloudEntityReference(kind: .snip, domainID: snipID)] != nil
-          && !local.snips.contains { $0.id == snipID }
+        guard let accepted = byReference[CloudEntityReference(kind: .snip, domainID: snipID)],
+          !local.snips.contains(where: { $0.id == snipID })
+        else { return false }
+        // A snip that waits for its list hasn't been here yet.
+        return !accepted.isDeferred || accepted.wasMaterializedBeforeDeferral
       }
     )
     var recoveryInputs = normalized.recoveryInputs

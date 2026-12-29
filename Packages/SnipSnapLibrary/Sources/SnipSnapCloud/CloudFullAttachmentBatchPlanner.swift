@@ -97,7 +97,9 @@ struct CloudFullAttachmentBatchPlanner {
           shadowData: snapshot.shadow.data,
           systemFields: snapshot.shadow.systemFields
         ))
-      } else if case .save(let draft) = operation, peerMovedFile(local, from: draft.base, to: metadata) {
+      } else if case .save(let draft) = operation, case .conflict? = sentItemResults[snapshot.id],
+        peerMovedFile(local, from: draft.base, to: metadata)
+      {
         return .handled(remoteAcceptance)
       }
       return .handled(.metadataConflict(
@@ -235,7 +237,8 @@ struct CloudFullAttachmentBatchPlanner {
     _ local: CloudAttachmentPublication, from shadow: CloudRecordShadow?, to server: CloudAttachmentMetadataValue
   ) -> Bool {
     guard local.isLocallyPresent, local.payloadAccepted, let base = metadata(of: shadow) else { return false }
-    return server.snipID != base.snipID && !snipWasRemovedHere(server.snipID)
+    return server.snipID != base.snipID && server.snipID != local.metadata.snipID
+      && !snipWasRemovedHere(server.snipID)
       && server.payloadIdentity == local.metadata.payloadIdentity && server.sha256 == local.metadata.sha256
   }
 

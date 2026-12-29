@@ -206,9 +206,7 @@ extension SwiftDataSnipLibrary {
       let knownSnipIDs = unlinked.isEmpty ? [] : try Self.cloudSnipIDs(
         namespaceKey: namespaceKey, context: context
       ).union(loaded.state.snips.map(\.id))
-      let keptFileIDs = unlinked.isEmpty ? [] : Set(
-        try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map(\.id)
-      )
+      let keptFileIDs = unlinked.isEmpty ? [] : Set(loaded.rows.attachments.map(\.id))
       for row in unlinked {
         // A peer put this file in a snip this device doesn't have: one deleted here, which the
         // peer recovers with the file, or a merged one that hasn't arrived. Don't delete the file.
