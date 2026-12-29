@@ -4,6 +4,12 @@ import Observation
 import SnipSnapCore
 import SnipSnapPersistence
 
+/// The sync lifecycle is created before its account can be referenced.
+@MainActor
+private final class DownloadReceiver {
+  weak var account: LibraryAccount?
+}
+
 /// One connected library. All callbacks, including late downloads and sync
 /// completions, stay bound to this instance even when another library is shown.
 @MainActor @Observable
@@ -79,6 +85,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
       settings = SyncedContentSettingsModel(mode: .localOnly)
       return
     }
+    let downloads = DownloadReceiver()
     let lifecycle = SnipSnapICloudSyncLifecycle(
       rootURL: syncRoot, attachmentCacheRootURL: cacheRootURL, sourceLibrary: source, syncModeStore: store,
       cloudScope: "private", accountLineage: entry.account,
@@ -91,7 +98,12 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
         CloudWebRecordTransport(client: client, namespace: context.namespace, metadataZone: context.metadataZone)
       },
       makeDescriptor: { fixedDescriptor ?? CloudCollectionDescriptor.fresh(ownerName: CKCurrentUserDefaultName) },
-      reservedZones: [control.zone]
+      reservedZones: [control.zone],
+      // `refresh` applies every other result when the transfer ends.
+      automaticResultHandler: { result in
+        guard result == .contentUpdated else { return }
+        Task { @MainActor in await downloads.account?.onDownload?() }
+      }
     )
     let sync = SnipSnapCloudSyncSession(
       synchronize: { try await lifecycle.transferChanges() },
@@ -113,6 +125,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
       try await self?.reloadStore()
     }
     attachmentHandler = lifecycle.makeAttachmentHandler(operationGate: operationGate)
+    downloads.account = self
   }
 
   private nonisolated static func issue(for error: any Error) -> SyncedContentSyncIssue {

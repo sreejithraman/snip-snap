@@ -67,6 +67,7 @@ final class IOSLibrarySessions {
                 await model?.load()
             }
         }
+        account.onDownload = { [weak model = session.model] in await model?.loadDuringSync() }
         additional[account.id] = session
         return session
     }

@@ -232,6 +232,26 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testDownloadAppearsInTheAdditionalLibraryDuringItsSync() async throws {
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let libraries = MacLibrarySelection(
+            device: AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults()))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let work = libraries.model
+        await work.waitForInitialLoad()
+        _ = try await account.assembly.library.perform(.add(
+            content: "Downloaded", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        XCTAssertTrue(work.snips.isEmpty)
+
+        await account.onDownload?()
+        XCTAssertEqual(work.snips.map(\.content), ["Downloaded"])
+    }
+
+    @MainActor
     func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
         let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
