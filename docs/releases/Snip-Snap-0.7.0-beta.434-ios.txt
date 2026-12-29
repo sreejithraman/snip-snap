@@ -1,0 +1,4 @@
+Snip Snap 0.7.0 Beta 434 — iOS
+
+- Show links in saved snips as pills with page titles and icons
+- Stop removed attachments coming back after two devices remove different ones

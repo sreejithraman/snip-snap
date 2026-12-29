@@ -4,6 +4,23 @@
         <title>Snip Snap</title>
         <item>
             <title>0.7.0</title>
+            <pubDate>Tue, 29 Dec 2026 01:13:14 +0000</pubDate>
+            <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.434</link>
+            <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.434-mac.txt</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>434</sparkle:version>
+            <sparkle:shortVersionString>0.7.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/sreejithraman/snip-snap/releases/download/v0.7.0-beta.434/Snip-Snap-0.7.0.zip" length="19501668" type="application/octet-stream" sparkle:edSignature="vMh+Kd9mSfDEAZmYX9bNHpfDw4P8UJ4XK/qDX9fwoMALEXjlhKK1XpDSiC9uc5ob6P8MATyu3rRvVmAlp4PnCQ=="/>
+            <description sparkle:format="plain-text">Snip Snap 0.7.0 Beta 434 — Mac
+
+- Show links in saved snips as pills with page titles and icons
+- Stop removed attachments coming back after two devices remove different ones
+- Stop showing a clipboard sync error on Mac after iCloud sync is turned off
+</description>
+        </item>
+        <item>
+            <title>0.7.0</title>
             <pubDate>Mon, 28 Dec 2026 18:55:08 -0500</pubDate>
             <link>https://github.com/sreejithraman/snip-snap/releases/tag/v0.7.0-beta.427</link>
             <sparkle:fullReleaseNotesLink>https://raw.githubusercontent.com/sreejithraman/snip-snap/main/docs/releases/Snip-Snap-0.7.0-beta.427-mac.txt</sparkle:fullReleaseNotesLink>
