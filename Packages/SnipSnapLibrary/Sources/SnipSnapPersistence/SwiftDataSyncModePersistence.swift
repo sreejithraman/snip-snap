@@ -453,10 +453,9 @@ package actor SwiftDataSyncModePersistence {
     guard !activeReadFailed else { throw SyncModePersistenceError.storageFailure }
     var next = manifest
     try next.updateTransition { try $0.swap() }
-    guard hasStoreFile(id: transition.candidateStoreID) else {
-      throw SyncModePersistenceError.missingStore
+    guard try manifest.candidateHoldsMerge(of: transition, rootURL: rootURL) else {
+      throw SnipLibraryError.invalidStore
     }
-    guard try candidateHoldsMerge(of: transition) else { throw SnipLibraryError.invalidStore }
     try crashHook(.beforePointerSwap)
     try Task.checkCancellation()
     next.activeStoreID = transition.candidateStoreID
@@ -471,7 +470,7 @@ package actor SwiftDataSyncModePersistence {
       throw SyncModePersistenceError.transitionInProgress
     }
     try finishPendingSwap()
-    manifest.attentionReason = nil
+    if manifest.attentionReason != .namespaceChanged { manifest.attentionReason = nil }
     try crashHook(.afterRetiredCleanupDeclared)
   }
 
@@ -609,11 +608,6 @@ package actor SwiftDataSyncModePersistence {
 
   func storeFileURL(_ store: SyncModeStore) -> URL {
     storeURL(store).appendingPathComponent("snips.store", isDirectory: false)
-  }
-
-  private func hasStoreFile(id: UUID) -> Bool {
-    guard let listed = store(id: id) else { return false }
-    return FileManager.default.fileExists(atPath: storeFileURL(listed).path)
   }
 
   nonisolated static func cacheRootURL(base: URL?, storeID: UUID) -> URL? {

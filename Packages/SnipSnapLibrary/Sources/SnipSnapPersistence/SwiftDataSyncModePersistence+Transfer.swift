@@ -20,9 +20,7 @@ extension SwiftDataSyncModePersistence {
       !activeStoreBusy
     else { throw SyncModePersistenceError.transitionInProgress }
     let library = try libraryForTransition(storeID: transition.sourceStoreID)
-    return try await library.transferSnapshot(
-      revision: activeStoreRevision, transitionID: transition.id, validate: validate
-    )
+    return try await library.transferSnapshot(revision: activeStoreRevision, validate: validate)
   }
 
   package func mergeCandidate(
@@ -55,11 +53,16 @@ extension SwiftDataSyncModePersistence {
     return result
   }
 
-  package func markCandidateMerged(transitionID: UUID) throws {
-    guard manifest.transition?.id == transitionID else {
+  package func markCandidateMerged(transitionID: UUID) async throws {
+    guard let transition = manifest.transition, transition.id == transitionID else {
       throw SyncModePersistenceError.transitionInProgress
     }
     try crashHook(.afterCandidateMergeDurability)
+    try await libraryForOneOperation(storeID: transition.candidateStoreID)
+      .recordMerge(transitionID: transitionID)
+    guard manifest.transition == transition else {
+      throw SyncModePersistenceError.transitionInProgress
+    }
     var next = manifest
     try next.updateTransition { try $0.completeMerge() }
     try commit(next)

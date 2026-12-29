@@ -347,11 +347,11 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     if try await stopRecordedResetIfNeeded() { return .iCloudDataReset }
     do {
       if let coordinator = try await activeCollectionCoordinator() {
-        if PendingICloudSyncEnable.exists(at: rootURL), let persistence {
-          if try await persistence.snapshot().transition?.phase == .swapped {
-            try await persistence.finishTransition()
-            try? await persistence.cleanupRetiredStores()
-          }
+        if let persistence, try await persistence.snapshot().transition?.phase == .swapped {
+          try await persistence.finishTransition()
+          try? await persistence.cleanupRetiredStores()
+        }
+        if PendingICloudSyncEnable.exists(at: rootURL) {
           try PendingICloudSyncEnable.clear(at: rootURL)
           return .iCloudSyncEnabled
         }

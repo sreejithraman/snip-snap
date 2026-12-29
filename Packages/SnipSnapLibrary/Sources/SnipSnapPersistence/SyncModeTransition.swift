@@ -11,6 +11,8 @@ package struct SyncModeTransition: Codable, Equatable, Sendable {
   package let namespace: ICloudSyncNamespaceBinding?
   package let syncProtocol: SyncModeSyncProtocol
   private(set) package var phase: SyncModeTransitionPhase
+  /// Whether the candidate gets this change's ID once merged. Earlier builds saved none.
+  let savesMergeID: Bool
 
   init(
     id: UUID,
@@ -27,6 +29,7 @@ package struct SyncModeTransition: Codable, Equatable, Sendable {
     self.namespace = namespace
     self.syncProtocol = syncProtocol
     phase = .declared
+    savesMergeID = true
   }
 
   mutating func completeMerge() throws {
@@ -39,11 +42,9 @@ package struct SyncModeTransition: Codable, Equatable, Sendable {
     phase = .swapped
   }
 
-  /// Earlier builds used another name for this phase, which decodes as `declared`.
-  mutating func keepSwapped() { phase = .swapped }
-
   private enum CodingKeys: String, CodingKey {
     case id, sourceStoreID, candidateStoreID, targetKind, namespace, syncProtocol, phase
+    case savesMergeID
   }
 
   package init(from decoder: any Decoder) throws {
@@ -56,8 +57,10 @@ package struct SyncModeTransition: Codable, Equatable, Sendable {
     syncProtocol = try values.decode(SyncModeSyncProtocol.self, forKey: .syncProtocol)
     switch try values.decode(String.self, forKey: .phase) {
     case "merged": phase = .merged
-    case "swapped": phase = .swapped
+    // Earlier builds wrote `pointerSwapped`.
+    case "swapped", "pointerSwapped": phase = .swapped
     default: phase = .declared
     }
+    savesMergeID = try values.decodeIfPresent(Bool.self, forKey: .savesMergeID) ?? false
   }
 }

@@ -82,46 +82,53 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         try await assertRelaunchFinishes(change)
     }
 
-    // MARK: Changes left by older builds
-
-    func testRelaunchFinishesAHealthyChangeFromAnOlderBuild() async throws {
-        let change = try await swappedChange()
+    func testRelaunchKeepsTheOldStoreWhenAnAttachmentWasCutShort() async throws {
+        let change = try await swappedChange(withAttachment: true)
         defer { change.remove() }
-        try makeOlder(change)
-        try await assertRelaunchFinishes(change)
+        try Data().write(to: try await newAttachmentURL(change))
+
+        _ = try SwiftDataSyncModePersistence(rootURL: change.root)
+
+        try await assertOldStoreReads(change)
     }
 
-    func testRelaunchFinishesAnOlderChangeWhoseSnipWasThenDeleted() async throws {
+    func testRelaunchKeepsTheOldStoreWhenAFolderReplacedAnAttachment() async throws {
+        let change = try await swappedChange(withAttachment: true)
+        defer { change.remove() }
+        let file = try await newAttachmentURL(change)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+
+        _ = try SwiftDataSyncModePersistence(rootURL: change.root)
+
+        try await assertOldStoreReads(change)
+    }
+
+    /// iCloud can put the same snips in the new store before the merge, so only the change's ID
+    /// shows that the merge arrived.
+    func testRelaunchKeepsTheOldStoreWhenOnlyTheMergeIDIsMissing() async throws {
+        let change = try await swappedChange()
+        defer { change.remove() }
+        try removeMergeID(change)
+
+        let reopened = try SwiftDataSyncModePersistence(rootURL: change.root)
+
+        let pending = try await reopened.snapshot()
+        XCTAssertEqual(pending.transition?.phase, .swapped)
+        XCTAssertEqual(pending.attentionReason, .storageFailure)
+        try await assertOldStoreReads(change)
+    }
+
+    // MARK: Changes left by older builds
+
+    /// Older builds left no proof of the merge, so the change finishes and the old store stays.
+    func testRelaunchFinishesAnOlderChangeAndKeepsTheOldStore() async throws {
         let change = try await swappedChange()
         defer { change.remove() }
         let library = try await change.persistence.activeLibrary()
         let snip = try await library.checkedSnapshot(sortedBy: .manual).snips[0]
         _ = try await library.perform(.delete(ids: [snip.id]), sortedBy: .manual)
-        try makeOlder(change)
-        try await assertRelaunchFinishes(change, contents: [])
-    }
-
-    func testRelaunchFinishesAnOlderChangeWhoseLibraryWasThenEdited() async throws {
-        let change = try await swappedChange()
-        defer { change.remove() }
-        let library = try await change.persistence.activeLibrary()
-        let snip = try await library.checkedSnapshot(sortedBy: .manual).snips[0]
-        _ = try await library.perform(
-            .update(id: snip.id, content: "Edited", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
-            sortedBy: .manual)
         try await add("Added", to: library)
-        try makeOlder(change)
-        try await assertRelaunchFinishes(change, contents: ["Added", "Edited"])
-    }
-
-    /// With no snips in the old library, a list deleted since the swap looks like a lost merge.
-    func testRelaunchFinishesAnOlderListOnlyChangeButKeepsTheOldStore() async throws {
-        let change = try await swappedChange(listOnly: true)
-        defer { change.remove() }
-        let library = try await change.persistence.activeLibrary()
-        let lists = try await library.checkedSnapshot(sortedBy: .manual).lists
-        let list = try XCTUnwrap(lists.first { $0.id != SnipList.inboxID })
-        _ = try await library.perform(.deleteList(id: list.id), sortedBy: .manual)
         try makeOlder(change)
 
         for _ in 0..<2 {
@@ -131,22 +138,23 @@ final class SyncModeStoreVerificationTests: XCTestCase {
             XCTAssertEqual(finished.activeStore.id, change.transition.candidateStoreID)
             XCTAssertNil(finished.transition)
             XCTAssertNil(finished.attentionReason)
-            let old = try await SwiftDataSnipLibrary(storeURL: change.oldStoreURL)
-                .checkedSnapshot(sortedBy: .manual)
-            XCTAssertTrue(old.lists.contains { $0.id == list.id })
+            let read = try await reopened.activeLibrary().checkedSnapshot(sortedBy: .manual)
+            XCTAssertEqual(read.snips.map(\.content), ["Added"])
+            try await assertOldStoreReads(change)
         }
     }
 
-    func testRelaunchKeepsTheOldStoreWhenAnOlderChangeLostTheMerge() async throws {
+    func testRelaunchKeepsAnOlderChangePendingWhileTheNewStoreIsDamaged() async throws {
         let change = try await swappedChange()
         defer { change.remove() }
-        try replaceWithEmptyStore(change)
         try makeOlder(change)
+        try StoreSQL.duplicateFirstRow(of: Self.snips, on: change.newStoreURL)
 
         let reopened = try SwiftDataSyncModePersistence(rootURL: change.root)
 
         let pending = try await reopened.snapshot()
         XCTAssertEqual(pending.transition?.phase, .swapped)
+        XCTAssertEqual(pending.attentionReason, .storageFailure)
         try await assertOldStoreReads(change)
     }
 
@@ -165,6 +173,43 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         let after = try await change.persistence.snapshot()
         XCTAssertEqual(after.activeStore.id, change.transition.sourceStoreID)
         try await assertOldStoreReads(change)
+    }
+
+    func testASwapRefusesANewStoreWithoutTheMergeID() async throws {
+        let change = try await mergedChange()
+        defer { change.remove() }
+        try removeMergeID(change)
+
+        do {
+            try await change.swap()
+            XCTFail("The swap must refuse a store that lost the merge.")
+        } catch {}
+
+        let after = try await change.persistence.snapshot()
+        XCTAssertEqual(after.activeStore.id, change.transition.sourceStoreID)
+    }
+
+    func testTheNextChangeFinishesAHealthySwapFirst() async throws {
+        let change = try await swappedChange()
+        defer { change.remove() }
+
+        let next = try await change.persistence.beginTransition(to: .localOnly, namespace: nil)
+
+        XCTAssertEqual(next.sourceStoreID, change.transition.candidateStoreID)
+        try await change.persistence.cleanupRetiredStores()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: change.oldStoreURL.path))
+    }
+
+    func testFinishingLateKeepsAResetRecordedMeanwhile() async throws {
+        let change = try await swappedChange()
+        defer { change.remove() }
+        try await change.persistence.recordAttention(.namespaceChanged)
+
+        try await change.persistence.finishTransition()
+
+        let finished = try await change.persistence.snapshot()
+        XCTAssertNil(finished.transition)
+        XCTAssertEqual(finished.attentionReason, .namespaceChanged)
     }
 
     func testAFinishKeepsTheOldStoreUntilADamagedNewStoreReadsAgain() async throws {
@@ -283,7 +328,7 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         zones: [ICloudSyncZoneBinding(name: "metadata", ownerName: "owner")]
     )
 
-    private func mergedChange(withAttachment: Bool = false, listOnly: Bool = false) async throws -> Change {
+    private func mergedChange(withAttachment: Bool = false) async throws -> Change {
         let root = temporaryRoot()
         let persistence = try SwiftDataSyncModePersistence(rootURL: root)
         var files: [URL] = []
@@ -292,12 +337,7 @@ final class SyncModeStoreVerificationTests: XCTestCase {
             try Data("attachment".utf8).write(to: file)
             files = [file]
         }
-        let library = try await persistence.activeLibrary()
-        if listOnly {
-            _ = try await library.perform(.createList(name: "Trip", systemImage: "airplane"), sortedBy: .manual)
-        } else {
-            try await add("Kept", attachments: files, to: library)
-        }
+        try await add("Kept", attachments: files, to: persistence.activeLibrary())
         let transition = try await persistence.beginTransition(to: .iCloudSync, namespace: Self.binding)
         let source = try await persistence.sourceSnapshot(for: transition)
         _ = try await persistence.mergeCandidate(source, for: transition)
@@ -313,8 +353,8 @@ final class SyncModeStoreVerificationTests: XCTestCase {
     }
 
     /// A change that stopped right after the new store became active.
-    private func swappedChange(withAttachment: Bool = false, listOnly: Bool = false) async throws -> Change {
-        let change = try await mergedChange(withAttachment: withAttachment, listOnly: listOnly)
+    private func swappedChange(withAttachment: Bool = false) async throws -> Change {
+        let change = try await mergedChange(withAttachment: withAttachment)
         try await change.swap()
         return change
     }
@@ -324,17 +364,27 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         _ = try SwiftDataSnipLibrary(storeURL: change.newStoreURL)
     }
 
-    /// Leaves what older builds did: another name for the phase, and no record of the change itself.
+    private func newAttachmentURL(_ change: Change) async throws -> URL {
+        let read = try await change.persistence.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        return try XCTUnwrap(read.attachmentURLs.values.first)
+    }
+
+    private func removeMergeID(_ change: Change) throws {
+        let id = change.transition.id.uuidString.replacingOccurrences(of: "-", with: "")
+        try StoreSQL.run(["DELETE FROM ZSTOREDREQUESTRECORD WHERE ZID = x'\(id)'"], on: change.newStoreURL)
+    }
+
+    /// Leaves what older builds did: another name for the phase, and no merge ID.
     private func makeOlder(_ change: Change) throws {
         let manifestURL = change.root.appendingPathComponent("activation.json")
         var manifest = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
         var transition = try XCTUnwrap(manifest["transition"] as? [String: Any])
         transition["phase"] = "pointerSwapped"
+        transition.removeValue(forKey: "savesMergeID")
         manifest["transition"] = transition
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
-        let id = change.transition.id.uuidString.replacingOccurrences(of: "-", with: "")
-        try StoreSQL.run(["DELETE FROM ZSTOREDREQUESTRECORD WHERE ZID = x'\(id)'"], on: change.newStoreURL)
+        try removeMergeID(change)
     }
 
     private func assertOldStoreReads(
@@ -350,7 +400,7 @@ final class SyncModeStoreVerificationTests: XCTestCase {
     }
 
     private func assertRelaunchFinishes(
-        _ change: Change, contents: [String] = ["Kept"], file: StaticString = #filePath, line: UInt = #line
+        _ change: Change, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
         let reopened = try SwiftDataSyncModePersistence(rootURL: change.root)
         let finished = try await reopened.snapshot()
@@ -360,7 +410,7 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: change.oldStoreURL.path), file: file, line: line)
         let read = try await reopened.activeLibrary().checkedSnapshot(sortedBy: .manual)
-        XCTAssertEqual(read.snips.map(\.content).sorted(), contents, file: file, line: line)
+        XCTAssertEqual(read.snips.map(\.content), ["Kept"], file: file, line: line)
     }
 
     private func coordinator(

@@ -15,23 +15,14 @@ extension SwiftDataSyncModePersistence {
       {
         value.stores[candidateIndex].lifecycle = .deleting
         value.transition = nil
-      } else if let candidateRoot = storeRoots[transition.candidateStoreID],
-        let sourceRoot = storeRoots[transition.sourceStoreID],
-        let sourceIndex = value.stores.firstIndex(where: { $0.id == transition.sourceStoreID }),
-        value.stores[sourceIndex].lifecycle == .retired
-      {
+      } else if value.stores.contains(where: {
+        $0.id == transition.sourceStoreID && $0.lifecycle == .retired
+      }) {
         do {
-          let holdsMerge = try holdsMergedLibrary(
-            at: candidateRoot.appendingPathComponent("snips.store"),
-            from: sourceRoot.appendingPathComponent("snips.store"),
-            transitionID: transition.id
-          )
-          if holdsMerge { value.stores[sourceIndex].lifecycle = .deleting }
-          value.transition = nil
+          try value.endSwap(rootURL: rootURL)
           if value.attentionReason == .storageFailure { value.attentionReason = nil }
         } catch {
           // Keep the old store and the change, so a later launch or Try Again can finish it.
-          try value.updateTransition { $0.keepSwapped() }
           if value.attentionReason != .namespaceChanged { value.attentionReason = .storageFailure }
         }
       } else {

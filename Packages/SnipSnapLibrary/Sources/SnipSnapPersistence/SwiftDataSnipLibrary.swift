@@ -255,7 +255,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// Reads and checks an existing store without adding what it lacks. Never makes a missing store.
   static func savedLibrary(at storeURL: URL) throws -> SnipLibraryState {
     guard FileManager.default.fileExists(atPath: storeURL.path) else {
-      throw SnipLibraryError.storeUnavailable
+      throw SyncModePersistenceError.missingStore
     }
     var container: ModelContainer?
     var reader: StoredLibraryReader?

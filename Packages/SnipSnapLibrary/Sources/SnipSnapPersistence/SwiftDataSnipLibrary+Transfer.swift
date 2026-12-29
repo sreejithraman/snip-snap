@@ -8,10 +8,8 @@ extension SwiftDataSnipLibrary {
     try transferSnapshot(revision: revision, validate: { _ in })
   }
 
-  /// A mode change passes its `transitionID`, which the merge then saves in the target as a request
-  /// ID. That shows later that the target holds the merged library.
   func transferSnapshot(
-    revision: UInt64, transitionID: UUID? = nil, validate: (SnipLibrarySnapshot) throws -> Void
+    revision: UInt64, validate: (SnipLibrarySnapshot) throws -> Void
   ) throws -> SnipLibraryTransferSnapshot {
     let current = try checkedSnapshot(sortedBy: .manual)
     try validate(current)
@@ -23,8 +21,7 @@ extension SwiftDataSnipLibrary {
       try Data(contentsOf: $0)
     }
     let transferMetadata = try Self.transferMetadata(context: context)
-    var requestIDs = Set(try context.fetch(FetchDescriptor<StoredRequestRecord>()).map(\.id))
-    if let transitionID { requestIDs.insert(transitionID) }
+    let requests = try context.fetch(FetchDescriptor<StoredRequestRecord>())
     return SnipLibraryTransferSnapshot(
       revision: revision,
       snips: current.snips,
@@ -32,7 +29,7 @@ extension SwiftDataSnipLibrary {
       attachmentData: attachmentData,
       opaqueSyncStateDigest: transferMetadata.opaqueSyncStateDigest,
       opaqueSyncStatePayload: transferMetadata.opaqueSyncStatePayload,
-      additionalSeenRequestIDs: requestIDs
+      additionalSeenRequestIDs: Set(requests.map(\.id))
     )
   }
 
@@ -85,6 +82,18 @@ extension SwiftDataSnipLibrary {
 
   package func applyCloudFullReenablePlan(_ plan: CloudFullReenableApplyPlan) throws {
     _ = try applyTransferPlan(plan.transfer, reenable: plan)
+  }
+
+  /// Saves a mode change's ID as a request ID, after everything the change writes here. SQLite
+  /// never keeps a later save without the earlier ones, so the ID shows that they all arrived.
+  func recordMerge(transitionID: UUID) throws {
+    guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
+    let lock = try SnipStoreFileLock(url: lockURL)
+    defer { withExtendedLifetime(lock) {} }
+    let context = Self.makeContext(container: container)
+    context.insert(StoredRequestRecord(id: transitionID))
+    try lock.check()
+    try context.save()
   }
 
   package func acceptedAttachmentMetadataShadows(
