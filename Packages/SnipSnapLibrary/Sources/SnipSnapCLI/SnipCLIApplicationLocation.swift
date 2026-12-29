@@ -16,7 +16,9 @@ struct SnipCLIApplicationRuntime: Sendable {
   static let live = Self(
     applications: { bundleID in
       NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).compactMap {
-        guard !$0.isTerminated, let date = $0.launchDate, let url = $0.bundleURL else { return nil }
+        // macOS can keep listing a killed app for seconds after it's gone.
+        guard !$0.isTerminated, SnipCLIRequestStore.processIsAlive($0.processIdentifier),
+          let date = $0.launchDate, let url = $0.bundleURL else { return nil }
         return SnipCLIAppProcess(pid: $0.processIdentifier, launchDate: date, applicationURL: url)
       }
     },
@@ -148,7 +150,8 @@ struct SnipCLIApplicationLocation {
       // The app may be quitting, so check again until it's gone.
       if claim == nil, await !isRunning(), let acquired = try await store.claimLaunch(), await !isRunning() {
         claim = acquired
-        try await runtime.launch(applicationURL, bundleID)
+        // Opening the app fails while macOS still lists a killed copy, so try again until the deadline.
+        do { try await runtime.launch(applicationURL, bundleID) } catch SnipSnapCLIError.appUnavailable { claim = nil }
       }
       if let ready = try await currentReadiness() { return ready }
       try await runtime.wait()
