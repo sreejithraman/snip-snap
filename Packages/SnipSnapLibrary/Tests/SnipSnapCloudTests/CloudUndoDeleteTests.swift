@@ -545,7 +545,9 @@ extension CloudAttachmentTransferTests {
       try await undo(device)
     }
 
-    for client in [device, other, device, other] { try await settle(client, label, file: file, line: line) }
+    for (name, client) in [("device", device), ("other", other), ("device again", device), ("other again", other)] {
+      try await settle(client, "\(label), \(name)", file: file, line: line)
+    }
     let saves = await device.server.acceptedOperationCount(for: snipRecordID)
     XCTAssertLessThanOrEqual(saves, 3, "\(label): created, deleted and saved once more", file: file, line: line)
     let stored = try await device.library.cloudFullStorageSnapshot(namespaceKey: device.namespace.namespaceKey)
