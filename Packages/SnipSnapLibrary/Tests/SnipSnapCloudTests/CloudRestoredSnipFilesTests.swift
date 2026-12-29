@@ -68,6 +68,11 @@ extension CloudAttachmentTransferTests {
     try await assertFileSurvivesWaitingForAList(planned: false, losesLocalCopy: true)
   }
 
+  /// The staged upload finishes while the snip waits.
+  func testAFileStillUploadingSurvivesWaitingForAListAfterItsLocalCopyIsGone() async throws {
+    try await assertFileSurvivesWaitingForAList(planned: false, losesLocalCopy: true, addsFile: true)
+  }
+
   func testReorderedFilesSurviveAnEditThatBeatsAnUnplannedDelete() async throws {
     try await assertReorderedFilesSurvive(planned: false)
   }
@@ -79,16 +84,7 @@ extension CloudAttachmentTransferTests {
   func testAFileThatHasNotUploadedYetSurvivesAnEditThatBeatsAnUnplannedDelete() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    let source = creator.root.appendingPathComponent("new.txt")
-    try Data("new payload".utf8).write(to: source)
-    let local = try await creator.library.checkedSnapshot(sortedBy: .manual)
-    let snip = try XCTUnwrap(local.snips.first)
-    _ = try await creator.library.perform(.editAttachments(
-      snipID: snip.id, content: snip.content,
-      edits: snip.attachments.map { .existing(attachmentID: $0.id) } + [.added(sourceURL: source)],
-      expectedUpdatedAt: nil, now: Date()
-    ), sortedBy: .manual)
-    _ = try await creator.store.pendingChanges()
+    try await addUnsentFile(on: creator)
     try await deleteSnip(on: creator)
     try await editElsewhere(on: peer)
     for client in [creator, peer, creator, peer] { try await settleFiles(client) }
@@ -372,10 +368,11 @@ extension CloudAttachmentTransferTests {
   }
 
   private func assertFileSurvivesWaitingForAList(
-    planned: Bool, losesLocalCopy: Bool = false, line: UInt = #line
+    planned: Bool, losesLocalCopy: Bool = false, addsFile: Bool = false, line: UInt = #line
   ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
+    if addsFile { try await addUnsentFile(on: creator) }
     try await deleteSnip(on: creator)
     if losesLocalCopy { try await endUndo(on: creator) }
     if planned { _ = try await creator.store.pendingChanges() }
@@ -403,7 +400,9 @@ extension CloudAttachmentTransferTests {
     try await peer.transport.confirmApplied(rest.id)
     for client in [relaunched, peer, relaunched, peer] { try await settleFiles(client, line: line) }
 
-    try await assertFiles(["original.txt": "original payload"], on: [relaunched, peer], line: line)
+    try await assertFiles(
+      ["original.txt": "original payload"].merging(addsFile ? ["new.txt": "new payload"] : [:]) { first, _ in first },
+      on: [relaunched, peer], line: line)
   }
 
   /// The new order hasn't reached iCloud when the snip is deleted.
@@ -425,6 +424,24 @@ extension CloudAttachmentTransferTests {
 
     try await assertFiles(
       ["first.txt": "first payload", "second.txt": "second payload"], on: [creator, peer], line: line)
+    for client in [creator, peer] {
+      let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(kept.snips.flatMap(\.attachments).map(\.id), order.reversed(), line: line)
+    }
+  }
+
+  /// Sync has staged the file's upload but hasn't sent it.
+  private func addUnsentFile(on client: AttachmentClient) async throws {
+    let source = client.root.appendingPathComponent("new.txt")
+    try Data("new payload".utf8).write(to: source)
+    let local = try await client.library.checkedSnapshot(sortedBy: .manual)
+    let snip = try XCTUnwrap(local.snips.first)
+    _ = try await client.library.perform(.editAttachments(
+      snipID: snip.id, content: snip.content,
+      edits: snip.attachments.map { .existing(attachmentID: $0.id) } + [.added(sourceURL: source)],
+      expectedUpdatedAt: nil, now: Date()
+    ), sortedBy: .manual)
+    _ = try await client.store.pendingChanges()
   }
 
   private func makePeer(of client: AttachmentClient) async throws -> AttachmentClient {

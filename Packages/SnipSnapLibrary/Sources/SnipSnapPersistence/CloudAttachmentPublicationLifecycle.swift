@@ -210,9 +210,9 @@ struct CloudAttachmentPublicationLifecycle {
     presence = .present(localSource: relativePath)
   }
 
-  /// The local file is gone, so its snip shows the attachment from CloudKit's copy.
+  /// The local file is gone, so its snip shows the attachment from CloudKit once CloudKit has it.
   mutating func forgetLocalSource() {
-    guard case .present = presence, isPayloadAccepted else { return }
+    guard case .present = presence else { return }
     presence = .present(localSource: nil)
   }
 
