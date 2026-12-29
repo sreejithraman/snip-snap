@@ -286,43 +286,60 @@ final class CloudUndoDeleteTests: XCTestCase {
 
 extension CloudAttachmentTransferTests {
   func testUndoAfterAPlannedDeleteKeepsAnAttachmentAddedHere() async throws {
-    try await assertUndoKeepsAttachment(onCreator: true, inFlight: false)
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .planned)
   }
 
   func testUndoDuringADeleteKeepsAnAttachmentAddedHere() async throws {
-    try await assertUndoKeepsAttachment(onCreator: true, inFlight: true)
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .inFlight)
   }
 
   func testUndoAfterAPlannedDeleteKeepsADownloadedAttachment() async throws {
-    try await assertUndoKeepsAttachment(onCreator: false, inFlight: false)
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .planned)
   }
 
   func testUndoDuringADeleteKeepsADownloadedAttachment() async throws {
-    try await assertUndoKeepsAttachment(onCreator: false, inFlight: true)
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .inFlight)
   }
 
+  func testUndoThenReopenBeforeTheDeleteResultKeepsAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .resultLost)
+  }
+
+  func testUndoThenReopenBeforeTheDeleteResultKeepsADownloadedAttachment() async throws {
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .resultLost)
+  }
+
+  private enum DeleteStage { case planned, inFlight, resultLost }
+
   private func assertUndoKeepsAttachment(
-    onCreator: Bool, inFlight: Bool, file: StaticString = #filePath, line: UInt = #line
+    onCreator: Bool, stage: DeleteStage, file: StaticString = #filePath, line: UInt = #line
   ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    let (device, other) = onCreator ? (creator, peer) : (peer, creator)
+    var device = onCreator ? creator : peer
+    let other = onCreator ? peer : creator
     let before = try await device.library.checkedSnapshot(sortedBy: .manual)
     let snip = try XCTUnwrap(before.snips.first)
     XCTAssertEqual(snip.attachments.count, 1, file: file, line: line)
     _ = try await device.library.perform(.delete(ids: [snip.id]), sortedBy: .manual)
-    if inFlight {
+    switch stage {
+    case .inFlight:
       await device.transport.pauseNextSend()
-      let sending = Task { try await device.sync.sendPendingUntilSettled() }
+      let sync = device.sync
+      let sending = Task { try await sync.sendPendingUntilSettled() }
       await device.transport.waitUntilSendPauses()
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
       await device.transport.resumeSend()
       _ = try await sending.value
       let deletions = await device.server.acceptedDeletionCount()
       XCTAssertGreaterThan(deletions, 0, "iCloud accepted the deletion", file: file, line: line)
-    } else {
+    case .planned:
       _ = try await device.store.pendingChanges()
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+    case .resultLost:
+      _ = try await device.server.send(device.store.pendingChanges(), failures: [:])
+      _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+      device = try reopened(device)
     }
 
     for client in [device, other] {
@@ -338,7 +355,11 @@ extension CloudAttachmentTransferTests {
         snip.attachments.map(\.fileName), name, file: file, line: line)
       let storage = try await snapshot(client.library, client.namespace)
       for attachment in kept.snips.flatMap(\.attachments) {
-        let stored = try publication(of: attachment.id, in: storage)
+        guard let stored = storage.publications.first(where: { $0.metadata.attachmentID == attachment.id })
+        else {
+          XCTFail("\(name): the file has no sync record", file: file, line: line)
+          continue
+        }
         let payload = await client.server.asset(
           for: CloudAttachmentRecordCodec.recordID(stored.metadata.payloadIdentity),
           field: CloudAttachmentRecordCodec.assetField)
