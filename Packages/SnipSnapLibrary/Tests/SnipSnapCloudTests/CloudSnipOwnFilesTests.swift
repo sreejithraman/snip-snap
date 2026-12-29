@@ -22,7 +22,12 @@ extension CloudAttachmentTransferTests {
     let (_, device) = try await makeKeptBoth(onCreator: false, downloadsFirst: true, syncs: false)
     defer { try? FileManager.default.removeItem(at: device.root) }
     let here = try await device.library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(here.attachmentURLs.count, 2, "Both files are here before either one opens.")
+    // The copy has no sync record until sync plans its upload. The apps open such a file directly.
+    let direct = try here.snips.flatMap(\.attachments).map {
+      String(decoding: try Data(contentsOf: XCTUnwrap(here.attachmentURLs[$0.id])), as: UTF8.self)
+    }
+    XCTAssertEqual(direct, ["original payload", "original payload"])
+    _ = try await device.store.pendingChanges()
     let files = try await openOffline(on: device)
     XCTAssertEqual(files, Self.bothKept)
   }
