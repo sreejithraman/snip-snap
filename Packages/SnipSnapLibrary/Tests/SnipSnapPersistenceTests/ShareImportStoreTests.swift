@@ -519,6 +519,56 @@ final class ShareImportStoreTests: XCTestCase {
     XCTAssertEqual(afterImport.snips.first?.listID, reading.id)
   }
 
+  func testShareKeepsItsChosenListWhenTheLibraryRecoversBeforeSaving() async throws {
+    let fixture = try await ChosenListFixture.make(root: makeRoot())
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let failures = CountedFailures(2)
+    let reopened = try SwiftDataSyncModePersistence(
+      rootURL: fixture.libraryRoot, readHook: { try failures.check() }
+    )
+    let library = reopened.lazyActiveLibrary()
+    let firstLoad = await library.snapshot(sortedBy: .chronological)
+    XCTAssertEqual(firstLoad.lists, [.inbox])
+
+    // The import may save now or leave the request waiting for the next attempt.
+    let first = await fixture.imports.importPending(into: library)
+    let second = await fixture.imports.importPending(into: library)
+
+    XCTAssertEqual(first.imported + second.imported, 1)
+    try await fixture.assertSavedOnce(in: fixture.chosenListID)
+  }
+
+  func testShareWaitsWhileTheLibraryIsUnavailableThenReachesItsChosenList() async throws {
+    let fixture = try await ChosenListFixture.make(root: makeRoot())
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let failures = CountedFailures(1)
+    let reopened = try SwiftDataSyncModePersistence(
+      rootURL: fixture.libraryRoot, writeHook: { _ in try failures.check() }
+    )
+    let library = reopened.lazyActiveLibrary()
+
+    let failed = await fixture.imports.importPending(into: library)
+    let pending = await fixture.imports.pendingImportCount()
+    XCTAssertEqual(failed, ShareImportSummary(imported: 0, failed: 1))
+    XCTAssertEqual(pending, 1)
+
+    let retried = await fixture.imports.importPending(into: library)
+    XCTAssertEqual(retried, ShareImportSummary(imported: 1, failed: 0))
+    try await fixture.assertSavedOnce(in: fixture.chosenListID)
+  }
+
+  func testShareFallsBackToInboxWhenItsChosenListWasDeleted() async throws {
+    let fixture = try await ChosenListFixture.make(root: makeRoot())
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let library = try SwiftDataSyncModePersistence(rootURL: fixture.libraryRoot).lazyActiveLibrary()
+    _ = try await library.perform(.deleteList(id: fixture.chosenListID), sortedBy: .chronological)
+
+    let imported = await fixture.imports.importPending(into: library)
+
+    XCTAssertEqual(imported, ShareImportSummary(imported: 1, failed: 0))
+    try await fixture.assertSavedOnce(in: SnipList.inboxID)
+  }
+
   func testPendingShareImportsItsAttachmentExactlyOnce() async throws {
     let root = try makeRoot()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -619,3 +669,57 @@ final class ShareImportStoreTests: XCTestCase {
 }
 
 private struct SimulatedCrash: Error {}
+
+/// A saved library with one chosen list, and one share waiting for that list.
+private struct ChosenListFixture {
+  let root: URL
+  let libraryRoot: URL
+  let imports: ShareImportStore
+  let request: ShareImportRequest
+
+  var chosenListID: UUID { request.destinationListID }
+
+  static func make(root: URL) async throws -> ChosenListFixture {
+    let libraryRoot = root.appendingPathComponent("SyncModes", isDirectory: true)
+    let update = try await SwiftDataSyncModePersistence(rootURL: libraryRoot).lazyActiveLibrary()
+      .perform(.createList(name: "Reading", systemImage: "book"), sortedBy: .chronological)
+    guard case .listCreated(let reading) = update.outcome else {
+      throw SnipLibraryError.invalidList
+    }
+    let imports = ShareImportStore(sharedRootURL: root)
+    let request = ShareImportRequest(content: "Shared text", destinationListID: reading.id)
+    _ = try await imports.save(request)
+    return ChosenListFixture(
+      root: root, libraryRoot: libraryRoot, imports: imports, request: request
+    )
+  }
+
+  /// Checks a freshly opened library, then that another import adds nothing.
+  func assertSavedOnce(
+    in listID: UUID, file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    let library = try SwiftDataSyncModePersistence(rootURL: libraryRoot).lazyActiveLibrary()
+    let repeated = await imports.importPending(into: library)
+    XCTAssertEqual(repeated, ShareImportSummary(imported: 0, failed: 0), file: file, line: line)
+    let pending = await imports.pendingImportCount()
+    XCTAssertEqual(pending, 0, file: file, line: line)
+    let saved = try await library.checkedSnapshot(sortedBy: .chronological)
+    XCTAssertEqual(saved.snips.map(\.requestID), [request.requestID], file: file, line: line)
+    XCTAssertEqual(saved.snips.map(\.listID), [listID], file: file, line: line)
+  }
+}
+
+/// Fails the first `count` checks, then lets the rest through.
+private final class CountedFailures: Sendable {
+  private let remaining: Mutex<Int>
+
+  init(_ count: Int) { remaining = Mutex(count) }
+
+  func check() throws {
+    try remaining.withLock {
+      guard $0 > 0 else { return }
+      $0 -= 1
+      throw SnipLibraryError.storeUnavailable
+    }
+  }
+}
