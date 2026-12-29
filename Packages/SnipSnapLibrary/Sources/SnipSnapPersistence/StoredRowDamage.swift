@@ -51,11 +51,15 @@ extension StoredLibraryReader {
     }
   }
 
-  /// Checks only these entities for a missing UUID. The caller holds the store lock.
-  func missesUUID(in names: Set<String>) throws -> Bool {
+  /// Whether one of these entities has a row without a required value. `type` and `domainID` narrow
+  /// the values and rows. The caller holds the store lock.
+  func hasIncompleteRow(
+    in names: Set<String>, type: NSAttributeType? = nil, domainID: UUID? = nil
+  ) throws -> Bool {
     try read { context in
       try (Self.model?.entities ?? []).contains {
-        try names.contains($0.name ?? "") && Self.missesUUID($0, in: context)
+        try names.contains($0.name ?? "") && Self.hasRow(
+          $0, missingAnyOf: Self.requiredValues(of: $0, type: type), domainID: domainID, in: context)
       }
     }
   }
@@ -81,12 +85,18 @@ extension StoredLibraryReader {
   }
 
   private static func hasRow(
-    _ entity: NSEntityDescription, missingAnyOf keys: Set<String>, in context: NSManagedObjectContext
+    _ entity: NSEntityDescription, missingAnyOf keys: Set<String>, domainID: UUID? = nil,
+    in context: NSManagedObjectContext
   ) throws -> Bool {
     guard !keys.isEmpty else { return false }
     let request = try keyRequest(entity)
     request.predicate = NSCompoundPredicate(
       orPredicateWithSubpredicates: keys.sorted().map { NSPredicate(format: "%K == nil", $0) })
+    if let domainID, let missing = request.predicate {
+      request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+        missing, NSPredicate(format: "domainID == %@", domainID as NSUUID),
+      ])
+    }
     // A fetch of the rows leaves out the ones this looks for, so only count them.
     request.resultType = .countResultType
     let count = try context.count(for: request)
@@ -95,7 +105,7 @@ extension StoredLibraryReader {
     return count > 0
   }
 
-  private static func repeats(
+  static func repeats(
     _ keys: [String], of entity: NSEntityDescription, in context: NSManagedObjectContext
   ) throws -> Bool {
     let count = NSExpressionDescription()
@@ -160,7 +170,7 @@ extension SwiftDataSnipLibrary {
   func requireUUIDs(in records: [any PersistentModel.Type], container: ModelContainer) throws {
     guard reuse?.cache.hasIntactRows(at: reuse?.revision()) != true else { return }
     let names = Set(records.map { Schema.entityName(for: $0) })
-    guard try !checkRows(container: container, { try $0.missesUUID(in: names) }) else {
+    guard try !checkRows(container: container, { try $0.hasIncompleteRow(in: names, type: .UUIDAttributeType) }) else {
       throw SnipLibraryError.invalidStore
     }
   }
@@ -193,7 +203,7 @@ extension SwiftDataSnipLibrary {
   }
 
   /// Throws `storeUnavailable` if the store can't be checked.
-  private func checkRows<Value>(
+  func checkRows<Value>(
     container: ModelContainer, _ check: (StoredLibraryReader) throws -> Value
   ) throws -> Value {
     do {

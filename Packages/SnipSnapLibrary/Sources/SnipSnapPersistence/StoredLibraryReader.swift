@@ -181,6 +181,9 @@ final class StoredLibraryReader: Sendable {
     if skippingIncomplete {
       let name = Schema.entityName(for: StoredCloudEntityRecord.self)
       guard let entity = model?.entitiesByName[name] else { throw UnreadableRow() }
+      // An incomplete row can be the newer copy of a complete one, so neither says what was synced.
+      guard try !uniqueKeys(of: entity).contains(where: { try repeats([$0], of: entity, in: context) })
+      else { return [] }
       conditions += requiredValues(of: entity).sorted().map { NSPredicate(format: "%K != nil", $0) }
     }
     let kind = "kind" as NSString, domainID = "domainID" as NSString

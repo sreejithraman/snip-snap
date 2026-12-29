@@ -287,6 +287,40 @@ extension ICloudSyncModeCoordinatorTests {
         print("Opt-out checked: \(name)")
     }
 
+    /// One copy is older and complete, so it must not stand in for the newer one.
+    func testARevertedEditSurvivesAnOlderCopyBesideAnIncompleteRow() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        try await fixture.sync(fixture.peer)
+        let table = SyncTable.entity.rawValue
+        let row = "ZDOMAINID = x'\(snip.id.uuidString.replacingOccurrences(of: "-", with: ""))'"
+        let storeURL = await fixture.peer.storeFileURL(try await fixture.peer.snapshot().activeStore)
+        let columns = ["ZACCEPTEDDATA", "ZSHADOWDATA", "ZSYSTEMFIELDS"]
+        let older = try columns.map { column in
+            let value = try XCTUnwrap(StoreDump.strings(
+                storeURL, "SELECT quote(\(column)) FROM \(table) WHERE \(row)").first)
+            return "\(column) = \(value)"
+        }
+        try await edit(snip.id, to: "changed", on: fixture.peer)
+        try await fixture.sync(fixture.peer)
+        try StoreSQL.duplicateFirstRow(of: table, where: row, on: storeURL)
+        try StoreSQL.run([
+            "UPDATE \(table) SET \(older.joined(separator: ", ")) WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))",
+            "UPDATE \(table) SET ZLOCALREVISION = NULL "
+                + "WHERE Z_PK = (SELECT MIN(Z_PK) FROM \(table) WHERE \(row))",
+        ], on: storeURL)
+
+        let mode = fixture.mode(for: fixture.peer)
+        let off = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(off.state, .off)
+        try await edit(snip.id, to: snip.content, on: fixture.peer)
+        _ = try await mode.enableOrRetry()
+        let synced = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(synced.snips.map(\.content).sorted(), ["changed", snip.content])
+    }
+
     /// Repeats a row in the peer's sync store, and returns the store's file.
     @discardableResult
     private func repeatRow(
@@ -480,15 +514,17 @@ extension ICloudSyncModeCoordinatorTests {
         }
         let repeated = try await library.recoverySnapshot(in: scope)
         XCTAssertEqual(repeated.pendingSnips, [review])
-        let lastCopy = "Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
-        let payload = try XCTUnwrap(StoreDump.strings(
-            storeURL, "SELECT quote(ZPAYLOAD) FROM \(table) WHERE \(lastCopy)").first)
-        try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = x'7B' WHERE \(lastCopy)"], on: storeURL)
-        do {
-            _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
-            XCTFail("Copies that disagree can't be settled")
-        } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(error)") }
-        try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = \(payload) WHERE \(lastCopy)"], on: storeURL)
+        for table in [SyncTable.recovery.rawValue, SyncTable.conflict.rawValue] {
+            let lastCopy = "Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
+            let payload = try XCTUnwrap(StoreDump.strings(
+                storeURL, "SELECT quote(ZPAYLOAD) FROM \(table) WHERE \(lastCopy)").first)
+            try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = x'7B' WHERE \(lastCopy)"], on: storeURL)
+            do {
+                _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
+                XCTFail("\(table): copies that disagree can't be settled")
+            } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(table): \(error)") }
+            try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = \(payload) WHERE \(lastCopy)"], on: storeURL)
+        }
         _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
         let settled = try await library.recoverySnapshot(in: scope)
         XCTAssertEqual(settled.needsAttentionCount, 0)

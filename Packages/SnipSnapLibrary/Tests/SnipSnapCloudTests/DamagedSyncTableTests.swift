@@ -185,6 +185,76 @@ extension CloudAttachmentTransferTests {
     }
     let shown = try await client.library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(shown.snips.map(\.id), [client.snipID])
+
+    let (creator, uncached) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try StoreSQL.run(["DROP TABLE \(SyncTable.text.rawValue)"], on: uncached.storeURL)
+    let snips = try await uncached.library.checkedSnapshot(sortedBy: .manual).snips
+    let attachment = try XCTUnwrap(snips.first?.attachments.first)
+    let opened = try await downloads(for: uncached).prepare(attachmentID: attachment.id, for: .open)
+    XCTAssertEqual(try Data(contentsOf: opened).count, Int(attachment.byteCount))
+  }
+
+  func testUndoingADeleteIsRefusedWhenARecordItReadsMissesItsID() async throws {
+    for table in [SyncTable.entity, .pendingDelete] {
+      let client = try await makeClientWithARow(in: table)
+      defer { try? FileManager.default.removeItem(at: client.root) }
+      try await SyncTable.enrollment.addRowIfEmpty(to: client.library, at: client.storeURL,
+        namespaceKey: client.namespace.namespaceKey, snipID: client.snipID)
+      let before = try await client.library.checkedSnapshot(sortedBy: .manual)
+      _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual)
+      try StoreSQL.run(["UPDATE \(table.rawValue) SET ZDOMAINID = NULL"], on: client.storeURL)
+      try await assertRefused(client, "\(table): undo") {
+        _ = try await client.library.perform(.undoDelete(snips: before.snips), sortedBy: .manual)
+      }
+      print("Undo checked: \(table)")
+    }
+  }
+
+  /// A transport that sends only when asked has no gate of its own.
+  func testAStoreDamagedJustBeforeAnExplicitSendIsNotSent() async throws {
+    var damagedBeforeSending = 0
+    for call in 1...4 {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent("ExplicitSend-\(UUID().uuidString)")
+      defer { try? FileManager.default.removeItem(at: root) }
+      let collection = CloudCollectionDescriptor.fresh(ownerName: "owner")
+      let namespace = collection.namespace(cloudScope: "private", accountLineage: "account")
+      let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+      try await persistence.seedEmptyActiveStore(namespace: namespace.binding)
+      let storeURL = await persistence.storeFileURL(try await persistence.snapshot().activeStore)
+      let transport = FakeCloudRecordTransport(server: FakeCloudServer(), namespace: namespace)
+      let sends = { @Sendable in
+        await transport.events().filter { if case .sent = $0 { true } else { false } }.count
+      }
+      let callsLeft = Mutex<Int?>(nil)
+      let sentAtDamage = Mutex<Int?>(nil)
+      let driver = CloudFullRecordCollectionSyncDriver(
+        persistence: persistence, makeTransport: { _ in transport },
+        beforeRecordWork: { _ in
+          let isDue = callsLeft.withLock { left in
+            left = left.map { $0 - 1 }
+            return left == 0
+          }
+          guard isDue else { return }
+          let sent = await sends()
+          sentAtDamage.withLock { $0 = sent }
+          try StoreSQL.duplicateFirstRow(of: "ZSTOREDSNIPRECORD", on: storeURL)
+        })
+      let context = CloudCollectionSyncContext(
+        namespace: namespace, metadataZone: collection.metadataZone, payloadZone: collection.payloadZone)
+      _ = try await driver.fetch(context)
+      _ = try await persistence.activeLibrary().perform(.add(
+        content: "Queued", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+      callsLeft.withLock { $0 = call }
+      _ = try? await driver.send(context)
+      guard let sent = sentAtDamage.withLock({ $0 }) else { continue }
+      let sentAfter = await sends()
+      XCTAssertEqual(sentAfter, sent, "Damaged at check \(call)")
+      if sent == 0 { damagedBeforeSending += 1 }
+    }
+    XCTAssertGreaterThan(damagedBeforeSending, 0)
+    print("Explicit send checked: \(damagedBeforeSending)")
   }
 
   /// Backups download files that aren't on this device yet.

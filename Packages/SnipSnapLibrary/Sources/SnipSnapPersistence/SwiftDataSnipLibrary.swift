@@ -588,7 +588,17 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private func pruneAttachmentFiles(
     retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
   ) {
-    guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context) else { return }
+    // Reads leave out a review or file record without its text, and its file would look unused.
+    let records = Set([
+      Schema.entityName(for: StoredCloudRecoveryEvent.self),
+      Schema.entityName(for: StoredAttachmentRecord.self),
+    ])
+    guard let container,
+      (try? checkRows(container: container) {
+        try $0.hasIncompleteRow(in: records, type: .stringAttributeType)
+      }) == false,
+      let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context)
+    else { return }
     // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only
     // removes records that a snip used, so these are still stored.
     let linkedIDs = Set(loaded.state.snips.flatMap(\.attachments).map(\.id))

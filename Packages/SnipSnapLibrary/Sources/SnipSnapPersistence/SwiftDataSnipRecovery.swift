@@ -250,13 +250,20 @@ extension SwiftDataSnipLibrary {
       let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
         .filter { $0.id == conflictID }
       guard let conflict = conflicts.first else { throw SnipLibraryError.recoveryChanged }
-      guard conflicts.allSatisfy({ $0.kind == conflict.kind && $0.domainID == conflict.domainID })
-      else { throw SnipLibraryError.invalidStore }
+      guard conflicts.allSatisfy({
+        $0.kind == conflict.kind && $0.domainID == conflict.domainID && $0.format == conflict.format
+          && $0.payload == conflict.payload
+      }) else { throw SnipLibraryError.invalidStore }
 
       let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
       var state = loaded.state
       var waiting: WaitingSnipChange?
       if case .snip(let recovery) = review.recovery {
+        // A waiting change without a required value looks as if nothing waits.
+        let entity = Schema.entityName(for: StoredCloudEntityRecord.self)
+        guard try !checkRows(container: container, {
+          try $0.hasIncompleteRow(in: [entity], domainID: recovery.currentSnipID)
+        }) else { throw SnipLibraryError.invalidStore }
         waiting = try Self.waitingChanges(
           snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, skipsDamage: false,
           context: context

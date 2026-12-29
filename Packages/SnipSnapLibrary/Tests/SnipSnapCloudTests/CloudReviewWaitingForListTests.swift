@@ -1,5 +1,6 @@
 import Foundation
 import SnipSnapCore
+import SnipSnapTestSupport
 import SwiftData
 import XCTest
 
@@ -290,6 +291,27 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     } catch SnipLibraryError.invalidStore {}
     let kept = try await library.recoverySnapshot(in: scope)
     XCTAssertEqual(kept.pendingSnips, [waiting.review])
+  }
+
+  /// Such a row looks as if nothing waits, and the list's arrival would undo the choice.
+  func testAWaitingChangeWithoutAValueKeepsItsReviewUnsettled() async throws {
+    let waiting = try await makeWaitingReview()
+    let url = waiting.second.url
+    let table = "ZSTOREDCLOUDENTITYRECORD"
+    let row = "ZDOMAINID = x'\(waiting.snipID.uuidString.replacingOccurrences(of: "-", with: ""))'"
+    for column in ["ZID", "ZRECORDNAME", "ZISDEFERRED"] {
+      let value = try XCTUnwrap(StoreDump.strings(url, "SELECT quote(\(column)) FROM \(table) WHERE \(row)").first)
+      try StoreSQL.run(["UPDATE \(table) SET \(column) = NULL WHERE \(row)"], on: url)
+      let library = try makeDevice(url, server: waiting.server).library
+      do {
+        _ = try await library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+        XCTFail("\(column): a hidden change can't take the choice")
+      } catch SnipLibraryError.invalidStore {}
+      let kept = try await library.recoverySnapshot(in: scope)
+      XCTAssertEqual(kept.pendingSnips, [waiting.review], column)
+      try StoreSQL.run(["UPDATE \(table) SET \(column) = \(value) WHERE \(row)"], on: url)
+      print("Hidden waiting change checked: \(column)")
+    }
   }
 
   private func assertList(

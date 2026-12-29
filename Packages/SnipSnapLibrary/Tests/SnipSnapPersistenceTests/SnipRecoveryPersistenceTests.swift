@@ -365,6 +365,19 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
       XCTAssertTrue(edited.didChange)
       XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
 
+      // Reads leave out a review without its text, so its file looks unused.
+      let events = "ZSTOREDCLOUDRECOVERYEVENT"
+      for column in ["ZID", "ZNAMESPACEKEY", "ZEVENTKEY"] {
+        let value = try XCTUnwrap(
+          StoreDump.strings(location.store, "SELECT quote(\(column)) FROM \(events)").first)
+        try StoreSQL.run(["UPDATE \(events) SET \(column) = NULL"], on: location.store)
+        let damaged = try SwiftDataSnipLibrary(storeURL: location.store)
+        _ = try await damaged.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), column)
+        try StoreSQL.run(["UPDATE \(events) SET \(column) = \(value)"], on: location.store)
+        print("Prune checked: \(column)")
+      }
+
       _ = try await store.resolveRecovery(recoveredID, in: scope, choice: choice)
       _ = try await store.perform(.pruneAttachments(retaining: []), sortedBy: .manual)
       XCTAssertEqual(FileManager.default.fileExists(atPath: file.path), choice == .keepBoth)
