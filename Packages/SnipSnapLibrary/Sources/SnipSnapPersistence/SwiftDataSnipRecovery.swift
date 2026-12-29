@@ -68,7 +68,8 @@ extension SwiftDataSnipLibrary {
     namespaceKey: CloudSyncNamespaceKey
   ) async throws {
     let (reviews, conflicts) = try recoveryReviewTransfer(namespaceKey: source.rawValue)
-    try await candidate.importRecoveryReviews(reviews, conflicts: conflicts, namespaceKey: namespaceKey.rawValue)
+    try await candidate.importRecoveryReviews(
+      reviews, conflicts: conflicts, attachmentsAt: attachmentRootURL, namespaceKey: namespaceKey.rawValue)
   }
 
   private func recoveryReviewTransfer(
@@ -97,12 +98,14 @@ extension SwiftDataSnipLibrary {
   }
 
   private func importRecoveryReviews(
-    _ reviews: [StoredSnipRecoveryReview], conflicts: [CloudConflictInput], namespaceKey: String
+    _ reviews: [StoredSnipRecoveryReview], conflicts: [CloudConflictInput], attachmentsAt sourceRoot: URL,
+    namespaceKey: String
   ) throws {
     guard !reviews.isEmpty else { return }
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
+    try copyFiles(ofPending: reviews, from: sourceRoot)
     let context = Self.makeContext(container: container)
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for conflict in conflicts {
@@ -114,6 +117,28 @@ extension SwiftDataSnipLibrary {
     try afterMutationBeforeSave()
     try lock.check()
     try context.save()
+  }
+
+  /// A pending review can hold the only use of a file, which the library transfer then leaves behind.
+  private func copyFiles(ofPending reviews: [StoredSnipRecoveryReview], from sourceRoot: URL) throws {
+    for review in reviews {
+      guard case .snip(let item) = review.recovery, item.state == .pending else { continue }
+      for attachment in item.recovered.attachments
+      where !attachment.relativePath.hasPrefix("CloudDownloads/") {
+        let source = try CloudAttachmentCacheFiles.validatedChild(
+          relativePath: attachment.relativePath, root: sourceRoot)
+        let destination = try attachmentURL(relativePath: attachment.relativePath)
+        guard FileManager.default.fileExists(atPath: source.path),
+          !FileManager.default.fileExists(atPath: destination.path)
+        else { continue }
+        let directory = destination.deletingLastPathComponent()
+        try DurableFile.createDirectory(directory)
+        _ = try AttachmentFileIO.copyRegularFile(
+          from: source, to: destination, expectedByteCount: attachment.byteCount)
+        try DurableFile.syncFile(destination)
+        try DurableFile.syncDirectory(directory)
+      }
+    }
   }
 
   /// Whether a conflict has no recovery review for the user to settle it with. Settling removes both
