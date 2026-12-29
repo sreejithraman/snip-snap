@@ -16,11 +16,6 @@ struct CloudFullAttachmentBatchPlanner {
   private let publicationByPayloadIdentity: [CloudTextStorageIdentity: CloudAttachmentPublication]
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
-  private let publicationByAttachment: [UUID: CloudAttachmentPublication]
-  private var filesOfRestoredSnips: Set<UUID> = []
-  /// Files Undo kept on their snip (ADR 0023) that iCloud deleted, or may have. They upload
-  /// again under the same record ID, so a record iCloud still holds is updated, not duplicated.
-  private var uploadingAgain: Set<UUID> = []
 
   init(
     dataZone: CloudZoneID,
@@ -36,10 +31,6 @@ struct CloudFullAttachmentBatchPlanner {
     self.payloadZone = payloadZone
     self.outboundOperations = outboundOperations
     self.sentItemResults = sentItemResults
-    publicationByAttachment = Dictionary(
-      storage.publications.map { ($0.metadata.attachmentID, $0) },
-      uniquingKeysWith: { first, _ in first }
-    )
     publicationByMetadataIdentity = Dictionary(
       storage.publications.map { ($0.metadataIdentity, $0) },
       uniquingKeysWith: { first, _ in first }
@@ -54,73 +45,7 @@ struct CloudFullAttachmentBatchPlanner {
     )
   }
 
-  /// Decides which files upload again. Each file follows its own result. One without a result
-  /// uploads again when iCloud deleted its snip, because its own deletion can still arrive.
-  /// Call before `reduce`, which then skips those files.
-  mutating func keepFiles(
-    on snips: [Snip], restored: Set<UUID>, accepted: Set<UUID>, results: [CloudFetchItemResult]
-  ) -> [CloudAttachmentTransition] {
-    var held: Set<CloudRecordID> = []
-    var deleted: Set<CloudRecordID> = []
-    for result in results {
-      switch result {
-      case .record(let snapshot): held.insert(snapshot.id)
-      case .deleted(let id): deleted.insert(id)
-      case .failed: break
-      }
-    }
-    for case .unknownItem(let id) in sentItemResults.values { deleted.insert(id) }
-    filesOfRestoredSnips = Set(snips.filter { snip in
-      // Undo after a confirmed deletion leaves a snip that iCloud doesn't hold.
-      restored.contains(snip.id)
-        || !accepted.contains(snip.id) && !held.contains(.snip(snip.id, in: dataZone))
-    }.flatMap { $0.attachments.map(\.id) })
-    var transitions: [CloudAttachmentTransition] = []
-    for snip in snips where restored.contains(snip.id) {
-      let snipWasDeleted = deleted.contains(.snip(snip.id, in: dataZone))
-      for file in snip.attachments.compactMap({ publicationByAttachment[$0.id] }) {
-        let id = CloudAttachmentRecordCodec.recordID(file.metadataIdentity)
-        guard let shadowData = file.metadataShadowData,
-          deleted.contains(id) || snipWasDeleted && !held.contains(id)
-        else { continue }
-        uploadingAgain.insert(file.metadata.attachmentID)
-        transitions.append(.metadataConflict(
-          attachmentID: file.metadata.attachmentID,
-          expectedRevision: file.revision,
-          shadowData: shadowData,
-          systemFields: (try? CloudRecordShadow(data: shadowData))?.systemFields ?? Data(),
-          uploadsAgain: true
-        ))
-      }
-    }
-    return transitions
-  }
-
-  /// Whether no deletion sent before Undo can still arrive for these files.
-  func showsFilesInCloud(of snip: Snip) -> Bool {
-    snip.attachments.allSatisfy { attachment in
-      guard let file = publicationByAttachment[attachment.id], file.metadataShadowData != nil,
-        !uploadingAgain.contains(attachment.id), file.lastFailure?.retriesAutomatically != false
-      else { return true }
-      switch sentItemResults[CloudAttachmentRecordCodec.recordID(file.metadataIdentity)] {
-      case .saved, .conflict: return true
-      case .failed(_, let failure): return !failure.isRetryable
-      case .deleted, .unknownItem: return false
-      // A send without this file has it waiting for its new payload, or held by a failed read.
-      case nil: return !outboundOperations.isEmpty && file.payloadAccepted
-      }
-    }
-  }
-
-  private func isUploadingAgain(_ id: CloudRecordID?) -> Bool {
-    guard let identity = id.map(CloudFullSyncPersistence.storageIdentity),
-      let file = publicationByMetadataIdentity[identity] ?? publicationByPayloadIdentity[identity]
-    else { return false }
-    return uploadingAgain.contains(file.metadata.attachmentID)
-  }
-
   func reduce(_ result: CloudFetchItemResult) throws -> Result {
-    if isUploadingAgain(result.id) { return .handled(nil) }
     switch result {
     case .record(let snapshot):
       return try reduceRecord(snapshot)
@@ -215,12 +140,6 @@ struct CloudFullAttachmentBatchPlanner {
     let identity = CloudFullSyncPersistence.storageIdentity(id)
     let operation = outboundOperations[id]
     if let local = publicationByMetadataIdentity[identity] {
-      // A file Undo restored waits to upload again, so this is the deletion Undo answered.
-      if local.metadataShadowData == nil,
-        local.uploadsAgain || filesOfRestoredSnips.contains(local.metadata.attachmentID)
-      {
-        return .handled(nil)
-      }
       if operation == nil {
         return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
       }

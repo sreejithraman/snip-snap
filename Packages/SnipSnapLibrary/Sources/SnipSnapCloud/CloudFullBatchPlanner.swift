@@ -84,7 +84,7 @@ struct CloudFullBatchPlanner {
     let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
       ($0.metadata.attachmentID, $0)
     })
-    var attachmentPlanner = CloudFullAttachmentBatchPlanner(
+    let attachmentPlanner = CloudFullAttachmentBatchPlanner(
       dataZone: dataZone,
       payloadZone: payloadZone,
       attachmentOperationIDs: normalized.attachmentOperationIDs,
@@ -164,11 +164,7 @@ struct CloudFullBatchPlanner {
         replannedDeleteConflictIDs.insert(id)
       }
     }
-    var attachmentTransitions = attachmentPlanner.keepFiles(
-      on: local.snips, restored: restoredSnipIDs,
-      accepted: Set(allAccepted.lazy.filter { $0.reference.kind == .snip }.map(\.reference.domainID)),
-      results: results.map(\.fetchResult)
-    )
+    var attachmentTransitions: [CloudAttachmentTransition] = []
     var resolvedFetchIDs: Set<CloudRecordID> = []
     let entityResults = try results.filter { normalizedItem in
       let result = normalizedItem.fetchResult
@@ -250,8 +246,7 @@ struct CloudFullBatchPlanner {
       }
     }
     let withdrawnDeleteIdentities = withdrawnDeletes(
-      items: items, sentItemResults: normalized.sentItemResults, attachmentPlanner: attachmentPlanner
-    )
+      items: items, sentItemResults: normalized.sentItemResults)
     if !movedByDeletedList.isEmpty {
       // One event per batch: the commit keys recovery events by batch.
       recoveryInputs.append(try CloudFullSyncPersistence.deletedListPlacementInput(
@@ -411,33 +406,21 @@ struct CloudFullBatchPlanner {
     )
   }
 
-  /// Snips that are here while their own deletion is queued. Undo restored them (ADR 0023).
-  var restoredSnipIDs: Set<UUID> {
-    let queued = Set(stored.pendingDeletes.lazy.filter { $0.reference.kind == .snip }.map(\.reference.domainID))
-    return queued.isEmpty ? [] : queued.intersection(local.snips.map(\.id))
-  }
-
-  /// Deletions of restored snips that can no longer arrive, because iCloud still holds the snip
-  /// and its files. A review can stay open for long, so it doesn't keep the deletion queued.
+  /// Queued deletions of snips Undo restored (ADR 0023) that can no longer arrive, because iCloud
+  /// still holds the snip. A review can stay open for long, so it doesn't keep one queued.
   private func withdrawnDeletes(
-    items: [CloudFullBatchItem],
-    sentItemResults: [CloudRecordID: CloudSendItemResult],
-    attachmentPlanner: CloudFullAttachmentBatchPlanner
+    items: [CloudFullBatchItem], sentItemResults: [CloudRecordID: CloudSendItemResult]
   ) -> [CloudTextStorageIdentity] {
-    let restored = restoredSnipIDs
     let reviewed = Set(items.filter { $0.conflict != nil }.map(\.accepted.reference))
       .union(stored.conflicts.map(\.reference))
-    let removed = Set(items.filter { $0.acceptedAction == .remove }.map(\.accepted.reference))
     return stored.pendingDeletes.filter { pending in
-      guard pending.reference.kind == .snip, restored.contains(pending.reference.domainID),
-        !removed.contains(pending.reference),
-        let snip = local.snips.first(where: { $0.id == pending.reference.domainID })
+      guard pending.reference.kind == .snip,
+        local.snips.contains(where: { $0.id == pending.reference.domainID })
       else { return false }
-      let isInCloud = switch sentItemResults[CloudFullSyncPersistence.recordID(pending.identity)] {
+      return switch sentItemResults[CloudFullSyncPersistence.recordID(pending.identity)] {
       case .saved, .conflict: true
       default: reviewed.contains(pending.reference)
       }
-      return isInCloud && attachmentPlanner.showsFilesInCloud(of: snip)
     }.map(\.identity)
   }
 

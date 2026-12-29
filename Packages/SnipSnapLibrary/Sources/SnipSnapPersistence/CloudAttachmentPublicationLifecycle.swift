@@ -132,11 +132,7 @@ struct CloudAttachmentPublicationLifecycle {
   var isPayloadAccepted: Bool { acceptedPayload != nil }
 
   /// CloudKit accepted metadata at least once and may still hold it after a local edit.
-  var hasPublishedMetadata: Bool { metadataRecord != .unrecorded && !uploadsAgain }
-
-  /// Undo restored this file after CloudKit deleted its metadata, and its new upload isn't
-  /// accepted yet. Stored as system fields without a shadow, which no other state writes.
-  var uploadsAgain: Bool { metadataRecord.shadowData == nil && metadataRecord.systemFields != nil }
+  var hasPublishedMetadata: Bool { metadataRecord != .unrecorded }
 
   var isMetadataAccepted: Bool {
     guard case .published = upload else { return false }
@@ -216,7 +212,7 @@ struct CloudAttachmentPublicationLifecycle {
   /// publication and return any additional accepted payload for blocked cleanup.
   mutating func replacePayload(
     with identity: CloudTextStorageIdentity,
-    queuedUpload: String?
+    queuedUpload: String
   ) -> CloudAttachmentOwedCleanup? {
     var owedCleanup: CloudAttachmentOwedCleanup?
     switch upload {
@@ -245,7 +241,6 @@ struct CloudAttachmentPublicationLifecycle {
 
   mutating func removeLocally() -> CloudAttachmentLocalRemoval {
     presence = .removed
-    if uploadsAgain { metadataRecord = .unrecorded }
     failure = nil
     revision += 1
     switch upload {
@@ -387,34 +382,6 @@ struct CloudAttachmentPublicationLifecycle {
       throw CloudAttachmentStorageError.staleTransition
     }
     return payloadCleanupsAfterMetadataDeletion
-  }
-
-  /// Uploads a file again after CloudKit deleted its metadata. Another device may have removed the
-  /// payload, so a file with local bytes gets a new one. Returns an accepted payload that is
-  /// owed a blocked cleanup.
-  mutating func uploadAgain(
-    localSource: String?,
-    deletedSystemFields: Data,
-    expectedRevision: UInt64
-  ) throws -> CloudAttachmentOwedCleanup? {
-    try requireRevision(expectedRevision)
-    presence = .present(localSource: localSource)
-    metadataRecord = CloudAttachmentAcceptedRecord(shadowData: nil, systemFields: deletedSystemFields)
-    failure = nil
-    revision += 1
-    guard let payload = acceptedPayload else { return nil }
-    guard localSource != nil else {
-      upload = .metadataPending(payload: payload)
-      return nil
-    }
-    return replacePayload(
-      with: CloudTextStorageIdentity(
-        zoneName: payloadIdentity.zoneName,
-        ownerName: payloadIdentity.ownerName,
-        recordName: UUID().uuidString.lowercased()
-      ),
-      queuedUpload: nil
-    )
   }
 
   /// Adopts the server's metadata after a delete conflict, so the delete retries from it.

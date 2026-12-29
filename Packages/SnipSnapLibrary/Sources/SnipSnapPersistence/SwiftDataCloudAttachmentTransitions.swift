@@ -48,8 +48,7 @@ extension SwiftDataSnipLibrary {
           legacyOrderSnips.insert(metadata.snipID)
           if let row { legacyOrderSnips.insert(row.snipID) }
         }
-      case .metadataConflict(let attachmentID, _, _, _, let uploadsAgain)
-        where resolveMetadata != nil || uploadsAgain == true:
+      case .metadataConflict(let attachmentID, _, _, _) where resolveMetadata != nil:
         materializedAttachmentIDs.insert(attachmentID)
       case .metadataUnknown(let attachmentID, _, let replacementAttachmentID, _):
         materializedAttachmentIDs.insert(attachmentID)
@@ -272,23 +271,9 @@ extension SwiftDataSnipLibrary {
         ) {
           cleanupQueue.queue(owedCleanup)
         }
-      case .metadataConflict(
-        let attachmentID, let expected, let shadow, let systemFields, let uploadsAgain
-      ):
+      case .metadataConflict(let attachmentID, let expected, let shadow, let systemFields):
         guard let row = byAttachment[attachmentID] else {
           throw CloudAttachmentStorageError.staleTransition
-        }
-        if uploadsAgain == true {
-          // A removed row has forgotten its source. The restored attachment still names it.
-          let source = storedAttachments[attachmentID]?.first?.relativePath
-          if let owedCleanup = try row.lifecycle.uploadAgain(
-            localSource: source.flatMap { $0.hasPrefix("CloudDownloads/") ? nil : $0 },
-            deletedSystemFields: systemFields,
-            expectedRevision: expected
-          ) {
-            cleanupQueue.queue(owedCleanup, blockedBy: attachmentID)
-          }
-          continue
         }
         let priorShadow = row.metadataShadowData
         try row.lifecycle.recordMetadataConflict(

@@ -57,8 +57,6 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
   package let payloadShadowData: Data?
   package let metadataAccepted: Bool
   package let metadataShadowData: Data?
-  /// Undo restored this file, and iCloud hasn't accepted its new upload.
-  package let uploadsAgain: Bool
   package let priorPayloadIdentity: CloudTextStorageIdentity?
   package let priorPayloadShadowData: Data?
   package let lastFailure: CloudAttachmentFailure?
@@ -74,7 +72,6 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
     payloadShadowData: Data?,
     metadataAccepted: Bool,
     metadataShadowData: Data?,
-    uploadsAgain: Bool = false,
     priorPayloadIdentity: CloudTextStorageIdentity? = nil,
     priorPayloadShadowData: Data? = nil,
     lastFailure: CloudAttachmentFailure? = nil,
@@ -89,7 +86,6 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
     self.payloadShadowData = payloadShadowData
     self.metadataAccepted = metadataAccepted
     self.metadataShadowData = metadataShadowData
-    self.uploadsAgain = uploadsAgain
     self.priorPayloadIdentity = priorPayloadIdentity
     self.priorPayloadShadowData = priorPayloadShadowData
     self.lastFailure = lastFailure
@@ -235,14 +231,11 @@ package enum CloudAttachmentTransition: Codable, Equatable, Sendable {
     shadowData: Data,
     systemFields: Data
   )
-  /// `uploadsAgain` is set for a file Undo kept after iCloud deleted its metadata: it uploads as
-  /// new. Earlier versions ignore it and keep the file with the shadow given here.
   case metadataConflict(
     attachmentID: UUID,
     expectedRevision: UInt64,
     shadowData: Data,
-    systemFields: Data,
-    uploadsAgain: Bool? = nil
+    systemFields: Data
   )
   case payloadCollision(
     attachmentID: UUID,
