@@ -18,33 +18,50 @@ extension CloudFullSyncPersistence {
   func prepareCorruptShadowRecovery() async throws {
     let snapshot = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     let archives = corruptShadowRecovery(in: snapshot).unresolvedArchives
-    let candidates = try archives.map { value in
-      CloudCorruptShadowRecoveryCandidate(archive: value, accepted: try acceptedCorruptShadow(value))
+    let candidates = archives.map { value in
+      CloudCorruptShadowRecoveryCandidate(archive: value, accepted: try? acceptedCorruptShadow(value))
     }
     try await library.beginCorruptCloudShadowRecovery(namespaceKey: namespaceKey, candidates: candidates)
   }
 
-  /// A recovery row is valid only for a canonical record in this metadata zone.
+  /// A recovery row is valid only for a canonical record in this metadata zone. Bytes that name
+  /// no record leave that to the row's own identity.
   static func isValidCorruptShadowRevision(_ value: CloudStoredQuarantine, dataZone: CloudZoneID) -> Bool {
+    let canonicalID: CloudRecordID = switch value.reference.kind {
+    case .snip: .snip(value.reference.domainID, in: dataZone)
+    case .list: .list(value.reference.domainID, in: dataZone)
+    }
+    guard value.identity == Self.storageIdentity(canonicalID) else { return false }
+    guard let archived = try? archivedSnapshot(value) else { return true }
+    return archived.id == canonicalID
+  }
+
+  /// Whether the archive is the version `base` holds, however iCloud encoded either.
+  static func holdsSameContent(_ archive: CloudStoredQuarantine, as base: CloudAcceptedEntity) -> Bool {
     do {
-      let shadow = try CloudRecordShadow(data: value.payload)
-      let snapshot = try CloudKitRecordMapper.snapshot(shadow.record())
-      guard snapshot.id.zone == dataZone,
-        Self.storageIdentity(snapshot.id) == value.identity
-      else { return false }
-      switch value.reference.kind {
+      let archived = try archivedSnapshot(archive)
+      switch archive.reference.kind {
       case .snip:
-        let record = try CloudFullRecordCodec.snip(from: snapshot)
-        _ = try Self.snipFields(record)
-        return record.domainID == value.reference.domainID && record.binding == .canonical
+        return try sameSnipFields(snipFields(CloudFullRecordCodec.snip(from: archived)), snipFields(snipRecord(base)))
       case .list:
-        let record = try CloudFullRecordCodec.list(from: snapshot)
-        _ = try Self.listFields(record)
-        return record.domainID == value.reference.domainID && record.binding == .canonical
+        return try sameListFields(listFields(CloudFullRecordCodec.list(from: archived)), listFields(listRecord(base)))
       }
     } catch {
       return false
     }
+  }
+
+  /// Archives the accepted records that cannot be read, so the next fetch recovers them.
+  /// Returns whether there were any.
+  func setAsideUnreadableRecords(in stored: CloudFullStorageSnapshot) async throws -> Bool {
+    let unreadable = (stored.readyEntities + stored.deferredEntities).filter { value in
+      switch value.reference.kind {
+      case .snip: (try? Self.snipFields(Self.snipRecord(value))) == nil
+      case .list: (try? Self.listFields(Self.listRecord(value))) == nil
+      }
+    }
+    try await library.quarantineCorruptCloudEntities(namespaceKey: namespaceKey, values: unreadable)
+    return !unreadable.isEmpty
   }
 
   /// Moves recovering archives to resolved after a clean first fetch.
@@ -76,10 +93,12 @@ extension CloudFullSyncPersistence {
     ))
     let observed = Set(fetched.items.compactMap(\.id))
       .union((inventory?.observed ?? []).map(Self.recordID))
+    // Several archives can belong to one record.
+    var handled = observed.union(unpreparedIDs)
     let absent = inventory?.canProveAbsence == true
       && Self.isCleanInitialMetadataFetch(batch, dataZone: dataZone)
       ? recovery.recoveringArchives.map { Self.recordID($0.identity) }
-        .filter { !observed.contains($0) && !unpreparedIDs.contains($0) }
+        .filter { handled.insert($0).inserted }
       : []
     return .fetched(CloudFetchedBatch(id: fetched.id,
       items: applicable + absent.map(CloudFetchItemResult.deleted),
@@ -101,18 +120,24 @@ extension CloudFullSyncPersistence {
     return fetched.engineState?.requiresInitialFetch == false && completedZones.contains(dataZone)
   }
 
-  private func acceptedCorruptShadow(_ value: CloudStoredQuarantine) throws -> CloudAcceptedEntityInput {
+  private static func archivedSnapshot(_ value: CloudStoredQuarantine) throws -> CloudRecordSnapshot {
     let shadow = try CloudRecordShadow(data: value.payload)
     let mapped = try CloudKitRecordMapper.snapshot(shadow.record())
-    let snapshot = CloudRecordSnapshot(id: mapped.id, recordType: mapped.recordType,
+    return CloudRecordSnapshot(id: mapped.id, recordType: mapped.recordType,
       schemaVersion: mapped.schemaVersion, routingFields: mapped.routingFields,
       encryptedFields: mapped.encryptedFields, assetFields: mapped.assetFields,
       shadow: shadow, completeness: mapped.completeness)
+  }
+
+  private func acceptedCorruptShadow(_ value: CloudStoredQuarantine) throws -> CloudAcceptedEntityInput {
+    let snapshot = try Self.archivedSnapshot(value)
     switch value.reference.kind {
     case .snip:
       return try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.snip(from: snapshot), snapshot: snapshot)
     case .list:
-      return try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.list(from: snapshot), snapshot: snapshot)
+      let record = try CloudFullRecordCodec.list(from: snapshot)
+      _ = try Self.listFields(record)
+      return try CloudFullBatchPlanner.acceptedInput(record, snapshot: snapshot)
     }
   }
 }

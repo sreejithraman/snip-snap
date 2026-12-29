@@ -221,9 +221,10 @@ package struct CloudStoredQuarantine: Equatable, Sendable {
 
 package struct CloudCorruptShadowRecoveryCandidate: Sendable {
   package let archive: CloudStoredQuarantine
-  package let accepted: CloudAcceptedEntityInput
+  /// The archived revision as accepted metadata, or nil when its bytes cannot be read.
+  package let accepted: CloudAcceptedEntityInput?
 
-  package init(archive: CloudStoredQuarantine, accepted: CloudAcceptedEntityInput) {
+  package init(archive: CloudStoredQuarantine, accepted: CloudAcceptedEntityInput?) {
     self.archive = archive
     self.accepted = accepted
   }

@@ -72,13 +72,19 @@ struct CloudFullBatchPlanner {
   func plan(
     _ batch: CloudSyncBatch,
     inventorySource: CloudSyncBatch,
-    blockedReplayIDs: Set<CloudRecordID>,
+    recovery: CloudCorruptShadowRecovery,
     outbound: CloudOutboundBatch?,
     rawBatchData: Data
   ) throws -> CloudFullBatchCommit {
     let allAccepted = stored.readyEntities + stored.deferredEntities
     let byReference = Dictionary(uniqueKeysWithValues: allAccepted.map { ($0.reference, $0) })
     let byIdentity = Dictionary(uniqueKeysWithValues: allAccepted.map { ($0.identity, $0) })
+    let localReferences = Set(local.snips.map { CloudEntityReference(kind: .snip, domainID: $0.id) })
+      .union(local.lists.map { CloudEntityReference(kind: .list, domainID: $0.id) })
+    let blockedReplayIDs = recovery.unpreparedRecordIDs
+    let unknownBases = recovery.unknownBases(accepted: byReference,
+      missingWithQueuedDelete: Set(stored.pendingDeletes.map(\.reference)).subtracting(localReferences))
+    let unknownByIdentity = Dictionary(uniqueKeysWithValues: unknownBases.values.map { ($0.identity, $0) })
     var items: [CloudFullBatchItem] = []
     let normalized = try normalize(batch, outbound: outbound, rawBatchData: rawBatchData)
     let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
@@ -119,6 +125,9 @@ struct CloudFullBatchPlanner {
     let pendingDeletes = Dictionary(uniqueKeysWithValues:
       stored.pendingDeletes.map { ($0.reference, $0) }
     )
+    // Without a readable base nothing shows that iCloud still holds the version deleted here, so
+    // its record comes back and the queued deletion is dropped.
+    let standingDeletes = Set(pendingDeletes.keys).subtracting(unknownBases.keys)
     let initialFetchStep = CloudFullInitialFetchStep(
       inventorySource, startsWithoutToken: expectedEngine == nil, dataZone: dataZone
     )
@@ -211,7 +220,8 @@ struct CloudFullBatchPlanner {
           local: local,
           accepted: byReference,
           conflicts: stored.conflicts,
-          pendingDeleteReferences: Set(pendingDeletes.keys)
+          pendingDeleteReferences: standingDeletes,
+          unknownBases: unknownBases
         ) {
           items.append(item)
           if item.acceptedAction == .upsert, !replannedDeleteConflictIDs.contains(snapshot.id) {
@@ -227,11 +237,14 @@ struct CloudFullBatchPlanner {
         }
       case .deleted(let id):
         resolvedFetchIDs.insert(id)
-        guard let accepted = byIdentity[CloudFullSyncPersistence.storageIdentity(id)] else {
-          continue
-        }
+        let identity = CloudFullSyncPersistence.storageIdentity(id)
+        let known = byIdentity[identity]
+        guard let accepted = known.map(CloudFullSyncPersistence.acceptedInput)
+          ?? unknownByIdentity[identity].map(Self.removalInput)
+        else { continue }
         let plan = try Self.deleteItem(
           accepted,
+          known: known,
           namespaceKey: namespaceKey,
           local: local,
           hasPendingDelete: pendingDeletes[accepted.reference] != nil,
@@ -253,7 +266,12 @@ struct CloudFullBatchPlanner {
             return .remoteMetadataDeleted(metadataIdentity: publication.metadataIdentity)
           }
         }
-        if pendingDeletes[accepted.reference]?.identity == accepted.identity {
+        // While a record is held, its queued deletion marks a snip Undo restored, so a repeated
+        // recovery keeps it too. Resolving the archive settles the deletion.
+        if pendingDeletes[accepted.reference]?.identity == accepted.identity,
+          !recovery.blockedReferences.contains(accepted.reference)
+            || !localReferences.contains(accepted.reference)
+        {
           settledDeleteIdentities.append(accepted.identity)
         }
         if let review = plan.review { recoveryReviews.append(review) }
@@ -293,7 +311,8 @@ struct CloudFullBatchPlanner {
       if let item = try Self.recordItem(
         snapshot, namespaceKey: namespaceKey, local: local, accepted: byReference,
         conflicts: stored.conflicts,
-        pendingDeleteReferences: Set(pendingDeletes.keys)
+        pendingDeleteReferences: standingDeletes,
+        unknownBases: unknownBases
       ) { items.append(item) }
       // This is a rebase of previously accepted intent, not a successful fetch.
       // Do not add its ID to resolvedFetchIDs: the failed-read sending barrier
@@ -479,7 +498,8 @@ struct CloudFullBatchPlanner {
     local: SnipLibrarySnapshot,
     accepted: [CloudEntityReference: CloudAcceptedEntity],
     conflicts: [CloudStoredConflict],
-    pendingDeleteReferences: Set<CloudEntityReference>
+    pendingDeleteReferences: Set<CloudEntityReference>,
+    unknownBases: [CloudEntityReference: CloudStoredQuarantine]
   ) throws -> CloudFullBatchItem? {
     if snapshot.recordType == "Snip" {
       let server = try CloudFullRecordCodec.snip(from: snapshot)
@@ -487,7 +507,9 @@ struct CloudFullBatchPlanner {
       if server.binding != .canonical {
         return quarantineItem(input, snapshot: snapshot)
       }
-      let base = accepted[input.reference]
+      let row = accepted[input.reference]
+      let unknownBase = unknownBases[input.reference]
+      let base = unknownBase == nil ? row : nil
       let current = local.snips.first { $0.id == server.domainID }
       let serverFields = try CloudFullSyncPersistence.snipFields(server)
       // A queued deletion was planned against the accepted base. A newer server version
@@ -585,15 +607,20 @@ struct CloudFullBatchPlanner {
         }
       } else if let current {
         let localFields = CloudFullSyncPersistence.snipFields(current, accepted: nil)
-        if localFields != serverFields {
+        let conflictFields: Set<CloudSnipConflictField> = unknownBase != nil
+          ? CloudThreeWayMerge.differingFields(local: localFields, server: serverFields)
+          : localFields == serverFields ? [] : [.text, .source, .isDone, .placement]
+        if !conflictFields.isEmpty {
           let key = CloudConflictKey.make(
               namespaceKey: namespaceKey,
               recordID: snapshot.id,
-              ancestorSystemFields: Data(),
+              ancestorSystemFields: try unknownBase.map {
+                try Self.unknownAncestor($0, local: localFields)
+              } ?? Data(),
               serverSystemFields: snapshot.shadow.systemFields
             )
           let payload = CloudSnipConflictPayload(
-            fields: [.text, .source, .isDone, .placement],
+            fields: conflictFields,
             local: localFields,
             server: serverFields
           )
@@ -612,8 +639,8 @@ struct CloudFullBatchPlanner {
       }
       return CloudFullBatchItem(
         accepted: input,
-        expectedLocalRevision: base?.localRevision,
-        expectedSystemFields: base?.systemFields,
+        expectedLocalRevision: row?.localRevision,
+        expectedSystemFields: row?.systemFields,
         localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) }
           ?? .requireMissing,
         localMutation: .upsertSnip(CloudFullSyncPersistence.localMutation(merged)),
@@ -625,7 +652,9 @@ struct CloudFullBatchPlanner {
     let server = try CloudFullRecordCodec.list(from: snapshot)
     let input = try acceptedInput(server, snapshot: snapshot)
     if server.binding != .canonical { return quarantineItem(input, snapshot: snapshot) }
-    let base = accepted[input.reference]
+    let row = accepted[input.reference]
+    let unknownBase = unknownBases[input.reference]
+    let base = unknownBase == nil ? row : nil
     let current = local.lists.first { $0.id == server.domainID }
     let serverFields = try CloudFullSyncPersistence.listFields(server)
     let serverChangedSinceDeletion = try current == nil && base.map {
@@ -670,6 +699,26 @@ struct CloudFullBatchPlanner {
           recovery: .list(CloudFullSyncPersistence.recoveredList($0, key: key))
         )
       }
+    } else if let current, let unknownBase {
+      let localFields = CloudFullSyncPersistence.listFields(current, updatedAt: serverFields.updatedAt)
+      let conflictFields = CloudThreeWayMerge.differingFields(local: localFields, server: serverFields)
+      if !conflictFields.isEmpty {
+        let key = CloudConflictKey.make(
+          namespaceKey: namespaceKey,
+          recordID: snapshot.id,
+          ancestorSystemFields: try Self.unknownAncestor(unknownBase, local: localFields),
+          serverSystemFields: snapshot.shadow.systemFields
+        )
+        let payload = CloudListConflictPayload(
+          fields: conflictFields, local: localFields, server: serverFields)
+        conflict = CloudConflictInput(
+          key: key,
+          reference: input.reference,
+          format: .listMergeV1,
+          payload: try JSONEncoder().encode(payload),
+          recovery: .list(CloudFullSyncPersistence.recoveredList(payload, key: key))
+        )
+      }
     } else if current == nil, let base {
       // As for snips: a remote edit that reached iCloud first restores the list below.
       let baseFields = try CloudFullSyncPersistence.listFields(
@@ -691,8 +740,8 @@ struct CloudFullBatchPlanner {
     }
     return CloudFullBatchItem(
       accepted: input,
-      expectedLocalRevision: base?.localRevision,
-      expectedSystemFields: base?.systemFields,
+      expectedLocalRevision: row?.localRevision,
+      expectedSystemFields: row?.systemFields,
       localPrecondition: current.map { .exactList(CloudLocalListMutation($0)) }
         ?? .requireMissing,
       localMutation: .upsertList(CloudFullSyncPersistence.localList(merged)),
@@ -736,8 +785,34 @@ struct CloudFullBatchPlanner {
     let movedSnipIDs: [UUID]
   }
 
+  /// Separates reviews made without a base, which could otherwise share a key for one server
+  /// version and disagree about its content.
+  private static func unknownAncestor(
+    _ archive: CloudStoredQuarantine, local: some Encodable
+  ) throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return try archive.payload + encoder.encode(local)
+  }
+
+  /// Stands in for a record whose archived bytes cannot be read, only to plan its removal.
+  /// The archived bytes keep the recovery key unique to this revision; nothing here is stored
+  /// as accepted content.
+  private static func removalInput(_ archive: CloudStoredQuarantine) -> CloudAcceptedEntityInput {
+    CloudAcceptedEntityInput(
+      reference: archive.reference,
+      identity: archive.identity,
+      schemaVersion: 0,
+      acceptedData: Data(),
+      presenceData: Data(),
+      shadowData: archive.payload,
+      systemFields: archive.payload
+    )
+  }
+
   private static func deleteItem(
-    _ accepted: CloudAcceptedEntity,
+    _ input: CloudAcceptedEntityInput,
+    known: CloudAcceptedEntity?,
     namespaceKey: CloudSyncNamespaceKey,
     local: SnipLibrarySnapshot,
     hasPendingDelete: Bool,
@@ -746,11 +821,10 @@ struct CloudFullBatchPlanner {
     reportsDeletedFiles: Bool,
     incomingParents: [UUID: UUID]
   ) throws -> DeletedRecordPlan {
-    let input = CloudFullSyncPersistence.acceptedInput(accepted)
-    switch accepted.reference.kind {
+    switch input.reference.kind {
     case .snip:
-      let current = local.snips.first { $0.id == accepted.reference.domainID }
-      let acceptedRecord = try CloudFullSyncPersistence.snipRecord(accepted)
+      let current = local.snips.first { $0.id == input.reference.domainID }
+      let acceptedRecord = try known.map(CloudFullSyncPersistence.snipRecord)
       let remainingAttachments = current?.attachments.filter { attachment in
         if let parent = incomingParents[attachment.id], parent != current?.id { return false }
         return publications[attachment.id].map { !deletedMetadata.contains($0.metadataIdentity) } ?? true
@@ -771,6 +845,8 @@ struct CloudFullBatchPlanner {
       }
       let shouldRecover = try current.map { snip in
         if hasPendingDelete { return false }
+        // Nothing shows whether this snip was edited here, so it is kept.
+        guard let acceptedRecord else { return true }
         return !CloudFullSyncPersistence.sameSnipFields(
           try CloudFullSyncPersistence.snipFields(acceptedRecord),
           CloudFullSyncPersistence.snipFields(snip, accepted: acceptedRecord)
@@ -779,8 +855,8 @@ struct CloudFullBatchPlanner {
       } ?? false
       let key = CloudConflictKey.make(
         namespaceKey: namespaceKey,
-        recordID: CloudFullSyncPersistence.recordID(accepted.identity),
-        ancestorSystemFields: accepted.systemFields,
+        recordID: CloudFullSyncPersistence.recordID(input.identity),
+        ancestorSystemFields: input.systemFields,
         serverSystemFields: Data()
       )
       let recovered = current.flatMap { snip -> Snip? in
@@ -805,14 +881,14 @@ struct CloudFullBatchPlanner {
       return DeletedRecordPlan(item: CloudFullBatchItem(
         accepted: input,
         acceptedAction: .remove,
-        expectedLocalRevision: accepted.localRevision,
-        expectedSystemFields: accepted.systemFields,
+        expectedLocalRevision: known?.localRevision,
+        expectedSystemFields: known?.systemFields,
         localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) } ?? .requireMissing,
         localMutation: {
           // Undo restored the snip after its deletion was queued. Only the server copy is gone,
           // so the snip keeps its ID and uploads again as new.
           guard let current, !hasPendingDelete else { return .none }
-          guard let recovered else { return .removeSnip(accepted.reference.domainID) }
+          guard let recovered else { return .removeSnip(input.reference.domainID) }
           return .recoverDeletedSnip(
             original: CloudLocalSnipMutation(current),
             recovered: CloudLocalSnipMutation(recovered),
@@ -826,7 +902,7 @@ struct CloudFullBatchPlanner {
           conflictKey: key,
           recovery: .snip(RecoveredSnip(
             id: recovered.id,
-            currentSnipID: accepted.reference.domainID,
+            currentSnipID: input.reference.domainID,
             recovered: recovered,
             conflictingFields: [.text, .source, .done, .placement],
             state: .promoted
@@ -834,15 +910,15 @@ struct CloudFullBatchPlanner {
         )
       }, movedSnipIDs: [])
     case .list:
-      let current = local.lists.first { $0.id == accepted.reference.domainID }
+      let current = local.lists.first { $0.id == input.reference.domainID }
       let moved = current.map { list in
         local.snips.filter { $0.listID == list.id }.map(CloudLocalSnipMutation.init)
       } ?? []
       return DeletedRecordPlan(item: CloudFullBatchItem(
         accepted: input,
         acceptedAction: .remove,
-        expectedLocalRevision: accepted.localRevision,
-        expectedSystemFields: accepted.systemFields,
+        expectedLocalRevision: known?.localRevision,
+        expectedSystemFields: known?.systemFields,
         localPrecondition: current.map { .exactList(CloudLocalListMutation($0)) } ?? .requireMissing,
         localMutation: current.map { list in
           moved.isEmpty

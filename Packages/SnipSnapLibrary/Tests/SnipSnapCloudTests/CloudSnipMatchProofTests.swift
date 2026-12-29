@@ -101,12 +101,13 @@ final class CloudSnipMatchProofTests: XCTestCase {
       let stored = try await fixture.stored()
       XCTAssertFalse(stored.readyEntities.contains { $0.reference.domainID == snip.id })
       XCTAssertTrue(stored.quarantines.contains { $0.reference.domainID == snip.id })
-      // The set-aside record leaves nothing to compare with, so later plans treat the snip as new, as
-      // they did before proofs. Whether they should is issue #575. A match must not change it.
+      // The set-aside record leaves nothing to compare with, so later plans hold the snip. A match
+      // must not change that.
       for _ in 1...2 {
         let kept = try await fixture.store.pendingChanges()
         let fresh = try await fixture.makeStore().pendingChanges()
         XCTAssertEqual(kept, fresh)
+        XCTAssertFalse(kept.operations.contains { $0.id == .snip(snip.id, in: fixture.zone) })
         let proof = await fixture.store.snipMatches[snip.id]
         XCTAssertNil(proof)
       }
@@ -115,7 +116,7 @@ final class CloudSnipMatchProofTests: XCTestCase {
     }
   }
 
-  func testARecordThatCannotBeComparedFailsEveryPlan() async throws {
+  func testARecordThatCannotBeComparedIsHeldAfterThePlanThatFindsIt() async throws {
     let fixture = try await MatchFixture(snipCount: 3)
     defer { fixture.remove() }
     let snip = fixture.snips[0]
@@ -127,8 +128,12 @@ final class CloudSnipMatchProofTests: XCTestCase {
       $0.shadowData = shadow.data
       $0.systemFields = shadow.systemFields
     }
-    for _ in 1...3 {
-      await XCTAssertThrowsErrorAsync { _ = try await fixture.store.pendingChanges() }
+    await XCTAssertThrowsErrorAsync { _ = try await fixture.store.pendingChanges() }
+    let stored = try await fixture.stored()
+    XCTAssertEqual(stored.quarantines.map(\.reference.domainID), [snip.id])
+    for _ in 1...2 {
+      let plan = try await fixture.store.pendingChanges()
+      XCTAssertFalse(plan.operations.contains { $0.id == .snip(snip.id, in: fixture.zone) })
     }
   }
 
