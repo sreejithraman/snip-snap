@@ -199,10 +199,21 @@ extension SwiftDataSnipLibrary {
       {
         if row.lifecycle.restoreLocalPresence() { changed = true }
       }
-      for row in existing
-      where local[row.attachmentID] == nil && row.lifecycle.isLocallyPresent
-        && !awaitingRestore.contains(row.snipID)
-      {
+      let unlinked = existing.filter {
+        local[$0.attachmentID] == nil && $0.lifecycle.isLocallyPresent
+          && !awaitingRestore.contains($0.snipID)
+      }
+      let knownSnipIDs = unlinked.isEmpty ? [] : try Self.cloudSnipIDs(
+        namespaceKey: namespaceKey, context: context
+      ).union(loaded.state.snips.map(\.id))
+      for row in unlinked {
+        // A peer added this file to a snip deleted here before the file arrived. The peer
+        // recovers the snip with the file once it fetches the deletion, so don't delete the file.
+        if row.lifecycle.isMetadataAccepted, row.lifecycle.localSourceRelativePath == nil,
+          !knownSnipIDs.contains(row.snipID)
+        {
+          continue
+        }
         try lock.check()
         changed = true
         let abandonedUpload: CloudAttachmentAbandonedUpload?
@@ -711,6 +722,14 @@ extension SwiftDataSnipLibrary {
       namespaceKey: namespaceKey,
       keeping: recordNames
     )
+  }
+
+  private static func cloudSnipIDs(namespaceKey: String, context: ModelContext) throws -> Set<UUID> {
+    let key = namespaceKey
+    let snip = CloudEntityKind.snip.rawValue
+    return Set(try context.fetch(FetchDescriptor(
+      predicate: #Predicate<StoredCloudEntityRecord> { $0.namespaceKey == key && $0.kind == snip }
+    )).map(\.domainID))
   }
 
   /// Snips with no local row whose accepted record waits for its list to insert them.
