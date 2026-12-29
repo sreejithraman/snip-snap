@@ -300,7 +300,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 rootURL: syncModeRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL,
                 sourceLibrary: library,
-                syncModeStore: assembly.syncModeStore
+                syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable
             )
         } else if usesSimulatedSyncSettings {
             cloudServices = SnipSnapCloudAppAssembly.simulatedServices(

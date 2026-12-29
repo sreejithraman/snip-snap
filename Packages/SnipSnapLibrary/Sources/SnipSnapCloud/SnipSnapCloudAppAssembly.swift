@@ -210,8 +210,8 @@ public enum SnipSnapCloudAppAssembly {
     rootURL: URL,
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: any SnipLibrary,
-    syncModeStore: SnipSyncModeStore? = nil,
-    libraryUnavailable: Bool = false
+    syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool
   ) -> SnipSnapCloudAppServices {
     let server = FakeCloudServer()
     let lifecycle = SnipSnapICloudSyncLifecycle(

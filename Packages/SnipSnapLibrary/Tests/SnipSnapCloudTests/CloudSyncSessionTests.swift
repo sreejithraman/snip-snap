@@ -269,7 +269,9 @@ final class CloudSyncSessionTests: XCTestCase {
     )
     let services = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
       rootURL: root.appendingPathComponent("SyncMode", isDirectory: true),
-      sourceLibrary: PausingSourceLibrary(base: local, probe: probe)
+      sourceLibrary: PausingSourceLibrary(base: local, probe: probe),
+      syncModeStore: nil,
+      libraryUnavailable: false
     )
     let session = try XCTUnwrap(services.syncSession)
     let handler = try XCTUnwrap(services.attachmentHandler)
