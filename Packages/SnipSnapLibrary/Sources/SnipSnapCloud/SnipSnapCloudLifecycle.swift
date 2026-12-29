@@ -431,7 +431,9 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       case .refreshThenCopy:
         guard let coordinator = try await activeCollectionCoordinator() else { return }
         // This is the last chance to send them, and Undo doesn't carry over to the local library.
-        persistence.releaseHeldDeletes()
+        // If the refresh fails, sync stays on and they go on waiting.
+        persistence.pauseHeldDeletes(true)
+        defer { persistence.pauseHeldDeletes(false) }
         let status = try await Self.$refreshingForLocalCopy.withValue(true) {
           try await coordinator.synchronize()
         }

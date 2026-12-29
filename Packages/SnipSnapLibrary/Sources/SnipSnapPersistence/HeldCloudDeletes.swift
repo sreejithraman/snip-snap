@@ -14,6 +14,7 @@ package final class HeldCloudDeletes: Sendable {
   }
 
   private let holds = Mutex<[UUID: Hold]>([:])
+  private let paused = Mutex(false)
 
   package init() {}
 
@@ -35,10 +36,12 @@ package final class HeldCloudDeletes: Sendable {
     holds.withLock { $0.removeValue(forKey: undo) }?.saved?.snipIDs.isEmpty == false
   }
 
-  func releaseAll() { holds.withLock { $0 = [:] } }
+  /// While paused, sync sends the deletes that were waiting.
+  func setPaused(_ value: Bool) { paused.withLock { $0 = value } }
 
   func snipIDs(in store: SnipLibraryStore) -> Set<UUID> {
-    holds.withLock { holds in
+    if paused.withLock({ $0 }) { return [] }
+    return holds.withLock { holds in
       holds.values.reduce(into: []) { ids, hold in
         if let saved = hold.saved, saved.store == store { ids.formUnion(saved.snipIDs) }
       }
