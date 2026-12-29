@@ -520,10 +520,13 @@ public final class SyncedContentSettingsModel {
   }
 
   /// At launch, an activation file that can't be read looks like sync is off. Once the library
-  /// opens, this shows the sync it uses. It never changes a status the user or a sync has set.
+  /// opens, this shows the sync it uses and keeps any issue. A change in progress sets its own status.
   public func showActiveSync() {
-    guard mode == .localOnly, state == .ready, isSyncActive() else { return }
-    status = Status(mode: .iCloudSync, state: .ready)
+    guard mode == .localOnly, !hasUnshownSwitch, isSyncActive() else { return }
+    switch state {
+    case .ready, .failed: status.mode = .iCloudSync
+    case .enabling, .syncing, .disabling: break
+    }
   }
 
   public func recordEnableCompleted() {
