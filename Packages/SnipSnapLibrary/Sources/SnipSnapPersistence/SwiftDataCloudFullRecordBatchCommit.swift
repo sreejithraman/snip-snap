@@ -263,6 +263,8 @@ extension SwiftDataSnipLibrary {
         ? $0.accepted.reference.domainID : nil
     })
     knownLists.subtract(batch.graphRepairs.map(\.missingListID))
+    let submittedSaveIdentities = Set(batch.outboundBindings
+      .filter { $0.action == .save }.map(\.identity))
     var movedSnips: [UUID: CloudLocalSnipMutation] = [:]
     for item in acceptedItems where item.acceptedAction == .remove {
       guard case .removeListAndMoveSnips(_, let snips) = item.localMutation else { continue }
