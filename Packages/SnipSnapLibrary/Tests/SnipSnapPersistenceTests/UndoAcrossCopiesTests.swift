@@ -299,6 +299,22 @@ final class UndoAcrossCopiesTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path), "Cleanup still ran")
   }
 
+  /// Sync can give an attachment a new ID and leave its file in the folder named for the old one.
+  func testARecordNamesTheFolderOfAFileWhoseIDChanged() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let folderID = UUID()
+    var snip = world.snips[0]
+    snip.attachments[0].relativePath = "\(folderID.uuidString)/One.txt"
+
+    let hold = PendingUndoRecord.hold(filesOf: [snip], besideStoreAt: world.storeURL)
+
+    XCTAssertNotNil(hold)
+    XCTAssertEqual(
+      PendingUndoRecord.heldAttachmentIDs(besideStoreAt: world.storeURL), [snip.attachments[0].id, folderID])
+    withExtendedLifetime(hold) {}
+  }
+
   func testCleanupRemovesOtherUnusedFilesDuringAnUndo() async throws {
     let world = try await World()
     defer { world.remove() }
