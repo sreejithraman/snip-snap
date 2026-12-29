@@ -171,7 +171,7 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(try Data(contentsOf: opened), Data("original payload".utf8))
   }
 
-  private func makeSyncedAttachmentClients() async throws -> (AttachmentClient, AttachmentClient) {
+  func makeSyncedAttachmentClients() async throws -> (AttachmentClient, AttachmentClient) {
     let creator = try await makeAttachmentClient(fileNames: ["original"])
     let sent = try await creator.sync.sendPendingUntilSettled()
     XCTAssertTrue(sent.settled)
