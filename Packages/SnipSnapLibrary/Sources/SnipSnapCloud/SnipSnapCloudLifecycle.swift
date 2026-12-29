@@ -176,19 +176,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   @discardableResult
   package func cancelPendingEnable() async throws -> SyncedContentSetupCancellation {
-    let activePersistence: SwiftDataSyncModePersistence?
-    if let persistence {
-      activePersistence = persistence
-    } else {
-      let manifest = rootURL.appendingPathComponent("activation.json", isDirectory: false)
-      activePersistence = FileManager.default.fileExists(atPath: manifest.path)
-        ? try SwiftDataSyncModePersistence(
-          rootURL: rootURL,
-          attachmentCacheRootURL: attachmentCacheRootURL
-        ) : nil
-    }
-    persistence = activePersistence
-    if let activePersistence {
+    if let activePersistence = try persistenceRetryingSetup() {
       let snapshot = try await activePersistence.snapshot()
       if snapshot.activeStore.kind == .iCloudSync {
         if snapshot.transition?.phase == .swapped {
