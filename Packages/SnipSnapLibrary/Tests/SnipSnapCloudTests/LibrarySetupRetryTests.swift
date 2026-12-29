@@ -60,6 +60,28 @@ final class LibrarySetupRetryTests: XCTestCase {
     XCTAssertEqual(shown.snips.map(\.content), [ManagedLibraryFixture.snip])
   }
 
+  func testCancellingSetupFailsWhileTheActivationFileIsMissing() async throws {
+    let failed = try await failedSetup(hidesActivationFile: true)
+    let modeRoot = failed.fixture.modeRootURL
+    do {
+      _ = try await failed.lifecycle.enableICloudSync()
+      XCTFail("Sync must not start from the older copy")
+    } catch SnipLibraryError.storeUnavailable {}
+    XCTAssertTrue(PendingICloudSyncEnable.needsAttention(at: modeRoot))
+
+    do {
+      _ = try await failed.lifecycle.cancelPendingEnable()
+      XCTFail("Sync must not look off while the iCloud library is only missing")
+    } catch SnipLibraryError.storeUnavailable {}
+    XCTAssertTrue(PendingICloudSyncEnable.needsAttention(at: modeRoot))
+
+    try FileManager.default.moveItem(
+      at: modeRoot.appendingPathComponent("aside.json"), to: modeRoot.appendingPathComponent("activation.json"))
+    let cancelled = try await failed.lifecycle.cancelPendingEnable()
+    XCTAssertEqual(cancelled, .switched)
+    XCTAssertFalse(PendingICloudSyncEnable.needsAttention(at: modeRoot))
+  }
+
   func testTurningSyncOffFailsWhileSetupKeepsFailing() async throws {
     let failed = try await failedSetup()
     do {

@@ -419,13 +419,22 @@ final class IOSShareImportTests: IOSModelTestCase {
         let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
             rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
             libraryUnavailable: assembly.libraryUnavailable)
+        let savedMode = SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: modeRoot)
+        XCTAssertNotNil(savedMode.namespace)
+        // Looks up the real library but never syncs, because the fake account isn't this library's.
+        let lookup = try XCTUnwrap(cloud.syncSession)
         let imports = ShareImportStore(sharedRootURL: root)
         _ = try await imports.save(ShareImportRequest(
             content: "Shared", destinationListID: SnipList.inboxID))
         let session = IOSAppSession(
             library: assembly.library, shareImports: imports,
             startupError: "The library is unavailable.", libraryUnavailable: assembly.libraryUnavailable,
-            syncedContentSettings: cloud.syncedContentSettings, cloudSyncSession: cloud.syncSession
+            syncedContentSettings: cloud.syncedContentSettings,
+            cloudSyncSession: SnipSnapCloudSyncSession(
+                synchronize: { .noChange }, enable: { .enabled },
+                activeLibrary: { try await lookup.activeLibrary() },
+                activeRecoveryScope: { try await lookup.activeRecoveryScope() }
+            )
         )
         await session.launch()
         XCTAssertEqual(session.model.errorMessage, "The library is unavailable.")
@@ -443,6 +452,9 @@ final class IOSShareImportTests: IOSModelTestCase {
 
         await session.foreground()
         XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
+        XCTAssertEqual(session.syncedContentSettings.mode, .iCloudSync)
+        XCTAssertEqual(
+            SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: modeRoot), savedMode)
         let created = await session.model.createSnip(content: "New", in: SnipList.inboxID)
         XCTAssertTrue(created)
         let untouched = try await old.checkedSnapshot(sortedBy: .manual)
