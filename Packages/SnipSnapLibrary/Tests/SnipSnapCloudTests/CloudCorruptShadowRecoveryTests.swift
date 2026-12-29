@@ -577,7 +577,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
         try await fixture.coordinator.prepareManualRetry()
         try await fixture.coordinator.fetchRemote()
         try await fixture.coordinator.sendPendingUntilSettled()
-      } catch { print("attempt: \(error)") }
+      } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .appDataIssue) }
     }
     let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(local.snips.first { $0.id == reference.domainID }?.content, "changed remotely")
@@ -598,6 +598,245 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     XCTAssertNotNil(remote)
     let hasLocal = try await fixture.hasLocal(reference)
     XCTAssertTrue(hasLocal)
+  }
+
+  /// Every step that saves can be the last one before the app quits.
+  func testQuittingAtAnyStepOfAnUndecodableRecoveryGivesTheSameResult() async throws {
+    for deletedElsewhere in [true, false] {
+      var finished = false
+      for write in 1...20 where !finished {
+        let label = "deletedElsewhere=\(deletedElsewhere) write=\(write)"
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let reference = try await fixture.reference(.snip)
+        if !deletedElsewhere { try await fixture.queueDelete(of: reference) }
+        let archive = try await fixture.archiveUndecodable(reference)
+        try await fixture.changeServer(archive, delete: deletedElsewhere)
+        let crash = ResolutionWriteFailure()
+        let library = try SwiftDataSnipLibrary(storeURL: fixture.url,
+          afterMutationBeforeSave: { try crash.hit() })
+        let interrupted = CloudFullSyncCoordinator(
+          store: CloudFullSyncPersistence(library: library, namespace: fixture.namespace, dataZone: fixture.zone),
+          transport: FakeCloudRecordTransport(server: fixture.server, namespace: fixture.namespace))
+        crash.failOnWrite(write)
+        do {
+          try await interrupted.prepareManualRetry()
+          try await interrupted.fetchRemote()
+          try await interrupted.sendPendingUntilSettled()
+          finished = true
+        } catch {}
+
+        let store = try fixture.reopenedStore()
+        let relaunched = CloudFullSyncCoordinator(store: store,
+          transport: FakeCloudRecordTransport(server: fixture.server, namespace: fixture.namespace))
+        try await relaunched.fetchRemote()
+        let outcome = try await relaunched.sendPendingUntilSettled()
+        XCTAssertTrue(outcome.settled, label)
+        let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(local.snips.map(\.content), [deletedElsewhere ? "remote text" : "changed remotely"], label)
+        XCTAssertEqual(local.snips.contains { $0.id == reference.domainID }, !deletedElsewhere, label)
+        let stored = try await fixture.stored()
+        XCTAssertEqual(stored.pendingDeletes, [], label)
+        let issue = try await store.unresolvedSyncIssue()
+        XCTAssertNil(issue, label)
+      }
+      XCTAssertTrue(finished, "the recovery never ran without a failure")
+    }
+  }
+
+  func testAnUndecodableSnipGoneHereAndInICloudSettlesWithoutACopy() async throws {
+    for kind: CloudEntityKind in [.snip, .list] {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let reference = try await fixture.reference(kind)
+      let before = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+      try await fixture.queueDelete(of: reference)
+      let archive = try await fixture.archiveUndecodable(reference)
+      try await fixture.changeServer(archive, delete: true)
+      try await fixture.recover()
+      let after = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(after.snips.map(\.id), before.snips.map(\.id).filter { $0 != reference.domainID })
+      XCTAssertFalse(after.lists.contains { $0.id == reference.domainID })
+      let stored = try await fixture.stored()
+      XCTAssertEqual(stored.pendingDeletes, [])
+      XCTAssertEqual(stored.conflicts.map(\.reference), [])
+      let issue = try await fixture.store.unresolvedSyncIssue()
+      XCTAssertNil(issue)
+    }
+  }
+
+  /// The review names exactly what differs, so one edited field can't pass as unchanged.
+  func testAnUndecodableSnipIsReviewedOnlyForTheFieldsThatDiffer() async throws {
+    let cases: [(String, Set<CloudSnipConflictField>)] = [
+      ("same", []), ("text", [.text]), ("done", [.isDone]), ("place", [.placement]),
+    ]
+    for (change, fields) in cases {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let list = try await fixture.reference(.list)
+      let reference = try await fixture.reference(.snip)
+      let command: SnipLibraryCommand? = switch change {
+      case "text": .update(id: reference.domainID, content: "edited here", attachmentURLs: nil,
+        expectedUpdatedAt: nil, now: Date())
+      case "done": .setDone(ids: [reference.domainID], done: true)
+      case "place": .place(ids: [reference.domainID], in: list.domainID, before: nil, basedOn: .manual)
+      default: nil
+      }
+      if let command { _ = try await fixture.library.perform(command, sortedBy: .manual) }
+      _ = try await fixture.archiveUndecodable(reference)
+      try await fixture.recover()
+      let conflicts = try await fixture.stored().conflicts
+      let payloads = try conflicts.map {
+        try JSONDecoder().decode(CloudSnipConflictPayload.self, from: $0.payload)
+      }
+      XCTAssertEqual(payloads.map(\.fields), fields.isEmpty ? [] : [fields], change)
+      let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+      let snip = try XCTUnwrap(local.snips.first { $0.id == reference.domainID })
+      XCTAssertEqual(snip.content, "remote text", change)
+      XCTAssertFalse(snip.isDone, change)
+      XCTAssertEqual(snip.listID, SnipList.inbox.id, change)
+      let issue = try await fixture.store.unresolvedSyncIssue()
+      XCTAssertNil(issue, change)
+    }
+  }
+
+  func testASaveAfterAnUndecodableRecoveryUsesTheFetchedVersion() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    let archive = try await fixture.archiveUndecodable(reference)
+    try await fixture.recover()
+    _ = try await fixture.library.perform(.update(id: reference.domainID, content: "edited after",
+      attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
+    let id = CloudFullSyncPersistence.recordID(archive.identity)
+    let fetched = await fixture.server.fullSnapshot(for: id)
+    let plan = try await fixture.store.pendingChanges()
+    guard case .save(let draft)? = plan.operations.first(where: { $0.id == id }) else {
+      return XCTFail("Expected a save")
+    }
+    XCTAssertEqual(draft.base?.systemFields, fetched?.shadow.systemFields)
+    let outcome = try await fixture.coordinator.sendPendingUntilSettled()
+    XCTAssertTrue(outcome.settled)
+  }
+
+  func testUndoOfADeleteWithAnUndecodableRecordKeepsTheSnip() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    let before = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    let snip = try XCTUnwrap(before.snips.first { $0.id == reference.domainID })
+    try await fixture.queueDelete(of: reference)
+    _ = try await fixture.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+    let archive = try await fixture.archiveUndecodable(reference)
+    try await fixture.recover()
+    let after = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(after.snips.map(\.id), [snip.id])
+    XCTAssertEqual(after.snips.map(\.content), [snip.content])
+    let remote = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(archive.identity))
+    XCTAssertNotNil(remote)
+    let pendingDeletes = try await fixture.stored().pendingDeletes
+    XCTAssertEqual(pendingDeletes, [])
+  }
+
+  func testAnUndecodableArchiveBesideAReadableOneStillRecovers() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let readable = try await fixture.quarantineAcceptedRecord()
+    let payload = Data("broken shadow".utf8)
+    let context = try fixture.context()
+    context.insert(StoredCloudMappingQuarantine(namespaceKey: fixture.namespace.namespaceKey.rawValue,
+      value: CloudQuarantineInput(
+        key: CloudStoredQuarantine.corruptShadowKey(reference: readable.reference, payload: payload),
+        reference: readable.reference, identity: readable.identity, payload: payload)))
+    try context.save()
+    try await fixture.changeServer(readable, delete: true)
+    try await fixture.recover()
+    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips.map(\.content), ["remote text"])
+    XCTAssertFalse(local.snips.contains { $0.id == readable.reference.domainID })
+    let issue = try await fixture.store.unresolvedSyncIssue()
+    XCTAssertNil(issue)
+  }
+
+  func testManyUndecodableRecordsRecoverTogether() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let snips = (0..<30).map { Snip(content: "snip \($0)", origin: .quickEntry) }
+    _ = try await fixture.server.send(CloudOutboundBatch(operations: try snips.map {
+      .save(try CloudFullRecordCodec.snipDraft($0, in: fixture.zone))
+    }), failures: [:])
+    try await fixture.coordinator.fetchRemote()
+    let deletedElsewhere = snips.enumerated().filter { $0.offset % 3 == 1 }.map(\.element)
+    let deletedHere = snips.enumerated().filter { $0.offset % 3 == 2 }.map(\.element)
+    _ = try await fixture.library.perform(.delete(ids: Set(deletedHere.map(\.id))), sortedBy: .manual)
+    _ = try await fixture.store.pendingChanges()
+    var identities: [UUID: CloudTextStorageIdentity] = [:]
+    for snip in snips {
+      identities[snip.id] = try await fixture.damageAcceptedRecord(
+        CloudEntityReference(kind: .snip, domainID: snip.id))
+    }
+    await XCTAssertThrowsErrorAsync { _ = try await fixture.store.pendingChanges() }
+    for snip in deletedElsewhere + deletedHere {
+      try await fixture.changeServer(CloudEntityReference(kind: .snip, domainID: snip.id),
+        identity: XCTUnwrap(identities[snip.id]), delete: deletedElsewhere.contains(snip))
+    }
+    try await fixture.recover()
+
+    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    let byID = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0.content) })
+    XCTAssertEqual(local.snips.count, 31)
+    for (index, snip) in snips.enumerated() {
+      switch index % 3 {
+      case 0: XCTAssertEqual(byID[snip.id], snip.content)
+      case 1:
+        XCTAssertNil(byID[snip.id])
+        XCTAssertEqual(local.snips.filter { $0.content == snip.content }.count, 1)
+      default: XCTAssertEqual(byID[snip.id], "changed remotely")
+      }
+    }
+    let stored = try await fixture.stored()
+    XCTAssertEqual(stored.pendingDeletes, [])
+    XCTAssertEqual(stored.conflicts.map(\.reference), [])
+    let issue = try await fixture.store.unresolvedSyncIssue()
+    XCTAssertNil(issue)
+  }
+
+  func testHealthySnipsStayWithAnUndecodableList() async throws {
+    for change in ["none", "deleted elsewhere", "renamed here"] {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let reference = try await fixture.reference(.list)
+      let snip = Snip(content: "healthy", origin: .quickEntry, listID: reference.domainID)
+      _ = try await fixture.server.send(CloudOutboundBatch(operations: [
+        .save(try CloudFullRecordCodec.snipDraft(snip, in: fixture.zone)),
+      ]), failures: [:])
+      try await fixture.coordinator.fetchRemote()
+      if change == "renamed here" {
+        _ = try await fixture.library.perform(
+          .updateList(id: reference.domainID, name: "Renamed here", systemImage: "folder"), sortedBy: .manual)
+      }
+      let archive = try await fixture.archiveUndecodable(reference)
+      if change == "deleted elsewhere" { try await fixture.changeServer(archive, delete: true) }
+      try await fixture.recover()
+
+      let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+      let kept = try XCTUnwrap(local.snips.first { $0.id == snip.id }, change)
+      XCTAssertEqual(kept.content, "healthy", change)
+      let isDeleted = change == "deleted elsewhere"
+      XCTAssertEqual(kept.listID, isDeleted ? SnipList.inbox.id : reference.domainID, change)
+      XCTAssertEqual(local.lists.first { $0.id == reference.domainID }?.name,
+        isDeleted ? nil : "Archive target", change)
+      let conflicts = try await fixture.stored().conflicts
+      let payloads = try conflicts.map {
+        try JSONDecoder().decode(CloudListConflictPayload.self, from: $0.payload)
+      }
+      XCTAssertEqual(payloads.map(\.local.desiredName), change == "renamed here" ? ["Renamed here"] : [], change)
+      XCTAssertEqual(payloads.map(\.fields), change == "renamed here" ? [[.desiredName]] : [], change)
+      let remote = await fixture.server.fullSnapshot(for: .snip(snip.id, in: fixture.zone))
+      XCTAssertNotNil(remote, change)
+      let issue = try await fixture.store.unresolvedSyncIssue()
+      XCTAssertNil(issue, change)
+    }
   }
 
   func testInitialFetchAbsenceRemovesRestoredAcceptedBaseWithoutResurrection() async throws {
@@ -883,7 +1122,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
   }
 
   func testMalformedOrMismatchedArchivesStayUnresolvedEvenWithAResolutionMarker() async throws {
-    for failure in ["bytes", "key", "identity", "reference", "zone", "legacy name", "kind"] {
+    for failure in ["bytes and name", "key", "identity", "reference", "zone", "legacy name", "kind"] {
       for resolved in [false, true] {
         let fixture = try await Fixture()
         defer { fixture.remove() }
@@ -895,7 +1134,9 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
             value: archived.corruptShadowResolutionMarker))
         }
         switch failure {
-        case "bytes": record.payload = Data("not an archive".utf8)
+        case "bytes and name":
+          record.payload = Data("not an archive".utf8)
+          record.recordName = archived.reference.domainID.uuidString.lowercased()
         case "key": record.id += "-wrong"
         case "identity": record.recordName = "s-\(UUID().uuidString.lowercased())"
         case "reference": record.domainID = UUID()
@@ -1249,6 +1490,12 @@ private struct Fixture {
         encryptedFields: fields, base: current.shadow))
     }
     _ = try await server.send(CloudOutboundBatch(operations: [operation]), failures: [:])
+  }
+
+  func recover() async throws {
+    try await coordinator.prepareManualRetry()
+    try await coordinator.fetchRemote()
+    try await coordinator.sendPendingUntilSettled()
   }
 
   func hasLocal(_ reference: CloudEntityReference) async throws -> Bool {

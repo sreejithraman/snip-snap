@@ -1,9 +1,10 @@
 import Foundation
 import SnipSnapCore
-import SnipSnapPersistence
+import SwiftData
 import XCTest
 
 @testable import SnipSnapCloud
+@testable import SnipSnapPersistence
 
 extension CloudAttachmentTransferTests {
   func testCreatorDeletingSyncedSnipWithAttachmentDoesNotRecoverOnPeer() async throws {
@@ -241,6 +242,77 @@ extension CloudAttachmentTransferTests {
       let opened = try await downloads.prepare(attachmentID: attachment.metadata.attachmentID, for: .open)
       XCTAssertEqual(try Data(contentsOf: opened), Data("original payload".utf8), label)
     }
+  }
+
+  /// As above, but D can no longer read its accepted copy of the snip, so the deletion and the
+  /// file's deletion both wait for a fetch.
+  func testUndecodableDeletedSnipComesBackWithItsAttachment() async throws {
+    let (editor, deleter) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: editor.root) }
+    let published = try XCTUnwrap(try await snapshot(editor.library, editor.namespace).publications.first)
+    let metadataID = CloudAttachmentRecordCodec.recordID(published.metadataIdentity)
+    let payloadID = CloudAttachmentRecordCodec.recordID(published.metadata.payloadIdentity)
+    _ = try await deleter.library.perform(.delete(ids: [deleter.snipID]), sortedBy: .manual)
+    _ = try await deleter.store.pendingChanges()
+    try await damageAcceptedSnip(of: deleter)
+
+    let held = try await deleter.store.pendingChanges()
+    XCTAssertEqual(held.operations.map(\.id), [])
+    let admission = try await deleter.store.outboundAdmission()
+    XCTAssertTrue(admission.blockedRecordIDs.contains(metadataID))
+
+    try await deleter.sync.prepareManualRetry()
+    try await deleter.sync.fetchRemote()
+    let sent = try await deleter.sync.sendPendingUntilSettled()
+    XCTAssertTrue(sent.settled)
+    let restored = try await deleter.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(restored.snips.map(\.id), [deleter.snipID])
+    XCTAssertEqual(restored.snips.flatMap(\.attachments).map(\.id), [published.metadata.attachmentID])
+    let metadata = await editor.server.fullSnapshot(for: metadataID)
+    let payload = await editor.server.fullSnapshot(for: payloadID)
+    XCTAssertNotNil(metadata)
+    XCTAssertNotNil(payload)
+  }
+
+  func testUndecodableSnipDeletedElsewhereIsRecoveredWithItsAttachment() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await damageAcceptedSnip(of: creator)
+    _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
+    let deleted = try await peer.sync.sendPendingUntilSettled()
+    XCTAssertTrue(deleted.settled)
+
+    try await creator.sync.prepareManualRetry()
+    try await creator.sync.fetchRemote()
+    let sent = try await creator.sync.sendPendingUntilSettled()
+    XCTAssertTrue(sent.settled)
+    XCTAssertNil(sent.issue)
+    let recovered = try await creator.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(recovered.snips.count, 1)
+    XCTAssertFalse(recovered.snips.contains { $0.id == creator.snipID })
+    XCTAssertEqual(recovered.snips.flatMap(\.attachments).map(\.fileName).count, 1)
+
+    try await peer.sync.fetchRemote()
+    let received = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(received.snips.map(\.id), recovered.snips.map(\.id))
+    XCTAssertEqual(received.snips.flatMap(\.attachments).count, 1)
+  }
+
+  /// Damages the accepted snip record and lets a plan set it aside.
+  private func damageAcceptedSnip(of client: AttachmentClient) async throws {
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
+    let context = ModelContext(try ModelContainer(for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
+      configurations: [ModelConfiguration("SnipSnapLocal", schema: schema, url: client.storeURL,
+        cloudKitDatabase: .none)]))
+    let id = client.snipID
+    let record = try XCTUnwrap(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
+      predicate: #Predicate { $0.domainID == id })).first)
+    record.shadowData = Data("broken shadow".utf8)
+    try context.save()
+    do {
+      _ = try await client.store.pendingChanges()
+      XCTFail("Expected the damaged record to be reported")
+    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .appDataIssue) }
   }
 
   /// As above, but E also moved the snip into a new list and D fetches the snip before that

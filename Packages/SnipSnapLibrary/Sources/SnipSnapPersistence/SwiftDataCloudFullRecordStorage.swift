@@ -243,6 +243,7 @@ extension SwiftDataSnipLibrary {
 
   /// Binds exact recovery revisions and restores only their missing accepted metadata.
   /// Local content stays unchanged; existing accepted domain and identity slots always win.
+  /// An unreadable revision restores nothing, so its record recovers without a base.
   package func beginCorruptCloudShadowRecovery(
     namespaceKey: CloudSyncNamespaceKey,
     candidates: [CloudCorruptShadowRecoveryCandidate]
@@ -255,13 +256,14 @@ extension SwiftDataSnipLibrary {
     let archives = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
     var accepted = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
     let candidateCounts = Dictionary(grouping: candidates, by: { $0.archive.reference }).mapValues(\.count)
+    let unreadable = Set(candidates.filter { $0.accepted == nil }.map(\.archive.reference))
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey.rawValue)
     for candidate in candidates {
       let value = candidate.archive
       guard value.corruptShadowMarker == .archive,
-        candidate.accepted.reference == value.reference,
-        candidate.accepted.identity == value.identity,
-        candidate.accepted.shadowData == value.payload,
+        candidate.accepted.map({
+          $0.reference == value.reference && $0.identity == value.identity && $0.shadowData == value.payload
+        }) ?? true,
         let archive = archives.first(where: {
           $0.id == StoredCloudMappingQuarantine.key(namespaceKey: namespaceKey.rawValue, key: value.key)
         }), Self.quarantine(archive, matches: value, namespaceKey: namespaceKey.rawValue)
@@ -270,11 +272,11 @@ extension SwiftDataSnipLibrary {
       let identity = StoredCloudEntityRecord.identityKey(namespaceKey: namespaceKey.rawValue, identity: value.identity)
       if let current = accepted.first(where: { $0.id == domain || $0.identityID == identity }) {
         guard current.id == domain, current.identityID == identity else { continue }
-      } else {
+      } else if !unreadable.contains(value.reference) {
         // Without a current base, several archived revisions have no safe order.
-        guard candidateCounts[value.reference] == 1 else { continue }
+        guard candidateCounts[value.reference] == 1, let base = candidate.accepted else { continue }
         let restored = StoredCloudEntityRecord(namespaceKey: namespaceKey.rawValue,
-          value: candidate.accepted, isDeferred: false)
+          value: base, isDeferred: false)
         context.insert(restored)
         accepted.append(restored)
       }

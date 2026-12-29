@@ -124,7 +124,7 @@ extension CloudFullSyncPersistence {
     let attachmentStorage = try await library.cloudAttachmentStorageSnapshot(
       namespaceKey: namespaceKey
     )
-    return try CloudFullBatchPlanner(
+    let planner = CloudFullBatchPlanner(
       namespaceKey: namespaceKey,
       dataZone: dataZone,
       payloadZone: payloadZone,
@@ -133,10 +133,17 @@ extension CloudFullSyncPersistence {
       stored: stored,
       attachmentStorage: attachmentStorage,
       recoveryEvents: try await library.cloudFullRecoveryEvents(namespaceKey: namespaceKey)
-    ).plan(
-      recoveryFetchBatch(batch, stored: stored, recovery: recovery), inventorySource: batch,
-      blockedReplayIDs: recovery.unpreparedRecordIDs,
-      outbound: outbound, rawBatchData: rawBatchData
     )
+    do {
+      return try planner.plan(
+        recoveryFetchBatch(batch, stored: stored, recovery: recovery), inventorySource: batch,
+        blockedReplayIDs: recovery.unpreparedRecordIDs,
+        unknownBases: recovery.unknownBases(accepted: stored.readyEntities + stored.deferredEntities),
+        outbound: outbound, rawBatchData: rawBatchData
+      )
+    } catch {
+      guard try await setAsideUnreadableRecords(in: stored) else { throw error }
+      throw CloudSyncIssueError(.appDataIssue)
+    }
   }
 }

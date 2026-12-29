@@ -68,6 +68,14 @@ struct CloudCorruptShadowRecovery: Sendable {
     revisions.filter { $0.stage == .recovering }.map(\.row)
   }
 
+  /// Recovering records with no accepted base, because the archived bytes cannot be read.
+  func unknownBases(accepted: [CloudAcceptedEntity]) -> [CloudEntityReference: CloudStoredQuarantine] {
+    let known = Set(accepted.map(\.reference))
+    return Dictionary(
+      recoveringArchives.filter { !known.contains($0.reference) }.map { ($0.reference, $0) },
+      uniquingKeysWith: { first, _ in first })
+  }
+
   var needsRecovery: Bool { revisions.contains { $0.stage != .resolved } }
 
   var needsAttention: Bool { needsRecovery || hasUnclassifiedRows }

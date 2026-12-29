@@ -6,9 +6,25 @@ extension CloudFullSyncPersistence {
   package func outboundAdmission() async throws -> CloudRecordOutboundAdmission {
     let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
     let recovery = try await library.cloudFullRecoveryEvents(namespaceKey: namespaceKey)
-    let archivedIDs = corruptShadowRecovery(in: stored).blockedRecordIDs
+    let archived = corruptShadowRecovery(in: stored)
+    var archivedIDs = archived.blockedRecordIDs
+    if !archivedIDs.isEmpty {
+      let attachments = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
+      archivedIDs.formUnion(Self.fileRecordIDs(of: archived.blockedReferences, in: attachments))
+    }
     return CloudRecordOutboundAdmission(blockedRecordIDs: try Self.failedFetchRecordIDs(recovery).union(archivedIDs),
       blocksAll: stored.namespaceState.phase == .blocked || recovery.contains { $0.kind == .destructiveReset })
+  }
+
+  /// The files of a held snip wait with it. Deleting them would leave a snip that comes back
+  /// without its files.
+  private static func fileRecordIDs(
+    of references: Set<CloudEntityReference>,
+    in attachments: CloudAttachmentStorageSnapshot
+  ) -> Set<CloudRecordID> {
+    Set(attachments.publications.filter {
+      references.contains(CloudEntityReference(kind: .snip, domainID: $0.metadata.snipID))
+    }.map { recordID($0.metadataIdentity) })
   }
 
   package func clearRetryableRecoveryEvents(
@@ -330,7 +346,8 @@ extension CloudFullSyncPersistence {
           cleanupIdentities: attachmentPlan.invalidCleanupIdentities
         )
       }
-      operations.append(contentsOf: attachmentPlan.operations)
+      let heldFileIDs = Self.fileRecordIDs(of: archivedReferences, in: attachments)
+      operations.append(contentsOf: attachmentPlan.operations.filter { !heldFileIDs.contains($0.id) })
       hasEligiblePayloadSave = attachmentPlan.operations.contains { operation in
         guard !failedFetchIDs.contains(operation.id) else { return false }
         guard case .save(let draft) = operation else { return false }
