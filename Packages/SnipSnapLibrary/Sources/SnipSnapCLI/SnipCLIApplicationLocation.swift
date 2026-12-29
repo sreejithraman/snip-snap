@@ -119,17 +119,20 @@ struct SnipCLIApplicationLocation {
   ) async throws -> SnipCLIAppReadiness? {
     let bundleID = applicationURL.flatMap(Self.info)?["CFBundleIdentifier"] as? String
       ?? "world.sree.snipsnap"
+    func isRunning(_ instance: SnipCLIAppInstance) async -> Bool {
+      await runtime.applications(bundleID).contains {
+        $0.pid == instance.pid && $0.launchDate == instance.launchDate
+          && $0.applicationURL.resolvingSymlinksInPath().standardizedFileURL.path == instance.applicationPath
+      }
+    }
     func currentReadiness() async throws -> SnipCLIAppReadiness? {
-      guard let ready = try await store.appReadiness() else { return nil }
-      if let applicationURL,
-        ready.instance.applicationPath != applicationURL.resolvingSymlinksInPath().standardizedFileURL.path {
+      // Only one copy opens a library, so launching this one would just switch to the open one.
+      if let applicationURL, let instance = try await store.appInstance(),
+        instance.applicationPath != applicationURL.resolvingSymlinksInPath().standardizedFileURL.path {
+        guard await !isRunning(instance) else { throw SnipSnapCLIError.otherCopyOpen(instance.applicationPath) }
         return nil
       }
-      let applications = await runtime.applications(bundleID)
-      guard applications.contains(where: {
-        $0.pid == ready.instance.pid && $0.launchDate == ready.instance.launchDate
-          && $0.applicationURL.resolvingSymlinksInPath().standardizedFileURL.path == ready.instance.applicationPath
-      }) else { return nil }
+      guard let ready = try await store.appReadiness(), await isRunning(ready.instance) else { return nil }
       return ready
     }
     if let ready = try await currentReadiness() { return ready }
@@ -139,7 +142,7 @@ struct SnipCLIApplicationLocation {
       try await store.activeScopeToken() != nil { return nil }
     guard canLaunch else { throw SnipSnapCLIError.appUnavailable }
     // Opening an app that's already running counts as a Dock click, which shows its panel.
-    func isRunning() async -> Bool {
+    func isAppRunning() async -> Bool {
       let applications = await runtime.applications(bundleID)
       guard let path = applicationURL?.resolvingSymlinksInPath().standardizedFileURL.path else { return !applications.isEmpty }
       return applications.contains { $0.applicationURL.resolvingSymlinksInPath().standardizedFileURL.path == path }
@@ -149,7 +152,7 @@ struct SnipCLIApplicationLocation {
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while ContinuousClock.now < deadline {
       // The app may be quitting, so check again until it's gone.
-      if claim == nil, await !isRunning(), let acquired = try await store.claimLaunch(), await !isRunning() {
+      if claim == nil, await !isAppRunning(), let acquired = try await store.claimLaunch(), await !isAppRunning() {
         claim = acquired
         do { try await runtime.launch(applicationURL, bundleID) } catch SnipSnapCLIError.appUnavailable {
           // Opening the app fails while macOS still lists a killed copy, so try again until the deadline.

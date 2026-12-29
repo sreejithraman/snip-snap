@@ -103,6 +103,17 @@ public actor SnipCLIRequestStore {
     try withLock { try readAppReadiness() }
   }
 
+  /// The app that last began a session here. It may have crashed since.
+  package func appInstance() throws -> SnipCLIAppInstance? {
+    try withLock { try readAppInstance() }
+  }
+
+  /// Reads it without the request lock, which another process can hold for long.
+  nonisolated static func lastAppInstance(rootURL: URL) -> SnipCLIAppInstance? {
+    (try? Data(contentsOf: Paths(rootURL: rootURL).appInstanceURL))
+      .flatMap { try? decoder.decode(SnipCLIAppInstance.self, from: $0) }
+  }
+
   package func claimLaunch() throws -> SnipCLILaunchClaim? {
     try DurableFile.createDirectory(paths.root)
     return try SnipCLILaunchClaim(url: paths.launchLockURL)

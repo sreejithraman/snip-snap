@@ -2,8 +2,9 @@
 
 The Homebrew cask installs `snipsnap` with the Mac app. Commands use the app's
 active library and services. The CLI starts its installed app when needed.
-It never opens the library database itself. Run `snipsnap --help` for all
-commands and exact options.
+It never opens the library database itself. Only one copy of the app can be open
+for a library, so a command from another copy fails and names the open one. Run
+`snipsnap --help` for all commands and exact options.
 
 When more than one account is connected, choose the library in Snip Snap
 before running a saved snip or list command. Clipboard commands always use
