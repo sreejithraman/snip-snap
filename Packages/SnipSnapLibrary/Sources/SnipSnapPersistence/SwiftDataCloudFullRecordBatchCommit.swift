@@ -419,10 +419,15 @@ extension SwiftDataSnipLibrary {
           let deferred = try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
           guard deferred.storageVersion == 1 else { continue }
           let precondition = Self.preconditionAfterListMoves(deferred.precondition, movedSnips: movedSnips)
-          guard precondition != deferred.precondition else { continue }
+          // A settled review can leave the change pointing at the list that was just deleted.
+          var mutation = deferred.mutation
+          if case .upsertSnip(let snip) = mutation, movedSnips[snip.snipID]?.listID == snip.listID {
+            mutation = .upsertSnip(snip.replacingListID(SnipList.inbox.id))
+          }
+          guard precondition != deferred.precondition || mutation != deferred.mutation else { continue }
           record.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
             precondition: precondition,
-            mutation: deferred.mutation,
+            mutation: mutation,
             wasMaterializedBeforeDeferral: deferred.wasMaterializedBeforeDeferral,
             hasUnresolvedLegacyAbsence: deferred.hasUnresolvedLegacyAbsence,
             graphRepair: deferred.graphRepair

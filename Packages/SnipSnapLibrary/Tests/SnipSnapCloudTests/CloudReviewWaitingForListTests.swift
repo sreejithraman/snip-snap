@@ -36,6 +36,7 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     let listID: UUID
     let listRecord: CloudRecordSnapshot
     let review: RecoveredSnip
+    var sharedListID: UUID?
   }
 
   func testUseRecoveredSurvivesTheListArrivingAlone() async throws {
@@ -180,6 +181,57 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     try await assertTexts([mine], in: waiting)
   }
 
+  func testUseRecoveredKeepsTheListChosenHere() async throws {
+    let waiting = try await makeWaitingReview(movesHereToo: true)
+    XCTAssertEqual(waiting.review.conflictingFields, [.text, .placement])
+    try await settle(waiting, choice: .useRecovered, arrival: .listAlone)
+    try await assertTexts([mine], in: waiting)
+    try await assertList(waiting.sharedListID, in: waiting)
+  }
+
+  func testUseRecoveredKeepsItsListWhenTheOtherListNeverArrives() async throws {
+    let waiting = try await makeWaitingReview(movesHereToo: true)
+    try await settle(waiting, choice: .useRecovered, arrival: .listMissing)
+    try await assertTexts([mine], in: waiting)
+    try await assertList(waiting.sharedListID, in: waiting)
+  }
+
+  func testKeepCurrentMovesToTheListThatArrives() async throws {
+    let waiting = try await makeWaitingReview(movesHereToo: true)
+    try await settle(waiting, choice: .keepCurrent, arrival: .listAlone)
+    try await assertTexts([theirs], in: waiting)
+    try await assertList(waiting.listID, in: waiting)
+  }
+
+  func testTheChosenListCanBeDeletedBeforeTheOtherListArrives() async throws {
+    let waiting = try await makeWaitingReview(movesHereToo: true)
+    let sharedID = try XCTUnwrap(waiting.sharedListID)
+    _ = try await waiting.second.library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+
+    _ = try await waiting.first.library.perform(.deleteList(id: sharedID), sortedBy: .manual)
+    try await sync(waiting.first)
+    let deletion = CloudFetchedBatch(
+      id: UUID(), items: [.deleted(.list(sharedID, in: zone))],
+      engineState: try await waiting.second.store.loadEngineState())
+    try await waiting.second.store.stage(.fetched(deletion))
+    try await waiting.second.store.applyStaged(deletion.id)
+
+    try await waiting.second.store.applyStaged(try await stageList(waiting))
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+    try await assertList(SnipList.inbox.id, in: waiting)
+  }
+
+  private func assertList(
+    _ expected: UUID?, in waiting: Waiting, file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    for url in [waiting.second.url, waiting.first.url] {
+      let library = try await makeDevice(url, server: waiting.server)
+        .library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(library.snips.map(\.listID), [expected].compactMap { $0 }, file: file, line: line)
+    }
+  }
+
   private func assertChoice(
     _ choice: SnipRecoveryChoice, arrival: Arrival, keeps expected: [String],
     file: StaticString = #filePath, line: UInt = #line
@@ -263,7 +315,7 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     }
   }
 
-  private func makeWaitingReview() async throws -> Waiting {
+  private func makeWaitingReview(movesHereToo: Bool = false) async throws -> Waiting {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("CloudReviewWaitingForList-\(UUID().uuidString)", isDirectory: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -280,6 +332,17 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     let second = try makeDevice(root.appendingPathComponent("second.store"), server: server)
     try await first.coordinator.fetchRemote()
     try await second.coordinator.fetchRemote()
+    var sharedListID: UUID?
+    if movesHereToo {
+      let created = try await second.library.perform(
+        .createList(name: "Shared list", systemImage: "folder"), sortedBy: .manual)
+      guard case .listCreated(let shared) = created.outcome else { throw SnipLibraryError.invalidList }
+      sharedListID = shared.id
+      try await sync(second)
+      try await sync(first)
+      _ = try await second.library.perform(
+        .moveChronologically(ids: [base.id], to: shared.id), sortedBy: .manual)
+    }
     try await edit(base.id, to: mine, on: second)
 
     try await edit(base.id, to: theirs, on: first)
@@ -300,7 +363,8 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     let review = try await second.library.recoverySnapshot(in: scope).pendingSnips.first
     return Waiting(
       server: server, first: first, second: second, snipID: base.id, listID: list.id,
-      listRecord: try XCTUnwrap(listRecord), review: try XCTUnwrap(review))
+      listRecord: try XCTUnwrap(listRecord), review: try XCTUnwrap(review),
+      sharedListID: sharedListID)
   }
 
   private func makeDevice(_ url: URL, server: FakeCloudServer) throws -> Device {

@@ -196,7 +196,7 @@ extension SwiftDataSnipLibrary {
     }
     let pendingSnipIDs = Set(snips.filter { $0.state == .pending }.map(\.currentSnipID))
     let waiting = try Self.waitingChanges(
-      snipIDs: pendingSnipIDs, namespaceKey: scope.rawValue, context: context)
+      snipIDs: pendingSnipIDs, namespaceKey: scope.rawValue, skipsDamage: true, context: context)
     let current = waiting.isEmpty
       ? [] : try Self.load(context: context, seenRequestIDs: seenRequestIDs).state.snips
     return SnipRecoverySnapshot(
@@ -207,7 +207,9 @@ extension SwiftDataSnipLibrary {
         $0.id.uuidString < $1.id.uuidString
       },
       pendingLists: lists.sorted { $0.id.uuidString < $1.id.uuidString },
-      waitingSnips: current.compactMap { snip in waiting[snip.id]?.applied(to: snip) }
+      waitingSnips: current.compactMap { snip in waiting[snip.id]?.applied(to: snip) }.sorted {
+        $0.id.uuidString < $1.id.uuidString
+      }
     )
   }
 
@@ -252,7 +254,8 @@ extension SwiftDataSnipLibrary {
       var waiting: WaitingSnipChange?
       if case .snip(let recovery) = review.recovery {
         waiting = try Self.waitingChanges(
-          snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, context: context
+          snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, skipsDamage: false,
+          context: context
         )[recovery.currentSnipID]
       }
       if let expectation {
@@ -498,9 +501,10 @@ extension SwiftDataSnipLibrary {
     "\(recoveryReviewPrefix)\(id.uuidString.lowercased())"
   }
 
-  /// Snips whose accepted change waits for a list that hasn't arrived.
+  /// Snips whose accepted change waits for a list that hasn't arrived. Listing reviews skips a
+  /// damaged change, because turning sync off lists them too. Settling one refuses it.
   private static func waitingChanges(
-    snipIDs: Set<UUID>, namespaceKey: String, context: ModelContext
+    snipIDs: Set<UUID>, namespaceKey: String, skipsDamage: Bool, context: ModelContext
   ) throws -> [UUID: WaitingSnipChange] {
     guard !snipIDs.isEmpty else { return [:] }
     // Matches on the row ID, because reading a missing `domainID` from a damaged row crashes.
@@ -512,9 +516,16 @@ extension SwiftDataSnipLibrary {
     let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
       predicate: #Predicate { rowIDs.contains($0.id) && $0.isDeferred }
     ))
-    return try rows.reduce(into: [:]) { result, row in
-      guard let snipID = snipIDsByRow[row.id], let data = row.deferredMutationData else { return }
-      let stored = try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
+    return try Dictionary(grouping: rows, by: \.id).reduce(into: [:]) { result, group in
+      guard let snipID = snipIDsByRow[group.key], let row = group.value.first,
+        let data = row.deferredMutationData
+      else { return }
+      guard group.value.count == 1,
+        let stored = try? JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
+      else {
+        if skipsDamage { return }
+        throw SnipLibraryError.invalidStore
+      }
       guard case .exactSnip(let before) = stored.precondition,
         case .upsertSnip(let incoming) = stored.mutation
       else { return }
@@ -537,10 +548,8 @@ private struct WaitingSnipChange {
     if snip.content == before.content { result.content = incoming.content }
     if snip.source == before.source { result.source = incoming.source }
     if snip.pinnedAt == before.pinnedAt { result.pinnedAt = incoming.pinnedAt }
-    if snip.isDone == before.isDone {
-      result.isDone = incoming.isDone
-      result.doneAt = incoming.doneAt
-    }
+    if snip.isDone == before.isDone { result.isDone = incoming.isDone }
+    if snip.doneAt == before.doneAt { result.doneAt = incoming.doneAt }
     if snip.listID == before.listID, snip.manualSortKey == before.orderKey {
       result.listID = incoming.listID
       result.manualSortKey = incoming.orderKey
@@ -577,7 +586,8 @@ private extension CloudLocalSnipMutation {
       listID: takesPlacement ? snip.listID : listID,
       isDone: takesDone ? snip.isDone : isDone,
       doneAt: takesDone ? snip.doneAt : doneAt,
-      pinnedAt: pinnedAt,
+      // A pinned snip can't be Done, so choosing Done also unpins it.
+      pinnedAt: takesDone && snip.isDone ? nil : pinnedAt,
       orderKey: takesPlacement ? snip.manualSortKey : orderKey
     )
   }
