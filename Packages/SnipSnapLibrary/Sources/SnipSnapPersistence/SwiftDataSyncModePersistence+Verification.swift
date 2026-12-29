@@ -18,28 +18,47 @@ extension SwiftDataSyncModePersistence.Manifest {
   /// opens but is empty. False means an earlier build made the change and left no proof of the
   /// merge. The candidate reads correctly, but the source must stay on disk.
   func candidateHoldsMerge(of transition: SyncModeTransition, rootURL: URL) throws -> Bool {
-    guard let candidate = stores.first(where: { $0.id == transition.candidateStoreID }) else {
+    let storeURL = try storeURL(of: transition.candidateStoreID, rootURL: rootURL)
+    let saved = try SwiftDataSnipLibrary.savedLibrary(at: storeURL)
+    let files = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+    guard try saved.state.snips.flatMap(\.attachments).allSatisfy({ try Self.isKept($0, in: files) })
+    else { throw SnipLibraryError.invalidStore }
+    guard transition.savesMergeID else { return false }
+    guard saved.state.seenRequestIDs.contains(transition.id) else {
+      throw SnipLibraryError.invalidStore
+    }
+    // A pending review can name a file that was gone before the change. Only a file that the source
+    // still has was lost on the way.
+    let sourceFiles = SwiftDataSnipLibrary.attachmentRootURL(
+      forStoreURL: try self.storeURL(of: transition.sourceStoreID, rootURL: rootURL))
+    for file in saved.pendingReviewFiles where try !Self.isKept(file, in: files) {
+      let source = sourceFiles.appendingPathComponent(file.relativePath)
+      guard !FileManager.default.fileExists(atPath: source.path) else {
+        throw SnipLibraryError.invalidStore
+      }
+    }
+    return true
+  }
+
+  private func storeURL(of id: UUID, rootURL: URL) throws -> URL {
+    guard let store = stores.first(where: { $0.id == id }) else {
       throw SyncModePersistenceError.missingStore
     }
-    let storeURL = rootURL
-      .appendingPathComponent(candidate.relativeRoot, isDirectory: true)
+    return rootURL
+      .appendingPathComponent(store.relativeRoot, isDirectory: true)
       .appendingPathComponent("snips.store", isDirectory: false)
-    let library = try SwiftDataSnipLibrary.savedLibrary(at: storeURL)
-    let attachmentRoot = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
-    // The system may evict downloads, which iCloud still has.
-    for attachment in library.snips.flatMap(\.attachments)
-    where !attachment.relativePath.hasPrefix("CloudDownloads/") {
-      let file = try CloudAttachmentCacheFiles.validatedChild(
-        relativePath: attachment.relativePath, root: attachmentRoot
-      )
-      let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-      guard values.isRegularFile == true,
-        values.fileSize.map(Int64.init) == attachment.byteCount
-      else { throw SnipLibraryError.invalidStore }
-    }
-    guard transition.savesMergeID else { return false }
-    guard library.seenRequestIDs.contains(transition.id) else { throw SnipLibraryError.invalidStore }
-    return true
+  }
+
+  /// Whether the whole file is there. The system may evict downloads, which iCloud still has.
+  private static func isKept(_ attachment: SnipAttachment, in root: URL) throws -> Bool {
+    guard !attachment.relativePath.hasPrefix("CloudDownloads/") else { return true }
+    guard FileManager.default.fileExists(atPath: root.path) else { return false }
+    let file = try CloudAttachmentCacheFiles.validatedChild(
+      relativePath: attachment.relativePath, root: root
+    )
+    guard FileManager.default.fileExists(atPath: file.path) else { return false }
+    let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    return values.isRegularFile == true && values.fileSize.map(Int64.init) == attachment.byteCount
   }
 }
 

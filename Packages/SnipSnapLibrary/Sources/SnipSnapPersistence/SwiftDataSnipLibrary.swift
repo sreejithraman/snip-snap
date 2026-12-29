@@ -253,7 +253,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   }
 
   /// Reads and checks an existing store without adding what it lacks. Never makes a missing store.
-  static func savedLibrary(at storeURL: URL) throws -> SnipLibraryState {
+  static func savedLibrary(
+    at storeURL: URL
+  ) throws -> (state: SnipLibraryState, pendingReviewFiles: [SnipAttachment]) {
     guard FileManager.default.fileExists(atPath: storeURL.path) else {
       throw SyncModePersistenceError.missingStore
     }
@@ -263,12 +265,15 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     let lock = try SnipStoreFileLock(url: storeURL.appendingPathExtension("lock"))
     defer { withExtendedLifetime(lock) {} }
     container = try makeContainer(storeURL: storeURL)
-    guard let state = try container.map({
-      try read(container: $0, reader: &reader, seenRequestIDs: [], diagnostics: .live).state
+    guard let saved = try container.map({
+      (
+        state: try read(container: $0, reader: &reader, seenRequestIDs: [], diagnostics: .live).state,
+        pendingReviewFiles: try pendingRecoveryAttachments(context: makeContext(container: $0))
+      )
     }) else { throw SnipLibraryError.storeUnavailable }
-    try validate(state)
+    try validate(saved.state)
     try lock.check()
-    return state
+    return saved
   }
 
   static func read(
@@ -560,7 +565,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private func pruneAttachmentFiles(
     retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
   ) {
-    guard let recoveryPaths = try? Self.pendingRecoveryAttachmentPaths(context: context) else { return }
+    guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context) else { return }
     // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only
     // removes records that a snip used, so these are still stored.
     let linkedIDs = Set(loaded.state.snips.flatMap(\.attachments).map(\.id))
@@ -572,7 +577,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     Self.removeUnreferencedAttachmentDirectories(
       at: attachmentRootURL,
       keeping: retainedPaths.union(attachments.map(\.relativePath))
-        .union(recoveryPaths).union(unlinkedPaths)
+        .union(recoveryFiles.map(\.relativePath)).union(unlinkedPaths)
     )
     knownAttachmentPaths = knownAttachmentPaths.filter { liveIDs.contains($0.key) }
   }

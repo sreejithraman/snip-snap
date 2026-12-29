@@ -132,7 +132,12 @@ extension SwiftDataSnipLibrary {
         guard FileManager.default.fileExists(atPath: source.path) else { continue }
         try DurableFile.createDirectory(attachmentRootURL)
         let destination = try attachmentURL(relativePath: attachment.relativePath)
-        guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
+        if FileManager.default.fileExists(atPath: destination.path) {
+          guard try AttachmentFileIO.digest(at: destination) == AttachmentFileIO.digest(at: source) else {
+            throw SnipLibraryError.transferConflict(.attachmentIdentity(attachment.id))
+          }
+          continue
+        }
         let directory = destination.deletingLastPathComponent()
         try DurableFile.createDirectory(directory)
         _ = try AttachmentFileIO.copyRegularFile(
@@ -390,16 +395,15 @@ extension SwiftDataSnipLibrary {
 
   /// Keeping both versions of a conflict adds the recovered snip, whose files the current snip
   /// may no longer use.
-  static func pendingRecoveryAttachmentPaths(context: ModelContext) throws -> Set<String> {
-    let paths = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
+  static func pendingRecoveryAttachments(context: ModelContext) throws -> [SnipAttachment] {
+    try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
       .filter { $0.eventKey.hasPrefix(recoveryReviewPrefix) }
-      .flatMap { event -> [String] in
+      .flatMap { event -> [SnipAttachment] in
         guard case .snip(let item) = try recoveryReview(from: event).recovery,
           item.state == .pending
         else { return [] }
-        return item.recovered.attachments.map(\.relativePath)
+        return item.recovered.attachments
       }
-    return Set(paths)
   }
 
   private static func recoveryReview(
