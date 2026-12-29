@@ -239,6 +239,8 @@ extension AppModelTests {
         libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
         await accounts.add(name: "Work") { _ in throw CancellationError() }
         let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let work = libraries.model
         await work.waitForInitialLoad()
         _ = try await account.assembly.library.perform(.add(

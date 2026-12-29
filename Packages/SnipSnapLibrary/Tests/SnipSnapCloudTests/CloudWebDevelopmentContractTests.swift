@@ -171,6 +171,36 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     XCTAssertTrue(saved.snips.map(\.content).contains(fixture.text), "The download itself must still be saved")
   }
 
+  /// The same store can be opened again once this wait ends.
+  func testDisconnectWaitsForAReloadThatADownloadAlreadyStarted() async throws {
+    let fixture = try await downloadFixture()
+    let upload = CloudKitCallStall()
+    let reload = CloudKitCallStall()
+    defer {
+      upload.release()
+      reload.release()
+    }
+    fixture.account.onDownload = { await reload.enter() }
+    await fixture.network.stallNextRequest(to: "/records/modify", upload)
+    let sync = Task { await fixture.account.refresh() }
+    let reloading = await reload.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(reloading)
+
+    fixture.account.disconnect()
+    upload.release()
+    _ = await sync.value
+    let disconnected = TaskEndMark()
+    let waiting = Task {
+      await fixture.account.waitForDisconnect()
+      disconnected.set()
+    }
+    let endedEarly = await disconnected.wait(within: .milliseconds(200))
+    XCTAssertFalse(endedEarly, "The old library is still being read")
+
+    reload.release()
+    await waiting.value
+  }
+
   private struct DownloadFixture {
     let account: LibraryAccount
     let network: TestDatabase
