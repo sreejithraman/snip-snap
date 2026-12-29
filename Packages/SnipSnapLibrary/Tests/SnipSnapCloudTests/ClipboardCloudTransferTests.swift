@@ -605,6 +605,19 @@ private final class RetryWaitHook: Sendable {
         #expect(database.payloadRecordCount == texts.count)
     }
 
+    @Test func aClipDeletedAfterALostPayloadResponseLeavesNothingInICloud() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        try await device.insert(["deleted"])
+        let deleted = try #require(try await device.store.load().entries.first)
+        database.loseNextResponse(to: .payload)
+        device.retryWait.set { try await device.store.delete(id: deleted.id) }
+        try await device.run()
+        #expect(try await device.texts().isEmpty)
+        #expect(try database.expectOnlyWhatTheManifestLists().isEmpty)
+    }
+
     /// A manifest that listed the vanished payloads would stop sync on every device.
     @Test func storedPayloadsThatVanishedAreStoredAgain() async throws {
         let database = try ClipboardRecordDatabase()
