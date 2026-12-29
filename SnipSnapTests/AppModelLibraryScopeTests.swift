@@ -53,7 +53,9 @@ extension AppModelTests {
             do {
                 _ = try await libraries.reconcileCLI { try await relaunched.reloadIfReadable() }
                 XCTFail("The command line must not start on a library that can't be read")
-            } catch SnipLibraryError.invalidStore {}
+            } catch let failure as DeviceLibraryReadFailure {
+                XCTAssertEqual(failure.underlying as? SnipLibraryError, .invalidStore)
+            }
             XCTAssertEqual(published.withLock { $0.count }, publishedCount)
             XCTAssertEqual(try StoreSQL.rows(on: fixture.storeURL), rows)
 
@@ -105,6 +107,178 @@ extension AppModelTests {
         await model.reload()
         XCTAssertEqual(model.presentedError, SnipLibraryError.storeUnavailable.localizedDescription)
         XCTAssertEqual(model.latestFailure?.operation, "cli.readiness")
+    }
+
+    @MainActor
+    func testACommandLineErrorShowsInAnotherAccountWhileTheDeviceLibraryCannotBeRead() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let fixture = try await ManagedLibraryFixture(modeRootURL: root.appendingPathComponent("SyncMode"))
+        let assembly = SnipLibraryAssembly(
+            library: try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store")),
+            syncModeRootURL: fixture.modeRootURL
+        )
+        let device = AppModel(library: assembly.library, defaults: defaults())
+        await device.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: device)
+        let accounts = LibraryAccounts(testRootURL: root.appendingPathComponent("Accounts"))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let work = libraries.model
+        XCTAssertFalse(work === device)
+
+        try fixture.damage()
+        do {
+            _ = try await libraries.reconcileCLI { try await device.reloadIfReadable() }
+            XCTFail("The command line must not start while the device library can't be read")
+        } catch {
+            libraries.presentReadinessFailure(error)
+        }
+        XCTAssertTrue(device.showsLibraryFailure)
+        XCTAssertNil(work.presentedError, "The device library shows its own error")
+
+        libraries.presentReadinessFailure(CocoaError(.fileWriteOutOfSpace))
+        XCTAssertEqual(work.latestFailure?.operation, "cli.readiness")
+        XCTAssertNotNil(work.presentedError)
+        XCTAssertTrue(device.showsLibraryFailure)
+
+        try fixture.repair()
+        _ = try await libraries.reconcileCLI { try await device.reloadIfReadable() }
+        XCTAssertNil(device.presentedError)
+        XCTAssertNotNil(work.presentedError)
+    }
+
+    @MainActor
+    func testAnUnsavedRecoveryChoiceKeepsItsErrorWhenTheLibraryAlsoCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = AppModel(
+            library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("cloud"))
+        await model.waitForInitialLoad()
+        await library.failNextRecoveryChoice()
+        await library.failNextCheckedRead()
+
+        let failed = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertFalse(failed)
+        await model.reload()
+
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.pendingRecoveredSnips, [recovered])
+
+        let retried = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
+    func testSavingAnotherRecoveryChoiceKeepsTheUnsavedOnesError() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = ["First", "Second"].map {
+            RecoveredSnip(
+                id: UUID(), currentSnipID: current.id,
+                recovered: Snip(content: $0, origin: .quickEntry), conflictingFields: [.text]
+            )
+        }
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: recovered))
+        let model = AppModel(
+            library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("cloud"))
+        await model.waitForInitialLoad()
+        await library.failNextRecoveryChoice()
+        _ = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+
+        let other = await model.resolveRecovery(recovered[1].id, choice: .keepCurrent)
+        XCTAssertTrue(other)
+        XCTAssertEqual(model.pendingRecoveredSnips, [recovered[0]])
+        XCTAssertNotNil(model.presentedError)
+
+        let retried = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
+    func testAnUnsavedRecoveryChoiceDoesNotHideAnotherAccountsUnreadableLibrary() async throws {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = ["First", "Second"].map {
+            RecoveredSnip(
+                id: UUID(), currentSnipID: current.id,
+                recovered: Snip(content: $0, origin: .quickEntry), conflictingFields: [.text]
+            )
+        }
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: recovered))
+        let model = AppModel(
+            library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("account-a"))
+        await model.waitForInitialLoad()
+        await library.failNextRecoveryChoice()
+        _ = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+
+        await model.replaceLibrary(
+            SwiftDataSnipLibrary.unavailable(storeURL: try storeURL()), recoveryScope: SnipRecoveryScope("account-b"))
+
+        XCTAssertTrue(model.showsLibraryFailure)
+    }
+
+    @MainActor
+    func testADeviceReadFailureBehindARecoveryErrorIsRecorded() async {
+        let library = InMemorySnipLibrary(snips: [])
+        let probe = MacDiagnosticRecorderProbe()
+        let model = AppModel(library: library, defaults: defaults(), diagnostics: probe.recorder)
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        model.presentError(SnipLibraryError.storeUnavailable, operation: "recovery.resolve")
+
+        do {
+            _ = try await libraries.reconcileCLI { throw SnipLibraryError.invalidStore }
+            XCTFail("The command line must not start on a library that can't be read")
+        } catch {
+            libraries.presentReadinessFailure(error)
+        }
+
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+        XCTAssertEqual(
+            probe.events.filter { $0.visibility == .background }.map(\.operation), ["cli.readiness"])
+    }
+
+    @MainActor
+    func testTurningSyncOnLogsWhyTheDeviceLibraryCannotBeRead() async {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        let probe = MacDiagnosticRecorderProbe()
+        let settings = SyncedContentSettingsModel(
+            mode: .localOnly, enableAction: { .enabled }, diagnostics: probe.recorder)
+        settings.setEnableCompletionAction {
+            _ = try await libraries.reconcileCLI { throw SnipLibraryError.invalidStore }
+        }
+
+        await settings.enableICloudSync()
+
+        XCTAssertEqual(
+            probe.events.filter { $0.operation == "sync.enable" }.map(\.errorCode),
+            [diagnosticErrorCode(SnipLibraryError.invalidStore)])
+    }
+
+    @MainActor
+    func testACommandLineErrorDoesNotReplaceARecoveryError() async {
+        let probe = MacDiagnosticRecorderProbe()
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults(), diagnostics: probe.recorder)
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        model.presentError(SnipLibraryError.storeUnavailable, operation: "recovery.resolve")
+
+        libraries.presentReadinessFailure(CocoaError(.fileWriteOutOfSpace))
+
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+        XCTAssertEqual(
+            probe.events.filter { $0.visibility == .background }.map(\.operation), ["cli.readiness"])
     }
 
     @MainActor
@@ -172,7 +346,9 @@ extension AppModelTests {
                 try await model.replaceLibraryIfReadable(try await failed.unreadActiveLibrary())
             }
             XCTFail("The command line must not start on the old copy")
-        } catch SnipLibraryError.storeUnavailable {}
+        } catch let failure as DeviceLibraryReadFailure {
+            XCTAssertEqual(failure.underlying as? SnipLibraryError, .storeUnavailable)
+        }
         do {
             _ = try await failed.activeLibrary()
             XCTFail("The old copy must not become the active library")
@@ -218,7 +394,9 @@ extension AppModelTests {
         do {
             _ = try await activate()
             XCTFail("The command line must not start before the library opens")
-        } catch SnipLibraryError.storeUnavailable {}
+        } catch let failure as DeviceLibraryReadFailure {
+            XCTAssertEqual(failure.underlying as? SnipLibraryError, .storeUnavailable)
+        }
         XCTAssertEqual(model.presentedError, "The library is unavailable.")
 
         try fixture.allowActivationSave()
@@ -251,6 +429,45 @@ extension AppModelTests {
 
         await account.onDownload?()
         XCTAssertEqual(work.snips.map(\.content), ["Downloaded"])
+    }
+
+    @MainActor
+    func testAModeChangeWhileAnAdditionalAccountReloadsNeverPairsItsSnipsWithTheOldScope() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let accounts = LibraryAccounts(testRootURL: root.appending(path: "Accounts"))
+        let libraries = MacLibrarySelection(
+            device: AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults()))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let work = libraries.model
+        await work.waitForInitialLoad()
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root.appending(path: "SyncMode"))
+        let library = try await persistence.activeLibrary()
+        func replaceStore(content: String) async throws -> SnipRecoveryScope? {
+            let namespace = CloudCollectionDescriptor.fresh(ownerName: "owner")
+                .namespace(cloudScope: "private", accountLineage: "account").binding
+            try await persistence.seedEmptyActiveStore(namespace: namespace)
+            _ = try await persistence.activeLibrary().perform(.add(
+                content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                attachmentURLs: [], requestID: UUID(), now: Date()
+            ), sortedBy: .manual)
+            return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)
+        }
+
+        let scope = try await replaceStore(content: "New library")
+        await account.onReload?(SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil))
+        XCTAssertEqual(work.snips.map(\.content), ["New library"])
+        XCTAssertNotNil(scope)
+        XCTAssertEqual(work.recoveryScope, scope)
+
+        let nextScope = try await replaceStore(content: "Next library")
+        await work.reload()
+        XCTAssertEqual(work.snips.map(\.content), ["Next library"])
+        let read = await work.session.recoveryScope
+        XCTAssertEqual(read, nextScope)
     }
 
     @MainActor

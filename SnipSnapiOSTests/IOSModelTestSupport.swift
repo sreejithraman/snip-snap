@@ -178,6 +178,7 @@ actor ModelTestLibrary: SnipLibrary {
     private let failsListDeletion: Bool
     private var failsMoveOnce: Bool
     private var failsNextAdd = false
+    private var failsNextRecoveryChoice = false
     private var readError: (any Error)?
     private let rejectsCancelledCommands: Bool
     private var suspendsFirstCommand: Bool
@@ -293,8 +294,22 @@ actor ModelTestLibrary: SnipLibrary {
         guard recovery.pendingSnips.contains(where: { $0.id == id })
             || recovery.pendingLists.contains(where: { $0.id == id })
         else { throw SnipLibraryError.recoveryNotFound }
+        if suspendsFirstCommand {
+            suspendsFirstCommand = false
+            firstCommandStarted = true
+            firstCommandStartWaiters.forEach { $0.resume() }
+            firstCommandStartWaiters.removeAll()
+            await withCheckedContinuation { firstCommandContinuation = $0 }
+        }
+        if failsNextRecoveryChoice {
+            failsNextRecoveryChoice = false
+            throw SnipLibraryError.storeUnavailable
+        }
         resolvedChoices.append(choice)
-        recovery = .empty
+        recovery = SnipRecoverySnapshot(
+            pendingSnips: recovery.pendingSnips.filter { $0.id != id },
+            pendingLists: recovery.pendingLists.filter { $0.id != id }
+        )
         return makeSnapshot(sortMode: .chronological)
     }
 
@@ -362,6 +377,10 @@ actor ModelTestLibrary: SnipLibrary {
 
     func setUnreadable(_ unreadable: Bool) {
         readError = unreadable ? SnipLibraryError.storeUnavailable : nil
+    }
+
+    func failNextRecoveryChoice() {
+        failsNextRecoveryChoice = true
     }
 
     func failReads(with error: any Error) {

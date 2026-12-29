@@ -62,6 +62,8 @@ final class IOSAppModel {
     let diagnostics: AppDiagnosticRecorder
     private let publishShareDestinations: (([SnipList]) -> Void)?
     private static let libraryLoad: StaticString = "library.load"
+    private static let recoveryChoice: StaticString = "recovery.resolve"
+    @ObservationIgnored private var unsavedRecoveryID: UUID?
     /// False until the library is read, and after a read fails. The lists may then not be its own.
     @ObservationIgnored private(set) var showsReadLibrary = false
 
@@ -672,6 +674,7 @@ final class IOSAppModel {
             if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
             selectedSnipID = nil
             await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+            if !keepsContent { clearFailure(for: Self.recoveryChoice) }
             let wasRead = await loadUnlocked()
             if !wasRead, !keepsContent { showNoSnips() }
             libraryRevision = UUID()
@@ -686,13 +689,27 @@ final class IOSAppModel {
     func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
         await withUserMutation { _ in
             do {
-                return try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                // Saving another choice doesn't explain why the failed one is still pending.
+                if resolved, id == unsavedRecoveryID { clearFailure(for: Self.recoveryChoice) }
+                return resolved
             } catch {
-                presentError(error, operation: "recovery.resolve")
+                unsavedRecoveryID = id
+                presentError(error, operation: Self.recoveryChoice)
                 await loadUnlocked()
                 scheduleAttachmentTransferStateRefresh()
                 return false
             }
+        }
+    }
+
+    /// Only the review shows a recovery choice's failure, so closing it dismisses that failure and
+    /// lets a library that still can't be read show its own. It waits for a choice still being saved.
+    func endRecoveryReview() async {
+        await session.withExclusiveAccess { _ in
+            guard let failure, failure.operation == "\(Self.recoveryChoice)" else { return }
+            clearFailure(id: failure.id)
+            if !showsReadLibrary { await loadUnlocked() }
         }
     }
 
@@ -1066,9 +1083,11 @@ final class IOSAppModel {
             return true
         } catch {
             showsReadLibrary = false
-            // The startup failure already says this in more detail.
+            // The startup failure already says this in more detail. A recovery choice's failure is the
+            // only sign that the choice wasn't saved, so it stays until a retry works or it is dismissed.
             let shown = failure?.operation
-            if !Task.isCancelled, shown != "app.startup", shown != "\(Self.libraryLoad)" {
+            if !Task.isCancelled, shown != "app.startup", shown != "\(Self.libraryLoad)",
+               shown != "\(Self.recoveryChoice)" {
                 presentError(
                     AppFailure.unreadableLibraryMessage(for: error),
                     operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)

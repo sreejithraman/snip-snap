@@ -849,14 +849,20 @@ extension PanelTests {
         for entry in [large, older, newer] { XCTAssertTrue(history.restore(entry)) }
         fixture.model.showClipboard()
         let editor = try await clipboardEditor(in: fixture)
+        try await settle("the unfiltered rows to appear") { rowRegion(for: large.id, in: fixture) != nil }
         replaceText(in: editor, with: "mint")
         func searchFinished() -> Bool { !history.search("mint", options: fixture.model.clipboardViewOptions).isPending }
         try await settle("the large search to finish", searchFinished)
-        try await Task.sleep(for: .milliseconds(100))
+
+        // The list draws the matches and selects the newest a moment after the search finishes.
+        try await settle("the newest match to be selected") {
+            rowRegion(for: large.id, in: fixture) == nil && isSelectedRow("mint tea", in: fixture)
+        }
 
         let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
         XCTAssertNil(history.entry(id: newer.id))
+        XCTAssertNotNil(history.entry(id: older.id))
         // The delete's save publishes the history again, before or after its search finishes.
         await history.flushPersistence()
         try await settle("the search after the delete to finish", searchFinished)
@@ -886,6 +892,27 @@ extension PanelTests {
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy), file: file, line: line)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.pasteboard.changeCount, before, message, file: file, line: line)
+    }
+
+    /// Whether a row showing this text is selected, as VoiceOver reads it.
+    @MainActor
+    private func isSelectedRow(_ text: String, in fixture: HostedPanelFixture) -> Bool {
+        // SwiftUI builds its accessibility tree only after an accessibility client asks for it.
+        var windows: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+        // SwiftUI's nodes answer these selectors but don't conform to NSAccessibilityProtocol.
+        func read(_ key: String, getter: String? = nil, from element: NSObject) -> Any? {
+            element.responds(to: NSSelectorFromString(getter ?? key)) ? element.value(forKey: key) : nil
+        }
+        func contains(_ element: Any) -> Bool {
+            guard let element = element as? NSObject else { return false }
+            if read("accessibilityValue", from: element) as? String == text,
+               read("accessibilitySelected", getter: "isAccessibilitySelected", from: element) as? Bool == true {
+                return true
+            }
+            return (read("accessibilityChildren", from: element) as? [Any] ?? []).contains(where: contains)
+        }
+        return contains(fixture.hostingView)
     }
 
     /// A row's context menu, as right-clicking it would build it.

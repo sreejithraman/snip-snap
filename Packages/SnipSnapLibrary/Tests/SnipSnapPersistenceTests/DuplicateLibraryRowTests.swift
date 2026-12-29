@@ -80,7 +80,7 @@ final class DuplicateLibraryRowTests: XCTestCase {
         }
         try await assertRefused(duplicate, "\(name) and sweep") {
           _ = try await library.performWithResult(
-            sortedBy: .manual, retainingAttachments: { _ in [] },
+            sortedBy: .manual, onlyIn: nil, retainingAttachments: { _ in [] },
             decide: { _ in
               XCTFail("\(duplicate): a command was chosen from a damaged library")
               return command
