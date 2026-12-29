@@ -221,7 +221,12 @@ extension CloudAttachmentTransferTests {
       let namespace = collection.namespace(cloudScope: "private", accountLineage: "account")
       let persistence = try SwiftDataSyncModePersistence(rootURL: root)
       try await persistence.seedEmptyActiveStore(namespace: namespace.binding)
-      let storeURL = await persistence.storeFileURL(try await persistence.snapshot().activeStore)
+      let store = try await persistence.snapshot().activeStore
+      let storeURL = await persistence.storeFileURL(store)
+      try await CloudFullSyncPersistence(
+        library: try await persistence.libraryForTransition(storeID: store.id), namespace: namespace,
+        dataZone: collection.metadataZone, payloadZone: collection.payloadZone
+      ).approveEnrollment(references: [CloudEntityReference(kind: .list, domainID: SnipList.inbox.id)])
       let transport = FakeCloudRecordTransport(server: FakeCloudServer(), namespace: namespace)
       let sends = { @Sendable in
         await transport.events().filter { if case .sent = $0 { true } else { false } }.count
