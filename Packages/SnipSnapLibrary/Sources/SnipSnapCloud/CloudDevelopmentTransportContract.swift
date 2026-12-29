@@ -272,7 +272,7 @@ public enum CloudDevelopmentTransportContract {
       transport = CloudKitClipboardTransport(generation: generation, bound: .standard, calls: CloudKitDatabaseCalls(
         record: live.record, recordMetadata: live.recordMetadata,
         modifyRecords: { saving, deleting, policy, atomically, kind in
-          if saving.contains(where: { $0.recordID.recordName == "manifest" }) {
+          if saving.contains(where: { $0.recordID.recordName == "manifest" }), saving.count > 1 {
             progress.state.withLock { $0.sentManifest = true }
           }
           let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
@@ -292,6 +292,7 @@ public enum CloudDevelopmentTransportContract {
         try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
       } catch ClipboardCloudError.conflict {
         // A payload refused by a zone still being made again would conflict too, and prove nothing.
+        // So would a manifest sent without the payload it relies on.
         guard progress.state.withLock({ $0.sentManifest }) else { throw ContractError.clipboardManifestWasNotSent }
         return
       }

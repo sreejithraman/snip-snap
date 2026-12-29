@@ -271,7 +271,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     /// Returns the ones iCloud has, without their payloads.
     private func forgetMissingPayloads() async throws -> [CKRecord] {
         var found: [CKRecord] = []
-        var manifestMayBeOld = false
+        var missing: Set<String> = []
         let names = uploaded.map { CKRecord.ID(recordName: $0, zoneID: zone) }
         for start in stride(from: 0, to: names.count, by: Self.recordsPerRequest) {
             let ids = Array(names[start..<min(start + Self.recordsPerRequest, names.count)])
@@ -280,16 +280,16 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
                 switch results[id] {
                 case .success(let record)?: found.append(record)
                 case .failure(let error)? where (error as? CKError)?.code != .unknownItem: throw error
-                case .failure?, nil:
-                    if lostNames.insert(id.recordName).inserted, fetchedReferences.contains(id.recordName) {
-                        manifestMayBeOld = true
-                    }
-                    uploaded.remove(id.recordName)
-                    fetchedReferences.remove(id.recordName)
+                case .failure?, nil: missing.insert(id.recordName)
                 }
             }
         }
-        if manifestMayBeOld { throw ClipboardCloudError.conflict }
+        // Nothing changes until every check is answered, so another try after an error decides the same.
+        let newlyLost = missing.subtracting(lostNames)
+        lostNames.formUnion(missing)
+        guard newlyLost.isDisjoint(with: fetchedReferences) else { throw ClipboardCloudError.conflict }
+        uploaded.subtract(missing)
+        fetchedReferences.subtract(missing)
         return found
     }
 
