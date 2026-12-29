@@ -676,7 +676,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
       let value = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(accepted.identity))
       let server = try XCTUnwrap(value)
       let draft = CloudRecordDraft(id: server.id, recordType: "List", schemaVersion: server.schemaVersion,
-        routingFields: [:], encryptedFields: [:])
+        routingFields: server.routingFields, encryptedFields: [:])
       let bytes = try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(for: draft)).shadow.data
       let archive = try await fixture.archiveUndecodable(reference, bytes: bytes)
       let held = try await fixture.store.outboundAdmission()
@@ -727,27 +727,35 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     XCTAssertEqual(events.map(\.kind), [.malformedSentBatch])
   }
 
-  func testDamageFoundWhileReplanningAStagedFetchDoesNotStopSync() async throws {
-    let fixture = try await Fixture()
-    defer { fixture.remove() }
-    let reference = try await fixture.reference(.snip)
-    let stored = try await fixture.stored()
-    let identity = try XCTUnwrap(stored.readyEntities.first { $0.reference == reference }).identity
-    try await fixture.changeServer(reference, identity: identity)
-    let value = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(identity))
-    let fetched = CloudFetchedBatch(id: UUID(), items: [.record(try XCTUnwrap(value))], engineState: nil)
-    try await fixture.store.stage(.fetched(fetched))
-    try await fixture.edit(reference, to: "edited here")
-    try await fixture.damageAcceptedRecord(reference)
-    await XCTAssertThrowsErrorAsync { try await fixture.store.applyStaged(fetched.id) }
-    try await fixture.recover()
+  /// The record is set aside by the staged fetch's own replan, or by a plan made while it waits.
+  func testDamageFoundWhileAFetchIsStagedDoesNotStopSync() async throws {
+    for editedHere in [true, false] {
+      let label = "editedHere=\(editedHere)"
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let reference = try await fixture.reference(.snip)
+      let stored = try await fixture.stored()
+      let identity = try XCTUnwrap(stored.readyEntities.first { $0.reference == reference }).identity
+      try await fixture.changeServer(reference, identity: identity)
+      let value = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(identity))
+      let fetched = CloudFetchedBatch(id: UUID(), items: [.record(try XCTUnwrap(value))], engineState: nil)
+      try await fixture.store.stage(.fetched(fetched))
+      if editedHere {
+        try await fixture.edit(reference, to: "edited here")
+        try await fixture.damageAcceptedRecord(reference)
+        await XCTAssertThrowsErrorAsync { try await fixture.store.applyStaged(fetched.id) }
+      } else {
+        _ = try await fixture.archiveUndecodable(reference)
+      }
+      try await fixture.recover()
 
-    let staged = try await fixture.store.stagedBatches()
-    XCTAssertEqual(staged.map(\.batchID), [])
-    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(local.snips.first { $0.id == reference.domainID }?.content, "changed remotely")
-    let conflicts = try await fixture.stored().conflicts
-    XCTAssertEqual(conflicts.map(\.reference), [reference])
+      let staged = try await fixture.store.stagedBatches()
+      XCTAssertEqual(staged.map(\.batchID), [], label)
+      let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(local.snips.first { $0.id == reference.domainID }?.content, "changed remotely", label)
+      let conflicts = try await fixture.stored().conflicts
+      XCTAssertEqual(conflicts.map(\.reference), [reference], label)
+    }
   }
 
   /// The second recovery meets the same iCloud version with other text here.
@@ -801,7 +809,9 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
         XCTAssertEqual(stored.pendingDeletes, [], label)
         XCTAssertEqual(stored.quarantines.map(\.key), [archive.corruptShadowResolutionMarker.key], label)
         let pending = try await fixture.store.pendingChanges()
-        XCTAssertEqual(pending.operations.map(\.id), [CloudFullSyncPersistence.recordID(archive.identity)], label)
+        // The empty fetch leaves out Inbox too, so Inbox is uploaded beside the snip.
+        let snipOperations = pending.operations.filter { $0.id.name.hasPrefix("s-") }
+        XCTAssertEqual(snipOperations.map(\.id), [CloudFullSyncPersistence.recordID(archive.identity)], label)
       }
     }
   }
