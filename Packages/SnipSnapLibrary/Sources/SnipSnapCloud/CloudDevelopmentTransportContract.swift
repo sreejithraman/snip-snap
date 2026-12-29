@@ -397,8 +397,11 @@ public enum CloudDevelopmentTransportContract {
   private static func step<Value>(
     _ name: String, operation: () async throws -> Value
   ) async throws -> Value {
-    do { return try await operation() }
-    catch { throw StepFailure(stage: name, detail: String(reflecting: error)) }
+    do {
+      let value = try await operation()
+      print("Passed: \(name)")
+      return value
+    } catch { throw StepFailure(stage: name, detail: String(reflecting: error)) }
   }
 
   struct StepFailure: Error, LocalizedError {
