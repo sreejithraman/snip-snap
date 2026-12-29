@@ -79,6 +79,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private let operationGate: CloudCollectionOperationGate
   private let automaticResultHandler: @Sendable (SnipSnapCloudSyncResult) -> Void
   private var persistence: SwiftDataSyncModePersistence?
+  /// Assembly refused the source because sync mode holds the library but couldn't open it.
+  private let libraryUnavailableAtLaunch: Bool
   private var collectionCoordinator: CloudCollectionCoordinator?
   private var collectionOwnerID: UUID?
 
@@ -87,6 +89,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: any SnipLibrary,
     syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool = false,
     cloudScope: String,
     accountLineage: String,
     accountStateSource: (any ICloudAccountStateSource)? = nil,
@@ -102,6 +105,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     self.attachmentCacheRootURL = attachmentCacheRootURL
     self.sourceLibrary = sourceLibrary
     persistence = syncModeStore?.persistence
+    libraryUnavailableAtLaunch = libraryUnavailable
     self.cloudScope = cloudScope
     self.accountLineage = accountLineage
     self.accountStateSource = accountStateSource
@@ -172,19 +176,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   @discardableResult
   package func cancelPendingEnable() async throws -> SyncedContentSetupCancellation {
-    let activePersistence: SwiftDataSyncModePersistence?
-    if let persistence {
-      activePersistence = persistence
-    } else {
-      let manifest = rootURL.appendingPathComponent("activation.json", isDirectory: false)
-      activePersistence = FileManager.default.fileExists(atPath: manifest.path)
-        ? try SwiftDataSyncModePersistence(
-          rootURL: rootURL,
-          attachmentCacheRootURL: attachmentCacheRootURL
-        ) : nil
-    }
-    persistence = activePersistence
-    if let activePersistence {
+    if let activePersistence = try persistenceRetryingSetup() {
       let snapshot = try await activePersistence.snapshot()
       if snapshot.activeStore.kind == .iCloudSync {
         if snapshot.transition?.phase == .swapped {
@@ -408,7 +400,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func disableICloudSync(_ choice: SyncedContentDisableChoice) async throws {
-    guard let persistence else { return }
+    guard let persistence = try persistenceRetryingSetup() else { return }
     do {
       try await disableICloudSync(choice, persistence: persistence)
     } catch {
@@ -509,8 +501,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
-    guard let persistence else {
-      return SnipSnapCloudActiveLibrary(library: try libraryBeforeSyncMode(), recoveryScope: nil)
+    guard let persistence = try persistenceRetryingSetup() else {
+      return SnipSnapCloudActiveLibrary(library: sourceLibrary, recoveryScope: nil)
     }
     let recoveryScope = try await activeRecoveryScope()
     return SnipSnapCloudActiveLibrary(
@@ -520,17 +512,23 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   /// The active library before anything has read it. See `SnipSnapCloudSyncSession`.
   package func unreadActiveLibrary() async throws -> UnreadSnipLibrary {
-    try persistence?.unreadActiveLibrary()
-      ?? UnreadSnipLibrary(library: libraryBeforeSyncMode(), recoveryScope: nil)
+    try persistenceRetryingSetup()?.unreadActiveLibrary()
+      ?? UnreadSnipLibrary(library: sourceLibrary, recoveryScope: nil)
   }
 
-  /// Sync mode took over the library once a manifest exists. If its store didn't open, the source is
-  /// an older copy that nothing may show or change.
-  private func libraryBeforeSyncMode() throws -> any SnipLibrary {
-    guard !SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
-      throw SnipLibraryError.storeUnavailable
+  /// Nil before sync mode takes over the library. Once a manifest exists, the source is an older copy
+  /// that nothing may show or change, so setup that failed at launch runs again or this throws.
+  private func persistenceRetryingSetup() throws -> SwiftDataSyncModePersistence? {
+    if let persistence { return persistence }
+    guard SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
+      if libraryUnavailableAtLaunch { throw SnipLibraryError.storeUnavailable }
+      return nil
     }
-    return sourceLibrary
+    guard let opened = try? SwiftDataSyncModePersistence(
+      rootURL: rootURL, attachmentCacheRootURL: attachmentCacheRootURL
+    ) else { throw SnipLibraryError.storeUnavailable }
+    persistence = opened
+    return opened
   }
 
   /// The recovery scope of the active store's library, read without opening that library.
@@ -567,8 +565,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   private func modePersistenceAndImportedSource() async throws -> SwiftDataSyncModePersistence {
     let value: SwiftDataSyncModePersistence
-    if let persistence {
-      value = persistence
+    if let opened = try persistenceRetryingSetup() {
+      value = opened
     } else {
       value = try SwiftDataSyncModePersistence(
         rootURL: rootURL,

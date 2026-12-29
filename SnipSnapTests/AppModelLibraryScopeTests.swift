@@ -146,6 +146,7 @@ extension AppModelTests {
             let server = FakeCloudServer()
             return SnipSnapICloudSyncLifecycle(
                 rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 cloudScope: "private", accountLineage: "account", ownerName: "owner",
                 controlTransport: FakeCloudControlTransport(server: server),
                 makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },
@@ -188,6 +189,46 @@ extension AppModelTests {
         XCTAssertEqual(read.snapshot.snips.map(\.content), ["Old copy"])
         let active = try await local.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
         XCTAssertEqual(active.snips.map(\.content), ["Old copy"])
+    }
+
+    @MainActor
+    func testActivationRecoversALibraryWhoseSetupFailedAndTheCommandLine() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let old = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store"))
+        let fixture = try await ManagedLibraryFixture(modeRootURL: modeRoot, synced: true)
+        try await fixture.blockActivationSave()
+        defer { try? fixture.allowActivationSave() }
+        let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let session = try XCTUnwrap(SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable).syncSession)
+        let model = AppModel(
+            library: assembly.library, defaults: defaults(), initialError: "The library is unavailable.",
+            recoveryScope: assembly.recoveryScope, previewBackupImport: assembly.previewBackupImport
+        )
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        func activate() async throws -> String {
+            try await libraries.reconcileCLI {
+                try await model.replaceLibraryIfReadable(try await session.unreadActiveLibrary())
+            }
+        }
+        do {
+            _ = try await activate()
+            XCTFail("The command line must not start before the library opens")
+        } catch SnipLibraryError.storeUnavailable {}
+        XCTAssertEqual(model.presentedError, "The library is unavailable.")
+
+        try fixture.allowActivationSave()
+        let token = try await activate()
+
+        XCTAssertEqual(token, model.cliScopeToken)
+        XCTAssertEqual(model.snips.map(\.content), [ManagedLibraryFixture.snip])
+        XCTAssertNil(model.presentedError)
+        let added = await model.add(content: "New", origin: .quickEntry)
+        XCTAssertTrue(added)
     }
 
     @MainActor

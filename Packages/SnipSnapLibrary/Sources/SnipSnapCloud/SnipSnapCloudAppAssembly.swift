@@ -29,6 +29,7 @@ public enum SnipSnapCloudAppAssembly {
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: (any SnipLibrary)? = nil,
     syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool,
     containerIdentifier: String?
   ) -> SnipSnapCloudAppServices {
     let identifier = containerIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -52,6 +53,7 @@ public enum SnipSnapCloudAppAssembly {
       attachmentCacheRootURL: attachmentCacheRootURL,
       sourceLibrary: sourceLibrary,
       syncModeStore: syncModeStore,
+      libraryUnavailable: libraryUnavailable,
       cloudScope: namespace?.scope ?? "private",
       accountLineage: namespace?.accountLineage ?? identifier,
       accountStateSource: accountStateSource,
@@ -103,11 +105,19 @@ public enum SnipSnapCloudAppAssembly {
         enableAction: { try await session.enableICloudSync() },
         cancelEnableAction: { try await session.cancelICloudSyncSetup() },
         hasFailedPendingEnable: { hasPendingSetup(rootURL: rootURL) },
-        disableAction: { choice in try await session.disableICloudSync(choice) }
+        disableAction: { choice in try await session.disableICloudSync(choice) },
+        isSyncActive: { isSyncActive(rootURL: rootURL) }
       ),
       syncSession: session,
       attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
     )
+  }
+
+  private static func isSyncActive(rootURL: URL) -> Bool {
+    if case .active = SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: rootURL) {
+      return true
+    }
+    return false
   }
 
   private static func hasPendingSetup(rootURL: URL) -> Bool {
@@ -200,7 +210,8 @@ public enum SnipSnapCloudAppAssembly {
     rootURL: URL,
     attachmentCacheRootURL: URL? = nil,
     sourceLibrary: any SnipLibrary,
-    syncModeStore: SnipSyncModeStore? = nil
+    syncModeStore: SnipSyncModeStore?,
+    libraryUnavailable: Bool
   ) -> SnipSnapCloudAppServices {
     let server = FakeCloudServer()
     let lifecycle = SnipSnapICloudSyncLifecycle(
@@ -208,6 +219,7 @@ public enum SnipSnapCloudAppAssembly {
       attachmentCacheRootURL: attachmentCacheRootURL,
       sourceLibrary: sourceLibrary,
       syncModeStore: syncModeStore,
+      libraryUnavailable: libraryUnavailable,
       cloudScope: "private",
       accountLineage: "ui-test-account",
       ownerName: "ui-test-owner",
@@ -235,7 +247,8 @@ public enum SnipSnapCloudAppAssembly {
         mode: .localOnly,
         issueMapper: SnipSnapCloudSyncIssueMapper.issue(for:),
         enableAction: { try await session.enableICloudSync() },
-        disableAction: { choice in try await session.disableICloudSync(choice) }
+        disableAction: { choice in try await session.disableICloudSync(choice) },
+        isSyncActive: { isSyncActive(rootURL: rootURL) }
       ),
       syncSession: session,
       attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
