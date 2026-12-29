@@ -24,7 +24,7 @@ struct PendingUndoRecord: Codable {
       let descriptor = open(url.path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
       guard descriptor >= 0 else { return nil }
       let hold = SnipUndoHold {
-        try? FileManager.default.removeItem(at: url)
+        unlink(url.path)
         close(descriptor)
       }
       guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
@@ -39,25 +39,29 @@ struct PendingUndoRecord: Codable {
   /// Nil while a held record can't be read, since it could name any file. Removes abandoned records.
   static func heldAttachmentIDs(besideStoreAt storeURL: URL) -> Set<UUID>? {
     let folder = folder(besideStoreAt: storeURL)
+    let opened = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard opened >= 0 else { return mayBeHeld(folder, failure: errno) ? nil : [] }
+    close(opened)
     guard
-      let files = try? FileManager.default.contentsOfDirectory(
-        at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-    else { return changedInTheLastDay(folder) ? nil : [] }
+      let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    else { return nil }
     var ids: Set<UUID> = []
     var isComplete = true
-    for file in files {
-      let descriptor = open(file.path, O_RDONLY | O_CLOEXEC)
+    for file in files
+    where file.pathExtension == "json" && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
+      let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
       guard descriptor >= 0 else {
-        if changedInTheLastDay(file) { isComplete = false }
+        if mayBeHeld(file, failure: errno) { isComplete = false }
         continue
       }
       defer { close(descriptor) }
       if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-        try? FileManager.default.removeItem(at: file)
+        unlink(file.path)
         continue
       }
-      guard errno == EWOULDBLOCK else {
-        if changedInTheLastDay(file) { isComplete = false }
+      let failure = errno
+      guard failure == EWOULDBLOCK else {
+        if mayBeHeld(file, failure: failure) { isComplete = false }
         continue
       }
       let record = (try? FileHandle(fileDescriptor: descriptor).readToEnd()).flatMap {
@@ -72,12 +76,16 @@ struct PendingUndoRecord: Codable {
     storeURL.deletingLastPathComponent().appendingPathComponent("PendingUndo", isDirectory: true)
   }
 
-  /// Something that can't be opened doesn't show whether it's held, so it only counts while it's new.
-  /// False when it doesn't exist.
-  private static func changedInTheLastDay(_ url: URL) -> Bool {
-    guard
+  /// Whether something that couldn't be opened or locked could still be held. A failure that can pass,
+  /// such as too many open files, says nothing. One that won't pass counts for a day after the last
+  /// change, so it can't stop cleanup for good.
+  private static func mayBeHeld(_ url: URL, failure: Int32) -> Bool {
+    switch failure {
+    case ENOENT: return false
+    case EACCES, EPERM, ENOTDIR, ELOOP, ENOTSUP, EOPNOTSUPP:
       let changed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-    else { return false }
-    return abs(changed.timeIntervalSinceNow) < 24 * 60 * 60
+      return changed.map { abs($0.timeIntervalSinceNow) < 24 * 60 * 60 } ?? true
+    default: return true
+    }
   }
 }

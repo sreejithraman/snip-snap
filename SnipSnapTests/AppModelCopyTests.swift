@@ -453,6 +453,33 @@ extension AppModelTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stored.path))
     }
 
+    /// Other running copies of the app keep a deleted snip's files while its Undo record is there.
+    @MainActor
+    func testDeletingAClipboardEntryEndsTheSnipUndoItReplaces() async throws {
+        let (model, snip, stored) = try await modelWithStoredAttachment()
+        let history = model.clipboardHistory
+        let copied = await model.placeOnClipboardNow(
+            .snips([snip]), feedback: .silent, to: history.pasteboard
+        )
+        XCTAssertTrue(copied)
+        let records = stored.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("PendingUndo").path
+        let deleted = await model.deleteSavedSnips(ids: [snip.id])
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: records).count, 1)
+
+        model.deleteClipboardEntries([try XCTUnwrap(history.entries.first).id])
+        let clipboardToast = try XCTUnwrap(model.toast)
+
+        let ended = await waitUntil {
+            (try? FileManager.default.contentsOfDirectory(atPath: records).isEmpty) == true
+        }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(model.toast?.id, clipboardToast.id)
+        let restored = await model.undoClipboardDeletion(clipboardToast)
+        XCTAssertTrue(restored)
+    }
+
     @MainActor
     func testRemovingAnAttachmentKeepsItsFileForACopyStillBeingPrepared() async throws {
         let exportGate = PausingPasteboardExportPreparer()

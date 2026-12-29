@@ -47,6 +47,8 @@ extension AppModel {
         let toast = AppToast.deletedClipboardEntries(count: deletion.entries.count)
         // Only the latest deletion can be undone; a new one replaces it.
         clipboardUndo = (toast.id, deletion)
+        // Nothing offers a snip deletion's Undo once its toast is replaced.
+        if let replaced = self.toast, replaced.action == .undoDelete { dismissToast(replaced) }
         showSnackbar(toast)
     }
 

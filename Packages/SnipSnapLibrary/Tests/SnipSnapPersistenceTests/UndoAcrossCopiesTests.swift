@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import SnipSnapCore
+import Synchronization
 import XCTest
 
 @testable import SnipSnapPersistence
@@ -123,6 +124,46 @@ final class UndoAcrossCopiesTests: XCTestCase {
     try await world.change(world.second)
     let undone = try await session.restoreDeletion(token: token, sortedBy: .manual)
     try world.assertHasFile(world.snips[0], in: XCTUnwrap(undone))
+  }
+
+  /// Cleanup takes the store lock before it looks, so it can't see or remove an unfinished record.
+  func testARecordIsLockedAndCompleteBeforeTheDeletionSaves() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let observed = Mutex<[String]>([])
+    let library = try SwiftDataSnipLibrary(
+      storeURL: world.storeURL,
+      afterMutationBeforeSave: {
+        let record = try XCTUnwrap(world.records().first)
+        let decoded = try JSONDecoder().decode(PendingUndoRecord.self, from: Data(contentsOf: record))
+        for url in [record, world.storeURL.appendingPathExtension("lock")] {
+          let descriptor = open(url.path, O_RDONLY | O_CLOEXEC)
+          defer { close(descriptor) }
+          let isHeld = flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+          observed.withLock { $0.append("\(url.pathExtension) held=\(isHeld)") }
+        }
+        let namesTheFile = decoded.attachmentIDs == world.snips[0].attachments.map(\.id)
+        observed.withLock { $0.append("names the file=\(namesTheFile)") }
+      })
+
+    _ = try await SavedSnipsSession(library: library)
+      .delete(ids: [world.snips[0].id], token: UUID(), sortedBy: .manual)
+
+    XCTAssertEqual(observed.withLock { $0 }, ["json held=true", "lock held=true", "names the file=true"])
+  }
+
+  func testAResultThatOutlivesItsSessionKeepsNothing() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    var session: SavedSnipsSession? = SavedSnipsSession(library: try world.library(SaveFailure()))
+    let result = try await session?.deleteWithResult(
+      ids: [world.snips[0].id], token: UUID(), sortedBy: .manual)
+    XCTAssertEqual(try world.records().count, 1)
+
+    session = nil
+
+    XCTAssertEqual(try world.records(), [])
+    withExtendedLifetime(result) {}
   }
 
   func testADeletionAndItsUndoWorkWhenTheRecordCannotBeWritten() async throws {
@@ -278,6 +319,41 @@ final class UndoAcrossCopiesTests: XCTestCase {
 
       XCTAssertEqual(FileManager.default.fileExists(atPath: unused.path), !isOld, "isOld=\(isOld)")
     }
+  }
+
+  func testARecordThatCannotBeOpenedStopsCleanupForOnlyADay() async throws {
+    for isOld in [false, true] {
+      let world = try await World()
+      defer { world.remove() }
+      let unused = try world.addUnusedFile()
+      try FileManager.default.createDirectory(at: world.recordFolder(), withIntermediateDirectories: true)
+      let record = world.recordFolder().appendingPathComponent("\(UUID().uuidString).json")
+      try Data("{}".utf8).write(to: record)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0, .modificationDate: Date(timeIntervalSinceNow: isOld ? -25 * 60 * 60 : 0)],
+        ofItemAtPath: record.path)
+
+      try await world.change(world.second)
+
+      XCTAssertEqual(FileManager.default.fileExists(atPath: unused.path), !isOld, "isOld=\(isOld)")
+    }
+  }
+
+  func testCleanupLeavesFilesThatAreNotRecords() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let unused = try world.addUnusedFile()
+    let folder = world.recordFolder()
+    let nested = folder.appendingPathComponent("\(UUID().uuidString).json/kept.txt")
+    try FileManager.default.createDirectory(
+      at: nested.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let others = [nested, folder.appendingPathComponent("manifest.json"), folder.appendingPathComponent("notes")]
+    for url in others { try Data("Kept".utf8).write(to: url) }
+
+    try await world.change(world.second)
+
+    for url in others { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path), "Cleanup still ran")
   }
 
   func testALaterVersionCanAddFieldsToARecord() async throws {

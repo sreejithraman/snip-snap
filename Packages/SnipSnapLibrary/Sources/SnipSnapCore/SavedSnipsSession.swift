@@ -130,6 +130,9 @@ public actor SavedSnipsSession {
         self.recoveryScope = recoveryScope
     }
 
+    /// A caller can still have the deletion's result, which also carries the hold.
+    deinit { pendingDeletion?.hold?.release() }
+
     public func withExclusiveAccess<Result: Sendable>(
         _ operation: @MainActor @Sendable (SavedSnipsSession) async throws -> Result
     ) async rethrows -> Result {
