@@ -169,6 +169,19 @@ extension SwiftDataSnipLibrary {
     ) else {
       throw CloudFullStorageError.invalidBatchReplay
     }
+    // A snip that is here while its own deletion is queued was restored by Undo. A plan an
+    // earlier version stored can still remove it, so that plan is made again.
+    let removedSnipKeys = Set(batch.items.compactMap { item -> String? in
+      guard case .removeSnip = item.localMutation else { return nil }
+      return StoredCloudPendingDelete.identityKey(
+        namespaceKey: batch.namespaceKey, identity: item.accepted.identity)
+    })
+    if !removedSnipKeys.isEmpty {
+      let queued = try Self.cloudPendingDeletes(namespaceKey: batch.namespaceKey, context: context)
+      guard !queued.contains(where: { removedSnipKeys.contains($0.identityID) }) else {
+        throw CloudFullStorageError.staleLocalEntity
+      }
+    }
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     try rows.load(for: batch)
     var acceptedItems: [CloudFullBatchItem] = []

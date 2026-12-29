@@ -321,7 +321,55 @@ extension CloudAttachmentTransferTests {
     try await assertUndoKeepsAttachment(onCreator: true, stage: .confirmed)
   }
 
-  private enum DeleteStage { case planned, inFlight, resultLost, resultLostThenSent, confirmed }
+  func testUndoThenReopenWithAStoredDeleteResultKeepsAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .resultStored)
+  }
+
+  func testUndoThenReopenWithAStoredDeleteResultKeepsADownloadedAttachment() async throws {
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .resultStored)
+  }
+
+  func testARemovalStoredByAnEarlierVersionKeepsARestoredSnipAndAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .removalStored)
+  }
+
+  func testARemovalStoredByAnEarlierVersionKeepsARestoredSnipAndADownloadedAttachment() async throws {
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .removalStored)
+  }
+
+  private enum DeleteStage {
+    case planned, inFlight, resultLost, resultLostThenSent, confirmed
+    /// The deletion's result is stored but not applied when Undo happens.
+    case resultStored
+    /// As above, but the stored plan removes the restored snip, as earlier versions planned.
+    case removalStored
+  }
+
+  private func storeRemoval(of snip: Snip, on device: AttachmentClient) async throws {
+    let staged = try await device.store.stagedBatches()
+    let batch = try XCTUnwrap(staged.first)
+    let reference = CloudEntityReference(kind: .snip, domainID: snip.id)
+    XCTAssertTrue(batch.items.contains { $0.accepted.reference == reference && $0.acceptedAction == .remove })
+    try await device.library.replaceStagedCloudFullBatch(CloudFullBatchCommit(
+      namespaceKey: batch.namespaceKey, batchID: batch.batchID,
+      expectedEngineState: batch.expectedEngineState, nextEngineState: batch.nextEngineState,
+      nextEnrollment: batch.nextEnrollment, expectedNamespaceRevision: batch.expectedNamespaceRevision,
+      nextNamespaceState: batch.nextNamespaceState, rawBatchData: batch.rawBatchData,
+      outboundBindings: batch.outboundBindings, recoveryInputs: batch.recoveryInputs,
+      recoveryChanges: batch.recoveryChanges, recoveryReviews: batch.recoveryReviews,
+      graphRepairs: batch.graphRepairs, settledDeleteIdentities: batch.settledDeleteIdentities,
+      attachmentTransitions: batch.attachmentTransitions,
+      items: batch.items.map { item in
+        guard item.accepted.reference == reference else { return item }
+        return CloudFullBatchItem(
+          accepted: item.accepted, acceptedAction: .remove,
+          expectedLocalRevision: item.expectedLocalRevision, expectedSystemFields: item.expectedSystemFields,
+          localPrecondition: .exactSnip(CloudLocalSnipMutation(snip)), localMutation: .removeSnip(snip.id),
+          conflict: nil, quarantine: nil
+        )
+      }
+    ))
+  }
 
   private func assertUndoKeepsAttachment(
     onCreator: Bool, stage: DeleteStage, file: StaticString = #filePath, line: UInt = #line
@@ -353,6 +401,13 @@ extension CloudAttachmentTransferTests {
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
       device = try reopened(device)
       if stage == .resultLostThenSent { _ = try await device.sync.sendPendingUntilSettled() }
+    case .resultStored, .removalStored:
+      let outbound = try await device.store.pendingChanges()
+      let sent = try await device.server.send(outbound, failures: [:])
+      try await device.store.stage(.sent(sent), outbound: outbound)
+      _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+      if stage == .removalStored { try await storeRemoval(of: snip, on: device) }
+      device = try reopened(device)
     case .confirmed:
       let sent = try await device.sync.sendPendingUntilSettled()
       XCTAssertTrue(sent.settled, file: file, line: line)
