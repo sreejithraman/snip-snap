@@ -316,6 +316,8 @@ final class CloudAttachmentTransferTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let sources = try files.map { file in
       let url = root.appendingPathComponent(file.name)
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       try file.bytes.write(to: url)
       return url
     }

@@ -158,6 +158,10 @@ extension SwiftDataSnipLibrary {
     return (try? AttachmentFileIO.digest(at: url)) == expectedSHA256
   }
 
+  static func durableCopyPath(attachmentID: UUID, fileName: String) -> String {
+    "\(attachmentID.uuidString)/\(URL(fileURLWithPath: fileName).lastPathComponent)"
+  }
+
   func copyCloudAttachmentToDurableStorage(
     attachmentID: UUID,
     fileName: String,
@@ -168,7 +172,7 @@ extension SwiftDataSnipLibrary {
   ) throws -> CloudAttachmentDurableCopy {
     let safeName = URL(fileURLWithPath: fileName).lastPathComponent
     guard !safeName.isEmpty else { throw SnipLibraryError.attachmentCopyFailed }
-    let relativePath = "\(attachmentID.uuidString)/\(safeName)"
+    let relativePath = Self.durableCopyPath(attachmentID: attachmentID, fileName: fileName)
     try DurableFile.createDirectory(attachmentRootURL)
     let destination = try Self.validatedChild(
       relativePath: relativePath,

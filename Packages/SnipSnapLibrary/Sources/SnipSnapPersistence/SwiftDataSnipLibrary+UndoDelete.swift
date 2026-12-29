@@ -61,14 +61,22 @@ extension SwiftDataSnipLibrary {
     let restored = deleted.map { snip -> Snip in
       var restored = snip
       if let current = present[snip.id] {
+        let originals = Set(snip.attachments.map(\.id))
+        let newDigests = Set(current.attachments.filter { !originals.contains($0.id) }
+          .compactMap { publications[$0.id]?.first?.sha256 })
         restored.attachments = snip.attachments.compactMap { file in
-          // A file that sync still tracks, or that returned under another ID, needs no copy.
-          guard livePaths[file.id] == nil, publications[file.id] == nil,
-            !current.attachments.contains(where: {
-              $0.fileName == file.fileName && $0.byteCount == file.byteCount
-            })
+          let published = publications[file.id] ?? []
+          // The file is still in a snip, or sync moved it to one.
+          guard livePaths[file.id] == nil, published.allSatisfy({ $0.snipID == snip.id }),
+            let bytes = localBytes(of: file, livePath: nil, digest: published.first?.sha256)
           else { return nil }
-          let renewed = renew(file, livePath: nil, createdFolders: &createdFolders)
+          // Nothing is deleting it yet.
+          if !published.isEmpty, published.allSatisfy(\.lifecycle.isLocallyPresent) { return file }
+          // It came back under another ID.
+          if !newDigests.isEmpty, let digest = try? AttachmentFileIO.digest(at: bytes.url),
+            newDigests.contains(digest)
+          { return nil }
+          let renewed = renew(file, from: bytes, createdFolders: &createdFolders)
           replacements[file.id] = renewed
           return renewed
         }
@@ -81,8 +89,9 @@ extension SwiftDataSnipLibrary {
           && published.allSatisfy { $0.lifecycle.isLocallyPresent && $0.snipID == snip.id }
         let livePath = livePaths[file.id]
         if !(snipUntouched && fileUntouched),
-          let renewed = renew(file, livePath: livePath, createdFolders: &createdFolders)
+          let bytes = localBytes(of: file, livePath: livePath, digest: published.first?.sha256)
         {
+          let renewed = renew(file, from: bytes, createdFolders: &createdFolders)
           if livePath == nil { replacements[file.id] = renewed }
           return renewed
         }
@@ -100,11 +109,10 @@ extension SwiftDataSnipLibrary {
     return restored
   }
 
-  /// Nil when the bytes aren't here. The same ID, where the bytes are now, when they can't be copied.
+  /// Keeps the same ID, where the bytes are now, when they can't be copied.
   private func renew(
-    _ file: SnipAttachment, livePath: String?, createdFolders: inout [URL]
-  ) -> SnipAttachment? {
-    guard let bytes = localBytes(of: file, livePath: livePath) else { return nil }
+    _ file: SnipAttachment, from bytes: (url: URL, path: String), createdFolders: inout [URL]
+  ) -> SnipAttachment {
     guard let copy = try? prepareAttachments([bytes.url], currentSnips: []),
       var renewed = copy.attachments.first
     else {
@@ -118,15 +126,25 @@ extension SwiftDataSnipLibrary {
     return renewed
   }
 
-  /// Where the file's bytes are now: a snip that still uses it, its own path, or its copy kept for Undo.
-  private func localBytes(of file: SnipAttachment, livePath: String?) -> (url: URL, path: String)? {
+  /// Where the file's bytes are now: a snip that still uses it, its copy kept for Undo, or its own path.
+  /// A damaged download doesn't count, since iCloud can still have the original.
+  private func localBytes(
+    of file: SnipAttachment, livePath: String?, digest: Data?
+  ) -> (url: URL, path: String)? {
     let isDownload = file.relativePath.hasPrefix("CloudDownloads/")
-    let keptPath = "\(file.id.uuidString)/\(CloudAttachmentCacheFiles.safeFileName(file.fileName))"
-    for path in [livePath, file.relativePath, keptPath].compactMap({ $0 }) {
+    let keptPath = Self.durableCopyPath(attachmentID: file.id, fileName: file.fileName)
+    for path in [livePath, isDownload ? keptPath : nil, file.relativePath].compactMap({ $0 }) {
       guard let url = try? attachmentURL(relativePath: path),
-        let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-        !isDownload || Int64(size) == file.byteCount
+        let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
       else { continue }
+      if isDownload {
+        guard Int64(size) == file.byteCount else { continue }
+        if let digest {
+          guard (try? AttachmentFileIO.digest(at: url)) == digest else { continue }
+        } else if path.hasPrefix("CloudDownloads/") {
+          continue
+        }
+      }
       return (url, path)
     }
     return nil
