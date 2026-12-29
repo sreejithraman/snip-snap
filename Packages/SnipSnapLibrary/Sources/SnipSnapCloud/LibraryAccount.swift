@@ -21,6 +21,8 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
   public let settings: SyncedContentSettingsModel
   public private(set) var attachmentHandler: (any SyncedAttachmentHandling)?
   @ObservationIgnored public var onReload: (@MainActor @Sendable (SnipSnapCloudActiveLibrary?) async -> Void)?
+  /// A download was saved while its sync is still running.
+  @ObservationIgnored public var onDownload: (@MainActor @Sendable () async -> Void)?
 
   let client: CloudWebSession?
   let operationGate = AsyncOperationGate()
@@ -152,6 +154,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
     scheduled?.cancel()
     scheduled = nil
     onReload = nil
+    onDownload = nil
   }
 
   func waitForDisconnect() async {
