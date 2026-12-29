@@ -67,11 +67,11 @@ extension SwiftDataSnipLibrary {
         restored.attachments = snip.attachments.compactMap { file in
           let published = publications[file.id] ?? []
           // The file is still in a snip, or sync moved it to one.
-          guard livePaths[file.id] == nil, published.allSatisfy({ $0.snipID == snip.id }),
-            let bytes = localBytes(of: file, livePath: nil, digest: published.first?.sha256)
-          else { return nil }
-          // Nothing is deleting it yet.
+          guard livePaths[file.id] == nil, published.allSatisfy({ $0.snipID == snip.id }) else { return nil }
+          // Nothing is deleting it yet, so it stays even if its bytes are only in iCloud.
           if !published.isEmpty, published.allSatisfy(\.lifecycle.isLocallyPresent) { return file }
+          guard let bytes = localBytes(of: file, livePath: nil, digest: published.first?.sha256)
+          else { return nil }
           // It came back under another ID.
           if !newDigests.isEmpty, let digest = try? AttachmentFileIO.digest(at: bytes.url),
             newDigests.contains(digest)

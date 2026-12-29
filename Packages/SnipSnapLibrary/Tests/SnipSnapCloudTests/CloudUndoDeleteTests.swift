@@ -787,6 +787,45 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// Files moved within the snip have an unsent change, so a fetch that returns the snip skips them.
+  func testUndoReturnsReorderedFilesThatWereNeverDownloaded() async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await settle(creator)
+    let peer = try attachmentClient(
+      root: creator.root, storeURL: creator.root.appendingPathComponent("peer/store"),
+      cacheRoot: creator.root.appendingPathComponent("peer-cache"),
+      namespace: creator.namespace, server: creator.server, snipID: creator.snipID
+    )
+    try await peer.sync.fetchRemote()
+    let before = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    let snip = try XCTUnwrap(before.snips.first)
+    _ = try await peer.library.perform(.editAttachments(
+      snipID: snip.id, content: snip.content,
+      edits: snip.attachments.reversed().map { .existing(attachmentID: $0.id) },
+      expectedUpdatedAt: nil, now: Date()
+    ), sortedBy: .manual)
+    _ = try await peer.store.pendingChanges()
+    let unsent = try await snapshot(peer.library, peer.namespace).publications
+    XCTAssertEqual(unsent.map(\.metadataAccepted), [false, false])
+
+    let undo = try await deleteSnip(on: peer)
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    try await peer.sync.fetchRemote()
+    let back = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(back.snips.map(\.id), [snip.id])
+    XCTAssertEqual(back.snips.flatMap(\.attachments), [])
+    try await undo()
+    for client in [peer, creator, peer, creator] { try await settle(client) }
+
+    for client in [peer, creator] {
+      let contents = try await fileContents(on: client)
+      XCTAssertEqual(contents.count, 2)
+      XCTAssertEqual(Set(contents), [Data("first payload".utf8), Data("second payload".utf8)])
+    }
+  }
+
   func testUndoNeverUploadsADamagedDownload() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
