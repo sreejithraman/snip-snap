@@ -72,7 +72,10 @@ extension StoredLibraryReader {
       orPredicateWithSubpredicates: keys.sorted().map { NSPredicate(format: "%K == nil", $0) })
     // A fetch of the rows leaves out the ones this looks for, so only count them.
     request.resultType = .countResultType
-    return try context.count(for: request) > 0
+    let count = try context.count(for: request)
+    // Core Data returns this, and throws nothing, when the query fails.
+    guard count != NSNotFound else { throw UnreadableRow() }
+    return count > 0
   }
 
   private static func repeats(
