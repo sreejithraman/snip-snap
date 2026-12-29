@@ -45,7 +45,8 @@ extension SwiftDataSnipLibrary {
   }
 
   /// Gives each file of a deleted snip a new identity and its own copy of the bytes, unless
-  /// nothing can be deleting the original or its bytes aren't here.
+  /// nothing can be deleting the original or its bytes aren't here. A failed copy keeps the
+  /// original, so it never stops the snip from coming back.
   func renewingFiles(
     of deleted: [Snip], in state: SnipLibraryState, context: ModelContext, createdFolders: inout [URL]
   ) throws -> [Snip] {
@@ -64,24 +65,31 @@ extension SwiftDataSnipLibrary {
       predicate: #Predicate { $0.kind == snipKind && deletedIDs.contains($0.domainID) }
     )).map(\.domainID))
     var keptPaths: [UUID: String] = [:]
-    let restored = try deleted.map { snip -> Snip in
+    let restored = deleted.map { snip -> Snip in
       guard !present.contains(snip.id) else { return snip }
       let snipUntouched = accepted.contains(snip.id) && !queued.contains(snip.id)
       var snip = snip
-      snip.attachments = try snip.attachments.map { file in
+      snip.attachments = snip.attachments.map { file in
         let published = publications[file.id] ?? []
         let fileUntouched = !published.isEmpty && published.allSatisfy(\.lifecycle.isLocallyPresent)
         guard !used.contains(file.id), !(snipUntouched && fileUntouched),
-          let source = localBytes(of: file)
+          let bytes = localBytes(of: file)
         else {
           keptPaths[file.id] = file.relativePath
           return file
         }
         let id = UUID()
-        let path = "\(id.uuidString)/\(source.lastPathComponent)"
-        let destination = try attachmentURL(relativePath: path)
+        let path = "\(id.uuidString)/\(bytes.url.lastPathComponent)"
+        guard let destination = try? attachmentURL(relativePath: path),
+          let copy = try? copyAttachmentFile(from: bytes.url, to: destination)
+        else {
+          removeAttachmentDirectories([attachmentRootURL.appendingPathComponent(id.uuidString)])
+          var file = file
+          file.relativePath = bytes.path
+          keptPaths[file.id] = bytes.path
+          return file
+        }
         createdFolders.append(destination.deletingLastPathComponent())
-        let copy = try copyAttachmentFile(from: source, to: destination)
         return SnipAttachment(
           id: id, fileName: file.fileName, relativePath: path,
           contentType: file.contentType, byteCount: copy.byteCount)
@@ -96,10 +104,13 @@ extension SwiftDataSnipLibrary {
     "\(file.id.uuidString)/\(CloudAttachmentCacheFiles.safeFileName(file.fileName))"
   }
 
-  private func localBytes(of file: SnipAttachment) -> URL? {
-    [Self.keptPath(of: file), file.relativePath].lazy
-      .compactMap { try? self.attachmentURL(relativePath: $0) }
-      .first { FileManager.default.fileExists(atPath: $0.path) }
+  private func localBytes(of file: SnipAttachment) -> (url: URL, path: String)? {
+    for path in [Self.keptPath(of: file), file.relativePath] {
+      if let url = try? attachmentURL(relativePath: path), FileManager.default.fileExists(atPath: url.path) {
+        return (url, path)
+      }
+    }
+    return nil
   }
 
   private func copyAttachmentFile(from source: URL, to destination: URL) throws -> AttachmentFileIO.CopiedFile {

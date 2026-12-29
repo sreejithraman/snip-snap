@@ -658,6 +658,49 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// A full disk can stop either copy. The snip and its text still come back, and so does the
+  /// file unless its only bytes here were a download that iCloud then deleted.
+  func testUndoBringsTheSnipBackWhenItsFileCannotBeCopied() async throws {
+    for onCreator in [true, false] {
+      for failsDuringDelete in [true, false] {
+        let label = "onCreator=\(onCreator), failsDuringDelete=\(failsDuringDelete)"
+        let (creator, peer) = try await makeSyncedAttachmentClients()
+        let device = onCreator ? creator : peer
+        let other = onCreator ? peer : creator
+        let root = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: device.storeURL)
+        let allowCopies = { (allowed: Bool) in
+          try FileManager.default.setAttributes(
+            [.posixPermissions: allowed ? 0o755 : 0o555], ofItemAtPath: root.path)
+        }
+        defer {
+          try? allowCopies(true)
+          try? FileManager.default.removeItem(at: creator.root)
+        }
+        if !onCreator { try await assertFileOpens(on: device, label) }
+        let before = try await device.library.checkedSnapshot(sortedBy: .manual)
+
+        if failsDuringDelete { try allowCopies(false) }
+        let undo = try await deleteSnip(on: device)
+        try allowCopies(true)
+        try await settle(device, label)
+        if !failsDuringDelete { try allowCopies(false) }
+        try await undo()
+        try allowCopies(true)
+        for client in [device, other, device, other] { try await settle(client, label) }
+
+        for client in [device, other] {
+          let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
+          XCTAssertEqual(kept.snips.map(\.content), before.snips.map(\.content), label)
+          let plan = try await client.store.pendingChanges()
+          XCTAssertEqual(plan.operations.map(\.id), [], "\(label): nothing left to send")
+        }
+        if onCreator || !failsDuringDelete {
+          try await assertOneFileEverywhere([device, other], label)
+        }
+      }
+    }
+  }
+
   /// Keeping both versions adds a snip that still names the deleted file.
   func testAnOpenVersionChoiceKeepsItsFileAfterUndo() async throws {
     for onCreator in [true, false] {
