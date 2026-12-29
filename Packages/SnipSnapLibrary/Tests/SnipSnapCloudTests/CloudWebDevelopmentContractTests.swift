@@ -114,6 +114,134 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     XCTAssertEqual(account.settings.state, .ready)
   }
 
+  func testDownloadAppearsWhileAnUploadInTheSameSyncIsStillRunning() async throws {
+    let fixture = try await downloadFixture()
+    let upload = CloudKitCallStall()
+    defer { upload.release() }
+    await fixture.network.stallNextRequest(to: "/records/modify", upload)
+    let sync = Task { await fixture.account.refresh() }
+    let uploading = await upload.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(uploading)
+
+    let appeared = await poll(within: .seconds(5)) { @Sendable in await fixture.reloads.visible.contains(fixture.text) }
+    XCTAssertTrue(appeared, "The download must appear while the upload is held")
+    XCTAssertEqual(fixture.reloads.visible, [fixture.text, "Unsent"])
+
+    upload.release()
+    let settled = await sync.value
+    XCTAssertTrue(settled)
+  }
+
+  func testNothingReloadsWhenAnAccountDisconnectsDuringAnUpload() async throws {
+    let fixture = try await downloadFixture()
+    let upload = CloudKitCallStall()
+    defer { upload.release() }
+    await fixture.network.stallNextRequest(to: "/records/modify", upload)
+    let sync = Task { await fixture.account.refresh() }
+    let uploading = await upload.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(uploading)
+    let appeared = await poll(within: .seconds(5)) { @Sendable in await fixture.reloads.count == 1 }
+    XCTAssertTrue(appeared, "The download must reload the library once before the upload ends")
+    let before = fixture.reloads.count
+
+    fixture.account.disconnect()
+    upload.release()
+    _ = await sync.value
+    await fixture.account.waitForDisconnect()
+    let reloaded = await poll(within: .milliseconds(200)) { @Sendable in await fixture.reloads.count > before }
+    XCTAssertFalse(reloaded)
+  }
+
+  func testNothingReloadsWhenAnAccountDisconnectsDuringADownload() async throws {
+    let fixture = try await downloadFixture()
+    let download = CloudKitCallStall()
+    defer { download.release() }
+    await fixture.network.stallNextRequest(to: "/changes/zone", download)
+    let sync = Task { await fixture.account.refresh() }
+    let downloading = await download.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(downloading)
+
+    fixture.account.disconnect()
+    download.release()
+    _ = await sync.value
+    await fixture.account.waitForDisconnect()
+    let reloaded = await poll(within: .milliseconds(200)) { @Sendable in await fixture.reloads.count > 0 }
+    XCTAssertFalse(reloaded)
+    let saved = try await fixture.account.assembly.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertTrue(saved.snips.map(\.content).contains(fixture.text), "The download itself must still be saved")
+  }
+
+  /// The same store can be opened again once this wait ends.
+  func testDisconnectWaitsForAReloadThatADownloadAlreadyStarted() async throws {
+    let fixture = try await downloadFixture()
+    let upload = CloudKitCallStall()
+    let reload = CloudKitCallStall()
+    defer {
+      upload.release()
+      reload.release()
+    }
+    fixture.account.onDownload = { await reload.enter() }
+    await fixture.network.stallNextRequest(to: "/records/modify", upload)
+    let sync = Task { await fixture.account.refresh() }
+    let reloading = await reload.waitUntilEntered(within: .seconds(5))
+    XCTAssertTrue(reloading)
+
+    fixture.account.disconnect()
+    upload.release()
+    _ = await sync.value
+    let disconnected = TaskEndMark()
+    let waiting = Task {
+      await fixture.account.waitForDisconnect()
+      disconnected.set()
+    }
+    let endedEarly = await disconnected.wait(within: .milliseconds(200))
+    XCTAssertFalse(endedEarly, "The old library is still being read")
+
+    reload.release()
+    await waiting.value
+  }
+
+  private struct DownloadFixture {
+    let account: LibraryAccount
+    let network: TestDatabase
+    let reloads: ReloadRecorder
+    let text: String
+  }
+
+  /// A connected account with one snip to download, one to upload, and every reload recorded.
+  private func downloadFixture() async throws -> DownloadFixture {
+    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
+    let network = TestDatabase(collection: collection)
+    let login = try CloudWebLogin(container: "iCloud.example", environment: "development",
+      apiToken: "fixture", bundleID: "example", network: network, store: WebStore())
+    let reader = login.session(id: UUID(), account: collection.account)
+    let writer = login.session(id: UUID(), account: collection.account)
+    try await reader.install(login.authenticate(token: "reader"))
+    try await writer.install(login.authenticate(token: "writer"))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let account = try LibraryAccount(
+      entry: .init(id: UUID(), account: collection.account, name: "Reader"), rootURL: root,
+      cacheRootURL: nil, shareImports: nil, client: reader, control: collection.control,
+      fixedDescriptor: collection.descriptor
+    )
+    addTeardownBlock { @MainActor in
+      account.disconnect()
+      await account.waitForDisconnect()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let ready = await account.refresh()
+    XCTAssertTrue(ready)
+    try await collection.exercise(write: true, client: writer)
+    let library = account.assembly.library
+    _ = try await library.perform(.add(content: "Unsent", origin: .quickEntry, source: nil,
+      listID: SnipList.inboxID, attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    let reloads = ReloadRecorder(library)
+    account.onReload = { _ in await reloads.reload() }
+    account.onDownload = { await reloads.reload() }
+    return DownloadFixture(account: account, network: network, reloads: reloads, text: collection.text)
+  }
+
   func testUnknownRecordIsNotEvidenceOfZoneRemoval() async throws {
     let collection = CloudWebTestCollection(id: UUID(), account: "additional")
     let missingRecord = CloudWebTestClient(Array(repeating: #"{"records":[{"serverErrorCode":"UNKNOWN_ITEM"}]}"#,
@@ -132,6 +260,21 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
   }
 }
 
+@MainActor
+private final class ReloadRecorder {
+  private let library: any SnipLibrary
+  private(set) var visible: Set<String> = []
+  private(set) var count = 0
+
+  init(_ library: any SnipLibrary) { self.library = library }
+
+  func reload() async {
+    count += 1
+    guard let snapshot = try? await library.checkedSnapshot(sortedBy: .manual) else { return }
+    visible = Set(snapshot.snips.map(\.content))
+  }
+}
+
 /// A small private database for the signed runner's account-free check. Each
 /// endpoint checks the run's zone boundary and the server's change tag.
 private actor TestDatabase: CloudWebNetworking {
@@ -143,12 +286,20 @@ private actor TestDatabase: CloudWebNetworking {
   private(set) var downloadCount = 0
   private var quotaExceeded = false
 
+  private var stalled: (path: String, stall: CloudKitCallStall)?
+
   func setQuotaExceeded(_ value: Bool) { quotaExceeded = value }
+
+  func stallNextRequest(to path: String, _ stall: CloudKitCallStall) { stalled = (path, stall) }
 
   init(collection: CloudWebTestCollection) { self.collection = collection }
 
-  func send(_ request: URLRequest, file: URL?) throws -> (Data, URLResponse) {
+  func send(_ request: URLRequest, file: URL?) async throws -> (Data, URLResponse) {
     let url = try XCTUnwrap(request.url)
+    if let stalled, url.path.hasSuffix(stalled.path) {
+      self.stalled = nil
+      await stalled.stall.enter()
+    }
     func response(_ body: Object, _ status: Int = 200) throws -> (Data, URLResponse) {
       (try JSONSerialization.data(withJSONObject: body),
        HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)

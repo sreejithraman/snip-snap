@@ -4,6 +4,7 @@ import SnipSnapCore
 @testable import SnipSnapCloud
 import SnipSnapPersistence
 import SwiftUI
+import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -336,6 +337,35 @@ final class IOSShareImportTests: IOSModelTestCase {
             XCTAssertNil(session.model.errorMessage)
             XCTAssertEqual(session.model.snips, [snip])
         }
+    }
+
+    func testReturningToTheFrontClearsAReadErrorBeforeSyncAndImport() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let imports = Mutex(0)
+        let session = IOSAppSession(library: library, shareImportOperation: {
+            imports.withLock { $0 += 1 }
+            return ShareImportSummary(imported: 0, failed: 0)
+        })
+        await session.model.load()
+        await library.setUnreadable(true)
+        await session.reloadLibraryContents(duringSync: true)
+        XCTAssertNotNil(session.model.errorMessage)
+
+        await library.setUnreadable(false)
+        await library.suspendNextSnapshot()
+        let clipboardReads = session.clipboard.filePreviewRevision
+        let foreground = Task { await session.foreground() }
+        await library.waitUntilSnapshotStarts()
+        XCTAssertEqual(session.clipboard.filePreviewRevision, clipboardReads, "The read must not wait for clipboard sync")
+        XCTAssertEqual(imports.withLock { $0 }, 0)
+        await library.resumeSnapshot()
+        await foreground.value
+
+        XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.model.snips, [snip])
+        XCTAssertGreaterThan(session.clipboard.filePreviewRevision, clipboardReads)
+        XCTAssertEqual(imports.withLock { $0 }, 1)
     }
 
     func testPendingShareLibraryFailureKeepsRequestAndRecordsItsCause() async throws {

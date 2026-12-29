@@ -75,6 +75,25 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         XCTAssertEqual(restored.active.composer.draftStore.draft(for: SnipList.inboxID).text, "Work draft")
     }
 
+    func testDownloadAppearsInTheAdditionalLibraryDuringItsSync() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = LibraryAccounts(testRootURL: root)
+        let sessions = IOSLibrarySessions(device: try deviceSession(), accounts: accounts)
+        _ = try await addWork(to: accounts)
+        let account = try XCTUnwrap(accounts.selected)
+        let work = sessions.active
+        await work.model.load()
+        _ = try await account.assembly.library.perform(.add(
+            content: "Downloaded", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        XCTAssertTrue(work.model.snips.isEmpty)
+
+        await account.onDownload?()
+        XCTAssertEqual(work.model.snips.map(\.content), ["Downloaded"])
+    }
+
     func testSwitchWaitsForSaveEditAndBackupAndEndsUndo() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
