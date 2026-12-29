@@ -36,7 +36,7 @@ struct SnipCLIErrorReport: Encodable {
     case SnipSnapCLIError.usage, SnipSnapCLIError.missingContent,
          SnipSnapCLIError.invalidRequestID:
       code = "invalid_arguments"
-    case SnipSnapCLIError.appUnavailable, SnipSnapCLIError.busyBeforeSending:
+    case SnipSnapCLIError.appUnavailable, SnipSnapCLIError.otherCopyOpen, SnipSnapCLIError.busyBeforeSending:
       code = "app_unavailable"
     case SnipSnapCLIError.commandInProgress(let id):
       code = "in_progress"; causeRequestID = id

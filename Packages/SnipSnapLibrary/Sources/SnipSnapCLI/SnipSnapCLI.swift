@@ -9,6 +9,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
   case invalidRequestID(String)
   case importFailed(String)
   case appUnavailable
+  case otherCopyOpen(String)
   case commandInProgress(UUID)
   case resultPending(UUID)
   case outcomeUnknown(UUID)
@@ -24,6 +25,8 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
     case .importFailed(let message): message
     case .appUnavailable:
       "Snip Snap did not process the request in time. Check that it is open, then retry. No command was queued."
+    case .otherCopyOpen(let path):
+      "Another copy of Snip Snap is open at \(path). Quit it, or use the snipsnap command inside it. No command was queued."
     case .commandInProgress(let id):
       "The app is still processing request \(id). Check 'snipsnap status \(id)'."
     case .resultPending(let id):
@@ -42,7 +45,7 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
   var isUsageError: Bool {
     switch self {
     case .usage, .missingContent, .invalidRequestID: true
-    case .importFailed, .appUnavailable, .commandInProgress, .resultPending, .outcomeUnknown,
+    case .importFailed, .appUnavailable, .otherCopyOpen, .commandInProgress, .resultPending, .outcomeUnknown,
          .busyBeforeSending, .busyAfterSending, .requestNotFound: false
     }
   }

@@ -68,14 +68,8 @@ final class SnipCLIAppReadinessTests: XCTestCase {
   func testBundledCLIRequiresTheExactAppEvenWhenAutomaticLaunchIsDisabled() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
+    let executable = try Self.bundledCLI(in: root)
     let app = root.appendingPathComponent("Expected.app")
-    let executable = app.appendingPathComponent("Contents/MacOS/snipsnap")
-    try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(),
-                                          withIntermediateDirectories: true)
-    let info: [String: String] = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "test.app",
-      "SnipSnapDevelopmentStorePath": root.appendingPathComponent("items.json").path]
-    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
-      .write(to: app.appendingPathComponent("Contents/Info.plist"))
     let store = SnipCLIRequestStore(rootURL: root)
     let wrong = SnipCLIAppInstance(pid: 123, launchDate: Date(timeIntervalSince1970: 10),
                                   applicationURL: root.appendingPathComponent("Other.app"))
@@ -89,7 +83,7 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     do {
       _ = try await location.launchIfNeeded(store: store, runtime: runtime, timeout: .zero)
       XCTFail("A matching bundle ID at another path must not grant readiness.")
-    } catch SnipSnapCLIError.appUnavailable {}
+    } catch SnipSnapCLIError.otherCopyOpen(let path) { XCTAssertEqual(path, wrong.applicationPath) }
     let correctApp = SnipCLIRequestStore(rootURL: root)
     let correct = SnipCLIAppInstance(pid: 456, launchDate: wrong.launchDate, applicationURL: app)
     try await correctApp.beginAppSession(correct)
@@ -99,6 +93,40 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     )] }, launch: { _, _ in XCTFail("A ready app needs no launch.") }, wait: {})
     let ready = try await location.launchIfNeeded(store: store, runtime: currentRuntime)
     XCTAssertEqual(ready?.instance, correct)
+  }
+
+  /// Opening this command's own app would only switch to the open copy, so the command stops at once.
+  func testACommandDoesNotLaunchItsAppWhileAnotherCopyIsOpen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = try Self.bundledCLI(in: root)
+    let store = SnipCLIRequestStore(rootURL: root)
+    let other = SnipCLIAppInstance(pid: 123, launchDate: Date(timeIntervalSince1970: 10),
+                                   applicationURL: root.appendingPathComponent("Other.app"))
+    try await store.beginAppSession(other)
+    let runtime = SnipCLIApplicationRuntime(applications: { _ in [SnipCLIAppProcess(
+      pid: other.pid, launchDate: other.launchDate, applicationURL: URL(fileURLWithPath: other.applicationPath)
+    )] }, launch: { _, _ in XCTFail("The other copy has the library open.") },
+      wait: { XCTFail("Waiting can't help.") })
+    let location = try SnipCLIApplicationLocation(executableURL: executable, environment: [:])
+    do {
+      _ = try await location.launchIfNeeded(store: store, runtime: runtime, timeout: .milliseconds(200))
+      XCTFail("The command must not reach another copy.")
+    } catch SnipSnapCLIError.otherCopyOpen(let path) {
+      XCTAssertEqual(path, other.applicationPath)
+    }
+  }
+
+  private static func bundledCLI(in root: URL) throws -> URL {
+    let app = root.appendingPathComponent("Expected.app")
+    let executable = app.appendingPathComponent("Contents/MacOS/snipsnap")
+    try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(),
+                                          withIntermediateDirectories: true)
+    let info: [String: String] = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": "test.app",
+      "SnipSnapDevelopmentStorePath": root.appendingPathComponent("items.json").path]
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+      .write(to: app.appendingPathComponent("Contents/Info.plist"))
+    return executable
   }
 
   func testColdLaunchWaitsForTheCurrentInstanceInsteadOfAcceptingTheOldMarker() async throws {
