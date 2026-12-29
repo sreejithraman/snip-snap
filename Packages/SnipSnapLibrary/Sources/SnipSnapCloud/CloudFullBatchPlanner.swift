@@ -121,6 +121,9 @@ struct CloudFullBatchPlanner {
     let pendingDeletes = Dictionary(uniqueKeysWithValues:
       stored.pendingDeletes.map { ($0.reference, $0) }
     )
+    // Without a readable base nothing shows that iCloud still holds the version deleted here, so
+    // its record comes back and the queued deletion is dropped.
+    let standingDeletes = Set(pendingDeletes.keys).subtracting(unknownBases.keys)
     let initialFetchStep = CloudFullInitialFetchStep(
       inventorySource, startsWithoutToken: expectedEngine == nil, dataZone: dataZone
     )
@@ -213,7 +216,7 @@ struct CloudFullBatchPlanner {
           local: local,
           accepted: byReference,
           conflicts: stored.conflicts,
-          pendingDeleteReferences: Set(pendingDeletes.keys),
+          pendingDeleteReferences: standingDeletes,
           unknownBases: unknownBases
         ) {
           items.append(item)
@@ -299,7 +302,7 @@ struct CloudFullBatchPlanner {
       if let item = try Self.recordItem(
         snapshot, namespaceKey: namespaceKey, local: local, accepted: byReference,
         conflicts: stored.conflicts,
-        pendingDeleteReferences: Set(pendingDeletes.keys),
+        pendingDeleteReferences: standingDeletes,
         unknownBases: unknownBases
       ) { items.append(item) }
       // This is a rebase of previously accepted intent, not a successful fetch.
@@ -497,16 +500,15 @@ struct CloudFullBatchPlanner {
       }
       let base = accepted[input.reference]
       let current = local.snips.first { $0.id == server.domainID }
+      let hasUnknownBase = base == nil && unknownBases[input.reference] != nil
       let serverFields = try CloudFullSyncPersistence.snipFields(server)
       // A queued deletion was planned against the accepted base. A newer server version
       // wins like an unqueued deletion: it is restored below and the deletion withdrawn.
-      // Without a readable base nothing shows that the server is unchanged, so it wins too.
-      let hasUnknownBase = base == nil && unknownBases[input.reference] != nil
-      let serverChangedSinceDeletion = try current == nil && (hasUnknownBase || base.map {
+      let serverChangedSinceDeletion = try current == nil && base.map {
         try !CloudFullSyncPersistence.sameSnipFields(
           CloudFullSyncPersistence.snipFields(CloudFullSyncPersistence.snipRecord($0)), serverFields
         )
-      } == true)
+      } == true
       if current == nil, pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
         return CloudFullBatchItem(
           accepted: input,
@@ -641,12 +643,11 @@ struct CloudFullBatchPlanner {
     let base = accepted[input.reference]
     let current = local.lists.first { $0.id == server.domainID }
     let serverFields = try CloudFullSyncPersistence.listFields(server)
-    let hasUnknownBase = base == nil && unknownBases[input.reference] != nil
-    let serverChangedSinceDeletion = try current == nil && (hasUnknownBase || base.map {
+    let serverChangedSinceDeletion = try current == nil && base.map {
       try !CloudFullSyncPersistence.sameListFields(
         CloudFullSyncPersistence.listFields(CloudFullSyncPersistence.listRecord($0)), serverFields
       )
-    } == true)
+    } == true
     if pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
       return CloudFullBatchItem(
         accepted: input,
@@ -684,7 +685,7 @@ struct CloudFullBatchPlanner {
           recovery: .list(CloudFullSyncPersistence.recoveredList($0, key: key))
         )
       }
-    } else if let current, hasUnknownBase {
+    } else if let current, unknownBases[input.reference] != nil {
       let localFields = CloudFullSyncPersistence.listFields(current, updatedAt: serverFields.updatedAt)
       let conflictFields = CloudThreeWayMerge.differingFields(local: localFields, server: serverFields)
       if !conflictFields.isEmpty {

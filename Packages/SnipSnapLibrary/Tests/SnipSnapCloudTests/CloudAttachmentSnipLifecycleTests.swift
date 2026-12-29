@@ -275,28 +275,51 @@ extension CloudAttachmentTransferTests {
     XCTAssertNotNil(payload)
   }
 
-  func testUndecodableSnipDeletedElsewhereIsRecoveredWithItsAttachment() async throws {
-    let (creator, peer) = try await makeSyncedAttachmentClients()
-    defer { try? FileManager.default.removeItem(at: creator.root) }
-    try await damageAcceptedSnip(of: creator)
-    _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
-    let deleted = try await peer.sync.sendPendingUntilSettled()
-    XCTAssertTrue(deleted.settled)
+  /// A file the peer deleted with its snip leaves the recovered copy only when iCloud reports that
+  /// deletion. A full fetch omits it instead, and then the file stays. An unreadable snip record
+  /// follows the same rule as an edited snip.
+  func testRecoveredSnipKeepsTheSameFilesWhetherOrNotItsRecordCanBeDecoded() async throws {
+    for reportsDeletions in [true, false] {
+      for damaged in [false, true] {
+        let label = "reportsDeletions=\(reportsDeletions) damaged=\(damaged)"
+        let (creator, peer) = try await makeSyncedAttachmentClients()
+        defer { try? FileManager.default.removeItem(at: creator.root) }
+        let before = try await creator.library.checkedSnapshot(sortedBy: .manual)
+        let files = before.snips.flatMap(\.attachments).map(\.id)
+        XCTAssertEqual(files.count, 1, label)
+        if damaged {
+          try await damageAcceptedSnip(of: creator)
+        } else {
+          _ = try await creator.library.perform(.update(id: creator.snipID, content: "edited here",
+            attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
+        }
+        _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
+        let deleted = try await peer.sync.sendPendingUntilSettled()
+        XCTAssertTrue(deleted.settled, label)
 
-    try await creator.sync.prepareManualRetry()
-    try await creator.sync.fetchRemote()
-    let sent = try await creator.sync.sendPendingUntilSettled()
-    XCTAssertTrue(sent.settled)
-    XCTAssertNil(sent.issue)
-    let recovered = try await creator.library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(recovered.snips.count, 1)
-    XCTAssertFalse(recovered.snips.contains { $0.id == creator.snipID })
-    XCTAssertEqual(recovered.snips.flatMap(\.attachments).map(\.fileName).count, 1)
-
-    try await peer.sync.fetchRemote()
-    let received = try await peer.library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(received.snips.map(\.id), recovered.snips.map(\.id))
-    XCTAssertEqual(received.snips.flatMap(\.attachments).count, 1)
+        if reportsDeletions {
+          try await creator.sync.prepareManualRetry()
+          try await creator.sync.fetchRemote()
+          let sent = try await creator.sync.sendPendingUntilSettled()
+          XCTAssertTrue(sent.settled, label)
+          XCTAssertNil(sent.issue, label)
+        } else {
+          _ = try await creator.store.loadEngineState()
+          try await creator.store.clearEngineState()
+          try await creator.store.prepareInitialFetch()
+          let fetched = CloudFetchedBatch(id: UUID(), items: [],
+            zoneEvents: creator.namespace.zones.map { .fetched($0) },
+            engineState: CloudEngineStateEnvelope(namespace: creator.namespace,
+              serialization: Data(), requiresInitialFetch: false), isInitialFetch: true)
+          try await creator.store.stage(.fetched(fetched))
+          try await creator.store.applyStaged(fetched.id)
+        }
+        let recovered = try await creator.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(recovered.snips.count, 1, label)
+        XCTAssertFalse(recovered.snips.contains { $0.id == creator.snipID }, label)
+        XCTAssertEqual(recovered.snips.flatMap(\.attachments).map(\.id), reportsDeletions ? [] : files, label)
+      }
+    }
   }
 
   /// Damages the accepted snip record and lets a plan set it aside.
