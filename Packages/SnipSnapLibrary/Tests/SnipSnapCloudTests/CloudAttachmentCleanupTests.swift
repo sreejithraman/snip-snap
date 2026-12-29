@@ -254,12 +254,16 @@ extension CloudAttachmentTransferTests {
       return XCTFail("Expected a saved snip")
     }
     let namespace = namespaceValue()
-    let store = CloudFullSyncPersistence(
-      library: library,
-      namespace: namespace,
-      dataZone: CloudZoneID(name: "data", ownerName: "owner"),
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
+    let client = attachmentClient(
+      root: root, storeURL: root.appendingPathComponent("store"), library: library,
+      namespace: namespace, server: FakeCloudServer(), snipID: snipID
     )
+    let store = client.store
+    try await store.approveEnrollment(references: [
+      CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
+      CloudEntityReference(kind: .snip, domainID: snipID),
+    ])
+    try await client.sync.sendPendingUntilSettled()
     let attachmentID = UUID()
     let metadataIdentity = metadataIdentity(of: attachmentID)
     let payloadIdentity = newPayloadIdentity()

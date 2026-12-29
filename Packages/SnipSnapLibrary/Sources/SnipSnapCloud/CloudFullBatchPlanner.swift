@@ -230,6 +230,7 @@ struct CloudFullBatchPlanner {
           hasPendingDelete: pendingDeletes[accepted.reference] != nil,
           publications: publications,
           deletedMetadata: deletedMetadata,
+          reportsDeletedFiles: !cleanInitialFetch,
           incomingParents: incomingParents
         )
         items.append(plan.item)
@@ -705,6 +706,7 @@ struct CloudFullBatchPlanner {
     hasPendingDelete: Bool,
     publications: [UUID: CloudAttachmentPublication],
     deletedMetadata: Set<CloudTextStorageIdentity>,
+    reportsDeletedFiles: Bool,
     incomingParents: [UUID: UUID]
   ) throws -> DeletedRecordPlan {
     let input = CloudFullSyncPersistence.acceptedInput(accepted)
@@ -726,6 +728,9 @@ struct CloudFullBatchPlanner {
           || metadata.snipID != current?.id
           || metadata.fileName != attachment.fileName || metadata.contentType != attachment.contentType
           || metadata.byteCount != attachment.byteCount
+          // The deletion left a file this device published, so the peer never saw it. A complete
+          // inventory can't show that, because it omits deleted files instead of reporting them.
+          || reportsDeletedFiles && publication.localSourceURL != nil
       }
       let shouldRecover = try current.map { snip in
         if hasPendingDelete { return false }
@@ -743,10 +748,10 @@ struct CloudFullBatchPlanner {
       )
       let recovered = current.flatMap { snip -> Snip? in
         guard shouldRecover else { return nil }
-        let id = CloudConflictKey.recoveryID(for: key)
+        // Another device can recover the same snip with its own edit, so the copies need separate IDs.
         return Snip(
-          id: id,
-          requestID: CloudConflictKey.recoveryID(for: "\(key)|request"),
+          id: UUID(),
+          requestID: UUID(),
           createdAt: snip.createdAt,
           updatedAt: snip.updatedAt,
           content: snip.content,

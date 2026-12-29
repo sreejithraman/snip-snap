@@ -340,6 +340,14 @@ final class CloudAttachmentStorageTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("store"))
+    let added = try await library.perform(
+      .add(content: "remote attachment", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: .distantPast),
+      sortedBy: .manual
+    )
+    guard case .add(.added(let snipID)) = added.outcome else {
+      return XCTFail("Expected a saved snip")
+    }
     let attachmentID = UUID()
     let metadataIdentity = CloudTextStorageIdentity(
       zoneName: "data", ownerName: "owner",
@@ -356,7 +364,7 @@ final class CloudAttachmentStorageTests: XCTestCase {
       transitions: [.remoteMetadataAccepted(
         metadata: CloudAttachmentMetadataValue(
           attachmentID: attachmentID,
-          snipID: UUID(),
+          snipID: snipID,
           position: 0,
           fileName: "remote.txt",
           contentType: "text/plain",
@@ -368,6 +376,11 @@ final class CloudAttachmentStorageTests: XCTestCase {
         shadowData: Data("old-shadow".utf8),
         systemFields: Data("old-fields".utf8)
       )]
+    )
+    _ = try await library.perform(
+      .editAttachments(
+        snipID: snipID, content: "remote attachment", edits: [], expectedUpdatedAt: nil, now: .distantPast),
+      sortedBy: .manual
     )
     try await library.reconcileCloudAttachments(
       namespaceKey: CloudSyncNamespaceKey(rawValue: "namespace"),
