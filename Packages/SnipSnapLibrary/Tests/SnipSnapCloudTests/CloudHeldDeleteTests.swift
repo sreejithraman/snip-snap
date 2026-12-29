@@ -222,7 +222,7 @@ extension CloudAttachmentTransferTests {
     for client in [peer, creator] {
       let restored = try await texts(on: client)
       XCTAssertEqual(restored, ["Text only", "attachment fixture"])
-      let contents = try await fileContents(on: client)
+      let contents = try await openedFiles(on: client)
       XCTAssertEqual(contents, [Data("original payload".utf8)])
     }
   }
@@ -247,12 +247,12 @@ extension CloudAttachmentTransferTests {
 
     let received = try await texts(on: creator)
     XCTAssertEqual(received, ["Added while waiting", "After the edit", "attachment fixture"])
-    let contents = try await fileContents(on: creator)
+    let contents = try await openedFiles(on: creator)
     XCTAssertEqual(Set(contents), [Data("original payload".utf8), Data("new payload".utf8)])
     try await deletion.undo()
     for client in [peer, creator, peer, creator] { try await settle(client) }
     for client in [peer, creator] {
-      let kept = try await fileContents(on: client)
+      let kept = try await openedFiles(on: client)
       XCTAssertEqual(Set(kept), [Data("original payload".utf8), Data("new payload".utf8)])
     }
   }
@@ -476,7 +476,7 @@ extension CloudAttachmentTransferTests {
     for client in [second, creator, second] { try await settle(client) }
 
     for client in [second, creator] {
-      let contents = try await fileContents(on: client)
+      let contents = try await openedFiles(on: client)
       XCTAssertEqual(contents, [Data("original payload".utf8)])
     }
   }

@@ -818,7 +818,7 @@ extension CloudAttachmentTransferTests {
     for client in [peer, creator, peer, creator] { try await settle(client) }
 
     for client in [peer, creator] {
-      let contents = try await fileContents(on: client)
+      let contents = try await openedFiles(on: client)
       XCTAssertEqual(contents.count, 2)
       XCTAssertEqual(Set(contents), [Data("first payload".utf8), Data("second payload".utf8)])
     }
@@ -873,7 +873,7 @@ extension CloudAttachmentTransferTests {
       namespace: creator.namespace, server: creator.server, snipID: creator.snipID
     )
     try await peer.sync.fetchRemote()
-    let downloaded = try await fileContents(on: peer)
+    let downloaded = try await openedFiles(on: peer)
     XCTAssertEqual(downloaded, files)
     let before = try await creator.library.checkedSnapshot(sortedBy: .manual)
     let first = try XCTUnwrap(before.snips.first?.attachments.first)
@@ -892,13 +892,13 @@ extension CloudAttachmentTransferTests {
     for client in [peer, creator, peer, creator] { try await settle(client) }
 
     for client in [peer, creator] {
-      let contents = try await fileContents(on: client)
+      let contents = try await openedFiles(on: client)
       XCTAssertEqual(contents, files)
     }
   }
 
   /// Opens every file, downloading it if needed.
-  func fileContents(on client: AttachmentClient) async throws -> [Data] {
+  func openedFiles(on client: AttachmentClient) async throws -> [Data] {
     let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
     let downloads = CloudAttachmentTransferCoordinator(
       library: client.library, namespace: client.namespace, payloadZone: Self.payloadZone,
