@@ -127,6 +127,117 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     XCTAssertEqual(ready?.instance, current)
   }
 
+  func testARunningAppIsOnlyLaunchedOnceItHasQuit() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SnipCLIRequestStore(rootURL: root)
+    let app = URL(fileURLWithPath: "/tmp/Example.app")
+    let current = SnipCLIAppInstance(pid: 456, launchDate: Date(timeIntervalSince1970: 20), applicationURL: app)
+    let system = QuittingApp(
+      old: SnipCLIAppProcess(pid: 123, launchDate: Date(timeIntervalSince1970: 10), applicationURL: app),
+      new: SnipCLIAppProcess(pid: current.pid, launchDate: current.launchDate, applicationURL: app)
+    )
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = SnipCLIApplicationRuntime(
+      applications: { _ in await system.applications },
+      launch: { _, _ in
+        await system.launch()
+        try await newApp.beginAppSession(current)
+        try await newApp.publishActiveScopeToken("local")
+      },
+      wait: { await system.wait() }
+    )
+    let location = try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
+
+    let ready = try await location.launchIfNeeded(store: store, runtime: runtime)
+
+    XCTAssertEqual(ready?.instance, current)
+    let launchedAfterWaits = await system.launchedAfterWaits
+    XCTAssertEqual(launchedAfterWaits, [2])
+  }
+
+  /// Runs until the second wait.
+  private actor QuittingApp {
+    let old: SnipCLIAppProcess
+    let new: SnipCLIAppProcess
+    private var waits = 0
+    private(set) var launchedAfterWaits: [Int] = []
+
+    init(old: SnipCLIAppProcess, new: SnipCLIAppProcess) {
+      self.old = old
+      self.new = new
+    }
+
+    var applications: [SnipCLIAppProcess] { launchedAfterWaits.isEmpty ? (waits < 2 ? [old] : []) : [new] }
+    func launch() { launchedAfterWaits.append(waits) }
+    func wait() { waits += 1 }
+  }
+
+  func testCommandsStartedTogetherLaunchTheAppOnce() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let app = URL(fileURLWithPath: "/tmp/Example.app")
+    let current = SnipCLIAppInstance(pid: 456, launchDate: Date(timeIntervalSince1970: 20), applicationURL: app)
+    let system = SlowLaunch()
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let first = SnipCLIApplicationRuntime(
+      applications: { _ in await system.applications },
+      launch: { _, _ in
+        await system.launch()
+        // The app isn't visible yet when the second command looks for it.
+        await Self.wait(for: "the second command to look") { await system.secondHasTried }
+        try await newApp.beginAppSession(current)
+        try await newApp.publishActiveScopeToken("local")
+        await system.register(
+          SnipCLIAppProcess(pid: current.pid, launchDate: current.launchDate, applicationURL: app))
+      },
+      wait: { try await Task.sleep(for: .milliseconds(1)) }
+    )
+    let second = SnipCLIApplicationRuntime(
+      applications: { _ in
+        await Self.wait(for: "the first launch") { await system.launches > 0 }
+        return await system.applications
+      },
+      launch: { _, _ in
+        await system.launch()
+        await system.secondTried()
+      },
+      wait: {
+        await system.secondTried()
+        try await Task.sleep(for: .milliseconds(1))
+      }
+    )
+    let location = try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
+
+    async let firstReady = location.launchIfNeeded(store: SnipCLIRequestStore(rootURL: root), runtime: first)
+    async let secondReady = location.launchIfNeeded(store: SnipCLIRequestStore(rootURL: root), runtime: second)
+    let ready = try await [firstReady, secondReady]
+
+    XCTAssertEqual(ready.map { $0?.instance }, [current, current])
+    let launches = await system.launches
+    XCTAssertEqual(launches, 1)
+  }
+
+  /// Gives up after five seconds, so a broken launch fails the test instead of hanging it.
+  private static func wait(for event: String, until isDone: @Sendable () async -> Bool) async {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while await !isDone() {
+      guard ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(1))) != nil else {
+        return XCTFail("Stopped waiting for \(event).")
+      }
+    }
+  }
+
+  private actor SlowLaunch {
+    private(set) var applications: [SnipCLIAppProcess] = []
+    private(set) var launches = 0
+    private(set) var secondHasTried = false
+
+    func launch() { launches += 1 }
+    func secondTried() { secondHasTried = true }
+    func register(_ application: SnipCLIAppProcess) { applications = [application] }
+  }
+
   func testAdmissionRejectsPreviousLaunchEvenWhenScopeAndPIDAreUnchanged() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

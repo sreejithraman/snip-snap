@@ -2,6 +2,27 @@ import Darwin
 import Foundation
 import SnipSnapCore
 
+/// Lets one process at a time open the app. Released when it goes away.
+package final class SnipCLILaunchClaim: Sendable {
+  private let descriptor: Int32
+
+  /// Returns nil while another process holds it.
+  fileprivate init?(url: URL) throws {
+    descriptor = Darwin.open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else { throw SnipLibraryError.storeUnavailable }
+    var result: Int32
+    repeat { result = flock(descriptor, LOCK_EX | LOCK_NB) } while result != 0 && errno == EINTR
+    guard result != 0 else { return }
+    // Failing here still runs `deinit`, which closes the descriptor.
+    guard errno == EWOULDBLOCK else { throw SnipLibraryError.storeUnavailable }
+    return nil
+  }
+
+  deinit {
+    if descriptor >= 0 { Darwin.close(descriptor) }
+  }
+}
+
 /// Short-lived cross-process requests handled only by the running main app.
 public actor SnipCLIRequestStore {
   public static let pendingNotificationName = Notification.Name("world.sree.snipsnap.cli-request-pending")
@@ -80,6 +101,11 @@ public actor SnipCLIRequestStore {
 
   public func appReadiness() throws -> SnipCLIAppReadiness? {
     try withLock { try readAppReadiness() }
+  }
+
+  package func claimLaunch() throws -> SnipCLILaunchClaim? {
+    try DurableFile.createDirectory(paths.root)
+    return try SnipCLILaunchClaim(url: paths.launchLockURL)
   }
 
   /// A missing marker denies commands until the app publishes the active library.
@@ -724,6 +750,7 @@ public actor SnipCLIRequestStore {
     var processingRootURL: URL { root.appendingPathComponent("Processing", isDirectory: true) }
     var receiptsRootURL: URL { root.appendingPathComponent("Receipts", isDirectory: true) }
     var lockURL: URL { root.appendingPathComponent("requests.lock") }
+    var launchLockURL: URL { root.appendingPathComponent("launch.lock") }
     var activeScopeURL: URL { root.appendingPathComponent("active-scope") }
     var appInstanceURL: URL { root.appendingPathComponent("app-instance.json") }
     var readinessURL: URL { root.appendingPathComponent("ready-app.json") }

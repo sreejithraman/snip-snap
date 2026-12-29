@@ -135,9 +135,21 @@ struct SnipCLIApplicationLocation {
     if allowsUnhostedStore, try await store.appReadiness() == nil,
       try await store.activeScopeToken() != nil { return nil }
     guard canLaunch else { throw SnipSnapCLIError.appUnavailable }
-    try await runtime.launch(applicationURL, bundleID)
+    // Opening an app that's already running counts as a Dock click, which shows its panel.
+    func isRunning() async -> Bool {
+      let applications = await runtime.applications(bundleID)
+      guard let path = applicationURL?.resolvingSymlinksInPath().standardizedFileURL.path else { return !applications.isEmpty }
+      return applications.contains { $0.applicationURL.resolvingSymlinksInPath().standardizedFileURL.path == path }
+    }
+    // Held until the app is ready, so commands started together open it only once.
+    var claim: SnipCLILaunchClaim?
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while ContinuousClock.now < deadline {
+      // The app may be quitting, so check again until it's gone.
+      if claim == nil, await !isRunning(), let acquired = try await store.claimLaunch(), await !isRunning() {
+        claim = acquired
+        try await runtime.launch(applicationURL, bundleID)
+      }
       if let ready = try await currentReadiness() { return ready }
       try await runtime.wait()
     }
