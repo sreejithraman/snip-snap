@@ -620,6 +620,27 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// The other copy of the app can't see this one's Undo.
+  func testUndoAfterICloudDeletedTheFileKeepsItWhenAnotherCopyCleansUp() async throws {
+    for onCreator in [true, false] {
+      let label = "onCreator=\(onCreator)"
+      let (creator, peer) = try await makeSyncedAttachmentClients()
+      defer { try? FileManager.default.removeItem(at: creator.root) }
+      let device = onCreator ? creator : peer
+      if !onCreator { try await assertFileOpens(on: device, label) }
+      let otherCopy = SavedSnipsSession(library: try reopened(device).library)
+      let undo = try await deleteSnip(on: device)
+      try await settle(device, label)
+
+      _ = try await otherCopy.perform(
+        .createList(name: "Later", systemImage: "folder", color: nil), sortedBy: .manual)
+      try await undo()
+
+      for client in [device, onCreator ? peer : creator, device] { try await settle(client, label) }
+      try await assertOneFileEverywhere([creator, peer], label)
+    }
+  }
+
   private enum WindowEnd: CaseIterable { case dismissed, anotherChange, undone, alreadyBack, relaunched }
 
   func testKeptFilesAreReleasedWhenUndoEnds() async throws {
