@@ -19,6 +19,13 @@ changed or deleted since the action and cannot modify a replacement store.
 Deletion remains safe during its short restore window because the app retains
 the deleted snips and attachments until the user acts or the snackbar ends.
 
+When a deleted snip has an attachment whose only good copy is in iCloud, sync
+holds back that snip's deletion until its Undo ends, because iCloud can't return
+an attachment it has deleted. Other work keeps syncing. The hold is kept in
+memory, so a relaunch sends the deletion. While **Retry Undo** is available the
+hold has no time limit. Turning sync off sends held deletions first when iCloud
+can be reached.
+
 The default Undo window is six seconds. Hover, keyboard focus, and assistive
 access keep an actionable snackbar available while it is being used. Ordinary
 confirmations last three seconds. A failed inverse write retains its token for

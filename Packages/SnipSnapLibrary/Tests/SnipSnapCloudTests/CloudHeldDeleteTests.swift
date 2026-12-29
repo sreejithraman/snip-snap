@@ -10,7 +10,7 @@ import XCTest
 /// Deleting a snip whose file is only in iCloud: the delete waits until Undo ends.
 /// The peer never downloads the file unless a test says so.
 extension CloudAttachmentTransferTests {
-  private struct Deletion {
+  struct Deletion {
     let session: SavedSnipsSession
     let token = UUID()
 
@@ -19,7 +19,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  private func startDelete(
+  func startDelete(
     on client: AttachmentClient, ids: Set<UUID>? = nil, library: (any SnipLibrary)? = nil
   ) async throws -> Deletion {
     let deletion = Deletion(session: SavedSnipsSession(library: library ?? client.library))
@@ -41,7 +41,7 @@ extension CloudAttachmentTransferTests {
     try await client.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content).sorted()
   }
 
-  private func assertDeletedEverywhere(
+  func assertDeletedEverywhere(
     _ clients: [AttachmentClient], file: StaticString = #filePath, line: UInt = #line
   ) async throws {
     for client in clients {
