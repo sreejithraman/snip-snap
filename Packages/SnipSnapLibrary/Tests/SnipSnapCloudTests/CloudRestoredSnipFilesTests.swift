@@ -9,6 +9,7 @@ import XCTest
 /// (ADR 0014). Its files must come back too, on both devices and in iCloud.
 extension CloudAttachmentTransferTests {
   private enum DeleteProgress { case notPlanned, planned, sendFailed }
+  private enum Relaunch { case beforeFetch, beforeApply, afterFetch }
 
   func testAFileAddedHereSurvivesAnEditThatBeatsAnUnplannedDelete() async throws {
     try await assertFileSurvives(onCreator: true, .notPlanned)
@@ -22,8 +23,17 @@ extension CloudAttachmentTransferTests {
     try await assertFileSurvives(onCreator: true, .sendFailed)
   }
 
-  func testAFileAddedHereSurvivesAfterRelaunch() async throws {
-    try await assertFileSurvives(onCreator: true, .notPlanned, relaunches: true)
+  /// Opening the app plans the delete before it fetches.
+  func testAFileAddedHereSurvivesARelaunchBeforeTheEditArrives() async throws {
+    try await assertFileSurvives(onCreator: true, .notPlanned, relaunch: .beforeFetch)
+  }
+
+  func testAFileAddedHereSurvivesARelaunchBeforeTheFetchedEditIsApplied() async throws {
+    try await assertFileSurvives(onCreator: true, .notPlanned, relaunch: .beforeApply)
+  }
+
+  func testAFileAddedHereSurvivesARelaunchAfterTheEditBringsTheSnipBack() async throws {
+    try await assertFileSurvives(onCreator: true, .notPlanned, relaunch: .afterFetch)
   }
 
   func testAFileAddedHereSurvivesAfterItsLocalCopyIsGone() async throws {
@@ -162,7 +172,7 @@ extension CloudAttachmentTransferTests {
 
   private func assertFileSurvives(
     onCreator: Bool, _ progress: DeleteProgress, downloadsFirst: Bool = true,
-    relaunches: Bool = false, losesLocalCopy: Bool = false, line: UInt = #line
+    relaunch: Relaunch? = nil, losesLocalCopy: Bool = false, line: UInt = #line
   ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
@@ -189,9 +199,20 @@ extension CloudAttachmentTransferTests {
       try await device.store.stage(.sent(sent), outbound: deletion)
       try await device.store.applyStaged(sent.id)
     }
-    if relaunches { device = try reopened(device) }
-    try await device.sync.fetchRemote()
-    if relaunches { device = try reopened(device) }
+    switch relaunch {
+    case .beforeFetch:
+      device = try reopened(device)
+      try await device.sync.fetchRemote()
+    case .beforeApply:
+      let fetched = try await device.transport.fetch(scope: .zones([Self.dataZone]))
+      try await device.store.stage(.fetched(fetched))
+      device = try reopened(device)
+    case .afterFetch:
+      try await device.sync.fetchRemote()
+      device = try reopened(device)
+    case nil:
+      try await device.sync.fetchRemote()
+    }
     for client in [device, other, device, other] {
       // A failed send stays reported until the next one, and here nothing is left to send.
       try await settleFiles(client, expectsSettled: progress != .sendFailed || client.storeURL == other.storeURL, line: line)
