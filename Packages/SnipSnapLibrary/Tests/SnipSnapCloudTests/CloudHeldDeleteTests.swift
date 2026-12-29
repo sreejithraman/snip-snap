@@ -325,6 +325,71 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  // MARK: A damaged record
+
+  /// Reads the snip's record again from iCloud, which brings back a snip deleted here.
+  private func recoverDamagedRecord(on client: AttachmentClient) async throws {
+    try await client.sync.prepareManualRetry()
+    try await settle(client)
+  }
+
+  private func assertOriginalSnipEverywhere(
+    _ clients: [AttachmentClient], _ label: String, file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    for client in clients {
+      let snips = try await client.library.checkedSnapshot(sortedBy: .manual).snips
+      XCTAssertEqual(snips.map(\.id), [client.snipID], label, file: file, line: line)
+    }
+    try await assertOneFileEverywhere(clients, label, file: file, line: line)
+  }
+
+  func testUndoBeforeADamagedRecordRecoversKeepsTheFile() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let deletion = try await startDelete(on: peer)
+    try await settle(peer, waits: true)
+    try await damageAcceptedSnip(of: peer)
+    let planned = try await peer.store.pendingChanges()
+    XCTAssertEqual(planned.operations.map(\.id), [])
+
+    try await deletion.undo()
+    try await recoverDamagedRecord(on: peer)
+    for client in [creator, peer, creator] { try await settle(client) }
+
+    try await assertOriginalSnipEverywhere([peer, creator], "undone, then recovered")
+  }
+
+  func testUndoAfterADamagedRecordRecoversKeepsTheFile() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let deletion = try await startDelete(on: peer)
+    try await settle(peer, waits: true)
+    try await damageAcceptedSnip(of: peer)
+
+    try await recoverDamagedRecord(on: peer)
+    try await deletion.undo()
+    for client in [peer, creator, peer, creator] { try await settle(client) }
+
+    try await assertOriginalSnipEverywhere([peer, creator], "recovered, then undone")
+  }
+
+  /// As for any queued delete, recovering the record brings the snip back. It must have its file.
+  func testUndoEndingBeforeADamagedRecordRecoversKeepsTheSnipWhole() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let deletion = try await startDelete(on: peer)
+    try await settle(peer, waits: true)
+    try await damageAcceptedSnip(of: peer)
+
+    await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    let planned = try await peer.store.pendingChanges()
+    XCTAssertEqual(planned.operations.map(\.id), [])
+    try await recoverDamagedRecord(on: peer)
+    for client in [creator, peer, creator] { try await settle(client) }
+
+    try await assertOriginalSnipEverywhere([peer, creator], "Undo ended, then recovered")
+  }
+
   // MARK: Sync mode
 
   func testTurningSyncOffSendsTheDelete() async throws {

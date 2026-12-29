@@ -824,6 +824,26 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// Another copy of the app can remove a returned file without ending this one's Undo.
+  func testUndoReturnsANeverDownloadedFileRemovedAfterTheSnipCameBack() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let undo = try await deleteSnip(on: peer)
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    try await peer.sync.fetchRemote()
+    let back = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(back.snips.flatMap(\.attachments).count, 1)
+    _ = try await peer.library.perform(.editAttachments(
+      snipID: peer.snipID, content: "typed elsewhere", edits: [], expectedUpdatedAt: nil, now: Date()
+    ), sortedBy: .manual)
+
+    try await undo()
+    for client in [peer, creator, peer, creator] { try await settle(client) }
+
+    try await assertOneFileEverywhere([peer, creator], "removed after the snip came back")
+  }
+
   func testUndoNeverUploadsADamagedDownload() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
