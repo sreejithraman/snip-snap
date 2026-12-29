@@ -256,36 +256,38 @@ final class SnipSnapLauncherTests: XCTestCase {
         }
     }
 
-    /// The first one withdraws its record while its command is tried, and a second one opens and quits before the
-    /// first ends. Another new copy, which saw neither, tries to take the library all the while.
+    /// While the first one's command runs, a second one opens and starts to quit. Either can be the last to end.
+    /// Another new copy, which saw neither, tries to take the library all the while.
     @MainActor
     func testTheLibraryStaysClosedUntilEveryOlderVersionEnds() throws {
-        let first = try olderVersion(command: nil), second = instance(pid: 456)
         let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
+        let second = instance(pid: 456)
         recordOpenCopy(second)
         let secondRecord = try Data(contentsOf: record)
-        for ends in [false, true] {
+        for firstEndsLast in [false, true] {
+            let started = rootURL.appendingPathComponent("started-\(firstEndsLast)")
+            let first = try olderVersion(command: "touch '\(started.path)'; exec sleep 60")
             recordOpenCopy(first)
             let firstListing = Listing(includesTheCopy: true), secondListing = Listing(includesTheCopy: true)
+            let (endsFirst, endsLast) = firstEndsLast ? (secondListing, firstListing) : (firstListing, secondListing)
             let contender = Contender(rootURL: rootURL)
             after(0.3) { contender.start() }
-            after(1.5) { try? secondRecord.write(to: record, options: .atomic) }
-            after(1.9) { try? FileManager.default.removeItem(at: record) }
-            after(2.3) { firstListing.includesTheCopy = false }
-            if ends { after(2.7) { secondListing.includesTheCopy = false } }
-
-            let outcome = SnipSnapLauncher.openLibrary(
-                at: rootURL, launchOrQuitLimit: ends ? .seconds(30) : .seconds(2),
-                isOpen: { ($0 == first ? firstListing : secondListing).includesTheCopy })
-
-            switch outcome {
-            case .open(let lock?) where ends:
-                XCTAssertFalse(secondListing.includesTheCopy)
-                XCTAssertFalse(contender.stop(), "Another copy took the library first")
-                withExtendedLifetime(lock) {}
-            case .noAnswer where !ends: _ = contender.stop()
-            default: XCTFail("\(outcome)")
+            onceExists(started) {
+                self.after(0.2) { try? secondRecord.write(to: record, options: .atomic) }
+                self.after(0.6) { try? FileManager.default.removeItem(at: record) }
+                self.after(1) { endsFirst.includesTheCopy = false }
+                // After the command's time is up.
+                self.after(3) { endsLast.includesTheCopy = false }
             }
+
+            guard case .open(let lock?) = SnipSnapLauncher.openLibrary(
+                at: rootURL, answerLimit: .seconds(2),
+                isOpen: { ($0 == first ? firstListing : secondListing).includesTheCopy }
+            ) else { return XCTFail("Both ended") }
+
+            XCTAssertFalse(endsLast.includesTheCopy)
+            XCTAssertFalse(contender.stop(), "Another copy took the library first")
+            withExtendedLifetime(lock) {}
         }
     }
 
@@ -329,6 +331,13 @@ final class SnipSnapLauncherTests: XCTestCase {
         RunLoop.main.add(Timer(timeInterval: delay, repeats: false) { _ in
             MainActor.assumeIsolated { action() }
         }, forMode: .common)
+    }
+
+    @MainActor
+    private func onceExists(_ url: URL, _ action: @escaping @MainActor @Sendable () -> Void) {
+        after(0.05) {
+            if FileManager.default.fileExists(atPath: url.path) { action() } else { self.onceExists(url, action) }
+        }
     }
 
     /// An app whose bundled command is a script.
