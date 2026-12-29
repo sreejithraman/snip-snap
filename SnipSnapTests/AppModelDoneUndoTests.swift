@@ -686,9 +686,10 @@ extension AppModelTests {
 }
 
 /// Holds every delete, as a synced library does when a file is only in iCloud.
-private actor HoldingLibrary: SnipLibrary {
+actor HoldingLibrary: SnipLibrary {
     private let base: JSONSnipLibrary
     private(set) var held: Set<UUID> = []
+    private var failsUndo = false
 
     init(base: JSONSnipLibrary) { self.base = base }
 
@@ -701,8 +702,11 @@ private actor HoldingLibrary: SnipLibrary {
     }
 
     func perform(_ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode) async throws -> SnipLibraryUpdate {
-        try await base.perform(command, sortedBy: sortMode)
+        if failsUndo, case .undoDelete = command { throw SnipLibraryError.storeUnavailable }
+        return try await base.perform(command, sortedBy: sortMode)
     }
+
+    func failUndo() { failsUndo = true }
 
     func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) { held.insert(undo) }
 
