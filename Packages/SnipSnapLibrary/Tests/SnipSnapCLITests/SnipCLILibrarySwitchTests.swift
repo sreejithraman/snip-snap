@@ -110,6 +110,30 @@ final class SnipCLILibrarySwitchTests: XCTestCase {
       XCTFail("A result from the first library must stay hidden.")
     } catch {
       XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+      let message = SnipCLIErrorReport(error: error, requestID: request.requestID).message
+      XCTAssertTrue(message.contains("snipsnap status \(request.requestID)"), message)
+    }
+  }
+
+  func testSwitchWhileTheAppRunsTheCommandReportsAnUnknownOutcome() async throws {
+    let request = SnipCLIRequest(action: .createList(name: "Private"), scopeToken: "first")
+    let clock = ManualWaitClock()
+    let execution = Task { [store = store!] in
+      try await SnipCLIService.execute(request, store: store, clock: clock)
+    }
+    try await clock.waitUntilSomeoneSleeps()
+    await store.processPending { [store = store!] received in
+      try await store.publishActiveScopeToken("second")
+      clock.advance(by: .milliseconds(50))
+      let result = await execution.result
+      XCTAssertThrowsError(try result.get()) {
+        XCTAssertEqual($0 as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+      }
+      return SnipCLIReceipt(request: received, status: .success)
+    }
+    try await store.publishActiveScopeToken("first")
+    guard case .completed = try await SnipCLIService.status(request.requestID, store: store) else {
+      return XCTFail("The command must finish even though its caller stopped waiting.")
     }
   }
 
