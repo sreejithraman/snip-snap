@@ -434,10 +434,11 @@ extension CloudAttachmentTransferTests {
     )
   }
 
-  /// The staged batch as an older build stored it, with these attachment transitions.
-  private func stagedByAnOlderBuild(
+  /// The staged batch as an older build stored it, with these attachment transitions and items.
+  func stagedByAnOlderBuild(
     _ batch: CloudFullBatchCommit,
-    attachmentTransitions: [CloudAttachmentTransition]
+    attachmentTransitions: [CloudAttachmentTransition],
+    items: [CloudFullBatchItem]? = nil
   ) -> CloudFullBatchCommit {
     CloudFullBatchCommit(
       namespaceKey: batch.namespaceKey,
@@ -455,7 +456,7 @@ extension CloudAttachmentTransferTests {
       graphRepairs: batch.graphRepairs,
       settledDeleteIdentities: batch.settledDeleteIdentities,
       attachmentTransitions: attachmentTransitions,
-      items: batch.items
+      items: items ?? batch.items
     )
   }
 }
