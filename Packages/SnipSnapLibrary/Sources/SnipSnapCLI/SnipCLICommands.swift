@@ -373,18 +373,14 @@ enum SnipCLIService {
   }
 
   /// Shows what `status` found. A result that could not be shown stays for the next check.
+  /// The caller shows a failed result, then clears it.
   static func deliver(
     _ state: SnipCLIRequestState, requestID: UUID, json: Bool, store: SnipCLIRequestStore
   ) async throws {
     if case .completed(let receipt) = state {
       try await requireActiveLibrary(for: receipt, store: store)
     }
-    do {
-      try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
-    } catch {
-      if case SnipSnapCLIError.importFailed = error { try? await store.releaseReceipt(requestID) }
-      throw error
-    }
+    try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
     if case .completed = state { try? await store.releaseReceipt(requestID) }
   }
 
@@ -448,75 +444,76 @@ enum SnipCLIPrinter {
     }
   }
 
+  /// Returns only once the whole result has been written.
   static func printReceipt(_ receipt: SnipCLIReceipt, json: Bool) throws {
+    // `print` to standard output buffers and ignores errors, so it can't tell whether this worked.
+    try FileHandle.standardOutput.write(contentsOf: output(for: receipt, json: json))
+  }
+
+  private static func output(for receipt: SnipCLIReceipt, json: Bool) throws -> Data {
     guard receipt.status == .success else {
       throw SnipSnapCLIError.importFailed(receipt.message ?? "Snip Snap could not complete the command.")
     }
-    if json {
-      FileHandle.standardOutput.write(try jsonData(for: receipt))
-      FileHandle.standardOutput.write(Data("\n".utf8))
-      return
-    }
+    if json { return try jsonData(for: receipt) + Data("\n".utf8) }
+    var output = ""
     switch receipt.action {
     case .extended(.application(.diagnosticLogs)):
       guard case .application(let result) = receipt.extendedResult,
             let text = result.values["log"] else {
         throw SnipSnapCLIError.importFailed("Snip Snap did not return diagnostic logs.")
       }
-      FileHandle.standardOutput.write(Data(text.utf8))
-      if !text.hasSuffix("\n") { FileHandle.standardOutput.write(Data("\n".utf8)) }
+      print(text, terminator: text.hasSuffix("\n") ? "" : "\n", to: &output)
     case .extended:
       if let result = receipt.extendedResult {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(result)
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data("\n".utf8))
+        print(String(decoding: try encoder.encode(result), as: UTF8.self), to: &output)
       } else if let message = receipt.message {
-        print(message)
+        print(message, to: &output)
       }
       for snip in receipt.snips {
-        print("\(snip.id.uuidString)\t\(snip.content)")
+        print("\(snip.id.uuidString)\t\(snip.content)", to: &output)
       }
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
     case .add:
       guard let id = receipt.resultSnipID else {
         throw SnipSnapCLIError.importFailed("Snip Snap did not return the added snip.")
       }
-      print("Added agent snip \(id.uuidString).")
+      print("Added agent snip \(id.uuidString).", to: &output)
     case .listSnips:
       for snip in receipt.snips {
         let preview = snip.content.components(separatedBy: .newlines).first ?? ""
         let revision = receipt.snipRevisions[snip.id.uuidString] ?? ""
-        print("\(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(revision)\t\(preview)")
+        print("\(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(revision)\t\(preview)", to: &output)
       }
     case .showSnip:
-      guard let snip = receipt.snips.first else { return }
-      print("ID: \(snip.id.uuidString)")
-      print("Updated at: \(snip.updatedAt.timeIntervalSinceReferenceDate)")
+      guard let snip = receipt.snips.first else { break }
+      print("ID: \(snip.id.uuidString)", to: &output)
+      print("Updated at: \(snip.updatedAt.timeIntervalSinceReferenceDate)", to: &output)
       if let revision = receipt.snipRevisions[snip.id.uuidString] {
-        print("Revision: \(revision)")
+        print("Revision: \(revision)", to: &output)
       }
-      print("List: \(receipt.lists.first(where: { $0.id == snip.listID })?.name ?? "Unknown")")
-      print("\n\(snip.content)")
+      print("List: \(receipt.lists.first(where: { $0.id == snip.listID })?.name ?? "Unknown")", to: &output)
+      print("\n\(snip.content)", to: &output)
     case .updateSnip:
       print(receipt.message ?? receipt.snips.first.map { "Updated snip \($0.id.uuidString)." }
-            ?? "Updated snip.")
+            ?? "Updated snip.", to: &output)
     case .deleteSnip, .deleteList:
-      print(receipt.message ?? "Deleted.")
+      print(receipt.message ?? "Deleted.", to: &output)
     case .listLists:
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
     case .createList, .updateList:
-      if receipt.lists.isEmpty, let message = receipt.message { print(message) }
-      else { for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") } }
+      if receipt.lists.isEmpty, let message = receipt.message { print(message, to: &output) }
+      else { for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) } }
     case .showList:
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
-      if let revision = receipt.listRevision { print("Revision: \(revision)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
+      if let revision = receipt.listRevision { print("Revision: \(revision)", to: &output) }
       for snip in receipt.snips {
         let preview = snip.content.components(separatedBy: .newlines).first ?? ""
-        print("  \(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(preview)")
+        print("  \(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(preview)", to: &output)
       }
     }
+    return Data(output.utf8)
   }
 
   static func jsonData(for receipt: SnipCLIReceipt) throws -> Data {
