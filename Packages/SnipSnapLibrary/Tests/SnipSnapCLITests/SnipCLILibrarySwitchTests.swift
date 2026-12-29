@@ -99,6 +99,14 @@ final class SnipCLILibrarySwitchTests: XCTestCase {
     }
   }
 
+  func testAStaleWaitLeavesALaterCommandQueuedAfterASwitch() async throws {
+    try await assertStaleWaitLeavesALaterCommandQueued(advancing: .milliseconds(50))
+  }
+
+  func testAStaleWaitLeavesALaterCommandQueuedAtItsDeadline() async throws {
+    try await assertStaleWaitLeavesALaterCommandQueued(advancing: .seconds(5))
+  }
+
   func testSwitchBeforeAResultIsShownReportsAnUnknownOutcome() async throws {
     let request = SnipCLIRequest(action: .createList(name: "Private"), scopeToken: "first")
     _ = try await store.enqueue(request)
@@ -140,6 +148,31 @@ final class SnipCLILibrarySwitchTests: XCTestCase {
   func testStatusInAnotherLibraryDoesNotSayTheRequestNeverExisted() {
     let message = SnipSnapCLIError.requestNotFound.description
     XCTAssertTrue(message.contains("in the library Snip Snap is showing"), message)
+  }
+
+  /// The first library's read is finished and cleared before the second library reuses its ID.
+  private func assertStaleWaitLeavesALaterCommandQueued(advancing time: Duration) async throws {
+    let read = SnipCLIRequest(action: .listLists, scopeToken: "first")
+    let clock = ManualWaitClock()
+    let execution = Task { [store = store!] in
+      try await SnipCLIService.execute(read, store: store, clock: clock)
+    }
+    try await clock.waitUntilSomeoneSleeps()
+    await store.processPending { SnipCLIReceipt(request: $0, status: .success) }
+    try await store.releaseReceipt(read.requestID)
+    try await store.publishActiveScopeToken("second")
+    let write = SnipCLIRequest(
+      action: .createList(name: "Later"), requestID: read.requestID, scopeToken: "second")
+    _ = try await store.enqueue(write)
+    clock.advance(by: time)
+    do {
+      _ = try await execution.value
+      XCTFail("The read's result is gone.")
+    } catch {
+      XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(read.requestID))
+    }
+    let state = try await store.state(for: write.requestID)
+    XCTAssertEqual(state, .pending)
   }
 
   private struct Failure {
