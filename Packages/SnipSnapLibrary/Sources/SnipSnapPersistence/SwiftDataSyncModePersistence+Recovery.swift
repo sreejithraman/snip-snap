@@ -21,12 +21,12 @@ extension SwiftDataSyncModePersistence {
         value.stores[sourceIndex].lifecycle == .retired
       {
         do {
-          try requireMergedLibrary(
+          let holdsMerge = try holdsMergedLibrary(
             at: candidateRoot.appendingPathComponent("snips.store"),
             from: sourceRoot.appendingPathComponent("snips.store"),
             transitionID: transition.id
           )
-          value.stores[sourceIndex].lifecycle = .deleting
+          if holdsMerge { value.stores[sourceIndex].lifecycle = .deleting }
           value.transition = nil
           if value.attentionReason == .storageFailure { value.attentionReason = nil }
         } catch {

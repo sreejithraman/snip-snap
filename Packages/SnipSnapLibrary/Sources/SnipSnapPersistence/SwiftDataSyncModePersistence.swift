@@ -456,7 +456,7 @@ package actor SwiftDataSyncModePersistence {
     guard hasStoreFile(id: transition.candidateStoreID) else {
       throw SyncModePersistenceError.missingStore
     }
-    try requireMergedCandidate(of: transition)
+    guard try candidateHoldsMerge(of: transition) else { throw SnipLibraryError.invalidStore }
     try crashHook(.beforePointerSwap)
     try Task.checkCancellation()
     next.activeStoreID = transition.candidateStoreID
@@ -490,7 +490,7 @@ package actor SwiftDataSyncModePersistence {
       manifest.accountIsolation?.replacementStoreID,
     ].compactMap { $0 })
     for value in manifest.stores
-      // A retired store that no change still names was never checked against its replacement.
+      // A retired store that no change still names was never shown to be in its replacement.
       .filter({ $0.lifecycle == .deleting && !protected.contains($0.id) })
       .prefix(limit)
     {
