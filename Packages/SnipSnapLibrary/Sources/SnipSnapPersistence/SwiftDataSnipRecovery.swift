@@ -194,6 +194,11 @@ extension SwiftDataSnipLibrary {
       guard case .list(let item) = review else { return nil }
       return item
     }
+    let pendingSnipIDs = Set(snips.filter { $0.state == .pending }.map(\.currentSnipID))
+    let waiting = try Self.waitingChanges(
+      snipIDs: pendingSnipIDs, namespaceKey: scope.rawValue, context: context)
+    let current = waiting.isEmpty
+      ? [] : try Self.load(context: context, seenRequestIDs: seenRequestIDs).state.snips
     return SnipRecoverySnapshot(
       pendingSnips: snips.filter { $0.state == .pending }.sorted {
         $0.id.uuidString < $1.id.uuidString
@@ -201,7 +206,8 @@ extension SwiftDataSnipLibrary {
       promotedSnips: snips.filter { $0.state == .promoted }.sorted {
         $0.id.uuidString < $1.id.uuidString
       },
-      pendingLists: lists.sorted { $0.id.uuidString < $1.id.uuidString }
+      pendingLists: lists.sorted { $0.id.uuidString < $1.id.uuidString },
+      waitingSnips: current.compactMap { snip in waiting[snip.id]?.applied(to: snip) }
     )
   }
 
@@ -243,12 +249,19 @@ extension SwiftDataSnipLibrary {
 
       let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
       var state = loaded.state
+      var waiting: WaitingSnipChange?
+      if case .snip(let recovery) = review.recovery {
+        waiting = try Self.waitingChanges(
+          snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, context: context
+        )[recovery.currentSnipID]
+      }
       if let expectation {
         guard expectation.record == review.recovery else { throw SnipLibraryError.recoveryChanged }
         switch review.recovery {
         case .snip(let recovery):
+          let current = state.snips.first { $0.id == recovery.currentSnipID }
           guard expectation.currentList == nil,
-                expectation.currentSnip == state.snips.first(where: { $0.id == recovery.currentSnipID })
+                expectation.currentSnip == current.map({ waiting?.applied(to: $0) ?? $0 })
           else { throw SnipLibraryError.recoveryChanged }
         case .list(let recovery):
           guard expectation.currentSnip == nil,
@@ -269,6 +282,14 @@ extension SwiftDataSnipLibrary {
           state: &state,
           promotedReview: &promotedReview
         )
+        switch choice {
+        case .useRecovered, .editSnip:
+          if let chosen = state.snips.first(where: { $0.id == recovery.currentSnipID }) {
+            try waiting?.keep(recovery.conflictingFields, of: chosen)
+          }
+        case .keepCurrent, .keepBoth, .editList:
+          break
+        }
       case .list(let recovery):
         guard conflict.kind == CloudEntityKind.list.rawValue,
           conflict.domainID == recovery.currentListID
@@ -468,4 +489,75 @@ extension SwiftDataSnipLibrary {
     "\(recoveryReviewPrefix)\(id.uuidString.lowercased())"
   }
 
+  /// Snips whose accepted change waits for a list that hasn't arrived.
+  private static func waitingChanges(
+    snipIDs: Set<UUID>, namespaceKey: String, context: ModelContext
+  ) throws -> [UUID: WaitingSnipChange] {
+    guard !snipIDs.isEmpty else { return [:] }
+    let snipKind = CloudEntityKind.snip.rawValue
+    let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
+      predicate: #Predicate { $0.namespaceKey == namespaceKey && $0.kind == snipKind && $0.isDeferred }
+    ))
+    return try rows.reduce(into: [:]) { result, row in
+      guard snipIDs.contains(row.domainID), let data = row.deferredMutationData else { return }
+      let stored = try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
+      guard case .exactSnip(let before) = stored.precondition,
+        case .upsertSnip(let incoming) = stored.mutation
+      else { return }
+      result[row.domainID] = WaitingSnipChange(
+        row: row, stored: stored, before: before, incoming: incoming)
+    }
+  }
+}
+
+/// A fetched change to a snip that stays out of the library until its list arrives.
+private struct WaitingSnipChange {
+  let row: StoredCloudEntityRecord
+  let stored: CloudDeferredLocalMutation
+  let before: CloudLocalSnipMutation
+  let incoming: CloudLocalSnipMutation
+
+  /// The snip once the list arrives. An edit made since the fetch wins, as it does then.
+  func applied(to snip: Snip) -> Snip {
+    var result = snip
+    if snip.content == before.content { result.content = incoming.content }
+    if snip.source == before.source { result.source = incoming.source }
+    if snip.pinnedAt == before.pinnedAt { result.pinnedAt = incoming.pinnedAt }
+    if snip.isDone == before.isDone {
+      result.isDone = incoming.isDone
+      result.doneAt = incoming.doneAt
+    }
+    if snip.listID == before.listID, snip.manualSortKey == before.orderKey {
+      result.listID = incoming.listID
+      result.manualSortKey = incoming.orderKey
+    }
+    return result
+  }
+
+  /// Puts the chosen values in the change, so that the list's arrival can't replace them.
+  func keep(_ fields: Set<RecoveredSnipField>, of chosen: Snip) throws {
+    let keepsDone = fields.contains(.done)
+    let keepsPlacement = fields.contains(.placement)
+    row.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
+      precondition: stored.precondition,
+      mutation: .upsertSnip(CloudLocalSnipMutation(
+        snipID: incoming.snipID,
+        requestID: incoming.requestID,
+        createdAt: incoming.createdAt,
+        updatedAt: max(incoming.updatedAt, chosen.updatedAt),
+        content: fields.contains(.text) ? chosen.content : incoming.content,
+        origin: incoming.origin,
+        source: fields.contains(.source) ? chosen.source : incoming.source,
+        listID: keepsPlacement ? chosen.listID : incoming.listID,
+        isDone: keepsDone ? chosen.isDone : incoming.isDone,
+        doneAt: keepsDone ? chosen.doneAt : incoming.doneAt,
+        pinnedAt: incoming.pinnedAt,
+        orderKey: keepsPlacement ? chosen.manualSortKey : incoming.orderKey
+      )),
+      wasMaterializedBeforeDeferral: stored.wasMaterializedBeforeDeferral,
+      hasUnresolvedLegacyAbsence: stored.hasUnresolvedLegacyAbsence,
+      graphRepair: stored.graphRepair
+    ))
+    row.localRevision += 1
+  }
 }
