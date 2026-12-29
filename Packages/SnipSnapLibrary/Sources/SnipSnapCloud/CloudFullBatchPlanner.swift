@@ -204,6 +204,8 @@ struct CloudFullBatchPlanner {
       }
       return nil
     }, uniquingKeysWith: { _, last in last })
+    let publicationsBySnip = Dictionary(grouping: attachmentStorage.publications, by: \.metadata.snipID)
+    let linkedFileIDs = Set(local.snips.flatMap(\.attachments).map(\.id))
     /// A complete inventory omits deleted files too, and nothing later will report them.
     func unreportedDeletions(_ files: [CloudAttachmentPublication]) -> [CloudAttachmentTransition] {
       files.compactMap { file in
@@ -243,10 +245,10 @@ struct CloudFullBatchPlanner {
             settledDeleteIdentities.append(pending.identity)
           }
           if cleanInitialFetch, Self.restoresMissingLocalRow(item), item.accepted.reference.kind == .snip {
+            // A merge here can have moved a file to another snip, which sends its own change.
             attachmentTransitions += unreportedDeletions(
-              attachmentStorage.publications.filter {
-                $0.metadata.snipID == item.accepted.reference.domainID
-              })
+              (publicationsBySnip[item.accepted.reference.domainID] ?? [])
+                .filter { !linkedFileIDs.contains($0.metadata.attachmentID) })
           }
         }
       case .deleted(let id):

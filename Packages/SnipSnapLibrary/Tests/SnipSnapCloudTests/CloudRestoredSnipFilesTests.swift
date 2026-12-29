@@ -256,6 +256,44 @@ extension CloudAttachmentTransferTests {
       ["first.txt": "first payload", "second.txt": "second payload"], on: [creator, peer])
   }
 
+  /// The refused deletes return the snip and a new version of its file.
+  func testANewVersionOfAFileOpensWhenICloudRefusesEveryDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await deleteSnip(on: peer)
+    let deletion = try await peer.store.pendingChanges()
+    let published = try await snapshot(creator.library, creator.namespace)
+    let source = try XCTUnwrap(published.publications.first?.localSourceURL)
+    try Data("a longer changed payload".utf8).write(to: source)
+    try await editElsewhere(on: creator)
+    try await sendDeletion(deletion, from: peer)
+    for client in [peer, creator, peer, creator] { try await settleFiles(client) }
+
+    try await assertFiles(["original.txt": "a longer changed payload"], on: [peer, creator])
+  }
+
+  /// A merge here moved the file before the other device removed it, and a full fetch omits it.
+  func testAFileRemovedElsewhereLeavesASnipMergedHereAfterAFullFetch() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let added = try await peer.library.perform(
+      .add(content: "other", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    guard case .add(.added(let otherID)) = added.outcome else { return XCTFail("Expected a snip") }
+    for client in [peer, creator] { try await settleFiles(client) }
+    _ = try await peer.library.perform(.merge(ids: [peer.snipID, otherID], now: Date()), sortedBy: .manual)
+    try await keepAttachments([], ofSnip: creator.snipID, in: creator.library)
+    try await editElsewhere(on: creator)
+    let relaunched = try await refetchEverything(on: peer)
+    for client in [relaunched, creator, relaunched, creator] { try await settleFiles(client) }
+
+    for client in [relaunched, creator] {
+      let current = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(current.snips.count, 2)
+      XCTAssertEqual(current.snips.flatMap(\.attachments), [])
+    }
+  }
+
   /// This device merged the snip after an unsent new file order. The merged snip keeps the files.
   func testAReturningSnipLeavesItsFilesInTheSnipMergedHere() async throws {
     for plansReorder in [false, true] {
@@ -407,7 +445,8 @@ extension CloudAttachmentTransferTests {
     try await creator.sync.fetchRemote()
     let waiting = try await creator.library.cloudFullStorageSnapshot(namespaceKey: creator.namespace.namespaceKey)
     XCTAssertTrue(waiting.deferredEntities.contains { $0.reference.domainID == creator.snipID }, line: line)
-    _ = try await creator.sync.sendPendingUntilSettled()
+    let whileWaiting = try await creator.sync.sendPendingUntilSettled()
+    XCTAssertNil(whileWaiting.issue, line: line)
     // Any change on this device cleans up unused files while the snip waits.
     try await endUndo(on: creator)
     let relaunched = try reopened(creator)
@@ -440,10 +479,11 @@ extension CloudAttachmentTransferTests {
 
     try await assertFiles(
       ["first.txt": "first payload", "second.txt": "second payload"], on: [creator, peer], line: line)
-    for client in [creator, peer] {
-      let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
-      XCTAssertEqual(kept.snips.flatMap(\.attachments).map(\.id), order.reversed(), line: line)
-    }
+    // The snip comes back as iCloud's version, so the unsent order goes with the delete.
+    let here = try await creator.library.checkedSnapshot(sortedBy: .manual)
+    let there = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(
+      here.snips.flatMap(\.attachments).map(\.id), there.snips.flatMap(\.attachments).map(\.id), line: line)
   }
 
   /// Sync has staged the file's upload but hasn't sent it.
