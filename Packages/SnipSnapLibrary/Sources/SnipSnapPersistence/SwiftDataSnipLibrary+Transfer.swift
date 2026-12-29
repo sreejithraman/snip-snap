@@ -8,8 +8,10 @@ extension SwiftDataSnipLibrary {
     try transferSnapshot(revision: revision, validate: { _ in })
   }
 
+  /// A mode change passes its `transitionID`, which the merge then saves in the target as a request
+  /// ID. That shows later that the target holds the merged library.
   func transferSnapshot(
-    revision: UInt64, validate: (SnipLibrarySnapshot) throws -> Void
+    revision: UInt64, transitionID: UUID? = nil, validate: (SnipLibrarySnapshot) throws -> Void
   ) throws -> SnipLibraryTransferSnapshot {
     let current = try checkedSnapshot(sortedBy: .manual)
     try validate(current)
@@ -21,7 +23,8 @@ extension SwiftDataSnipLibrary {
       try Data(contentsOf: $0)
     }
     let transferMetadata = try Self.transferMetadata(context: context)
-    let requests = try context.fetch(FetchDescriptor<StoredRequestRecord>())
+    var requestIDs = Set(try context.fetch(FetchDescriptor<StoredRequestRecord>()).map(\.id))
+    if let transitionID { requestIDs.insert(transitionID) }
     return SnipLibraryTransferSnapshot(
       revision: revision,
       snips: current.snips,
@@ -29,7 +32,7 @@ extension SwiftDataSnipLibrary {
       attachmentData: attachmentData,
       opaqueSyncStateDigest: transferMetadata.opaqueSyncStateDigest,
       opaqueSyncStatePayload: transferMetadata.opaqueSyncStatePayload,
-      additionalSeenRequestIDs: Set(requests.map(\.id))
+      additionalSeenRequestIDs: requestIDs
     )
   }
 

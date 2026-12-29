@@ -14,14 +14,29 @@ extension SwiftDataSyncModePersistence {
         let candidateIndex = value.stores.firstIndex(where: { $0.id == transition.candidateStoreID })
       {
         value.stores[candidateIndex].lifecycle = .deleting
-      } else if let root = storeRoots[transition.candidateStoreID],
-        FileManager.default.fileExists(atPath: root.appendingPathComponent("snips.store").path),
+        value.transition = nil
+      } else if let candidateRoot = storeRoots[transition.candidateStoreID],
+        let sourceRoot = storeRoots[transition.sourceStoreID],
         let sourceIndex = value.stores.firstIndex(where: { $0.id == transition.sourceStoreID }),
         value.stores[sourceIndex].lifecycle == .retired
       {
-        value.stores[sourceIndex].lifecycle = .deleting
+        do {
+          try requireMergedLibrary(
+            at: candidateRoot.appendingPathComponent("snips.store"),
+            from: sourceRoot.appendingPathComponent("snips.store"),
+            transitionID: transition.id
+          )
+          value.stores[sourceIndex].lifecycle = .deleting
+          value.transition = nil
+          if value.attentionReason == .storageFailure { value.attentionReason = nil }
+        } catch {
+          // Keep the old store and the change, so a later launch or Try Again can finish it.
+          try value.updateTransition { $0.keepSwapped() }
+          if value.attentionReason != .namespaceChanged { value.attentionReason = .storageFailure }
+        }
+      } else {
+        value.transition = nil
       }
-      value.transition = nil
     }
     try recoverInterruptedReset(&value, rootURL: rootURL, storeRoots: storeRoots)
     try recoverLegacyAccountCopy(&value, storeRoots: storeRoots)

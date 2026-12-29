@@ -252,6 +252,25 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
+  /// Reads and checks an existing store without adding what it lacks. Never makes a missing store.
+  static func savedLibrary(at storeURL: URL) throws -> SnipLibraryState {
+    guard FileManager.default.fileExists(atPath: storeURL.path) else {
+      throw SnipLibraryError.storeUnavailable
+    }
+    var container: ModelContainer?
+    var reader: StoredLibraryReader?
+    defer { SnipStoreContainerCleanup.release(&reader, then: &container) }
+    let lock = try SnipStoreFileLock(url: storeURL.appendingPathExtension("lock"))
+    defer { withExtendedLifetime(lock) {} }
+    container = try makeContainer(storeURL: storeURL)
+    guard let state = try container.map({
+      try read(container: $0, reader: &reader, seenRequestIDs: [], diagnostics: .live).state
+    }) else { throw SnipLibraryError.storeUnavailable }
+    try validate(state)
+    try lock.check()
+    return state
+  }
+
   static func read(
     container: ModelContainer,
     reader: inout StoredLibraryReader?,

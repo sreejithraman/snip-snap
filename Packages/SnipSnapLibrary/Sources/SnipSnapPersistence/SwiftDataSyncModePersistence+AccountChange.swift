@@ -61,6 +61,8 @@ extension SwiftDataSyncModePersistence {
     guard store.namespace == namespace
       || (reason == .namespaceChanged && store.quarantinedNamespace == namespace)
     else { return .sourceReplaced }
+    // Clearing an unfinished change here would drop its claim on the old store.
+    try finishPendingSwap()
     try beginStoreReplacement()
     defer { finishStoreReplacement() }
     let library = try libraryForTransition(storeID: storeID)

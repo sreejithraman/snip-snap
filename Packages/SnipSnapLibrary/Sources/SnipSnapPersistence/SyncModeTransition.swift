@@ -39,6 +39,9 @@ package struct SyncModeTransition: Codable, Equatable, Sendable {
     phase = .swapped
   }
 
+  /// Earlier builds used another name for this phase, which decodes as `declared`.
+  mutating func keepSwapped() { phase = .swapped }
+
   private enum CodingKeys: String, CodingKey {
     case id, sourceStoreID, candidateStoreID, targetKind, namespace, syncProtocol, phase
   }

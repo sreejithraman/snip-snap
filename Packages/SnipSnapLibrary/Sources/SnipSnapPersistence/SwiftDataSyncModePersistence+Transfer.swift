@@ -20,7 +20,9 @@ extension SwiftDataSyncModePersistence {
       !activeStoreBusy
     else { throw SyncModePersistenceError.transitionInProgress }
     let library = try libraryForTransition(storeID: transition.sourceStoreID)
-    return try await library.transferSnapshot(revision: activeStoreRevision, validate: validate)
+    return try await library.transferSnapshot(
+      revision: activeStoreRevision, transitionID: transition.id, validate: validate
+    )
   }
 
   package func mergeCandidate(
