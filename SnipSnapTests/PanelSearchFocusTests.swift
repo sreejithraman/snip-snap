@@ -852,11 +852,14 @@ extension PanelTests {
         replaceText(in: editor, with: "mint")
         func searchFinished() -> Bool { !history.search("mint", options: fixture.model.clipboardViewOptions).isPending }
         try await settle("the large search to finish", searchFinished)
-        try await Task.sleep(for: .milliseconds(100))
 
+        // The list selects the newest match a moment after the search finishes and ignores
+        // Command-Delete until then, so press until the entry goes. One never selected still fails.
         let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
-        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
-        XCTAssertNil(history.entry(id: newer.id))
+        try await settle("Command-Delete to delete the newest match") {
+            if history.entry(id: newer.id) != nil { _ = fixture.panel.performKeyEquivalent(with: delete) }
+            return history.entry(id: newer.id) == nil
+        }
         // The delete's save publishes the history again, before or after its search finishes.
         await history.flushPersistence()
         try await settle("the search after the delete to finish", searchFinished)
