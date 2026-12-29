@@ -126,13 +126,15 @@ struct SnipCLIApplicationLocation {
       }
     }
     func currentReadiness() async throws -> SnipCLIAppReadiness? {
+      let expectedPath = applicationURL?.resolvingSymlinksInPath().standardizedFileURL.path
       // Only one copy opens a library, so launching this one would just switch to the open one.
-      if let applicationURL, let instance = try await store.appInstance(),
-        instance.applicationPath != applicationURL.resolvingSymlinksInPath().standardizedFileURL.path {
-        guard await !isRunning(instance) else { throw SnipSnapCLIError.otherCopyOpen(instance.applicationPath) }
-        return nil
+      if let expectedPath, let instance = try await store.appInstance(), instance.applicationPath != expectedPath,
+        await isRunning(instance) {
+        throw SnipSnapCLIError.otherCopyOpen(instance.applicationPath)
       }
-      guard let ready = try await store.appReadiness(), await isRunning(ready.instance) else { return nil }
+      guard let ready = try await store.appReadiness(),
+        expectedPath == nil || ready.instance.applicationPath == expectedPath,
+        await isRunning(ready.instance) else { return nil }
       return ready
     }
     if let ready = try await currentReadiness() { return ready }

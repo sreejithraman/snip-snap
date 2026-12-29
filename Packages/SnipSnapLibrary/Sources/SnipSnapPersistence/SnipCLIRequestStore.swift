@@ -103,13 +103,14 @@ public actor SnipCLIRequestStore {
     try withLock { try readAppReadiness() }
   }
 
-  /// The app that last began a session here. It may have crashed since.
+  /// The app that last began a session here. It may have crashed since. Nil when its record is damaged,
+  /// so the next app can still launch and replace it.
   package func appInstance() throws -> SnipCLIAppInstance? {
-    try withLock { try readAppInstance() }
+    try withLock { try? readAppInstance() }
   }
 
   /// Reads it without the request lock, which another process can hold for long.
-  nonisolated static func lastAppInstance(rootURL: URL) -> SnipCLIAppInstance? {
+  public nonisolated static func lastAppInstance(rootURL: URL) -> SnipCLIAppInstance? {
     (try? Data(contentsOf: Paths(rootURL: rootURL).appInstanceURL))
       .flatMap { try? decoder.decode(SnipCLIAppInstance.self, from: $0) }
   }

@@ -117,6 +117,57 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     }
   }
 
+  func testACopyThatBecomesReadyDuringTheCheckIsNotUsed() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = try Self.bundledCLI(in: root)
+    let store = SnipCLIRequestStore(rootURL: root)
+    let launchDate = Date(timeIntervalSince1970: 10)
+    try await SnipCLIRequestStore(rootURL: root).beginAppSession(SnipCLIAppInstance(
+      pid: 123, launchDate: launchDate, applicationURL: root.appendingPathComponent("Crashed.app")))
+    let other = SnipCLIAppInstance(
+      pid: 456, launchDate: launchDate, applicationURL: root.appendingPathComponent("Other.app"))
+    let otherApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = SnipCLIApplicationRuntime(applications: { _ in
+      try? await otherApp.beginAppSession(other)
+      try? await otherApp.publishActiveScopeToken("local")
+      return [SnipCLIAppProcess(
+        pid: other.pid, launchDate: other.launchDate, applicationURL: URL(fileURLWithPath: other.applicationPath))]
+    }, launch: { _, _ in XCTFail("Automatic launch was disabled.") }, wait: {})
+    let location = try SnipCLIApplicationLocation(executableURL: executable,
+      environment: ["SNIP_SNAP_CLI_NO_LAUNCH": "1"])
+    do {
+      _ = try await location.launchIfNeeded(store: store, runtime: runtime, timeout: .zero)
+      XCTFail("The command must not reach another copy.")
+    } catch SnipSnapCLIError.appUnavailable {}
+  }
+
+  func testADamagedRecordOfTheLastAppDoesNotStopALaunch() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = try Self.bundledCLI(in: root)
+    let app = root.appendingPathComponent("Expected.app")
+    let store = SnipCLIRequestStore(rootURL: root)
+    let current = SnipCLIAppInstance(pid: 456, launchDate: Date(timeIntervalSince1970: 20), applicationURL: app)
+    try await SnipCLIRequestStore(rootURL: root).beginAppSession(current)
+    try Data("{".utf8).write(to: root.appendingPathComponent("Agent/Commands/app-instance.json"))
+    let system = SlowLaunch()
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = SnipCLIApplicationRuntime(
+      applications: { _ in await system.applications },
+      launch: { _, _ in
+        await system.launch()
+        try await newApp.beginAppSession(current)
+        try await newApp.publishActiveScopeToken("local")
+        await system.register(
+          SnipCLIAppProcess(pid: current.pid, launchDate: current.launchDate, applicationURL: app))
+      },
+      wait: {})
+    let location = try SnipCLIApplicationLocation(executableURL: executable, environment: [:])
+    let ready = try await location.launchIfNeeded(store: store, runtime: runtime)
+    XCTAssertEqual(ready?.instance, current)
+  }
+
   private static func bundledCLI(in root: URL) throws -> URL {
     let app = root.appendingPathComponent("Expected.app")
     let executable = app.appendingPathComponent("Contents/MacOS/snipsnap")

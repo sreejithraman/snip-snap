@@ -4,11 +4,12 @@ import SnipSnapPersistence
 @main
 @MainActor
 enum SnipSnapLauncher {
-    enum Answer {
-        case shown
-        /// The other copy ended without answering.
-        case closed
-        case silence
+    enum Outcome {
+        /// This copy has the library. Without a lock when the lock can't be used.
+        case open(OpenLibraryLock?)
+        case shownByOpenCopy
+        case noAnswer
+        case openInOlderVersion(SnipCLIAppInstance)
     }
 
     private static let showRequest = Notification.Name("world.sree.snipsnap.show-open-copy")
@@ -24,32 +25,70 @@ enum SnipSnapLauncher {
         SnipSnapApp.main()
     }
 
-    /// False when another copy has the library, once that copy shows its panel or the user knows why not.
     private static func takeLibrary() -> Bool {
         while true {
-            switch OpenLibraryLock.take(rootURL: rootURL, isRunning: isOpen) {
-            case .opened(let lock):
+            switch openLibrary(at: rootURL) {
+            case .open(let lock):
                 libraryLock = lock
                 return true
-            case .unavailable:
-                return true
+            case .shownByOpenCopy:
+                if let instance = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) { activate(instance) }
+                return false
+            case .noAnswer:
+                explainNoAnswer()
+                return false
             case .openInOlderVersion(let instance):
                 showOlderVersion(instance)
-                return false
-            case .openElsewhere(let instance?):
-                NSRunningApplication(processIdentifier: instance.pid)?.activate()
-                // A healthy copy answers late while its main thread is busy.
-                switch askToShow(rootPath: rootURL.path, waitingAtMost: .seconds(10), isOpen: { isOpen(instance) }) {
-                case .shown: return false
-                case .closed: continue
-                case .silence: break
-                }
-                explainNoAnswer()
-                return false
-            case .openElsewhere(nil):
-                explainNoAnswer()
-                return false
+                if isOpen(instance) { return false }
             }
+        }
+    }
+
+    /// Takes the library, or has the copy that holds it show its panel. That copy can quit at any point
+    /// while this one waits, and then this one takes over.
+    ///
+    /// `answerLimit` is how long a healthy copy can be too busy to answer. `launchOrQuitLimit` applies
+    /// while no copy is recorded as open, because one that is starting or quitting answers later or never.
+    static func openLibrary(
+        at rootURL: URL, answerLimit: Duration = .seconds(10), launchOrQuitLimit: Duration = .seconds(30),
+        isOpen: @MainActor (SnipCLIAppInstance) -> Bool = SnipSnapLauncher.isOpen
+    ) -> Outcome {
+        @MainActor final class Answer { var hasArrived = false }
+        let answer = Answer()
+        let observer = DistributedNotificationCenter.default().addObserver(
+            forName: showAnswer, object: rootURL.path, queue: nil
+        ) { _ in
+            MainActor.assumeIsolated { answer.hasArrived = true }
+        }
+        defer { DistributedNotificationCenter.default().removeObserver(observer) }
+        func openCopy() -> SnipCLIAppInstance? {
+            SnipCLIRequestStore.lastAppInstance(rootURL: rootURL).flatMap { isOpen($0) ? $0 : nil }
+        }
+        let start = ContinuousClock.now
+        var nextRequest = start
+        while true {
+            switch OpenLibraryLock.attempt(rootURL: rootURL) {
+            case .unavailable: return .open(nil)
+            case .locked(let lock):
+                // A copy that just ended can still be listed for a moment. An older version stays.
+                let deadline = ContinuousClock.now + .seconds(1)
+                while let copy = openCopy() {
+                    guard ContinuousClock.now < deadline else { return .openInOlderVersion(copy) }
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                }
+                return .open(lock)
+            case .heldByAnotherCopy: break
+            }
+            // Checked after the lock, so a copy that answered and then quit doesn't leave none open.
+            if answer.hasArrived { return .shownByOpenCopy }
+            let now = ContinuousClock.now
+            guard now < start + (openCopy() == nil ? launchOrQuitLimit : answerLimit) else { return .noAnswer }
+            if now >= nextRequest {
+                // Asked again because a request can be dropped, or come before the other copy listens.
+                post(showRequest, rootPath: rootURL.path)
+                nextRequest = now + .seconds(1)
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         }
     }
 
@@ -58,7 +97,7 @@ enum SnipSnapLauncher {
         rootPath: String = rootURL.path, _ show: @escaping @MainActor @Sendable () -> Bool
     ) -> NSObjectProtocol {
         DistributedNotificationCenter.default().addObserver(
-            forName: showRequest, object: rootPath, queue: .main
+            forName: showRequest, object: rootPath, queue: nil
         ) { _ in
             MainActor.assumeIsolated {
                 guard show() else { return }
@@ -67,48 +106,36 @@ enum SnipSnapLauncher {
         }
     }
 
-    static func askToShow(rootPath: String, waitingAtMost limit: Duration, isOpen: () -> Bool) -> Answer {
-        @MainActor final class Reply { var hasArrived = false }
-        let reply = Reply()
-        let observer = DistributedNotificationCenter.default().addObserver(
-            forName: showAnswer, object: rootPath, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { reply.hasArrived = true }
-        }
-        defer { DistributedNotificationCenter.default().removeObserver(observer) }
-        post(showRequest, rootPath: rootPath)
-        let deadline = ContinuousClock.now + limit
-        while !reply.hasArrived {
-            guard isOpen() else { return .closed }
-            guard ContinuousClock.now < deadline else { return .silence }
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        }
-        return .shown
-    }
-
     private static func post(_ name: Notification.Name, rootPath: String) {
         DistributedNotificationCenter.default().postNotificationName(
             name, object: rootPath, userInfo: nil, deliverImmediately: true
         )
     }
 
-    private static func isOpen(_ instance: SnipCLIAppInstance) -> Bool {
+    static func isOpen(_ instance: SnipCLIAppInstance) -> Bool {
+        // macOS can keep listing a killed app for seconds after it's gone.
         guard instance.pid != ProcessInfo.processInfo.processIdentifier,
+              kill(instance.pid, 0) == 0 || errno == EPERM,
               let app = NSRunningApplication(processIdentifier: instance.pid) else { return false }
         return !app.isTerminated && app.launchDate == instance.launchDate
     }
 
-    /// An older version can't answer, but it shows its panel when opened again.
-    private static func showOlderVersion(_ instance: SnipCLIAppInstance) {
+    private static func activate(_ instance: SnipCLIAppInstance) {
+        guard isOpen(instance) else { return }
         NSRunningApplication(processIdentifier: instance.pid)?.activate()
-        // At this copy's own path, opening it could reach this copy instead.
-        guard instance.applicationPath != Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
-        else { return }
-        let opened = DispatchSemaphore(value: 0)
-        NSWorkspace.shared.openApplication(
-            at: URL(fileURLWithPath: instance.applicationPath), configuration: NSWorkspace.OpenConfiguration()
-        ) { _, _ in opened.signal() }
-        _ = opened.wait(timeout: .now() + 5)
+    }
+
+    /// An older version doesn't answer requests, but its own command can show its panel.
+    private static func showOlderVersion(_ instance: SnipCLIAppInstance) {
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: instance.applicationPath)
+            .appendingPathComponent("Contents/MacOS/snipsnap")
+        command.arguments = ["app", "show"]
+        command.environment = ProcessInfo.processInfo.environment.merging(["SNIP_SNAP_CLI_NO_LAUNCH": "1"]) { $1 }
+        command.standardOutput = FileHandle.nullDevice
+        command.standardError = FileHandle.nullDevice
+        if (try? command.run()) != nil { command.waitUntilExit() }
+        activate(instance)
     }
 
     private static func explainNoAnswer() {
