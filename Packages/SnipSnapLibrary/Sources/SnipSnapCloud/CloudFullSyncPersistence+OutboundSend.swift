@@ -148,7 +148,7 @@ extension CloudFullSyncPersistence {
     let snips = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0) })
     let lists = Dictionary(uniqueKeysWithValues: local.lists.map { ($0.id, $0) })
     // Undo brought these back after their deletion was queued. The deletion may already have
-    // reached iCloud, so it stays stored until a save proves the record is still there.
+    // reached iCloud, so it stays stored until saves prove the snip and its files are still there.
     let restoredDeletes = Set(stored.pendingDeletes.map(\.reference).filter {
       $0.kind == .snip && snips[$0.domainID] != nil
     })
@@ -312,7 +312,8 @@ extension CloudFullSyncPersistence {
       let attachmentPlan = Self.attachmentOperations(
         attachments,
         dataZone: dataZone,
-        payloadZone: payloadZone
+        payloadZone: payloadZone,
+        restoredSnipIDs: Set(restoredDeletes.map(\.domainID))
       )
       if !attachmentPlan.invalidPublicationIDs.isEmpty
         || !attachmentPlan.invalidCleanupIdentities.isEmpty
@@ -364,7 +365,8 @@ extension CloudFullSyncPersistence {
   private static func attachmentOperations(
     _ snapshot: CloudAttachmentStorageSnapshot,
     dataZone: CloudZoneID,
-    payloadZone: CloudZoneID
+    payloadZone: CloudZoneID,
+    restoredSnipIDs: Set<UUID>
   ) -> AttachmentOperationPlan {
     let publications = snapshot.publications.sorted {
       $0.metadata.attachmentID.uuidString < $1.metadata.attachmentID.uuidString
@@ -389,7 +391,7 @@ extension CloudFullSyncPersistence {
     }
     for publication in publications where publication.isLocallyPresent
       && publication.payloadAccepted
-      && !publication.metadataAccepted
+      && (!publication.metadataAccepted || restoredSnipIDs.contains(publication.metadata.snipID))
       && !isTerminalAttachmentFailure(publication.lastFailure)
     {
       do {
@@ -444,10 +446,12 @@ extension CloudFullSyncPersistence {
   static func plannedAttachmentOperationIDs(
     _ snapshot: CloudAttachmentStorageSnapshot,
     dataZone: CloudZoneID,
-    payloadZone: CloudZoneID
+    payloadZone: CloudZoneID,
+    restoredSnipIDs: Set<UUID> = []
   ) -> Set<CloudRecordID> {
-    Set(attachmentOperations(snapshot, dataZone: dataZone, payloadZone: payloadZone)
-      .operations.map(\.id))
+    Set(attachmentOperations(
+      snapshot, dataZone: dataZone, payloadZone: payloadZone, restoredSnipIDs: restoredSnipIDs
+    ).operations.map(\.id))
   }
 
   private static func isTerminalAttachmentFailure(

@@ -212,7 +212,7 @@ struct CloudAttachmentPublicationLifecycle {
   /// publication and return any additional accepted payload for blocked cleanup.
   mutating func replacePayload(
     with identity: CloudTextStorageIdentity,
-    queuedUpload: String
+    queuedUpload: String?
   ) -> CloudAttachmentOwedCleanup? {
     var owedCleanup: CloudAttachmentOwedCleanup?
     switch upload {
@@ -384,14 +384,31 @@ struct CloudAttachmentPublicationLifecycle {
     return payloadCleanupsAfterMetadataDeletion
   }
 
-  /// Publishes metadata CloudKit deleted again, naming the payload it still holds.
-  mutating func undoMetadataDeletion(expectedRevision: UInt64) throws {
+  /// Uploads a file again after CloudKit deleted its metadata. Another device may have removed the
+  /// payload, so a file with local bytes gets a new one. Returns an accepted payload that is
+  /// owed a blocked cleanup.
+  mutating func uploadAgain(
+    localSource: String?,
+    expectedRevision: UInt64
+  ) throws -> CloudAttachmentOwedCleanup? {
     try requireRevision(expectedRevision)
-    _ = restoreLocalPresence()
-    if case .published(let payload) = upload { upload = .metadataPending(payload: payload) }
+    presence = .present(localSource: localSource)
     metadataRecord = .unrecorded
     failure = nil
     revision += 1
+    guard let payload = acceptedPayload else { return nil }
+    guard localSource != nil else {
+      upload = .metadataPending(payload: payload)
+      return nil
+    }
+    return replacePayload(
+      with: CloudTextStorageIdentity(
+        zoneName: payloadIdentity.zoneName,
+        ownerName: payloadIdentity.ownerName,
+        recordName: UUID().uuidString.lowercased()
+      ),
+      queuedUpload: nil
+    )
   }
 
   /// Adopts the server's metadata after a delete conflict, so the delete retries from it.

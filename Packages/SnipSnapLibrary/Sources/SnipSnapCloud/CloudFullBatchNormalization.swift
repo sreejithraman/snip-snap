@@ -60,7 +60,8 @@ extension CloudFullBatchPlanner {
         CloudFullSyncPersistence.plannedAttachmentOperationIDs(
           attachmentStorage,
           dataZone: dataZone,
-          payloadZone: payloadZone
+          payloadZone: payloadZone,
+          restoredSnipIDs: restoredSnipIDs
         )
       )
     } else {

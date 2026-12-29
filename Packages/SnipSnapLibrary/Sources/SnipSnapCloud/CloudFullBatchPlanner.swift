@@ -84,7 +84,7 @@ struct CloudFullBatchPlanner {
     let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
       ($0.metadata.attachmentID, $0)
     })
-    let attachmentPlanner = CloudFullAttachmentBatchPlanner(
+    var attachmentPlanner = CloudFullAttachmentBatchPlanner(
       dataZone: dataZone,
       payloadZone: payloadZone,
       attachmentOperationIDs: normalized.attachmentOperationIDs,
@@ -164,7 +164,11 @@ struct CloudFullBatchPlanner {
         replannedDeleteConflictIDs.insert(id)
       }
     }
-    var attachmentTransitions: [CloudAttachmentTransition] = []
+    var attachmentTransitions = attachmentPlanner.keepFiles(
+      on: local.snips, restored: restoredSnipIDs,
+      accepted: Set(allAccepted.lazy.filter { $0.reference.kind == .snip }.map(\.reference.domainID)),
+      results: results.map(\.fetchResult)
+    )
     var resolvedFetchIDs: Set<CloudRecordID> = []
     let entityResults = try results.filter { normalizedItem in
       let result = normalizedItem.fetchResult
@@ -178,18 +182,6 @@ struct CloudFullBatchPlanner {
         return false
       }
     }
-    attachmentTransitions = keepingFilesOfRestoredSnips(
-      attachmentTransitions,
-      deletedIDs: Set(results.compactMap { item in
-        if case .deleted(let id) = item.fetchResult { return id }
-        return nil
-      }),
-      outboundOperations: normalized.outboundOperations,
-      accepted: byReference,
-      pendingDeleteReferences: Set(pendingDeletes.keys),
-      publications: publications,
-      attachmentPlanner: attachmentPlanner
-    )
     let deletedMetadata = Set(attachmentTransitions.compactMap { transition -> CloudTextStorageIdentity? in
       if case .remoteMetadataDeleted(let identity, _) = transition { return identity }
       return nil
@@ -205,14 +197,6 @@ struct CloudFullBatchPlanner {
       if case .saved(let snapshot) = normalizedItem {
         if let item = try Self.savedItem(snapshot, accepted: byReference) {
           items.append(item)
-          // iCloud still holds a snip that Undo restored, so its queued deletion is withdrawn.
-          if item.acceptedAction == .upsert,
-            pendingDeletes[item.accepted.reference]?.identity == item.accepted.identity,
-            item.accepted.reference.kind == .snip,
-            local.snips.contains(where: { $0.id == item.accepted.reference.domainID })
-          {
-            settledDeleteIdentities.append(item.accepted.identity)
-          }
         }
         continue
       }
@@ -265,6 +249,9 @@ struct CloudFullBatchPlanner {
         continue
       }
     }
+    let withdrawnDeleteIdentities = withdrawnDeletes(
+      items: items, sentItemResults: normalized.sentItemResults, attachmentPlanner: attachmentPlanner
+    )
     if !movedByDeletedList.isEmpty {
       // One event per batch: the commit keys recovery events by batch.
       recoveryInputs.append(try CloudFullSyncPersistence.deletedListPlacementInput(
@@ -418,85 +405,40 @@ struct CloudFullBatchPlanner {
       recoveryReviews: recoveryReviews,
       graphRepairs: graphRepairs,
       settledDeleteIdentities: settledDeleteIdentities,
+      withdrawnDeleteIdentities: withdrawnDeleteIdentities,
       attachmentTransitions: attachmentTransitions,
       items: items
     )
   }
 
-  /// Undo keeps a snip's files with it (ADR 0023). When iCloud deleted the snip's records,
-  /// this publishes its files again instead of applying their deletion.
-  private func keepingFilesOfRestoredSnips(
-    _ transitions: [CloudAttachmentTransition],
-    deletedIDs: Set<CloudRecordID>,
-    outboundOperations: [CloudRecordID: CloudOutboundOperation],
-    accepted: [CloudEntityReference: CloudAcceptedEntity],
-    pendingDeleteReferences: Set<CloudEntityReference>,
-    publications: [UUID: CloudAttachmentPublication],
-    attachmentPlanner: CloudFullAttachmentBatchPlanner
-  ) -> [CloudAttachmentTransition] {
-    var kept = transitions
-    for snip in local.snips {
-      let reference = CloudEntityReference(kind: .snip, domainID: snip.id)
-      let base = accepted[reference]
-      let isRestored = pendingDeleteReferences.contains(reference)
-      guard isRestored || base == nil else { continue }
-      let snipWasDeleted = base.map { deletedIDs.contains(CloudFullSyncPersistence.recordID($0.identity)) } == true
-      for publication in snip.attachments.compactMap({ publications[$0.id] }) {
-        let index = kept.firstIndex { Self.names(publication, in: $0) }
-        let deletesFileHere = if case .delete? = outboundOperations[
-          CloudAttachmentRecordCodec.recordID(publication.metadataIdentity)] { true } else { false }
-        guard isRestored else {
-          // The snip and this file wait to upload again, so a fetched deletion is the old one.
-          if publication.metadataShadowData == nil, !deletesFileHere, let index,
-            case .remoteMetadataDeleted = kept[index]
-          {
-            kept.remove(at: index)
-          }
-          continue
-        }
-        guard publication.metadataShadowData != nil else { continue }
-        if let index {
-          switch kept[index] {
-          case .metadataDeleteAccepted, .remoteMetadataDeleted, .metadataUnknown, .operationFailed:
-            guard snipWasDeleted || deletesFileHere else { continue }
-            kept.remove(at: index)
-          default:
-            // iCloud still holds this file's metadata.
-            continue
-          }
-        } else if !snipWasDeleted {
-          continue
-        }
-        // A file added here uploads again whole, in case another device removed its payload.
-        kept.append(publication.localSourceURL != nil
-          ? attachmentPlanner.metadataUnknown(publication)
-          : .metadataDeleteUndone(
-            attachmentID: publication.metadata.attachmentID,
-            expectedRevision: publication.revision
-          ))
-      }
-    }
-    return kept
+  /// Snips that are here while their own deletion is queued. Undo restored them (ADR 0023).
+  var restoredSnipIDs: Set<UUID> {
+    let queued = Set(stored.pendingDeletes.lazy.filter { $0.reference.kind == .snip }.map(\.reference.domainID))
+    return queued.isEmpty ? [] : queued.intersection(local.snips.map(\.id))
   }
 
-  private static func names(
-    _ publication: CloudAttachmentPublication, in transition: CloudAttachmentTransition
-  ) -> Bool {
-    let attachmentID = publication.metadata.attachmentID
-    switch transition {
-    case .remoteMetadataAccepted(let metadata, _, _, _):
-      return metadata.attachmentID == attachmentID
-    case .remoteMetadataDeleted(let identity, _):
-      return identity == publication.metadataIdentity
-    case .payloadAccepted(let id, _, _, _), .metadataAccepted(let id, _, _, _),
-      .metadataConflict(let id, _, _, _), .payloadCollision(let id, _, _),
-      .metadataUnknown(let id, _, _, _), .operationFailed(let id, _, _),
-      .metadataDeleteAccepted(let id, _), .metadataDeleteUndone(let id, _),
-      .metadataDeleteConflict(let id, _, _, _, _):
-      return id == attachmentID
-    case .cleanupAccepted, .cleanupConflict, .cleanupFailed:
-      return false
-    }
+  /// Deletions of restored snips that can no longer arrive, because iCloud still holds the snip
+  /// and its files. A review can stay open for long, so it doesn't keep the deletion queued.
+  private func withdrawnDeletes(
+    items: [CloudFullBatchItem],
+    sentItemResults: [CloudRecordID: CloudSendItemResult],
+    attachmentPlanner: CloudFullAttachmentBatchPlanner
+  ) -> [CloudTextStorageIdentity] {
+    let restored = restoredSnipIDs
+    let reviewed = Set(items.filter { $0.conflict != nil }.map(\.accepted.reference))
+      .union(stored.conflicts.map(\.reference))
+    let removed = Set(items.filter { $0.acceptedAction == .remove }.map(\.accepted.reference))
+    return stored.pendingDeletes.filter { pending in
+      guard pending.reference.kind == .snip, restored.contains(pending.reference.domainID),
+        !removed.contains(pending.reference),
+        let snip = local.snips.first(where: { $0.id == pending.reference.domainID })
+      else { return false }
+      let isInCloud = switch sentItemResults[CloudFullSyncPersistence.recordID(pending.identity)] {
+      case .saved, .conflict: true
+      default: reviewed.contains(pending.reference)
+      }
+      return isInCloud && attachmentPlanner.showsFilesInCloud(of: snip)
+    }.map(\.identity)
   }
 
   private static func savedItem(

@@ -48,7 +48,8 @@ extension SwiftDataSnipLibrary {
           legacyOrderSnips.insert(metadata.snipID)
           if let row { legacyOrderSnips.insert(row.snipID) }
         }
-      case .metadataConflict(let attachmentID, _, _, _) where resolveMetadata != nil:
+      case .metadataConflict(let attachmentID, _, _, _, let uploadsAgain)
+        where resolveMetadata != nil || uploadsAgain == true:
         materializedAttachmentIDs.insert(attachmentID)
       case .metadataUnknown(let attachmentID, _, let replacementAttachmentID, _):
         materializedAttachmentIDs.insert(attachmentID)
@@ -271,9 +272,22 @@ extension SwiftDataSnipLibrary {
         ) {
           cleanupQueue.queue(owedCleanup)
         }
-      case .metadataConflict(let attachmentID, let expected, let shadow, let systemFields):
+      case .metadataConflict(
+        let attachmentID, let expected, let shadow, let systemFields, let uploadsAgain
+      ):
         guard let row = byAttachment[attachmentID] else {
           throw CloudAttachmentStorageError.staleTransition
+        }
+        if uploadsAgain == true {
+          // A removed row has forgotten its source. The restored attachment still names it.
+          let source = storedAttachments[attachmentID]?.first?.relativePath
+          if let owedCleanup = try row.lifecycle.uploadAgain(
+            localSource: source.flatMap { $0.hasPrefix("CloudDownloads/") ? nil : $0 },
+            expectedRevision: expected
+          ) {
+            cleanupQueue.queue(owedCleanup, blockedBy: attachmentID)
+          }
+          continue
         }
         let priorShadow = row.metadataShadowData
         try row.lifecycle.recordMetadataConflict(
@@ -415,11 +429,6 @@ extension SwiftDataSnipLibrary {
         removeCache(for: attachmentID)
         context.delete(row)
         byAttachment.removeValue(forKey: attachmentID)
-      case .metadataDeleteUndone(let attachmentID, let expected):
-        guard let row = byAttachment[attachmentID] else {
-          throw CloudAttachmentStorageError.staleTransition
-        }
-        try row.lifecycle.undoMetadataDeletion(expectedRevision: expected)
       case .metadataDeleteConflict(
         let attachmentID,
         let expected,

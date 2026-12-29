@@ -154,34 +154,24 @@ extension SwiftDataSnipLibrary {
         return nil
       }
     })
-    // An accepted save proves iCloud still holds a snip that Undo restored.
-    let submittedSaveIdentities = Set(batch.outboundBindings
-      .filter { $0.action == .save }.map(\.identity))
-    let savedIdentityKeys = Set(batch.items.compactMap { item in
-      item.acceptedAction == .upsert && submittedSaveIdentities.contains(item.accepted.identity)
-        ? StoredCloudPendingDelete.identityKey(
-          namespaceKey: batch.namespaceKey,
-          identity: item.accepted.identity
-        ) : nil
-    })
-    guard settledDeleteKeys.isSubset(
-      of: removedIdentityKeys.union(restoredIdentityKeys).union(savedIdentityKeys)
-    ) else {
+    guard settledDeleteKeys.isSubset(of: removedIdentityKeys.union(restoredIdentityKeys)) else {
       throw CloudFullStorageError.invalidBatchReplay
     }
-    // A snip that is here while its own deletion is queued was restored by Undo. A plan an
-    // earlier version stored can still remove it, so that plan is made again.
-    let removedSnipKeys = Set(batch.items.compactMap { item -> String? in
-      guard case .removeSnip = item.localMutation else { return nil }
-      return StoredCloudPendingDelete.identityKey(
-        namespaceKey: batch.namespaceKey, identity: item.accepted.identity)
-    })
-    if !removedSnipKeys.isEmpty {
+    if batch.withdrawnDeleteIdentities == nil, batch.rawBatchData != nil {
+      // An earlier version planned this batch. If Undo restored a snip whose deletion is queued,
+      // that plan can remove the snip or overwrite another device's edit, so plan it again.
       let queued = try Self.cloudPendingDeletes(namespaceKey: batch.namespaceKey, context: context)
-      guard !queued.contains(where: { removedSnipKeys.contains($0.identityID) }) else {
-        throw CloudFullStorageError.staleLocalEntity
+        .filter { $0.kind == CloudEntityKind.snip.rawValue }
+      if !queued.isEmpty {
+        let snipIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
+        guard !queued.contains(where: { snipIDs.contains($0.domainID) }) else {
+          throw CloudFullStorageError.staleLocalEntity
+        }
       }
     }
+    let withdrawnDeleteKeys = Set((batch.withdrawnDeleteIdentities ?? []).map {
+      StoredCloudPendingDelete.identityKey(namespaceKey: batch.namespaceKey, identity: $0)
+    })
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     try rows.load(for: batch)
     var acceptedItems: [CloudFullBatchItem] = []
@@ -309,6 +299,7 @@ extension SwiftDataSnipLibrary {
         namespaceKey: batch.namespaceKey,
         context: context
       ) where settledDeleteKeys.contains(record.identityID)
+        || withdrawnDeleteKeys.contains(record.identityID)
       {
         context.delete(record)
       }

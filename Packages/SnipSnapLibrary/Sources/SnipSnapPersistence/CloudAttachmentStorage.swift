@@ -231,11 +231,14 @@ package enum CloudAttachmentTransition: Codable, Equatable, Sendable {
     shadowData: Data,
     systemFields: Data
   )
+  /// `uploadsAgain` is set for a file Undo kept after iCloud deleted its metadata: it uploads as
+  /// new. Earlier versions ignore it and keep the file with the shadow given here.
   case metadataConflict(
     attachmentID: UUID,
     expectedRevision: UInt64,
     shadowData: Data,
-    systemFields: Data
+    systemFields: Data,
+    uploadsAgain: Bool? = nil
   )
   case payloadCollision(
     attachmentID: UUID,
@@ -254,9 +257,6 @@ package enum CloudAttachmentTransition: Codable, Equatable, Sendable {
     failure: CloudAttachmentFailure
   )
   case metadataDeleteAccepted(attachmentID: UUID, expectedRevision: UInt64)
-  /// Undo restored the snip after CloudKit deleted its records. The payload is still there,
-  /// because its cleanup waits for this deletion, so only the metadata publishes again.
-  case metadataDeleteUndone(attachmentID: UUID, expectedRevision: UInt64)
   case metadataDeleteConflict(
     attachmentID: UUID,
     expectedRevision: UInt64,
