@@ -840,6 +840,39 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.texts() == ["first", "second"])
     }
 
+    @Test func deletingTheLastClipKeepsWhatAnotherDeviceStoredInANewZone() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let device = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let other = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let cancellation = ClipboardCloudCancellation()
+        try await device.save(ClipboardCloudSnapshot(entries: [UUID(): Data("old".utf8)]), cancellation: cancellation)
+        var emptied = try await device.fetch()
+        emptied.entries = [:]
+        database.removeAllRecords()
+        let theirs = ClipboardCloudSnapshot(entries: [UUID(): Data("new".utf8)])
+        try await other.save(theirs, cancellation: cancellation)
+        await #expect(throws: ClipboardCloudError.conflict) { try await device.save(emptied, cancellation: cancellation) }
+        #expect(try await device.fetch().entries == theirs.entries)
+    }
+
+    @Test func aClipAnotherDeviceJustDeletedIsNotStoredAgain() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let device = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let other = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let cancellation = ClipboardCloudCancellation()
+        let kept = UUID(), deleted = UUID()
+        try await device.save(ClipboardCloudSnapshot(entries: [kept: Data("kept".utf8), deleted: Data("deleted".utf8)]),
+                              cancellation: cancellation)
+        var mine = try await device.fetch(), theirs = try await other.fetch()
+        mine.entries[deleted] = nil
+        theirs.entries = [:]
+        try await other.save(theirs, cancellation: cancellation)
+        await #expect(throws: ClipboardCloudError.conflict) { try await device.save(mine, cancellation: cancellation) }
+        #expect(database.payloadRecordCount == 0)
+    }
+
     @Test func aZoneMadeAgainBeforeADeletionIsSentLosesNoOtherClip() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
@@ -929,6 +962,9 @@ private final class RetryWaitHook: Sendable {
         var emptied = try await transport.fetch()
         emptied.entries = [:]
         try database.removeLargestPayload()
+        await #expect(throws: ClipboardCloudError.conflict) { try await transport.save(emptied, cancellation: cancellation) }
+        emptied = try await transport.fetch()
+        emptied.entries = [:]
         try await transport.save(emptied, cancellation: cancellation)
         #expect(try database.expectOnlyWhatTheManifestLists().isEmpty)
     }
