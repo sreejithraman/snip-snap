@@ -254,9 +254,9 @@ final class CloudSyncStatusTests: XCTestCase {
     try await assertSettled(b, "a batch that deletes two lists applies once")
   }
 
-  /// Device A deletes a list that holds a snip and edits another snip. B hasn't fetched either, and
-  /// the edited snip can't be read the next time B fetches.
-  private func makeMixedFetch() async throws -> (
+  /// Device A deletes a list that holds a snip and edits another snip. B hasn't fetched either. If
+  /// `unreadable`, B can't read the edited snip the next time it fetches.
+  private func makeMixedFetch(unreadable: Bool = true) async throws -> (
     server: FakeCloudServer, b: Device, doomed: SnipList, moved: Snip, unread: Snip
   ) {
     let root = temporaryRoot()
@@ -277,16 +277,27 @@ final class CloudSyncStatusTests: XCTestCase {
         expectedUpdatedAt: base.updatedAt, now: Date()),
       sortedBy: .manual)
     try await a.coordinator.sendPendingUntilSettled()
-    await b.transport.failNextFetchedItem(.snip(unread.id, in: zone), failure: .invalidRecord)
+    if unreadable {
+      await b.transport.failNextFetchedItem(.snip(unread.id, in: zone), failure: .invalidRecord)
+    }
     return (server, b, doomed, moved, unread)
   }
 
+  private func addSnip(_ content: String, on device: Device) async throws -> UUID {
+    _ = try await device.library.perform(
+      .add(content: content, origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: Date()),
+      sortedBy: .manual)
+    let snapshot = await device.library.snapshot(sortedBy: .manual)
+    return try XCTUnwrap(snapshot.snips.first { $0.content == content }).id
+  }
+
   private func assertMixedFetchApplied(
-    _ device: Device, doomed: SnipList, moved: Snip, unread: Snip
+    _ device: Device, doomed: SnipList, moved: Snip, unread: Snip, added: Set<UUID> = []
   ) async throws {
     let local = await device.library.snapshot(sortedBy: .manual)
     XCTAssertEqual(local.lists.map(\.id), [SnipList.inbox.id])
-    XCTAssertEqual(Set(local.snips.map(\.id)), [moved.id, unread.id])
+    XCTAssertEqual(Set(local.snips.map(\.id)), added.union([moved.id, unread.id]))
     XCTAssertEqual(Set(local.snips.map(\.listID)), [SnipList.inbox.id])
     XCTAssertEqual(local.snips.first { $0.id == unread.id }?.content, "old text")
     let events = try await device.library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
@@ -323,13 +334,16 @@ final class CloudSyncStatusTests: XCTestCase {
     // Earlier versions staged both events under the batch's own ID, then couldn't apply them.
     let staged = try await b.store.stagedBatches()
     XCTAssertEqual(staged.map { $0.recoveryInputs.map(\.batchID) }, [[batch.id, batch.id]])
+    let whileStaged = try await addSnip("while staged", on: b)
 
     let relaunched = try makeDevice(b.url, server: server)
     try await relaunched.store.applyStaged(batch.id)
+    let afterApply = try await addSnip("after apply", on: relaunched)
 
     let remaining = try await relaunched.store.stagedBatches()
     XCTAssertEqual(remaining, [])
-    try await assertMixedFetchApplied(relaunched, doomed: doomed, moved: moved, unread: unread)
+    try await assertMixedFetchApplied(
+      relaunched, doomed: doomed, moved: moved, unread: unread, added: [whileStaged, afterApply])
     try await assertGoodFetchReleases(unread, on: relaunched)
   }
 
@@ -351,20 +365,49 @@ final class CloudSyncStatusTests: XCTestCase {
     try await assertMixedFetchApplied(b, doomed: doomed, moved: moved, unread: unread)
   }
 
+  func testReplayingABatchAnEarlierVersionAppliedKeepsItsOneEvent() async throws {
+    let (server, b, doomed, moved, _) = try await makeMixedFetch(unreadable: false)
+    let batch = try await b.transport.fetch(scope: .all)
+    try await b.store.stage(.fetched(batch))
+    let staged = try await b.store.stagedBatches()
+    let commit = try XCTUnwrap(staged.first)
+    try await b.store.applyStaged(batch.id)
+    // Earlier versions stored the moved snips under the batch's own ID.
+    let container = await b.library.container
+    let context = ModelContext(try XCTUnwrap(container))
+    try context.delete(model: StoredCloudRecoveryEvent.self)
+    try context.save()
+    let earlier = try CloudFullSyncPersistence.deletedListPlacementInput(
+      namespaceKey: namespace.namespaceKey, batchID: batch.id, moved: [doomed.id: [moved.id]])
+    try await b.library.recordCloudFullRecovery(earlier)
+    let before = await b.library.snapshot(sortedBy: .manual)
+
+    let updated = try makeDevice(b.url, server: server)
+    try await updated.store.stage(.fetched(batch))
+    try await updated.store.applyStaged(batch.id)
+    let result = try await updated.library.commitCloudFullBatch(commit)
+
+    XCTAssertEqual(result, .replayed)
+    let events = try await updated.library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+    XCTAssertEqual(events, [earlier])
+    let after = await updated.library.snapshot(sortedBy: .manual)
+    XCTAssertEqual(after.snips, before.snips)
+    XCTAssertEqual(after.lists, before.lists)
+    try await assertSettled(updated, "an event an earlier version stored still reads as finished")
+    try await updated.library.clearCloudSyncState(namespaceKey: namespace.namespaceKey)
+    let cleared = try await updated.library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+    XCTAssertEqual(cleared, [])
+  }
+
   func testOneSendCanFindAListDeletedAndHaveAnotherRecordFail() async throws {
-    let (_, b, doomed, moved, unread) = try await makeMixedFetch()
+    let (_, b, doomed, moved, unread) = try await makeMixedFetch(unreadable: false)
     _ = try await b.library.perform(
       .updateList(id: doomed.id, name: "Renamed", systemImage: "trash"), sortedBy: .manual)
-    _ = try await b.library.perform(
-      .add(content: "new snip", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
-        attachmentURLs: [], requestID: UUID(), now: Date()),
-      sortedBy: .manual)
-    let before = await b.library.snapshot(sortedBy: .manual)
-    let added = try XCTUnwrap(before.snips.first { $0.content == "new snip" })
+    let added = try await addSnip("new snip", on: b)
     let outbound = try await b.store.pendingChanges()
     XCTAssertEqual(
-      Set(outbound.operations.map(\.id)), [.list(doomed.id, in: zone), .snip(added.id, in: zone)])
-    await b.transport.failNextSentItem(.snip(added.id, in: zone), failure: .networkUnavailable)
+      Set(outbound.operations.map(\.id)), [.list(doomed.id, in: zone), .snip(added, in: zone)])
+    await b.transport.failNextSentItem(.snip(added, in: zone), failure: .networkUnavailable)
     let sent = try await b.transport.send(outbound)
     try await b.store.stage(.sent(sent), outbound: outbound)
 
@@ -372,9 +415,17 @@ final class CloudSyncStatusTests: XCTestCase {
 
     let local = await b.library.snapshot(sortedBy: .manual)
     XCTAssertEqual(local.lists.map(\.id), [SnipList.inbox.id])
-    XCTAssertEqual(Set(local.snips.map(\.id)), [moved.id, unread.id, added.id])
+    XCTAssertEqual(Set(local.snips.map(\.id)), [moved.id, unread.id, added])
     let events = try await b.library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
     XCTAssertEqual(Set(events.map(\.kind)), [.retryableSend, .deletedListPlacement])
+
+    let cleared = try await b.store.clearRetryableRecoveryEvents(kind: .retryableSend)
+    XCTAssertTrue(cleared)
+    let remaining = try await b.library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+    XCTAssertEqual(remaining.map(\.kind), [.deletedListPlacement])
+    let placement = try XCTUnwrap(remaining.first)
+    XCTAssertEqual(
+      try CloudFullSyncPersistence.deletedListPlacements(in: placement), [doomed.id: [moved.id]])
   }
 
   func testDeletedListPlacementReadsTheSingleListShapeFromEarlierBetas() throws {
