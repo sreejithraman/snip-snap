@@ -267,7 +267,8 @@ final class SnipSnapLauncherTests: XCTestCase {
     func testAnOlderVersionIsShownByItsOwnCommand() throws {
         let app = try olderVersion(command: "exit 0")
         recordOpenCopy(app)
-        XCTAssertEqual(SnipSnapLauncher.showOlderVersion(app, at: rootURL, isOpen: { _ in true }), .shown)
+        XCTAssertEqual(
+            SnipSnapLauncher.showOlderVersion(app, at: rootURL, seenCopies: .init(), isOpen: { _ in true }), .shown)
     }
 
     @MainActor
@@ -277,24 +278,36 @@ final class SnipSnapLauncherTests: XCTestCase {
             recordOpenCopy(app)
             XCTAssertEqual(
                 SnipSnapLauncher.showOlderVersion(
-                    app, at: rootURL, answerLimit: .milliseconds(300), isOpen: { _ in true }),
+                    app, at: rootURL, seenCopies: .init(), answerLimit: .milliseconds(300),
+                    isOpen: { _ in true }),
                 .noAnswer, command ?? "missing")
         }
     }
 
+    /// The first one quits while its command is tried. A second opens and quits before the first ends.
     @MainActor
-    func testAnOlderVersionThatQuitsInsteadOfShowingIsWaitedFor() throws {
-        let app = try olderVersion(command: nil)
-        recordOpenCopy(app)
-        let listing = Listing(includesTheCopy: true)
+    func testOlderVersionsThatQuitWhileOneIsAskedMustEndBeforeTheLibraryOpens() throws {
+        let first = try olderVersion(command: nil), second = instance(pid: 456)
         let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
-        after(0.3) { try? FileManager.default.removeItem(at: record) }
-        after(1) { listing.includesTheCopy = false }
+        recordOpenCopy(second)
+        let secondRecord = try Data(contentsOf: record)
+        recordOpenCopy(first)
+        let seenCopies = SnipSnapLauncher.SeenCopies()
+        after(0.3) { try? secondRecord.write(to: record, options: .atomic) }
 
-        let outcome = SnipSnapLauncher.showOlderVersion(app, at: rootURL, isOpen: { _ in listing.includesTheCopy })
-
-        XCTAssertEqual(outcome, .quit)
-        XCTAssertFalse(listing.includesTheCopy)
+        XCTAssertEqual(
+            SnipSnapLauncher.showOlderVersion(first, at: rootURL, seenCopies: seenCopies, isOpen: { _ in true }),
+            .noLongerRecorded)
+        try FileManager.default.removeItem(at: record)
+        for remaining in [first, second] {
+            guard case .noAnswer = SnipSnapLauncher.openLibrary(
+                at: rootURL, seenCopies: seenCopies, launchOrQuitLimit: .milliseconds(300),
+                isOpen: { $0 == remaining }
+            ) else { return XCTFail("\(remaining.pid) can still write") }
+        }
+        guard case .open(.some) = SnipSnapLauncher.openLibrary(
+            at: rootURL, seenCopies: seenCopies, isOpen: { _ in false }
+        ) else { return XCTFail("Both ended") }
     }
 
     @MainActor
