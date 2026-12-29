@@ -378,8 +378,6 @@ final class AppModel: ObservableObject {
     let clipboardHistory: ClipboardHistory
     let additionalAccountID: UUID?
     private(set) var recoveryScope: SnipRecoveryScope?
-    /// A replacement library that couldn't be read. The next read installs it with its own scope.
-    private var unreadReplacement: UnreadSnipLibrary?
 
     var filteredSnips: [Snip] {
         filteredSnips(in: activeListID)
@@ -609,29 +607,28 @@ final class AppModel: ObservableObject {
         recoveryScope: SnipRecoveryScope?
     ) async {
         await withCommandLock {
-            let snapshot = try? await library.checkedSnapshot(sortedBy: sortMode)
-            await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+            let read = try? await library.scopedSnapshot(sortedBy: sortMode, assuming: recoveryScope)
+            await replaceLibraryUnlocked(
+                library, reading: read?.snapshot,
+                recoveryScope: read == nil ? recoveryScope : read?.recoveryScope
+            )
         }
     }
 
     /// Keeps the current library and throws when `unread` can't be read.
     func replaceLibraryIfReadable(_ unread: UnreadSnipLibrary) async throws {
-        let result: Result<Void, Error> = await withCommandLock { await replaceLibraryUnlocked(with: unread) }
-        try result.get()
-    }
-
-    private func replaceLibraryUnlocked(with unread: UnreadSnipLibrary) async -> Result<Void, Error> {
-        do {
-            let read = try await unread.read(sortMode)
-            await replaceLibraryUnlocked(
-                unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope
-            )
-            return .success(())
-        } catch {
-            // The device library is replaced again on the next activation.
-            if additionalAccountID != nil { unreadReplacement = unread }
-            return .failure(error)
+        let result: Result<Void, Error> = await withCommandLock {
+            do {
+                let read = try await unread.read(sortMode)
+                await replaceLibraryUnlocked(
+                    unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope
+                )
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
         }
+        try result.get()
     }
 
     /// The command lock orders this read before any later reload, so it can't replace newer content.
@@ -640,7 +637,6 @@ final class AppModel: ObservableObject {
         reading snapshot: SnipLibrarySnapshot?,
         recoveryScope: SnipRecoveryScope?
     ) async {
-        unreadReplacement = nil
         clearPendingUndoToast()
         selection = []
         // An additional account retains its own drafts during the first
@@ -722,16 +718,16 @@ final class AppModel: ObservableObject {
 
     /// Keeps what is shown when the library can't be read.
     private func readLibraryUnlocked() async -> Result<Void, Error> {
-        if let unreadReplacement { return await replaceLibraryUnlocked(with: unreadReplacement) }
-        var failure: (any Error)?
         do {
-            apply(try await session.checkedSnapshot(sortedBy: sortMode))
+            let state = try await session.state(sortedBy: sortMode)
+            apply(state.library)
             clearLibraryFailure()
+            recoverySnapshot = state.recovery
+            return .success(())
         } catch {
-            failure = error
+            recoverySnapshot = await session.refreshRecovery()
+            return .failure(error)
         }
-        recoverySnapshot = await session.refreshRecovery()
-        return failure.map(Result.failure) ?? .success(())
     }
 
     /// Startup, reloads and command-line readiness can all find the same unreadable library.

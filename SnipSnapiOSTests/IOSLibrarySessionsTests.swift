@@ -3,7 +3,6 @@
 import SnipSnapCore
 @testable import SnipSnapPersistence
 import SnipSnapTestSupport
-import Synchronization
 import XCTest
 @testable import SnipSnapiOS
 
@@ -283,125 +282,83 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let persistence = try SwiftDataSyncModePersistence(rootURL: root)
-        let (old, new) = (namespace(), namespace())
-        try await persistence.seedEmptyActiveStore(namespace: old)
-        let oldScope = SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: old)
-        // The mode changes after the app is given the library, and before it reads the snips.
-        let changeMode: @Sendable () async throws -> Void = {
-            try await persistence.seedEmptyActiveStore(namespace: new)
-            _ = try await persistence.activeLibrary().perform(.add(
-                content: "New library", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
-                attachmentURLs: [], requestID: UUID(), now: Date()
-            ), sortedBy: .manual)
-        }
         let session = IOSAppSession(
-            library: persistence.lazyActiveLibrary(), recoveryScope: oldScope,
+            library: persistence.lazyActiveLibrary(),
             cloudSyncSession: SnipSnapCloudSyncSession(
                 synchronize: { .noChange }, enable: { .enabled },
                 activeLibrary: {
                     let library = try await persistence.activeLibrary()
-                    try await changeMode()
-                    return SnipSnapCloudActiveLibrary(library: library, recoveryScope: oldScope)
+                    // The mode changes after the scope is known, and before the app reads the snips.
+                    try await self.replaceStore(in: persistence, content: "New library")
+                    return SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil)
                 },
-                unreadActiveLibrary: {
-                    let library = persistence.unreadActiveLibrary()
-                    try await changeMode()
-                    return library
-                },
-                activeRecoveryScope: { oldScope }
+                activeRecoveryScope: { nil }
             )
         )
 
         try await session.adoptActiveLibrary()
 
-        XCTAssertEqual(session.model.snips.map(\.content), ["New library"])
-        let scope = await session.model.session.recoveryScope
-        XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: new))
+        try await assertShows("New library", of: persistence, in: session.model)
     }
 
     func testALoadAfterAFailedAdoptionShowsTheNewLibraryWithItsOwnScope() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let persistence = try SwiftDataSyncModePersistence(rootURL: root)
-        let new = namespace()
-        let fails = Mutex(false)
         let session = IOSAppSession(
             library: persistence.lazyActiveLibrary(),
             cloudSyncSession: SnipSnapCloudSyncSession(
                 synchronize: { .noChange }, enable: { .enabled },
                 activeLibrary: { throw SnipLibraryError.storeUnavailable },
-                unreadActiveLibrary: {
-                    let unread = persistence.unreadActiveLibrary()
-                    return UnreadSnipLibrary(library: unread.library) { sortMode in
-                        if fails.withLock({ $0 }) { throw SnipLibraryError.storeUnavailable }
-                        return try await unread.read(sortMode)
-                    }
-                },
                 activeRecoveryScope: { nil }
             )
         )
         await session.model.load()
-        try await persistence.seedEmptyActiveStore(namespace: new)
-        _ = try await persistence.activeLibrary().perform(.add(
-            content: "New library", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
-            attachmentURLs: [], requestID: UUID(), now: Date()
-        ), sortedBy: .manual)
-
-        fails.withLock { $0 = true }
+        try await replaceStore(in: persistence, content: "New library")
         do {
             try await session.adoptActiveLibrary()
             XCTFail("The failed read must be reported")
         } catch SnipLibraryError.storeUnavailable {}
-        XCTAssertEqual(session.model.snips, [])
-        fails.withLock { $0 = false }
+
+        await session.foreground()
         await session.model.load()
 
-        XCTAssertEqual(session.model.snips.map(\.content), ["New library"])
-        let scope = await session.model.session.recoveryScope
-        XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: new))
+        try await assertShows("New library", of: persistence, in: session.model)
     }
 
-    func testAnAdditionalAccountTakesItsScopeFromTheReadThatReturnedItsSnips() async throws {
+    func testAModeChangeWhileAnAdditionalAccountReloadsNeverPairsItsSnipsWithTheOldScope() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let accounts = LibraryAccounts(testRootURL: root)
+        let accounts = LibraryAccounts(testRootURL: root.appending(path: "Accounts"))
         let sessions = IOSLibrarySessions(device: try deviceSession(), accounts: accounts)
         _ = try await addWork(to: accounts)
         let account = try XCTUnwrap(accounts.selected)
-        let snip = Snip(content: "New library", origin: .quickEntry)
-        let library = ModelTestLibrary(snips: [snip])
-        let scope = SnipRecoveryScope("after-the-mode-change")
-        XCTAssertNotEqual(account.recoveryScope, scope)
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root.appending(path: "SyncMode"))
+        let library = try await persistence.activeLibrary()
+        try await replaceStore(in: persistence, content: "New library")
 
-        await account.onReload?(UnreadSnipLibrary(library: library, recoveryScope: scope))
+        await account.onReload?(SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil))
 
-        let model = sessions.active.model
-        XCTAssertEqual(model.snips, [snip])
-        var shown = await model.session.recoveryScope
-        XCTAssertEqual(shown, scope)
-
-        // The mode changes again, but the library can't be read until later.
-        let newest = Snip(content: "Newest library", origin: .quickEntry)
-        let newestScope = SnipRecoveryScope("after-the-next-mode-change")
-        let newestLibrary = ModelTestLibrary(snips: [newest])
-        await newestLibrary.setUnreadable(true)
-        await account.onReload?(UnreadSnipLibrary(library: newestLibrary, recoveryScope: newestScope))
-        XCTAssertNotNil(model.errorMessage)
-        XCTAssertEqual(model.snips, [snip])
-        shown = await model.session.recoveryScope
-        XCTAssertEqual(shown, scope)
-
-        await newestLibrary.setUnreadable(false)
-        await model.load()
-        XCTAssertNil(model.errorMessage)
-        XCTAssertEqual(model.snips, [newest])
-        shown = await model.session.recoveryScope
-        XCTAssertEqual(shown, newestScope)
+        try await assertShows("New library", of: persistence, in: sessions.active.model)
     }
 
-    private func namespace() -> ICloudSyncNamespaceBinding {
-        CloudCollectionDescriptor.fresh(ownerName: "owner")
-            .namespace(cloudScope: "private", accountLineage: "account").binding
+    private nonisolated func replaceStore(in persistence: SwiftDataSyncModePersistence, content: String) async throws {
+        try await persistence.seedEmptyActiveStore(namespace: CloudCollectionDescriptor.fresh(ownerName: "owner")
+            .namespace(cloudScope: "private", accountLineage: "account").binding)
+        _ = try await persistence.activeLibrary().perform(.add(
+            content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+    }
+
+    private func assertShows(
+        _ content: String, of persistence: SwiftDataSyncModePersistence, in model: IOSAppModel
+    ) async throws {
+        XCTAssertEqual(model.snips.map(\.content), [content])
+        let namespace = try await persistence.snapshot().activeStore.namespace
+        let scope = await model.session.recoveryScope
+        XCTAssertNotNil(scope)
+        XCTAssertEqual(scope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace))
     }
 
     func testAdditionalShareAndRetryUseWebSyncWhileClipboardRetryUsesTheDevice() async {

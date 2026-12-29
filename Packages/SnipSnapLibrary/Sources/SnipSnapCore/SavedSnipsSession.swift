@@ -139,10 +139,10 @@ public actor SavedSnipsSession {
 
     /// Throws when the library can't be read, so an app never shows a damaged library as an empty one.
     public func state(sortedBy sortMode: SnipSortMode) async throws -> SavedSnipsSessionState {
-        SavedSnipsSessionState(
-            library: try await checkedSnapshot(sortedBy: sortMode),
-            recovery: await refreshRecovery()
-        )
+        // The library may have changed stores since the last read.
+        let read = try await library.scopedSnapshot(sortedBy: sortMode, assuming: recoveryScope)
+        recoveryScope = read.recoveryScope
+        return SavedSnipsSessionState(library: read.snapshot, recovery: await refreshRecovery())
     }
 
     /// Reads nothing from `library`, which may not be readable.

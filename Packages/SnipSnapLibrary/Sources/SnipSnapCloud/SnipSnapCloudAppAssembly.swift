@@ -239,7 +239,6 @@ public enum SnipSnapCloudAppAssembly {
       enable: { try await lifecycle.enableICloudSync() },
       disable: { choice in try await lifecycle.disableICloudSync(choice) },
       activeLibrary: { try await lifecycle.activeLibrary() },
-      unreadActiveLibrary: { try await lifecycle.unreadActiveLibrary() },
       activeRecoveryScope: { try await lifecycle.activeRecoveryScope() },
       operationGate: appOperationGate
     )

@@ -365,6 +365,25 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     XCTAssertEqual(backToLocal.library.snips, [])
   }
 
+  func testAReadAfterTheStoreIsReplacedUsesTheNewStoresRecoveryScope() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    let session = SavedSnipsSession(library: persistence.lazyActiveLibrary())
+    _ = try await session.state(sortedBy: .chronological)
+
+    let next = namespace()
+    try await persistence.seedEmptyActiveStore(namespace: next)
+    let scope = SnipRecoveryScope(next.namespaceKey.rawValue)
+    let fixture = try await seedRecoveries(in: persistence, scope: scope)
+    let state = try await session.state(sortedBy: .chronological)
+
+    XCTAssertEqual(state.library.snips.map(\.id), [fixture.current.id])
+    XCTAssertEqual(state.recovery.pendingSnips, [fixture.snipRecovery])
+    let current = await session.recoveryScope
+    XCTAssertEqual(current, scope)
+  }
+
   func testOlderRecoveryReadCannotOverwriteNewerSnapshotReadHealth() async throws {
     for failOlder in [false, true] {
       let root = temporaryRoot()

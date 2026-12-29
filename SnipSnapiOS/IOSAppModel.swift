@@ -64,8 +64,6 @@ final class IOSAppModel {
     private static let libraryLoad: StaticString = "library.load"
     /// False until the library is read, and after a read fails. The lists may then not be its own.
     @ObservationIgnored private(set) var showsReadLibrary = false
-    /// A replacement library that couldn't be read. The next load installs it with its own scope.
-    @ObservationIgnored private var unreadReplacement: (library: UnreadSnipLibrary, sameAccount: Bool)?
 
     private(set) var snips: [Snip]
     private(set) var lists: [SnipList]
@@ -661,65 +659,27 @@ final class IOSAppModel {
     ) async {
         haptics.invalidatePendingFeedback()
         let wasRead = await withSerializedMutation {
-            await replaceLibraryUnlocked(
-                library, reading: nil, recoveryScope: recoveryScope, sameAccount: sameAccount)
+            let previousScope = await session.recoveryScope
+            let keepsContent = sameAccount || previousScope == recoveryScope
+            attachmentSourceRevision = nil
+            cloudAttachmentKnowledge = .unknown(lastKnown: nil, refresh: nil)
+            replaceAttachmentTransferStates(with: [:])
+            preparedAttachments.removeAll()
+            attachmentPreparations.removeAll()
+            clearPendingUndoToast()
+            // A newly connected account may finish setup while its local cache is being edited.
+            // The original edit revision still guards the save in that account.
+            if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
+            selectedSnipID = nil
+            await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+            let wasRead = await loadUnlocked()
+            if !wasRead, !keepsContent { showNoSnips() }
+            libraryRevision = UUID()
+            attachmentSourceRevision = UUID()
+            return wasRead
         }
         guard wasRead else { return }
         await refreshAttachmentTransferStates()
-    }
-
-    /// Keeps the current library and throws when `unread` can't be read.
-    func replaceLibraryIfReadable(_ unread: UnreadSnipLibrary, sameAccount: Bool = false) async throws {
-        haptics.invalidatePendingFeedback()
-        let result: Result<Void, Error> = await withSerializedMutation {
-            do {
-                return .success(try await replaceLibraryUnlocked(with: unread, sameAccount: sameAccount))
-            } catch {
-                return .failure(error)
-            }
-        }
-        try result.get()
-        await refreshAttachmentTransferStates()
-    }
-
-    private func replaceLibraryUnlocked(with unread: UnreadSnipLibrary, sameAccount: Bool) async throws {
-        unreadReplacement = (unread, sameAccount)
-        let read = try await unread.read(sortMode)
-        _ = await replaceLibraryUnlocked(
-            unread.library, reading: read.snapshot, recoveryScope: read.recoveryScope, sameAccount: sameAccount)
-    }
-
-    /// Reads the library when `snapshot` is nil. False when that fails.
-    private func replaceLibraryUnlocked(
-        _ library: any SnipLibrary,
-        reading snapshot: SnipLibrarySnapshot?,
-        recoveryScope: SnipRecoveryScope?,
-        sameAccount: Bool
-    ) async -> Bool {
-        unreadReplacement = nil
-        let previousScope = await session.recoveryScope
-        let keepsContent = sameAccount || previousScope == recoveryScope
-        attachmentSourceRevision = nil
-        cloudAttachmentKnowledge = .unknown(lastKnown: nil, refresh: nil)
-        replaceAttachmentTransferStates(with: [:])
-        preparedAttachments.removeAll()
-        attachmentPreparations.removeAll()
-        clearPendingUndoToast()
-        // A newly connected account may finish setup while its local cache is being edited.
-        // The original edit revision still guards the save in that account.
-        if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
-        selectedSnipID = nil
-        await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
-        var wasRead = true
-        if let snapshot {
-            showRead(SavedSnipsSessionState(library: snapshot, recovery: await session.refreshRecovery()))
-        } else {
-            wasRead = await loadUnlocked()
-        }
-        if !wasRead, !keepsContent { showNoSnips() }
-        libraryRevision = UUID()
-        attachmentSourceRevision = UUID()
-        return wasRead
     }
 
     @discardableResult
@@ -1100,11 +1060,9 @@ final class IOSAppModel {
     @discardableResult
     private func loadUnlocked() async -> Bool {
         do {
-            if let (unread, sameAccount) = unreadReplacement {
-                try await replaceLibraryUnlocked(with: unread, sameAccount: sameAccount)
-            } else {
-                showRead(try await session.state(sortedBy: sortMode))
-            }
+            apply(try await session.state(sortedBy: sortMode))
+            clearFailure(for: "app.startup")
+            clearFailure(for: Self.libraryLoad)
             return true
         } catch {
             showsReadLibrary = false
@@ -1118,12 +1076,6 @@ final class IOSAppModel {
             }
             return false
         }
-    }
-
-    private func showRead(_ state: SavedSnipsSessionState) {
-        apply(state)
-        clearFailure(for: "app.startup")
-        clearFailure(for: Self.libraryLoad)
     }
 
     /// Hides another account's content without telling the share sheet that its lists are gone.

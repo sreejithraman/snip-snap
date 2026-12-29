@@ -168,10 +168,10 @@ final class IOSAppSession {
     }
 
     func foreground() async {
-        if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
-            // Setup worked this time, and adopting the library also read it.
-        } else if model.showsReadLibrary {
+        if model.showsReadLibrary {
             shareDestinationPublisher?.enqueue(model.lists, force: true)
+        } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
+            // Setup worked this time, and adopting the library also read it.
         } else {
             // The import below reads the library too, but only after clipboard sync, which can be slow.
             await model.loadDuringSync()
@@ -199,8 +199,8 @@ extension IOSAppSession: DeviceLibrarySyncHost {
     }
 
     func adoptActiveLibrary() async throws {
-        guard let unread = try await cloudSyncSession?.unreadActiveLibrary() else { return }
-        try await model.replaceLibraryIfReadable(unread)
+        guard let active = try await cloudSyncSession?.activeLibrary() else { return }
+        await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
         needsActiveLibrary = false
         syncedContentSettings.showActiveSync()
     }

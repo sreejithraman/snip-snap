@@ -443,6 +443,12 @@ public protocol SnipLibrary: Sendable {
     /// Returns a snapshot or reports that the store could not be read.
     func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot
 
+    /// A checked snapshot and the recovery scope of the store it came from. `scope` is the answer for
+    /// a library that never changes stores.
+    func scopedSnapshot(
+        sortedBy sortMode: SnipSortMode, assuming scope: SnipRecoveryScope?
+    ) async throws -> ScopedSnipLibraryRead
+
     func perform(
         _ command: SnipLibraryCommand,
         sortedBy sortMode: SnipSortMode
@@ -524,10 +530,7 @@ public struct UnreadSnipLibrary: Sendable {
     /// For a library whose store is never replaced.
     public init(library: any SnipLibrary, recoveryScope: SnipRecoveryScope?) {
         self.init(library: library) { sortMode in
-            ScopedSnipLibraryRead(
-                snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
-                recoveryScope: recoveryScope
-            )
+            try await library.scopedSnapshot(sortedBy: sortMode, assuming: recoveryScope)
         }
     }
 }
@@ -551,6 +554,12 @@ public typealias SnipLibraryDecision = @Sendable (SnipLibrarySnapshot) throws ->
 public typealias SnipAttachmentRetention = @Sendable (SnipLibrarySnapshot) -> Set<UUID>
 
 public extension SnipLibrary {
+    func scopedSnapshot(
+        sortedBy sortMode: SnipSortMode, assuming scope: SnipRecoveryScope?
+    ) async throws -> ScopedSnipLibraryRead {
+        ScopedSnipLibraryRead(snapshot: try await checkedSnapshot(sortedBy: sortMode), recoveryScope: scope)
+    }
+
     /// For a library that never changes stores, so `store` is ignored.
     func performWithResult(
         sortedBy sortMode: SnipSortMode,

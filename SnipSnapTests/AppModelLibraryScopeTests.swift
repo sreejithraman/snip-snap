@@ -254,8 +254,9 @@ extension AppModelTests {
     }
 
     @MainActor
-    func testAnAdditionalAccountTakesItsScopeFromTheReadThatReturnedItsSnips() async throws {
-        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+    func testAModeChangeWhileAnAdditionalAccountReloadsNeverPairsItsSnipsWithTheOldScope() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let accounts = LibraryAccounts(testRootURL: root.appending(path: "Accounts"))
         let libraries = MacLibrarySelection(
             device: AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults()))
         libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
@@ -265,33 +266,30 @@ extension AppModelTests {
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let work = libraries.model
         await work.waitForInitialLoad()
-        let snip = Snip(content: "New library", origin: .quickEntry)
-        let scope = SnipRecoveryScope("after-the-mode-change")
-        XCTAssertNotEqual(account.recoveryScope, scope)
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root.appending(path: "SyncMode"))
+        let library = try await persistence.activeLibrary()
+        func replaceStore(content: String) async throws -> SnipRecoveryScope? {
+            let namespace = CloudCollectionDescriptor.fresh(ownerName: "owner")
+                .namespace(cloudScope: "private", accountLineage: "account").binding
+            try await persistence.seedEmptyActiveStore(namespace: namespace)
+            _ = try await persistence.activeLibrary().perform(.add(
+                content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                attachmentURLs: [], requestID: UUID(), now: Date()
+            ), sortedBy: .manual)
+            return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)
+        }
 
-        await account.onReload?(UnreadSnipLibrary(
-            library: InMemorySnipLibrary(snips: [snip]), recoveryScope: scope))
-        XCTAssertEqual(work.snips, [snip])
+        let scope = try await replaceStore(content: "New library")
+        await account.onReload?(SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil))
+        XCTAssertEqual(work.snips.map(\.content), ["New library"])
+        XCTAssertNotNil(scope)
         XCTAssertEqual(work.recoveryScope, scope)
 
-        // The mode changes again, but the library can't be read until later.
-        let newest = Snip(content: "Newest library", origin: .quickEntry)
-        let newestScope = SnipRecoveryScope("after-the-next-mode-change")
-        let fails = Mutex(true)
-        await account.onReload?(UnreadSnipLibrary(library: InMemorySnipLibrary(snips: [newest])) { _ in
-            if fails.withLock({ $0 }) { throw SnipLibraryError.storeUnavailable }
-            return ScopedSnipLibraryRead(
-                snapshot: SnipLibrarySnapshot(snips: [newest], lists: [.inbox]), recoveryScope: newestScope)
-        })
-        XCTAssertNotNil(work.presentedError)
-        XCTAssertEqual(work.snips, [snip])
-        XCTAssertEqual(work.recoveryScope, scope)
-
-        fails.withLock { $0 = false }
+        let nextScope = try await replaceStore(content: "Next library")
         await work.reload()
-        XCTAssertNil(work.presentedError)
-        XCTAssertEqual(work.snips, [newest])
-        XCTAssertEqual(work.recoveryScope, newestScope)
+        XCTAssertEqual(work.snips.map(\.content), ["Next library"])
+        let read = await work.session.recoveryScope
+        XCTAssertEqual(read, nextScope)
     }
 
     @MainActor

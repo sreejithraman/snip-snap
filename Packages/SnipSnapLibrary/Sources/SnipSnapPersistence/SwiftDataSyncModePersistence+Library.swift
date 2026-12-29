@@ -17,7 +17,9 @@ extension SwiftDataSyncModePersistence {
   /// The active library for a caller that makes its own first read.
   nonisolated package func unreadActiveLibrary() -> UnreadSnipLibrary {
     let library = ModeManagedSnipLibrary(persistence: self, lastKnown: nil)
-    return UnreadSnipLibrary(library: library) { try await library.scopedRead(sortedBy: $0) }
+    return UnreadSnipLibrary(library: library) {
+      try await library.scopedSnapshot(sortedBy: $0, assuming: nil)
+    }
   }
 
   package func activeCloudMutation(storeID: UUID) throws -> SyncModeActiveMutation {
@@ -267,10 +269,12 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
   }
 
   func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
-    try await scopedRead(sortedBy: sortMode).snapshot
+    try await scopedSnapshot(sortedBy: sortMode, assuming: nil).snapshot
   }
 
-  func scopedRead(sortedBy sortMode: SnipSortMode) async throws -> ScopedSnipLibraryRead {
+  func scopedSnapshot(
+    sortedBy sortMode: SnipSortMode, assuming _: SnipRecoveryScope?
+  ) async throws -> ScopedSnipLibraryRead {
     let attempt = await persistence.beginManagedReadAttempt()
     let read: (snapshot: SnipLibrarySnapshot, store: SyncModeStore)
     do {

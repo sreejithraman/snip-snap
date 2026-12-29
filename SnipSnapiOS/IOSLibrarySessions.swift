@@ -60,17 +60,11 @@ final class IOSLibrarySessions {
             defaults: account.defaults
         )
         session.model.rememberListSelection(true, restoring: true)
-        account.onReload = { [weak model = session.model] unread in
-            guard let model else { return }
-            if let unread {
-                do {
-                    try await model.replaceLibraryIfReadable(unread, sameAccount: true)
-                } catch {
-                    // Tries once more, and shows the error if that fails too.
-                    await model.load()
-                }
+        account.onReload = { [weak model = session.model] active in
+            if let active {
+                await model?.replaceLibrary(active.library, recoveryScope: active.recoveryScope, sameAccount: true)
             } else {
-                await model.load()
+                await model?.load()
             }
         }
         account.onDownload = { [weak model = session.model] in await model?.loadDuringSync() }

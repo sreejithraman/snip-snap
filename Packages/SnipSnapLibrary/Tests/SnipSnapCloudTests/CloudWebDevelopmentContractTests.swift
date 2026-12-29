@@ -3,7 +3,6 @@ import CloudKit
 import Foundation
 import SnipSnapCore
 @testable import SnipSnapCloud
-import SnipSnapPersistence
 import XCTest
 
 @MainActor
@@ -241,38 +240,6 @@ final class CloudWebDevelopmentContractTests: XCTestCase {
     account.onReload = { _ in await reloads.reload() }
     account.onDownload = { await reloads.reload() }
     return DownloadFixture(account: account, network: network, reloads: reloads, text: collection.text)
-  }
-
-  func testAReloadedAccountReadsItsScopeWithItsSnips() async throws {
-    let collection = CloudWebTestCollection(id: UUID(), account: "additional")
-    let login = try CloudWebLogin(container: "iCloud.example", environment: "development",
-      apiToken: "fixture", bundleID: "example", network: TestDatabase(collection: collection), store: WebStore())
-    let client = login.session(id: UUID(), account: collection.account)
-    try await client.install(login.authenticate(token: "reader"))
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let account = try LibraryAccount(
-      entry: .init(id: UUID(), account: collection.account, name: "Reader"), rootURL: root,
-      cacheRootURL: nil, shareImports: nil, client: client, control: collection.control,
-      fixedDescriptor: collection.descriptor
-    )
-    defer { account.disconnect() }
-    var reloaded: UnreadSnipLibrary?
-    account.onReload = { if let library = $0 { reloaded = library } }
-    let ready = await account.refresh()
-    XCTAssertTrue(ready)
-    let library = try XCTUnwrap(reloaded)
-    let first = try await library.read(.manual)
-    XCTAssertNotNil(account.recoveryScope)
-    XCTAssertEqual(first.recoveryScope, account.recoveryScope)
-
-    let next = CloudCollectionDescriptor.fresh(ownerName: "next")
-      .namespace(cloudScope: "private", accountLineage: "next").binding
-    try await XCTUnwrap(account.assembly.syncModeStore).persistence.seedEmptyActiveStore(namespace: next)
-
-    let second = try await library.read(.manual)
-    XCTAssertEqual(second.recoveryScope, SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: next))
   }
 
   func testUnknownRecordIsNotEvidenceOfZoneRemoval() async throws {
