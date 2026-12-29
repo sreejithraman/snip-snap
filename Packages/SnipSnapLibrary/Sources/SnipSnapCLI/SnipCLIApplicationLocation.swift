@@ -150,8 +150,12 @@ struct SnipCLIApplicationLocation {
       // The app may be quitting, so check again until it's gone.
       if claim == nil, await !isRunning(), let acquired = try await store.claimLaunch(), await !isRunning() {
         claim = acquired
-        // Opening the app fails while macOS still lists a killed copy, so try again until the deadline.
-        do { try await runtime.launch(applicationURL, bundleID) } catch SnipSnapCLIError.appUnavailable { claim = nil }
+        do { try await runtime.launch(applicationURL, bundleID) } catch SnipSnapCLIError.appUnavailable {
+          // Opening the app fails while macOS still lists a killed copy, so try again until the deadline.
+          // Pausing before giving up the claim spaces out attempts by every waiting command.
+          try await runtime.wait()
+          claim = nil
+        }
       }
       if let ready = try await currentReadiness() { return ready }
       try await runtime.wait()
