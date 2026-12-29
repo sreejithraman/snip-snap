@@ -3,6 +3,7 @@ import Foundation
 import SnipSnapCore
 import XCTest
 
+@testable import SnipSnapCloud
 @testable import SnipSnapPersistence
 
 final class OpenLibraryLockTests: XCTestCase {
@@ -89,8 +90,7 @@ final class OpenLibraryLockTests: XCTestCase {
     let token = UUID()
     _ = try await first.session.delete(ids: [snip.id], token: token, sortedBy: .manual)
 
-    let second = try await otherProcess(.changeTheLibrary)
-    second.waitUntilExit()
+    try await runToTheEnd(.changeTheLibrary)
 
     let undone = try await first.session.restoreDeletion(token: token, sortedBy: .manual)
     let restored = try XCTUnwrap(undone?.snapshot)
@@ -110,23 +110,44 @@ final class OpenLibraryLockTests: XCTestCase {
       at: draftFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("Draft".utf8).write(to: draftFile)
 
-    let second = try await otherProcess(.changeTheLibrary)
-    second.waitUntilExit()
+    try await runToTheEnd(.changeTheLibrary)
 
     XCTAssertEqual(try? Data(contentsOf: draftFile), Data("Draft".utf8))
     withExtendedLifetime(attempt) {}
   }
 
-  func testASecondCopyDoesNotReplaceTheLibraryUnderTheFirst() async throws {
+  /// Saving the edit would fail, because its snip is gone.
+  func testASecondCopyDoesNotDeleteTheSnipThatAnOpenEditChanges() async throws {
     let first = try await Library(root: root)
     let attempt = take(waitingAtMost: .zero)
+    let source = root.appendingPathComponent("note.txt")
+    try Data("Note".utf8).write(to: source)
+    let added = try await first.add("Before", attachments: [source])
+    let snip = try XCTUnwrap(added.snapshot.snips.first)
 
-    let second = try await otherProcess(.replaceTheLibrary)
-    second.waitUntilExit()
-    try await first.add("Added afterwards")
+    try await runToTheEnd(.deleteEverySnip)
+
+    let saved = try await first.session.perform(
+      .update(id: snip.id, content: "Edited", attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()),
+      sortedBy: .manual)
+    let edited = try XCTUnwrap(saved.snapshot.snips.first)
+    XCTAssertEqual(edited.content, "Edited")
+    let file = try XCTUnwrap(edited.attachments.first.flatMap { saved.snapshot.attachmentURLs[$0.id] })
+    XCTAssertEqual(try? Data(contentsOf: file), Data("Note".utf8))
+    withExtendedLifetime(attempt) {}
+  }
+
+  /// Turning sync on moves the library to other files.
+  func testASecondCopyDoesNotTurnOnSyncUnderTheFirst() async throws {
+    let first = try await Library(root: root)
+    let attempt = take(waitingAtMost: .zero)
+    try await first.add("Before")
+
+    try await runToTheEnd(.turnOnSync)
+    try await first.add("Afterwards")
 
     let relaunched = try await Library(root: root).session.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(relaunched.snips.map(\.content), ["Added afterwards"])
+    XCTAssertEqual(Set(relaunched.snips.map(\.content)), ["Before", "Afterwards"])
     withExtendedLifetime(attempt) {}
   }
 
@@ -146,16 +167,29 @@ final class OpenLibraryLockTests: XCTestCase {
       applicationURL: URL(fileURLWithPath: "/tmp/Example.app"))
   }
 
+  /// Opened as the app does.
   private struct Library {
-    let persistence: SwiftDataSyncModePersistence
+    let assembly: SnipLibraryAssembly
     let session: SavedSnipsSession
     let storeURL: URL
+    let syncModeRootURL: URL
 
     init(root: URL) async throws {
-      persistence = try SwiftDataSyncModePersistence(
-        rootURL: root.appendingPathComponent("SyncMode", isDirectory: true))
-      session = SavedSnipsSession(library: persistence.lazyActiveLibrary())
-      storeURL = try await persistence.storeFileURL(persistence.snapshot().activeStore)
+      storeURL = LocalSnipStorePaths(rootDirectory: root).swiftDataStoreURL
+      syncModeRootURL = root.appendingPathComponent("SyncMode", isDirectory: true)
+      assembly = SnipLibraryAssembly(
+        library: MacLocalSnipLibraryBootstrap.open(storeURL: storeURL).library, syncModeRootURL: syncModeRootURL)
+      session = SavedSnipsSession(library: assembly.library)
+    }
+
+    /// The app's own setup, with a fake server in place of iCloud.
+    @MainActor
+    func turnOnSync() async throws {
+      let services = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
+        rootURL: syncModeRootURL, sourceLibrary: assembly.library, syncModeStore: assembly.syncModeStore,
+        libraryUnavailable: assembly.libraryUnavailable)
+      let outcome = try await XCTUnwrap(services.syncSession).enableICloudSync()
+      guard case .enabled = outcome else { return XCTFail("Sync is on") }
     }
 
     @discardableResult
@@ -169,11 +203,17 @@ final class OpenLibraryLockTests: XCTestCase {
   }
 
   private enum Role: String {
-    case holdUntilKilled, quitAfterASecond, changeTheLibrary, replaceTheLibrary
+    case holdUntilKilled, quitAfterASecond, changeTheLibrary, deleteEverySnip, turnOnSync
   }
 
   private static let roleKey = "SNIP_SNAP_LOCK_TEST_ROLE"
   private static let rootKey = "SNIP_SNAP_LOCK_TEST_ROOT"
+
+  private func runToTheEnd(_ role: Role) async throws {
+    let process = try await otherProcess(role)
+    process.waitUntilExit()
+    XCTAssertEqual(process.terminationStatus, 0, "The other process did its part")
+  }
 
   /// Returns once the other process has tried to open the library.
   private func otherProcess(_ role: Role) async throws -> Process {
@@ -181,7 +221,7 @@ final class OpenLibraryLockTests: XCTestCase {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
     process.arguments = [
-      "-XCTest", "SnipSnapPersistenceTests.OpenLibraryLockTests/testActsAsTheOtherProcess",
+      "-XCTest", "SnipSnapCloudTests.OpenLibraryLockTests/testActsAsTheOtherProcess",
       Bundle(for: Self.self).bundlePath,
     ]
     process.environment = ProcessInfo.processInfo.environment.merging([
@@ -221,11 +261,12 @@ final class OpenLibraryLockTests: XCTestCase {
     case (.changeTheLibrary, _):
       _ = try await Library(root: root).session.perform(
         .createList(name: "From the second copy", systemImage: "folder", color: nil), sortedBy: .manual)
-    case (.replaceTheLibrary, _):
-      try await Library(root: root).persistence.seedEmptyActiveStore(
-        namespace: ICloudSyncNamespaceBinding(
-          scope: "private", accountLineage: "test", generation: UUID(),
-          zones: [ICloudSyncZoneBinding(name: "SnipSnap", ownerName: "test-owner")]))
+    case (.deleteEverySnip, _):
+      let library = try await Library(root: root)
+      let snips = try await library.session.checkedSnapshot(sortedBy: .manual).snips
+      _ = try await library.session.perform(.delete(ids: Set(snips.map(\.id))), sortedBy: .manual)
+    case (.turnOnSync, _):
+      try await Library(root: root).turnOnSync()
     }
     withExtendedLifetime(attempt) {}
   }
