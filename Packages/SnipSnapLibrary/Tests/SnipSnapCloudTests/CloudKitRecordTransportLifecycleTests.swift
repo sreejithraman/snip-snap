@@ -281,28 +281,54 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         try await transport.scheduleAutomaticSync(
             CloudOutboundBatch(operations: [.save(makeDraft(created, "again")), .save(update)])
         )
-        await transport.emit(.willSendChanges, .willFetchChanges, .fetchedRecordZoneChanges(
+        await transport.emit(.willSendChanges, from: engine)
+        let provided = await transport.nextRecordZoneChangeBatch(scope: .all, from: engine)
+        XCTAssertEqual(provided?.recordsToSave.count, 2)
+        await transport.emit(.willFetchChanges, .fetchedRecordZoneChanges(
             modifications: [], deletions: [created, updated, other].map { CloudKitRecordMapper.recordID(for: $0) }
         ), from: engine)
         await transport.emit(
-            sentRecords([try makeCKRecord(created, "again"), try makeCKRecord(updated, "before")]),
+            sentRecords(provided?.recordsToSave ?? []),
             .didSendChanges, fixture.zoneFetched(0), .didFetchChanges,
             from: engine
         )
 
         let events = try await transport.confirmAllEvents()
-        XCTAssertEqual(events.compactMap(\.sentBatch).first?.items.map(\.id), [created, updated])
+        XCTAssertEqual(Set(events.compactMap(\.sentBatch).first?.items.map(\.id) ?? []), [created, updated])
         XCTAssertEqual(
             events.compactMap(\.fetchedBatch).first?.items, [.deleted(updated), .deleted(other)],
             "Only the deletion of the record this send created is older than it."
         )
 
-        // A deletion read by a later fetch is a new one.
-        await transport.emit(.willFetchChanges, .fetchedRecordZoneChanges(
-            modifications: [], deletions: [CloudKitRecordMapper.recordID(for: created)]
-        ), fixture.zoneFetched(0), .didFetchChanges, from: engine)
-        let later = try await transport.confirmAllEvents()
-        XCTAssertEqual(later.compactMap(\.fetchedBatch).first?.items, [.deleted(created)])
+    }
+
+    /// Another device deleted the new record before the same fetch reached it.
+    func testAFetchKeepsADeletionReadAfterAnOverlappingSendCreatedTheRecord() async throws {
+        let fixture = makeFixture()
+        let transport = fixture.transport
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        await transport.emit(.willFetchChanges, fixture.zoneFetched(0), .didFetchChanges, from: engine)
+        try await transport.confirmAllEvents()
+
+        let created = fixture.recordID("created")
+        try await transport.scheduleAutomaticSync(
+            CloudOutboundBatch(operations: [.save(makeDraft(created, "new"))])
+        )
+        await transport.emit(.willSendChanges, from: engine)
+        let provided = await transport.nextRecordZoneChangeBatch(scope: .all, from: engine)
+        XCTAssertEqual(provided?.recordsToSave.count, 1)
+        await transport.emit(
+            .willFetchChanges, sentRecords(provided?.recordsToSave ?? []), .didSendChanges,
+            .fetchedRecordZoneChanges(
+                modifications: [], deletions: [CloudKitRecordMapper.recordID(for: created)]
+            ),
+            fixture.zoneFetched(0), .didFetchChanges,
+            from: engine
+        )
+
+        let events = try await transport.confirmAllEvents()
+        XCTAssertEqual(events.compactMap(\.fetchedBatch).first?.items, [.deleted(created)])
     }
 
     // MARK: Explicit transfers

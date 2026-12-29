@@ -423,7 +423,9 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
                     running.sentBatch.results[snapshot.id] = .saved(snapshot)
                     if running.cycles.isRunning(.fetch), let draft = outboundQueue.cycle?.draft(snapshot.id),
                        draft.base == nil {
-                        running.fetchedBatch.createdIDs.insert(snapshot.id)
+                        // iCloud held no such record before this save, so a deletion the fetch
+                        // already read is older. One it reads later is another device's.
+                        running.fetchedBatch.items.removeAll { $0 == .deleted(snapshot.id) }
                     }
                 } catch {
                     let id = CloudKitRecordMapper.id(for: record.recordID)
@@ -653,7 +655,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         completeInitialFetchIfReady(running)
         let draft = running.fetchedBatch
         let batch = CloudFetchedBatch(
-            id: draft.id, items: draft.currentItems, databaseEvents: draft.databaseEvents,
+            id: draft.id, items: draft.items, databaseEvents: draft.databaseEvents,
             zoneEvents: draft.zoneEvents,
             engineState: running.cycles.isRunning(.send) ? nil : envelope(of: running),
             isInitialFetch: draft.isInitialFetch, deferredFailure: draft.deferredFailure
@@ -977,16 +979,6 @@ private struct FetchedBatchDraft {
     var databaseEvents: [CloudDatabaseEvent] = []
     var zoneEvents: [CloudZoneEvent] = []
     var deferredFailure: CloudOperationFailure?
-    /// Records an overlapping send created. iCloud held none before, so a deletion read by this
-    /// fetch is older than the record.
-    var createdIDs: Set<CloudRecordID> = []
-
-    var currentItems: [CloudFetchItemResult] {
-        items.filter { item in
-            guard case .deleted(let id) = item else { return true }
-            return !createdIDs.contains(id)
-        }
-    }
 }
 
 private struct SentBatchDraft {

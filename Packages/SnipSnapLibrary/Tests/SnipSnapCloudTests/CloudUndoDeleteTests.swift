@@ -333,7 +333,11 @@ final class CloudUndoDeleteTests: XCTestCase {
       }
     ))
 
+    // Apply it before any edit, which would make the stored plan stale on its own.
     let reopened = try makeDevice(pair.device.url, server: pair.server)
+    try await reopened.store.applyStaged(batch.batchID)
+    let merged = await snips(reopened)
+    XCTAssertEqual(merged.map(\.isDone), [true])
     try await edit(pair.snip, to: "typed after updating", on: reopened)
     try await assertKept(pair, text: "typed after updating", on: reopened)
     for client in [reopened, pair.peer] {
