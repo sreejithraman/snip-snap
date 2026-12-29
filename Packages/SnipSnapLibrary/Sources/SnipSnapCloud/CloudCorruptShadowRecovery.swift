@@ -68,12 +68,17 @@ struct CloudCorruptShadowRecovery: Sendable {
     revisions.filter { $0.stage == .recovering }.map(\.row)
   }
 
-  /// Recovering records with no accepted base, because the archived bytes cannot be read.
-  func unknownBases(accepted: [CloudAcceptedEntity]) -> [CloudEntityReference: CloudStoredQuarantine] {
-    let known = Set(accepted.map(\.reference))
-    return Dictionary(
-      recoveringArchives.filter { !known.contains($0.reference) }.map { ($0.reference, $0) },
-      uniquingKeysWith: { first, _ in first })
+  /// Held records with no base to compare with. Either none is accepted, or an older build
+  /// accepted a newer version beside the queued deletion, so it isn't what was deleted here.
+  func unknownBases(
+    accepted: [CloudEntityReference: CloudAcceptedEntity],
+    missingWithQueuedDelete: Set<CloudEntityReference>
+  ) -> [CloudEntityReference: CloudStoredQuarantine] {
+    Dictionary(grouping: unresolvedArchives, by: \.reference).compactMapValues { archives in
+      guard let base = accepted[archives[0].reference] else { return archives[0] }
+      return missingWithQueuedDelete.contains(base.reference)
+        && !archives.contains { $0.payload == base.shadowData } ? archives[0] : nil
+    }
   }
 
   var needsRecovery: Bool { revisions.contains { $0.stage != .resolved } }

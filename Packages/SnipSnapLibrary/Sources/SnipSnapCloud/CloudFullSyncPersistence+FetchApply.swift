@@ -137,11 +137,11 @@ extension CloudFullSyncPersistence {
     do {
       return try planner.plan(
         recoveryFetchBatch(batch, stored: stored, recovery: recovery), inventorySource: batch,
-        blockedReplayIDs: recovery.unpreparedRecordIDs,
-        unknownBases: recovery.unknownBases(accepted: stored.readyEntities + stored.deferredEntities),
-        outbound: outbound, rawBatchData: rawBatchData
+        recovery: recovery, outbound: outbound, rawBatchData: rawBatchData
       )
     } catch {
+      // A malformed send result is recorded as such; it isn't the accepted record's damage.
+      if case .sent = batch, (error as? CloudTransportError) == .invalidRecord { throw error }
       guard try await setAsideUnreadableRecords(in: stored) else { throw error }
       throw CloudSyncIssueError(.appDataIssue)
     }

@@ -288,7 +288,9 @@ extension SwiftDataSnipLibrary {
     try context.save()
   }
 
-  /// Moves each exact archive into its recovery marker in one store commit.
+  /// Moves each exact archive into its recovery marker in one store commit. The complete fetch
+  /// behind it accepted every record it found, so a queued deletion with no accepted record has
+  /// nothing left to delete.
   package func resolveCorruptCloudShadows(
     namespaceKey: CloudSyncNamespaceKey,
     expected: [CloudStoredQuarantine]
@@ -314,6 +316,15 @@ extension SwiftDataSnipLibrary {
       try Self.insertQuarantineIfNeeded(value.corruptShadowResolutionMarker, rows: rows)
       context.delete(record)
       context.delete(attempt)
+    }
+    let references = Set(expected.map(\.reference))
+    let accepted = Set(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>()).map(\.id))
+    for pending in try Self.cloudPendingDeletes(namespaceKey: namespaceKey.rawValue, context: context) {
+      guard let reference = pending.value?.reference, references.contains(reference),
+        !accepted.contains(StoredCloudEntityRecord.domainKey(
+          namespaceKey: namespaceKey.rawValue, reference: reference))
+      else { continue }
+      context.delete(pending)
     }
     try afterMutationBeforeSave()
     try lock.check()

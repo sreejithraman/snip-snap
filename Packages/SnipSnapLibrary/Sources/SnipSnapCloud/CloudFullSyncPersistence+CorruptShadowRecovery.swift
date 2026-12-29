@@ -137,7 +137,9 @@ extension CloudFullSyncPersistence {
     case .snip:
       return try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.snip(from: snapshot), snapshot: snapshot)
     case .list:
-      return try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.list(from: snapshot), snapshot: snapshot)
+      let record = try CloudFullRecordCodec.list(from: snapshot)
+      _ = try Self.listFields(record)
+      return try CloudFullBatchPlanner.acceptedInput(record, snapshot: snapshot)
     }
   }
 }

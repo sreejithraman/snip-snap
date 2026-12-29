@@ -534,6 +534,13 @@ package actor CloudFullSyncCoordinator {
       await transport.reset()
       session.reset()
       throw CloudSyncRetryableError.itemFailure
+    } catch let error as CloudSyncIssueError {
+      // The plan set damaged records aside. The engine still holds work planned before that, and
+      // their recovery needs a fresh engine.
+      try await store.clearEngineState()
+      await transport.reset()
+      session.reset()
+      throw error
     }
   }
 
@@ -670,11 +677,12 @@ extension CloudFullSyncPersistence {
       try await clearRecoveredFailure(in: batch)
       try await afterCommitHook()
     } catch let error where (error as? CloudFullStorageError) == .staleLocalEntity
+      || (error as? CloudFullStorageError) == .staleAcceptedEntity
       || (error as? CloudFullStorageError) == .invalidEnrollment
       || (error as? CloudAttachmentStorageError) == .staleTransition
       || (error as? CloudAttachmentStorageError) == .missingPublication
     {
-      // Local edits can invalidate a staged plan. Recompute once from the raw result;
+      // Local edits, or setting a damaged record aside, can invalidate a staged plan. Recompute once from the raw result;
       // the fresh commit must still validate.
       guard let rawData = batch.rawBatchData else { throw error }
       let raw = try JSONDecoder().decode(RawStagedBatch.self, from: rawData)
