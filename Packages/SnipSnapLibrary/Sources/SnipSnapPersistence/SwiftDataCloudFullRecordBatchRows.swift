@@ -175,7 +175,8 @@ final class CloudFullBatchRows {
       StoredCloudFullConflict.key(namespaceKey: namespaceKey, conflictKey: $0.key)
     })
     let reviewed = conflictInputs.compactMap(\.recovery) + batch.recoveryReviews.map(\.recovery)
-    let fetchIDs = batch.recoveryChanges.map(\.expected.batchID) + batch.recoveryInputs.map(\.batchID)
+    let fetchIDs = batch.recoveryChanges.map(\.expected.batchID)
+      + batch.recoveryInputs.map { SwiftDataSnipLibrary.storedFullRecovery($0).batchID }
     try recoveryEvents.load(reviewed.map { SwiftDataSnipLibrary.recoveryEventKey($0.id) }
       + fetchIDs.map(SwiftDataSnipLibrary.fullRecoveryEventKey))
     try quarantines.load(batch.items.compactMap(\.quarantine).map {
