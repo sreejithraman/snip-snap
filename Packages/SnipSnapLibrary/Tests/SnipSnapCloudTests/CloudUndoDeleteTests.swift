@@ -337,8 +337,18 @@ extension CloudAttachmentTransferTests {
     try await assertUndoKeepsAttachment(onCreator: false, stage: .removalStored)
   }
 
+  func testUndoThenAFullFetchKeepsAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .resultLostThenFullFetch)
+  }
+
+  func testUndoThenAFullFetchKeepsADownloadedAttachment() async throws {
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .resultLostThenFullFetch)
+  }
+
   private enum DeleteStage {
     case planned, inFlight, resultLost, resultLostThenSent, confirmed
+    /// The next fetch starts over, so it omits the deleted records instead of reporting them.
+    case resultLostThenFullFetch
     /// The deletion's result is stored but not applied when Undo happens.
     case resultStored
     /// As above, but the stored plan removes the restored snip, as earlier versions planned.
@@ -396,10 +406,15 @@ extension CloudAttachmentTransferTests {
     case .planned:
       _ = try await device.store.pendingChanges()
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
-    case .resultLost, .resultLostThenSent:
+    case .resultLost, .resultLostThenSent, .resultLostThenFullFetch:
       _ = try await device.server.send(device.store.pendingChanges(), failures: [:])
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
       device = try reopened(device)
+      if stage == .resultLostThenFullFetch {
+        try await device.store.clearEngineState()
+        let state = try await device.store.loadEngineState()
+        XCTAssertNil(state, file: file, line: line)
+      }
       if stage == .resultLostThenSent { _ = try await device.sync.sendPendingUntilSettled() }
     case .resultStored, .removalStored:
       let outbound = try await device.store.pendingChanges()
