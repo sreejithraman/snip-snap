@@ -167,6 +167,7 @@ final class IOSAppSession {
 
     func foreground() async {
         if model.showsReadLibrary {
+            needsActiveLibrary = false
             shareDestinationPublisher?.enqueue(model.lists, force: true)
         } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
             // Setup worked this time, and adopting the library also read it.
@@ -200,6 +201,7 @@ extension IOSAppSession: DeviceLibrarySyncHost {
         guard let active = try await cloudSyncSession?.activeLibrary() else { return }
         await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
         needsActiveLibrary = false
+        syncedContentSettings.showActiveSync()
     }
 
     func prepareForSyncStop() async {

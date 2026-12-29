@@ -35,6 +35,32 @@ final class LibrarySetupRetryTests: XCTestCase {
     XCTAssertNotNil(read.recoveryScope)
   }
 
+  func testARetryNeverReturnsTheOlderCopyWhenTheActivationFileIsMissing() async throws {
+    let failed = try await failedSetup()
+    try failed.fixture.allowActivationSave()
+    let file = failed.fixture.modeRootURL.appendingPathComponent("activation.json")
+    let aside = failed.fixture.modeRootURL.appendingPathComponent("aside.json")
+    try FileManager.default.moveItem(at: file, to: aside)
+
+    do {
+      _ = try await failed.lifecycle.activeLibrary()
+      XCTFail("The older copy must not become the active library")
+    } catch SnipLibraryError.storeUnavailable {}
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "A retry must not start an empty library")
+
+    try FileManager.default.moveItem(at: aside, to: file)
+    let shown = try await failed.lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(shown.snips.map(\.content), [ManagedLibraryFixture.snip])
+  }
+
+  func testTurningSyncOffFailsWhileSetupKeepsFailing() async throws {
+    let failed = try await failedSetup()
+    do {
+      try await failed.lifecycle.disableICloudSync(.useCurrentCache)
+      XCTFail("Sync must not look off while the iCloud library is still active")
+    } catch SnipLibraryError.storeUnavailable {}
+  }
+
   func testAnUnchangedActivationFileThatCannotBeSavedStillOpensTheLibrary() async throws {
     let root = temporaryRoot()
     let fixture = try await ManagedLibraryFixture(modeRootURL: root, synced: true)
