@@ -373,6 +373,7 @@ final class AppModel: ObservableObject {
         -> SnipPasteboardExport
     private let publishShareDestinations: (([SnipList]) -> Void)?
     private static let libraryLoad: StaticString = "library.load"
+    private static let recoveryChoice: StaticString = "recovery.resolve"
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
@@ -728,7 +729,10 @@ final class AppModel: ObservableObject {
 
     /// Startup, reloads and command-line readiness can all find the same unreadable library.
     func presentLibraryFailure(_ error: any Error) {
-        guard !Task.isCancelled, !showsLibraryFailure else { return }
+        // A recovery choice's failure is the only sign that the choice wasn't saved, so it stays until
+        // a retry works or it is dismissed.
+        guard !Task.isCancelled, !showsLibraryFailure,
+              snackbarAndErrors.presentedFailure?.operation != "\(Self.recoveryChoice)" else { return }
         presentError(
             AppFailure.unreadableLibraryMessage(for: error),
             operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
@@ -765,9 +769,11 @@ final class AppModel: ObservableObject {
         await withCommandLock {
             guard editingID == nil else { return false }
             do {
-                return try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                if resolved { clearFailure(for: Self.recoveryChoice) }
+                return resolved
             } catch {
-                presentError(error, operation: "recovery.resolve")
+                presentError(error, operation: Self.recoveryChoice)
                 await reloadUnlocked()
                 return false
             }
