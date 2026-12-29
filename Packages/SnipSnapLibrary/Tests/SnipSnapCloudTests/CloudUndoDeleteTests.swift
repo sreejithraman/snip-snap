@@ -344,6 +344,32 @@ final class CloudUndoDeleteTests: XCTestCase {
     }
   }
 
+  /// The snip comes back on the device that deleted it once the review is resolved.
+  func testAReviewFetchedAfterUndoKeepsASnipThatAnotherDeviceDeletes() async throws {
+    let choices: [(SnipRecoveryChoice, String)] = [
+      (.keepCurrent, "typed on the peer"), (.useRecovered, "typed after Undo"),
+    ]
+    for (choice, text) in choices {
+      let pair = try await makeSyncedPair()
+      try await delete(pair.snip, on: pair.device)
+      _ = try await pair.device.store.pendingChanges()
+      try await undoDelete(of: pair.snip, on: pair.device)
+      try await edit(pair.snip, to: "typed after Undo", on: pair.device)
+      try await edit(pair.snip, to: "typed on the peer", on: pair.peer)
+      try await sync(pair.peer)
+      try await pair.device.coordinator.fetchRemote()
+
+      try await delete(pair.snip, on: pair.peer)
+      try await sync(pair.peer)
+      let deleted = await snips(pair.peer)
+      XCTAssertEqual(deleted, [])
+      try await sync(pair.device)
+      try await resolveReview(choice, on: pair.device)
+
+      try await assertKept(pair, text: text)
+    }
+  }
+
   private func resolveReview(_ choice: SnipRecoveryChoice, on device: Device) async throws {
     let scope = SnipRecoveryScope(rawValue: namespace.namespaceKey.rawValue)
     let reviews = try await device.library.recoverySnapshot(in: scope).pendingSnips
