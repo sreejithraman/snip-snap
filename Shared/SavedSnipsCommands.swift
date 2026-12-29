@@ -71,7 +71,7 @@ struct BackupImportPresentation {
 @MainActor
 extension SavedSnipsCommandModel {
     func currentSnip(for recovery: RecoveredSnip) -> Snip? {
-        snips.first { $0.id == recovery.currentSnipID }
+        recoverySnapshot.currentSnip(for: recovery, in: snips)
     }
 
     func currentList(for recovery: RecoveredListEdit) -> SnipList? {

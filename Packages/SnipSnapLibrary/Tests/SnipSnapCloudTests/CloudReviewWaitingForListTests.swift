@@ -1,0 +1,229 @@
+import Foundation
+import SnipSnapCore
+import SnipSnapPersistence
+import XCTest
+
+@testable import SnipSnapCloud
+
+/// Another device edits a snip and moves it to a new list that this device can't read yet. The
+/// change waits for the list, but its review can be settled before the list arrives.
+final class CloudReviewWaitingForListTests: XCTestCase {
+  private enum Arrival { case listAlone, listAndSnip, listMissing }
+
+  private let namespace = CloudSyncNamespace(
+    cloudScope: "private", accountLineage: "account",
+    generation: UUID(uuidString: "cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd")!,
+    zones: [CloudZoneID(name: "SnipSnap", ownerName: "owner")]
+  )
+  private var zone: CloudZoneID { namespace.zones.first! }
+  private var scope: SnipRecoveryScope { SnipRecoveryScope(rawValue: namespace.namespaceKey.rawValue) }
+  private let mine = "typed on this device"
+  private let theirs = "typed on the first device"
+
+  private struct Device {
+    let url: URL
+    let library: SwiftDataSnipLibrary
+    let store: CloudFullSyncPersistence
+    let transport: FakeCloudRecordTransport
+    let coordinator: CloudFullSyncCoordinator
+  }
+
+  private struct Waiting {
+    let server: FakeCloudServer
+    let first: Device
+    let second: Device
+    let snipID: UUID
+    let listID: UUID
+    let listRecord: CloudRecordSnapshot
+    let review: RecoveredSnip
+  }
+
+  func testUseRecoveredSurvivesTheListArrivingAlone() async throws {
+    try await assertChoice(.useRecovered, arrival: .listAlone, keeps: [mine])
+  }
+
+  func testUseRecoveredSurvivesTheListAndSnipArrivingTogether() async throws {
+    try await assertChoice(.useRecovered, arrival: .listAndSnip, keeps: [mine])
+  }
+
+  func testUseRecoveredSurvivesAFullFetchWithoutTheList() async throws {
+    try await assertChoice(.useRecovered, arrival: .listMissing, keeps: [mine])
+  }
+
+  func testAnEditedVersionSurvivesTheListArriving() async throws {
+    var edited = Snip(content: "both, combined", origin: .quickEntry)
+    edited.listID = SnipList.inbox.id
+    try await assertChoice(.editSnip(edited), arrival: .listAlone, keeps: ["both, combined"])
+  }
+
+  func testKeepCurrentKeepsTheOtherDevicesVersion() async throws {
+    try await assertChoice(.keepCurrent, arrival: .listAlone, keeps: [theirs])
+  }
+
+  func testKeepBothKeepsBothVersions() async throws {
+    try await assertChoice(.keepBoth, arrival: .listAlone, keeps: [theirs, mine])
+  }
+
+  func testTheReviewShowsTheVersionThatWaitsForTheList() async throws {
+    let waiting = try await makeWaitingReview()
+    let recovery = try await waiting.second.library.recoverySnapshot(in: scope)
+    let library = try await waiting.second.library.checkedSnapshot(sortedBy: .manual)
+    let current = recovery.currentSnip(for: waiting.review, in: library.snips)
+    XCTAssertEqual(current?.content, theirs)
+    XCTAssertEqual(library.snips.map(\.content), [mine], "The library doesn't change until the list arrives")
+
+    _ = try await waiting.second.library.resolveRecovery(
+      waiting.review.id, in: scope, choice: .useRecovered,
+      expectation: SnipRecoveryExpectation(record: .snip(waiting.review), currentSnip: current))
+    let settled = try await waiting.second.library.recoverySnapshot(in: scope)
+    XCTAssertEqual(settled, .empty)
+  }
+
+  func testAnEditMadeWhileWaitingIsTheCurrentVersion() async throws {
+    let waiting = try await makeWaitingReview()
+    try await edit(waiting.snipID, to: "typed while waiting", on: waiting.second)
+    let recovery = try await waiting.second.library.recoverySnapshot(in: scope)
+    let library = try await waiting.second.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(
+      recovery.currentSnip(for: waiting.review, in: library.snips)?.content, "typed while waiting")
+
+    try await settle(waiting, choice: .keepCurrent, arrival: .listAlone)
+    try await assertTexts(["typed while waiting"], in: waiting)
+  }
+
+  /// The list was fetched before the choice, but not applied yet.
+  func testAChoiceMadeAfterTheListIsStagedIsKept() async throws {
+    let waiting = try await makeWaitingReview()
+    let arrival = try await stageList(waiting)
+    _ = try await waiting.second.library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+    try await waiting.second.store.applyStaged(arrival)
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+  }
+
+  private func assertChoice(
+    _ choice: SnipRecoveryChoice, arrival: Arrival, keeps expected: [String],
+    file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    let waiting = try await makeWaitingReview()
+    try await settle(waiting, choice: choice, arrival: arrival)
+    try await assertTexts(expected, in: waiting, file: file, line: line)
+    guard arrival != .listMissing else { return }
+    let library = try await makeDevice(waiting.second.url, server: waiting.server)
+      .library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(
+      library.snips.first { $0.id == waiting.snipID }?.listID, waiting.listID,
+      "The snip still moves to its new list", file: file, line: line)
+  }
+
+  private func settle(_ waiting: Waiting, choice: SnipRecoveryChoice, arrival: Arrival) async throws {
+    let second = waiting.second
+    _ = try await second.library.resolveRecovery(waiting.review.id, in: scope, choice: choice)
+    // The choice must also survive a restart before the list arrives.
+    let reopened = try makeDevice(second.url, server: waiting.server)
+    switch arrival {
+    case .listAlone:
+      try await reopened.store.applyStaged(try await stageList(waiting))
+    case .listAndSnip:
+      try await reopened.coordinator.fetchRemote()
+    case .listMissing:
+      // Only the list is gone from iCloud, so the full fetch has to place the snip itself.
+      let writer = FakeCloudRecordTransport(server: waiting.server, namespace: namespace)
+      try await writer.start(state: nil)
+      let deleted = try await writer.send(CloudOutboundBatch(operations: [
+        .delete(waiting.listRecord.id, base: waiting.listRecord.shadow)
+      ]))
+      try await writer.confirmApplied(deleted.id)
+      try await reopened.store.prepareInitialFetch()
+      try await reopened.coordinator.fetchRemote()
+    }
+    try await syncAll(waiting)
+  }
+
+  private func stageList(_ waiting: Waiting) async throws -> UUID {
+    let batch = CloudFetchedBatch(
+      id: UUID(), items: [.record(waiting.listRecord)],
+      engineState: try await waiting.second.store.loadEngineState())
+    try await waiting.second.store.stage(.fetched(batch))
+    return batch.id
+  }
+
+  private func syncAll(_ waiting: Waiting) async throws {
+    let second = try makeDevice(waiting.second.url, server: waiting.server)
+    for device in [second, waiting.first, second] { try await sync(device) }
+  }
+
+  private func assertTexts(
+    _ expected: [String], in waiting: Waiting, file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    for (name, url) in [("this device", waiting.second.url), ("first device", waiting.first.url)] {
+      let device = try makeDevice(url, server: waiting.server)
+      let texts = try await device.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+      XCTAssertEqual(texts.sorted(), expected.sorted(), name, file: file, line: line)
+      let reviews = try await device.library.recoverySnapshot(in: scope).pendingSnips
+      XCTAssertEqual(reviews, [], "\(name): no review is left", file: file, line: line)
+    }
+  }
+
+  private func makeWaitingReview() async throws -> Waiting {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("CloudReviewWaitingForList-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let server = FakeCloudServer()
+    let writer = FakeCloudRecordTransport(server: server, namespace: namespace)
+    try await writer.start(state: nil)
+    let base = Snip(content: "base", origin: .quickEntry)
+    let seeded = try await writer.send(CloudOutboundBatch(operations: [
+      .save(try CloudFullRecordCodec.listDraft(.inbox, updatedAt: .distantPast, in: zone)),
+      .save(try CloudFullRecordCodec.snipDraft(base, in: zone)),
+    ]))
+    try await writer.confirmApplied(seeded.id)
+    let first = try makeDevice(root.appendingPathComponent("first.store"), server: server)
+    let second = try makeDevice(root.appendingPathComponent("second.store"), server: server)
+    try await first.coordinator.fetchRemote()
+    try await second.coordinator.fetchRemote()
+    try await edit(base.id, to: mine, on: second)
+
+    try await edit(base.id, to: theirs, on: first)
+    let created = try await first.library.perform(
+      .createList(name: "New list", systemImage: "folder"), sortedBy: .manual)
+    guard case .listCreated(let list) = created.outcome else { throw SnipLibraryError.invalidList }
+    _ = try await first.library.perform(.moveChronologically(ids: [base.id], to: list.id), sortedBy: .manual)
+    try await sync(first)
+
+    let listRecordID = CloudRecordID.list(list.id, in: zone)
+    let listRecord = await server.fullSnapshot(for: listRecordID)
+    await second.transport.failNextFetchedItem(listRecordID, failure: .networkUnavailable)
+    // The failed list can also surface as an error; the snip's change is stored either way.
+    try? await second.coordinator.fetchRemote()
+    let stored = try await second.library.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
+    XCTAssertTrue(
+      stored.deferredEntities.contains { $0.reference.domainID == base.id }, "The change waits for its list")
+    let review = try await second.library.recoverySnapshot(in: scope).pendingSnips.first
+    return Waiting(
+      server: server, first: first, second: second, snipID: base.id, listID: list.id,
+      listRecord: try XCTUnwrap(listRecord), review: try XCTUnwrap(review))
+  }
+
+  private func makeDevice(_ url: URL, server: FakeCloudServer) throws -> Device {
+    let library = try SwiftDataSnipLibrary(storeURL: url)
+    let store = CloudFullSyncPersistence(library: library, namespace: namespace, dataZone: zone)
+    let transport = FakeCloudRecordTransport(server: server, namespace: namespace)
+    return Device(
+      url: url, library: library, store: store, transport: transport,
+      coordinator: CloudFullSyncCoordinator(store: store, transport: transport))
+  }
+
+  private func edit(_ id: UUID, to text: String, on device: Device) async throws {
+    _ = try await device.library.perform(.update(
+      id: id, content: text, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()
+    ), sortedBy: .manual)
+  }
+
+  private func sync(_ device: Device) async throws {
+    try await device.coordinator.fetchRemote()
+    let outcome = try await device.coordinator.sendPendingUntilSettled()
+    XCTAssertNil(outcome.issue)
+    XCTAssertTrue(outcome.settled)
+  }
+}
