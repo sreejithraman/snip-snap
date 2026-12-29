@@ -399,6 +399,49 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertFalse(created)
         XCTAssertEqual(try [oldURL, current.storeURL].map { try StoreSQL.rows(on: $0) }, rows)
     }
+
+    func testReturningToTheFrontRecoversALibraryWhoseSetupFailed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let old = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store"))
+        _ = try await old.perform(.add(
+            content: "Old copy", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let current = try await ManagedLibraryFixture(modeRootURL: modeRoot, synced: true)
+        try await current.blockActivationSave()
+        defer { try? current.allowActivationSave() }
+        let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore)
+        let imports = ShareImportStore(sharedRootURL: root)
+        _ = try await imports.save(ShareImportRequest(
+            content: "Shared", destinationListID: SnipList.inboxID))
+        let session = IOSAppSession(
+            library: assembly.library, shareImports: imports,
+            startupError: "The library is unavailable.", cloudSyncSession: cloud.syncSession
+        )
+        await session.launch()
+        XCTAssertEqual(session.model.errorMessage, "The library is unavailable.")
+        XCTAssertEqual(session.model.snips, [])
+
+        try current.allowActivationSave()
+        await session.foreground()
+
+        XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
+        XCTAssertNil(session.model.errorMessage)
+        let pending = await imports.pendingImportCount()
+        XCTAssertEqual(pending, 0)
+
+        await session.foreground()
+        XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
+        let created = await session.model.createSnip(content: "New", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let untouched = try await old.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(untouched.snips.map(\.content), ["Old copy"])
+    }
 #endif
 
     func testImportFailureReportsRetryWithoutRedundantSync() async {
