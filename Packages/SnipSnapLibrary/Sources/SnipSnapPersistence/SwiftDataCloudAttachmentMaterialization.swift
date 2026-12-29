@@ -34,12 +34,12 @@ extension SwiftDataSnipLibrary {
     let storedSnipIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>(
       predicate: #Predicate<StoredSnipRecord> { snipIDs.contains($0.id) }
     )).map(\.id))
-    var attachments = Dictionary(uniqueKeysWithValues:
+    var attachments = try Dictionary(uniqueStoredRows:
       try context.fetch(FetchDescriptor<StoredAttachmentRecord>(
         predicate: #Predicate<StoredAttachmentRecord> { attachmentIDs.contains($0.id) }
       )).map { ($0.id, $0) }
     )
-    var references = Dictionary(uniqueKeysWithValues:
+    var references = try Dictionary(uniqueStoredRows:
       try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>(
         predicate: #Predicate<StoredSnipAttachmentReference> { referenceIDs.contains($0.id) }
       )).map { ($0.id, $0) }
@@ -49,7 +49,7 @@ extension SwiftDataSnipLibrary {
       try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>(
         predicate: #Predicate<StoredSnipAttachmentReference> { attachmentIDs.contains($0.attachmentID) }
       )), by: \.attachmentID)
-    let cacheEntries = Dictionary(uniqueKeysWithValues:
+    let cacheEntries = try Dictionary(uniqueStoredRows:
       try Self.cloudAttachmentCacheEntries(namespaceKey: namespaceKey, context: context)
         .map { ($0.attachmentID, $0) }
     )
@@ -112,8 +112,8 @@ extension SwiftDataSnipLibrary {
       namespaceKey: namespaceKey,
       context: context
     )
-    let publicationByAttachment = Dictionary(
-      uniqueKeysWithValues: publications.map { ($0.attachmentID, $0) }
+    let publicationByAttachment = try Dictionary(
+      uniqueStoredRows: publications.map { ($0.attachmentID, $0) }
     )
     let publicationByMetadataIdentity = Dictionary(
       publications.map { ($0.metadataIdentity, $0) },

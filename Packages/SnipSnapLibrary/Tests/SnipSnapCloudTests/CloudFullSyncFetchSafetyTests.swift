@@ -66,6 +66,46 @@ extension CloudFullSyncPersistenceTests {
     }
   }
 
+  func testARefetchOfPartOfAFailedFetchStoredTwiceKeepsOneReplacement() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("FetchRecoveryCopies-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("store")
+    let single = makeNamespace()
+    let zone = try XCTUnwrap(single.zones.first)
+    // Enough zones that two encodings of the same event almost never list them in the same order.
+    let namespace = CloudSyncNamespace(
+      cloudScope: single.cloudScope, accountLineage: single.accountLineage, generation: single.generation,
+      zones: single.zones.union((0..<12).map { CloudZoneID(name: "zone \($0)", ownerName: "owner") }))
+    let snips = ["first", "second"].map { Snip(content: $0, origin: .quickEntry) }
+    let ids = snips.map { CloudRecordID.snip($0.id, in: zone) }
+    let library = try SwiftDataSnipLibrary(storeURL: url)
+    let store = CloudFullSyncPersistence(library: library, namespace: namespace, dataZone: zone)
+    let failure = CloudFetchedBatch(id: UUID(), items: ids.map { .failed($0, .invalidRecord) },
+      engineState: CloudEngineStateEnvelope(namespace: namespace, serialization: Data("before".utf8)))
+    try await store.stage(.fetched(failure))
+    try await store.applyStaged(failure.id)
+    try StoreSQL.duplicateFirstRow(of: "ZSTOREDCLOUDRECOVERYEVENT", on: url)
+
+    let inbox = try CloudFullRecordCodec.listDraft(.inbox, updatedAt: .distantPast, in: zone)
+    for (index, snip) in snips.enumerated() {
+      let drafts = [inbox, try CloudFullRecordCodec.snipDraft(snip, in: zone)]
+      let refetch = CloudFetchedBatch(id: UUID(), items: try drafts.map {
+        .record(try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(for: $0)))
+      }, engineState: nil)
+      try await store.stage(.fetched(refetch))
+      let changes = try await store.stagedBatches().flatMap(\.recoveryChanges)
+      // Saving the first replacement twice leaves one row.
+      XCTAssertEqual(changes.count, 2 - index)
+      XCTAssertEqual(changes.first, changes.last)
+      XCTAssertEqual(changes.first?.replacement == nil, index == 1)
+      try await store.applyStaged(refetch.id)
+      let left = try await library.cloudFullRecoveryEvents(namespaceKey: namespace.namespaceKey)
+      XCTAssertEqual(try CloudFullSyncPersistence.failedFetchRecordIDs(left), Set(ids.dropFirst(index + 1)))
+    }
+    let local = await library.snapshot(sortedBy: .manual)
+    XCTAssertEqual(Set(local.snips.map(\.content)), ["first", "second"])
+  }
+
   /// Fails one fetch, damages its stored event, then fetches that snip and an unrelated one.
   private func checkGoodRefetch(removals: Int, damage: (URL) throws -> Void) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("FetchRecoveryDamage-\(UUID())")

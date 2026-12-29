@@ -19,6 +19,7 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
     let context: CloudRecordWorkContext
     let coordinator: CloudFullSyncCoordinator
     let transport: any CloudRecordTransport
+    let library: SwiftDataSnipLibrary
   }
 
   private let persistence: SwiftDataSyncModePersistence
@@ -78,7 +79,7 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
     let owner = try await recordOwner(context)
     let outcome = try await owner.coordinator.sendPendingUntilSettled(
       beforeApply: { try await self.requireCurrent(owner.context) },
-      beforeSend: { _ in try await self.requireCurrent(owner.context) }
+      beforeSend: { _ in try await self.requireSendable(owner.context, from: owner.library) }
     )
     try await requireActive(owner.context)
     if outcome.result == .iCloudDataReset { return .purged }
@@ -127,11 +128,12 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
         },
         recordSendGate: { [weak self] in
           guard let self else { throw CloudRecordWorkError.replaced }
-          try await self.requireCurrent(context)
+          try await self.requireSendable(context, from: library)
         }
       )
     }
-    let owner = Owner(context: context, coordinator: coordinator, transport: transport)
+    let owner = Owner(
+      context: context, coordinator: coordinator, transport: transport, library: library)
     active = owner
     return owner
   }
@@ -157,6 +159,13 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
       throw error
     }
     try await requireActive(context)
+  }
+
+  private func requireSendable(
+    _ context: CloudRecordWorkContext, from library: SwiftDataSnipLibrary
+  ) async throws {
+    try await requireCurrent(context)
+    try await library.requireSyncableRows()
   }
 
   private func deliver(_ result: SnipSnapCloudSyncResult, from context: CloudRecordWorkContext) async throws {

@@ -248,7 +248,8 @@ package actor ICloudSyncModeCoordinator {
         switch choice {
         case .useCurrentCacheAfterStaleDataWarning:
             let source = try await persistence.libraryForTransition(storeID: initial.activeStore.id)
-            let stored = try await source.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
+            let stored = try await source.cloudFullStorageSnapshot(
+                namespaceKey: namespace.namespaceKey, forTurningSyncOff: true)
             // Do not transfer an unresolved cloud collection.
             if stored.namespaceState.phase == .blocked {
                 try await persistence.recordAttention(.enrollmentBlocked)

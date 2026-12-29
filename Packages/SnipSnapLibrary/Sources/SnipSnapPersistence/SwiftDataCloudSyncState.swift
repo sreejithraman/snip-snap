@@ -11,7 +11,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let engine = try Self.cloudEngineStates(namespaceKey: key, context: context).first?.envelopeData
     let batches = try Self.cloudStagedBatches(namespaceKey: key, context: context)
       .map { CloudStagedBatchStorage(id: $0.batchID, payload: $0.payload) }
@@ -27,7 +27,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     if startsFullRecordInitialFetch,
       try Self.cloudEngineStates(namespaceKey: namespaceKey, context: context).isEmpty
     {
@@ -39,7 +39,7 @@ extension SwiftDataSnipLibrary {
       context: context
     )
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// Retire transport state while keeping all local content and full-record shadows.
@@ -126,7 +126,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     if resetsFullRecordInitialFetch {
       try Self.startFullFetchInventory(namespaceKey: namespaceKey.rawValue, reset: true, context: context)
     }
@@ -138,7 +138,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func clearCloudSyncState(
@@ -148,7 +148,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     for state in try Self.cloudEngineStates(namespaceKey: namespaceKey, context: context) {
       context.delete(state)
     }
@@ -212,7 +212,7 @@ extension SwiftDataSnipLibrary {
     if context.hasChanges {
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
     }
     if afterReset {
       try lock.check()

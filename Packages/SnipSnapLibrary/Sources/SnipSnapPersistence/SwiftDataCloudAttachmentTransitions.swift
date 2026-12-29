@@ -14,8 +14,8 @@ extension SwiftDataSnipLibrary {
       namespaceKey: namespaceKey,
       context: context
     )
-    var byAttachment = Dictionary(
-      uniqueKeysWithValues: publications.map { ($0.attachmentID, $0) }
+    var byAttachment = try Dictionary(
+      uniqueStoredRows: publications.map { ($0.attachmentID, $0) }
     )
     let byMetadataIdentity = Dictionary(
       publications.map { ($0.metadataIdentity, $0) },
@@ -83,7 +83,7 @@ extension SwiftDataSnipLibrary {
       ))
     }
     if let resolveMetadata, !orderSnipIDs.isEmpty {
-      applyFetchedAttachmentOrder(
+      try applyFetchedAttachmentOrder(
         snipIDs: Set(orderSnipIDs),
         publications: publications,
         references: storedReferenceRows,
@@ -487,7 +487,7 @@ extension SwiftDataSnipLibrary {
     guard !durable.isEmpty else { return }
     let parentIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
     let linkedIDs = Set(try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>()).map(\.attachmentID))
-    let records = Dictionary(uniqueKeysWithValues:
+    let records = try Dictionary(uniqueStoredRows:
       try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0) }
     )
     // A remote detach retains the durable record. A local removal deletes it.
@@ -513,7 +513,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let uploadRoot = try cloudAttachmentUploadRoot(namespaceKey: namespaceKey)
     let acceptedAttachmentIDs = Set(transitions.compactMap { transition -> UUID? in
       guard case .payloadAccepted(let attachmentID, _, _, _) = transition else { return nil }
@@ -548,7 +548,7 @@ extension SwiftDataSnipLibrary {
     )
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
     afterSave()
     for file in acceptedUploadFiles + invalidatedCacheFiles {
       if (try? lock.check()) == nil { break }
@@ -575,7 +575,7 @@ private extension SwiftDataSnipLibrary {
     deletedAttachmentIDs: Set<UUID>,
     legacyOrderSnips: Set<UUID>,
     resolveMetadata: CloudAttachmentMetadataRebase.Resolve
-  ) {
+  ) throws {
     let publicationsBySnip = Dictionary(grouping: publications.filter {
       snipIDs.contains($0.snipID) && !deletedAttachmentIDs.contains($0.attachmentID)
     }, by: \.snipID)
@@ -584,7 +584,7 @@ private extension SwiftDataSnipLibrary {
     }, by: \.snipID)
     for (snipID, references) in referencesBySnip {
       let publications = publicationsBySnip[snipID] ?? []
-      let rows = Dictionary(uniqueKeysWithValues: publications.map { ($0.attachmentID, $0) })
+      let rows = try Dictionary(uniqueStoredRows: publications.map { ($0.attachmentID, $0) })
       let publishedMetadata = publications.compactMap { row -> (UUID, CloudAttachmentMetadataValue)? in
         guard row.lifecycle.isPayloadAccepted,
           case .fetched(let base?)? = resolveMetadata(row.metadataIdentity, row.metadataShadowData, nil),
@@ -592,7 +592,7 @@ private extension SwiftDataSnipLibrary {
         else { return nil }
         return (row.attachmentID, base)
       }
-      let previous = Dictionary(uniqueKeysWithValues: publishedMetadata)
+      let previous = try Dictionary(uniqueStoredRows: publishedMetadata)
       guard !legacyOrderSnips.contains(snipID), previous.count == publications.count,
         references.allSatisfy({ previous[$0.attachmentID] != nil })
       else {

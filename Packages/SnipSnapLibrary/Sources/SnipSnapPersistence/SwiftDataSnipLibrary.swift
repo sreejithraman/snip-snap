@@ -69,6 +69,8 @@ enum SnipStoreUse {
   case reusedRead
   /// A full read that builds a SwiftData object for every row.
   case objectRead
+  /// A check that every row in every table has its own ID.
+  case rowCheck
 
   @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
 }
@@ -100,7 +102,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
   var reader: StoredLibraryReader?
-  private let reuse: LibraryReadReuse?
+  let reuse: LibraryReadReuse?
   private let heldDeletes: HeldCloudDeletes
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
@@ -306,6 +308,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       reader = nil
       diagnostics.record(
         .failure(operation: "library.fast_read", error: error, visibility: .background))
+      if (try? StoredLibraryReader(container: container).rowDamage()) == .missingID {
+        throw SnipLibraryError.invalidStore
+      }
       return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
     }
     let loaded = LoadedStore(
@@ -521,7 +526,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
       )
     }
-    let context = Self.makeContext(container: container)
+    // The read above refuses a missing ID in every other table a change uses.
+    let context = try libraryContext(container: container, reading: [
+      StoredLibraryMetadataRecord.self, StoredCloudStagedBatch.self,
+      StoredCloudAttachmentPublication.self,
+    ])
     try requireContentWritesAllowed(context: context)
     knownAttachmentPaths.merge(
       loaded.rows.attachments.map { ($0.id, $0.relativePath) },
@@ -567,7 +576,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         try Self.applyChanges(from: loaded, to: state, context: context)
         try afterMutationBeforeSave()
         try lock.check()
-        try context.save()
+        try save(context)
       }
     } catch {
       context.rollback()
@@ -597,7 +606,17 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private func pruneAttachmentFiles(
     retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
   ) {
-    guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context) else { return }
+    // Reads leave out a review or file record without its text, and its file would look unused.
+    let records = Set([
+      Schema.entityName(for: StoredCloudRecoveryEvent.self),
+      Schema.entityName(for: StoredAttachmentRecord.self),
+    ])
+    guard let container,
+      (try? checkRows(container: container) {
+        try $0.hasIncompleteRow(in: records, type: .stringAttributeType)
+      }) == false,
+      let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context)
+    else { return }
     // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only
     // removes records that a snip used, so these are still stored.
     let linkedIDs = Set(loaded.state.snips.flatMap(\.attachments).map(\.id))

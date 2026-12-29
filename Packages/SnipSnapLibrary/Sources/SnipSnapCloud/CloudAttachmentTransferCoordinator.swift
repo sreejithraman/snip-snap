@@ -133,7 +133,8 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
         )
       } catch {
         didSweepCache = false
-        throw error
+        // Damage stops the sweep, which deletes files, but files can still be opened.
+        guard [.invalidStore, .storeUnavailable].contains(error as? SnipLibraryError) else { throw error }
       }
     }
     return try await library.touchCloudAttachmentCache(
@@ -258,7 +259,7 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
 
   package func transferStates() async throws -> [UUID: CloudAttachmentTransferState] {
     let snapshot = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
-    return Dictionary(uniqueKeysWithValues: snapshot.publications.map {
+    return try Dictionary(uniqueStoredRows: snapshot.publications.map {
       ($0.metadata.attachmentID, $0.transferState)
     })
   }

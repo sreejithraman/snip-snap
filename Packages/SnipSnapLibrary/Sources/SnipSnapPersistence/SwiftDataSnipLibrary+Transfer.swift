@@ -16,11 +16,11 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try copyContext(container: container).context
     let attachmentData = try readTransferAttachments(in: current.snips, lock: lock) {
       try Data(contentsOf: $0)
     }
-    let transferMetadata = try Self.transferMetadata(context: context)
+    let transferMetadata = try Self.transferMetadata(context: context, allowingRepeatedRows: true)
     let requests = try context.fetch(FetchDescriptor<StoredRequestRecord>())
     return SnipLibraryTransferSnapshot(
       revision: revision,
@@ -40,11 +40,11 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try copyContext(container: container).context
     let files = try readTransferAttachments(in: current.snips, lock: lock) {
       (url: $0, digest: try AttachmentFileIO.digest(at: $0))
     }
-    let transferMetadata = try Self.transferMetadata(context: context)
+    let transferMetadata = try Self.transferMetadata(context: context, allowingRepeatedRows: true)
     return SnipLibraryTransferSnapshot(
       revision: revision,
       snips: current.snips,
@@ -90,10 +90,10 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try copyContext(container: container).context
     context.insert(StoredRequestRecord(id: transitionID))
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func acceptedAttachmentMetadataShadows(
@@ -102,7 +102,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try copyContext(container: container).context
     let shadows = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey.rawValue, context: context)
       .reduce(into: [UUID: Data]()) { $0[$1.attachmentID] = $1.metadataShadowData }
     try lock.check()
@@ -115,7 +115,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try copyContext(container: container).context
     try requireContentWritesAllowed(context: context)
     let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
     let currentSnips = loaded.state.allSnips(sortMode: .manual)
@@ -205,7 +205,7 @@ extension SwiftDataSnipLibrary {
       }
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
       seenRequestIDs = state.seenRequestIDs
       lastKnownState = state
       rememberAttachments(in: state)
@@ -245,7 +245,7 @@ extension SwiftDataSnipLibrary {
   }
 
   static func transferMetadata(
-    context: ModelContext
+    context: ModelContext, allowingRepeatedRows: Bool = false
   ) throws -> (
     opaqueSyncStateDigest: Data,
     opaqueSyncStatePayload: Data
@@ -253,7 +253,7 @@ extension SwiftDataSnipLibrary {
     let bases = try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).sorted(
       by: { ($0.namespaceKey, $0.id) < ($1.namespaceKey, $1.id) }
     )
-    let bundle = try CloudDormantAcceptedBaseBundle(entries: bases.map { base in
+    let entries = try bases.map { base in
       guard let kind = CloudEntityKind(rawValue: base.kind) else {
         throw SnipLibraryError.invalidStore
       }
@@ -267,7 +267,10 @@ extension SwiftDataSnipLibrary {
         ),
         payload: base.payload
       )
-    }).encoded()
+    }
+    let bundle = try (allowingRepeatedRows
+      ? CloudDormantAcceptedBaseBundle(storedRows: entries)
+      : CloudDormantAcceptedBaseBundle(entries: entries)).encoded()
     return (Data(SHA256.hash(data: bundle)), bundle)
   }
 

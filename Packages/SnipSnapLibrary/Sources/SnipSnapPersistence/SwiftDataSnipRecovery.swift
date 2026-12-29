@@ -44,7 +44,7 @@ extension SwiftDataSnipLibrary {
   static func updateRecoveryAttachmentPaths(
     events: [StoredCloudRecoveryEvent], context: ModelContext
   ) throws {
-    let paths = Dictionary(uniqueKeysWithValues:
+    let paths = try Dictionary(uniqueStoredRows:
       try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0.relativePath) })
     try updateRecoveryAttachments(events: events) { attachment in
       guard let path = paths[attachment.id] else { return }
@@ -87,7 +87,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let reviews = try Self.recoveryReviews(namespaceKey: namespaceKey, context: context)
     let keys = Set(reviews.map(\.conflictKey))
     let keysByID = Dictionary(uniqueKeysWithValues: keys.map {
@@ -114,7 +114,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     try copyFiles(ofPending: reviews, from: sourceRoot, context: context)
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for conflict in conflicts {
@@ -125,7 +125,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// A pending review can hold the only use of a file, which the library transfer then leaves behind.
@@ -172,7 +172,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let reviewed = Set(try Self.recoveryReviews(namespaceKey: namespaceKey.rawValue, context: context)
       .map { StoredCloudFullConflict.key(namespaceKey: namespaceKey.rawValue, conflictKey: $0.conflictKey) })
     return try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
@@ -183,6 +183,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
+    // Snips are shown with this, so damage in other tables must not stop it.
     let context = Self.makeContext(container: container)
     let reviews = try Self.recoveryReviews(namespaceKey: scope.rawValue, context: context)
       .map(\.recovery)
@@ -197,8 +198,8 @@ extension SwiftDataSnipLibrary {
     let pendingSnipIDs = Set(snips.filter { $0.state == .pending }.map(\.currentSnipID))
     let waiting = try Self.waitingChanges(
       snipIDs: pendingSnipIDs, namespaceKey: scope.rawValue, skipsDamage: true, context: context)
-    let current = waiting.isEmpty
-      ? [] : try Self.load(context: context, seenRequestIDs: seenRequestIDs).state.snips
+    // SwiftData would crash on a snip without an ID. Opening the library reports that damage.
+    let current = waiting.isEmpty ? [] : (try? readSaved(container: container))?.state.snips ?? []
     return SnipRecoverySnapshot(
       pendingSnips: snips.filter { $0.state == .pending }.sorted {
         $0.id.uuidString < $1.id.uuidString
@@ -233,26 +234,36 @@ extension SwiftDataSnipLibrary {
     do {
       let lock = try SnipStoreFileLock(url: lockURL)
       defer { withExtendedLifetime(lock) {} }
-      let context = Self.makeContext(container: container)
-      guard let event = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-        .first(where: {
-          $0.namespaceKey == scope.rawValue && $0.eventKey == Self.recoveryEventKey(id)
-        })
-      else { throw SnipLibraryError.recoveryNotFound }
+      // Turning sync off waits for this choice, so damage elsewhere in the sync tables can't stop it.
+      let context = try libraryContext(container: container)
+      let events = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>()).filter {
+        $0.namespaceKey == scope.rawValue && $0.eventKey == Self.recoveryEventKey(id)
+      }
+      guard let event = events.first else { throw SnipLibraryError.recoveryNotFound }
+      guard events.allSatisfy({ $0.payload == event.payload }) else { throw SnipLibraryError.invalidStore }
       let review = try Self.recoveryReview(from: event)
       guard review.recovery.id == id else { throw SnipLibraryError.recoveryChanged }
       let conflictID = StoredCloudFullConflict.key(
         namespaceKey: scope.rawValue,
         conflictKey: review.conflictKey
       )
-      guard let conflict = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
-        .first(where: { $0.id == conflictID })
-      else { throw SnipLibraryError.recoveryChanged }
+      let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
+        .filter { $0.id == conflictID }
+      guard let conflict = conflicts.first else { throw SnipLibraryError.recoveryChanged }
+      guard conflicts.allSatisfy({
+        $0.kind == conflict.kind && $0.domainID == conflict.domainID && $0.format == conflict.format
+          && $0.payload == conflict.payload
+      }) else { throw SnipLibraryError.invalidStore }
 
       let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
       var state = loaded.state
       var waiting: WaitingSnipChange?
       if case .snip(let recovery) = review.recovery {
+        // A waiting change without a required value looks as if nothing waits.
+        let entity = Schema.entityName(for: StoredCloudEntityRecord.self)
+        guard try !checkRows(container: container, {
+          try $0.hasIncompleteRow(in: [entity], domainID: recovery.currentSnipID)
+        }) else { throw SnipLibraryError.invalidStore }
         waiting = try Self.waitingChanges(
           snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, skipsDamage: false,
           context: context
@@ -313,20 +324,21 @@ extension SwiftDataSnipLibrary {
 
       try Self.validate(state)
       try Self.applyChanges(from: loaded, to: state, context: context)
-      context.delete(conflict)
+      for conflict in conflicts { context.delete(conflict) }
       if let promotedReview {
-        event.payload = try Self.recoveryReviewData(
+        let payload = try Self.recoveryReviewData(
           StoredSnipRecoveryReview(
             conflictKey: review.conflictKey,
             recovery: .snip(promotedReview)
           )
         )
+        for event in events { event.payload = payload }
       } else {
-        context.delete(event)
+        for event in events { context.delete(event) }
       }
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
       seenRequestIDs = state.seenRequestIDs
       lastKnownState = state
       rememberAttachments(in: state)
@@ -446,6 +458,7 @@ extension SwiftDataSnipLibrary {
         $0.namespaceKey == namespaceKey && $0.eventKey.hasPrefix(recoveryReviewPrefix)
       }
       .map(recoveryReview(from:))
+      .reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
   }
 
   /// Keeping both versions of a conflict adds the recovered snip, whose files the current snip

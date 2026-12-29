@@ -77,8 +77,8 @@ struct CloudFullBatchPlanner {
     rawBatchData: Data
   ) throws -> CloudFullBatchCommit {
     let allAccepted = stored.readyEntities + stored.deferredEntities
-    let byReference = Dictionary(uniqueKeysWithValues: allAccepted.map { ($0.reference, $0) })
-    let byIdentity = Dictionary(uniqueKeysWithValues: allAccepted.map { ($0.identity, $0) })
+    let byReference = try Dictionary(uniqueStoredRows: allAccepted.map { ($0.reference, $0) })
+    let byIdentity = try Dictionary(uniqueStoredRows: allAccepted.map { ($0.identity, $0) })
     let localReferences = Set(local.snips.map { CloudEntityReference(kind: .snip, domainID: $0.id) })
       .union(local.lists.map { CloudEntityReference(kind: .list, domainID: $0.id) })
     let blockedReplayIDs = recovery.unpreparedRecordIDs
@@ -87,7 +87,7 @@ struct CloudFullBatchPlanner {
     let unknownByIdentity = Dictionary(uniqueKeysWithValues: unknownBases.values.map { ($0.identity, $0) })
     var items: [CloudFullBatchItem] = []
     let normalized = try normalize(batch, outbound: outbound, rawBatchData: rawBatchData)
-    let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
+    let publications = try Dictionary(uniqueStoredRows: attachmentStorage.publications.map {
       ($0.metadata.attachmentID, $0)
     })
     let snipWasRemovedHere = { (snipID: UUID) -> Bool in
@@ -123,7 +123,7 @@ struct CloudFullBatchPlanner {
     var movedByDeletedList: [UUID: [UUID]] = [:]
     var recoveryReviews: [CloudRecoveryReviewInput] = []
     var settledDeleteIdentities: [CloudTextStorageIdentity] = []
-    let pendingDeletes = Dictionary(uniqueKeysWithValues:
+    let pendingDeletes = try Dictionary(uniqueStoredRows:
       stored.pendingDeletes.map { ($0.reference, $0) }
     )
     // Without a readable base nothing shows that iCloud still holds the version deleted here, so

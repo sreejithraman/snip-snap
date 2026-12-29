@@ -66,6 +66,7 @@ package final class LibraryReadCache: Sendable {
   }
 
   private let entry = Mutex<Entry?>(nil)
+  private let intactRows = Mutex<StoreFileRevision?>(nil)
 
   package init() {}
 
@@ -80,6 +81,15 @@ package final class LibraryReadCache: Sendable {
   func keep(_ loaded: SwiftDataSnipLibrary.LoadedStore, isPrepared: Bool) {
     guard loaded.revision != nil else { return }
     entry.withLock { $0 = Entry(loaded: loaded, isPrepared: isPrepared) }
+  }
+
+  /// Whether these exact files were checked and every row has its own ID.
+  func hasIntactRows(at revision: StoreFileRevision?) -> Bool {
+    revision != nil && intactRows.withLock { $0 } == revision
+  }
+
+  func keepIntactRows(at revision: StoreFileRevision?) {
+    intactRows.withLock { $0 = revision }
   }
 }
 

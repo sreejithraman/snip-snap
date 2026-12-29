@@ -208,7 +208,7 @@ extension CloudFullSyncPersistence {
       )
       throw CloudSyncIssueError(.appDataIssue)
     }
-    let accepted = Dictionary(uniqueKeysWithValues:
+    let accepted = try Dictionary(uniqueStoredRows:
       acceptedValues.map { ($0.reference, $0) }
     )
     let conflicted = Set(stored.conflicts.map(\.reference))
@@ -271,7 +271,7 @@ extension CloudFullSyncPersistence {
         : nil
     }
     try await library.stageCloudPendingDeletes(namespaceKey: namespaceKey, values: newlyDeleted)
-    var pendingDeletes = Dictionary(uniqueKeysWithValues:
+    var pendingDeletes = try Dictionary(uniqueStoredRows:
       stored.pendingDeletes.map { ($0.reference, $0) }
     )
     for value in newlyDeleted {
