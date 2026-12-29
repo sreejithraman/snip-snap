@@ -687,9 +687,10 @@ final class IOSAppModel {
 
     @discardableResult
     func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
-        await withUserMutation { _ in
+        let expectation = recoveryExpectation(for: id)
+        return await withUserMutation { _ in
             do {
-                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice, expectation: expectation)
                 // Saving another choice doesn't explain why the failed one is still pending.
                 if resolved, id == unsavedRecoveryID { clearFailure(for: Self.recoveryChoice) }
                 return resolved

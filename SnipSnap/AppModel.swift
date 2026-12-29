@@ -780,10 +780,11 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
-        await withCommandLock {
+        let expectation = recoveryExpectation(for: id)
+        return await withCommandLock {
             guard editingID == nil else { return false }
             do {
-                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice, expectation: expectation)
                 if resolved { recoveryChoiceSaved(id) }
                 return resolved
             } catch {

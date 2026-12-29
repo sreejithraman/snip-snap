@@ -276,19 +276,28 @@ extension SwiftDataSnipLibrary {
           conflict.kind == CloudEntityKind.snip.rawValue,
           conflict.domainID == recovery.currentSnipID
         else { throw SnipLibraryError.recoveryChanged }
+        let index = state.snips.firstIndex { $0.id == recovery.currentSnipID }
+        // The review showed the waiting version as current, so settle from it, not from the text it
+        // replaces. Its list isn't here yet, so the snip can't move there.
+        if let waiting, let index {
+          Self.apply(
+            waiting.applied(to: state.snips[index]),
+            fields: recovery.conflictingFields.subtracting([.placement]),
+            to: &state.snips[index], state: state)
+        }
         try Self.resolve(
           recovery,
           choice: choice,
           state: &state,
           promotedReview: &promotedReview
         )
-        switch choice {
-        case .useRecovered, .editSnip:
-          if let chosen = state.snips.first(where: { $0.id == recovery.currentSnipID }) {
-            try waiting?.keep(recovery.conflictingFields, of: chosen)
+        if let waiting, let settled = state.snips.first(where: { $0.id == recovery.currentSnipID }) {
+          var fields = recovery.conflictingFields
+          switch choice {
+          case .keepCurrent, .keepBoth: fields.remove(.placement)
+          case .useRecovered, .editSnip, .editList: break
           }
-        case .keepCurrent, .keepBoth, .editList:
-          break
+          try waiting.settle(fields, as: settled)
         }
       case .list(let recovery):
         guard conflict.kind == CloudEntityKind.list.rawValue,
@@ -494,17 +503,22 @@ extension SwiftDataSnipLibrary {
     snipIDs: Set<UUID>, namespaceKey: String, context: ModelContext
   ) throws -> [UUID: WaitingSnipChange] {
     guard !snipIDs.isEmpty else { return [:] }
-    let snipKind = CloudEntityKind.snip.rawValue
+    // Matches on the row ID, because reading a missing `domainID` from a damaged row crashes.
+    let snipIDsByRow = Dictionary(uniqueKeysWithValues: snipIDs.map {
+      (StoredCloudEntityRecord.domainKey(
+        namespaceKey: namespaceKey, reference: CloudEntityReference(kind: .snip, domainID: $0)), $0)
+    })
+    let rowIDs = Array(snipIDsByRow.keys)
     let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
-      predicate: #Predicate { $0.namespaceKey == namespaceKey && $0.kind == snipKind && $0.isDeferred }
+      predicate: #Predicate { rowIDs.contains($0.id) && $0.isDeferred }
     ))
     return try rows.reduce(into: [:]) { result, row in
-      guard snipIDs.contains(row.domainID), let data = row.deferredMutationData else { return }
+      guard let snipID = snipIDsByRow[row.id], let data = row.deferredMutationData else { return }
       let stored = try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
       guard case .exactSnip(let before) = stored.precondition,
         case .upsertSnip(let incoming) = stored.mutation
       else { return }
-      result[row.domainID] = WaitingSnipChange(
+      result[snipID] = WaitingSnipChange(
         row: row, stored: stored, before: before, incoming: incoming)
     }
   }
@@ -534,30 +548,37 @@ private struct WaitingSnipChange {
     return result
   }
 
-  /// Puts the chosen values in the change, so that the list's arrival can't replace them.
-  func keep(_ fields: Set<RecoveredSnipField>, of chosen: Snip) throws {
-    let keepsDone = fields.contains(.done)
-    let keepsPlacement = fields.contains(.placement)
+  /// Makes the change agree with the settled values, so that the list's arrival can't replace them.
+  /// Both sides of it change, so that a later edit still counts as an edit.
+  func settle(_ fields: Set<RecoveredSnipField>, as settled: Snip) throws {
     row.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
-      precondition: stored.precondition,
-      mutation: .upsertSnip(CloudLocalSnipMutation(
-        snipID: incoming.snipID,
-        requestID: incoming.requestID,
-        createdAt: incoming.createdAt,
-        updatedAt: max(incoming.updatedAt, chosen.updatedAt),
-        content: fields.contains(.text) ? chosen.content : incoming.content,
-        origin: incoming.origin,
-        source: fields.contains(.source) ? chosen.source : incoming.source,
-        listID: keepsPlacement ? chosen.listID : incoming.listID,
-        isDone: keepsDone ? chosen.isDone : incoming.isDone,
-        doneAt: keepsDone ? chosen.doneAt : incoming.doneAt,
-        pinnedAt: incoming.pinnedAt,
-        orderKey: keepsPlacement ? chosen.manualSortKey : incoming.orderKey
-      )),
+      precondition: .exactSnip(before.replacing(fields, from: settled)),
+      mutation: .upsertSnip(incoming.replacing(fields, from: settled)),
       wasMaterializedBeforeDeferral: stored.wasMaterializedBeforeDeferral,
       hasUnresolvedLegacyAbsence: stored.hasUnresolvedLegacyAbsence,
       graphRepair: stored.graphRepair
     ))
     row.localRevision += 1
+  }
+}
+
+private extension CloudLocalSnipMutation {
+  func replacing(_ fields: Set<RecoveredSnipField>, from snip: Snip) -> Self {
+    let takesDone = fields.contains(.done)
+    let takesPlacement = fields.contains(.placement)
+    return Self(
+      snipID: snipID,
+      requestID: requestID,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      content: fields.contains(.text) ? snip.content : content,
+      origin: origin,
+      source: fields.contains(.source) ? snip.source : source,
+      listID: takesPlacement ? snip.listID : listID,
+      isDone: takesDone ? snip.isDone : isDone,
+      doneAt: takesDone ? snip.doneAt : doneAt,
+      pinnedAt: pinnedAt,
+      orderKey: takesPlacement ? snip.manualSortKey : orderKey
+    )
   }
 }

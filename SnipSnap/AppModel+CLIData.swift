@@ -68,9 +68,8 @@ extension AppModel {
                     editedSnip: editedSnip, editedList: editedList)
                 let expectation: SnipRecoveryExpectation
                 switch record.record {
-                case .snip(let recovered):
-                    expectation = .init(record: record.record,
-                        currentSnip: recovery.currentSnip(for: recovered, in: archive.snips))
+                case .snip:
+                    expectation = .init(record: record.record, currentSnip: record.currentSnip)
                 case .list(let recovered):
                     expectation = .init(record: record.record,
                         currentList: archive.lists.first { $0.id == recovered.currentListID })

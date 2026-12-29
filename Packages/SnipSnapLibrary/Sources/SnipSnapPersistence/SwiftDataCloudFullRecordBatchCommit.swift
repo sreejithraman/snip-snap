@@ -231,7 +231,10 @@ extension SwiftDataSnipLibrary {
           acceptedItems.append(item)
           continue
         }
-        let exactReplay = current.matches(item.accepted, isDeferred: current.isDeferred)
+        // Settling a review changes a waiting change but not the accepted record.
+        let changesWaitingSnip = current.isDeferred && item.localMutation != .none
+        let exactReplay = !changesWaitingSnip
+          && current.matches(item.accepted, isDeferred: current.isDeferred)
         if !exactReplay {
           guard item.expectedLocalRevision == current.localRevision,
             item.expectedSystemFields == current.systemFields

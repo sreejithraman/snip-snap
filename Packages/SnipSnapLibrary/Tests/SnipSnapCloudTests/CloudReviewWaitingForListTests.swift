@@ -79,6 +79,84 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     XCTAssertEqual(settled, .empty)
   }
 
+  func testTheReviewSurvivesARestart() async throws {
+    let waiting = try await makeWaitingReview()
+    let reopened = try makeDevice(waiting.second.url, server: waiting.server)
+    let recovery = try await reopened.library.recoverySnapshot(in: scope)
+    let library = try await reopened.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(recovery.pendingSnips, [waiting.review])
+    XCTAssertEqual(recovery.currentSnip(for: waiting.review, in: library.snips)?.content, theirs)
+
+    _ = try await reopened.library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+    try await reopened.store.applyStaged(try await stageList(waiting))
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+  }
+
+  func testTheChoiceReachesADeviceThatGotTheListFirst() async throws {
+    let waiting = try await makeWaitingReview()
+    let thirdURL = waiting.second.url.deletingLastPathComponent().appendingPathComponent("third.store")
+    let third = try makeDevice(thirdURL, server: waiting.server)
+    try await sync(third)
+    let before = try await third.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(before.snips.map(\.content), [theirs])
+    XCTAssertEqual(before.snips.map(\.listID), [waiting.listID])
+
+    try await settle(waiting, choice: .useRecovered, arrival: .listAlone)
+    try await assertTexts([mine], in: waiting)
+    try await sync(third)
+    let after = try await third.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(after.snips.map(\.content), [mine])
+    XCTAssertEqual(after.snips.map(\.listID), [waiting.listID])
+  }
+
+  func testKeepCurrentShowsTheOtherDevicesVersionRightAway() async throws {
+    let waiting = try await makeWaitingReview()
+    let settled = try await waiting.second.library.resolveRecovery(
+      waiting.review.id, in: scope, choice: .keepCurrent)
+    XCTAssertEqual(settled.snips.map(\.content), [theirs])
+    XCTAssertEqual(settled.snips.map(\.listID), [SnipList.inbox.id], "The snip can't move until its list is here")
+  }
+
+  func testKeepBothShowsBothVersionsRightAway() async throws {
+    let waiting = try await makeWaitingReview()
+    let settled = try await waiting.second.library.resolveRecovery(
+      waiting.review.id, in: scope, choice: .keepBoth)
+    XCTAssertEqual(settled.snips.map(\.content).sorted(), [theirs, mine].sorted())
+  }
+
+  func testAnEditBackToTheFirstTextAfterAChoiceIsKept() async throws {
+    let waiting = try await makeWaitingReview()
+    _ = try await waiting.second.library.resolveRecovery(
+      waiting.review.id, in: scope,
+      choice: .editSnip(Snip(content: "both, combined", origin: .quickEntry)))
+    try await edit(waiting.snipID, to: mine, on: waiting.second)
+    try await waiting.second.store.applyStaged(try await stageList(waiting))
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+  }
+
+  /// Another edit reaches this device after the review was shown.
+  func testAChoiceIsRefusedWhenANewerVersionArrived() async throws {
+    let waiting = try await makeWaitingReview()
+    let library = try await waiting.second.library.checkedSnapshot(sortedBy: .manual)
+    let shown = try await waiting.second.library.recoverySnapshot(in: scope)
+      .currentSnip(for: waiting.review, in: library.snips)
+    try await edit(waiting.snipID, to: "typed later", on: waiting.first)
+    try await sync(waiting.first)
+    await waiting.second.transport.failNextFetchedItem(waiting.listRecord.id, failure: .networkUnavailable)
+    try? await waiting.second.coordinator.fetchRemote()
+
+    do {
+      _ = try await waiting.second.library.resolveRecovery(
+        waiting.review.id, in: scope, choice: .useRecovered,
+        expectation: SnipRecoveryExpectation(record: .snip(waiting.review), currentSnip: shown))
+      XCTFail("The choice was made against an older version")
+    } catch SnipLibraryError.recoveryChanged {}
+    let reviews = try await waiting.second.library.recoverySnapshot(in: scope).pendingSnips
+    XCTAssertEqual(reviews, [waiting.review])
+  }
+
   func testAnEditMadeWhileWaitingIsTheCurrentVersion() async throws {
     let waiting = try await makeWaitingReview()
     try await edit(waiting.snipID, to: "typed while waiting", on: waiting.second)
@@ -95,6 +173,7 @@ final class CloudReviewWaitingForListTests: XCTestCase {
   func testAChoiceMadeAfterTheListIsStagedIsKept() async throws {
     let waiting = try await makeWaitingReview()
     let arrival = try await stageList(waiting)
+    try await matchStagedSnipToStoredRecord(waiting)
     _ = try await waiting.second.library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
     try await waiting.second.store.applyStaged(arrival)
     try await syncAll(waiting)
@@ -146,6 +225,25 @@ final class CloudReviewWaitingForListTests: XCTestCase {
       engineState: try await waiting.second.store.loadEngineState())
     try await waiting.second.store.stage(.fetched(batch))
     return batch.id
+  }
+
+  /// Encoding can order keys differently each time. Equal bytes are the case where the commit could
+  /// take the staged plan for one it already applied.
+  private func matchStagedSnipToStoredRecord(_ waiting: Waiting) async throws {
+    let library = waiting.second.library
+    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
+    let row = try XCTUnwrap(stored.deferredEntities.first { $0.reference.domainID == waiting.snipID })
+    let batches = try await waiting.second.store.stagedBatches()
+    let batch = try XCTUnwrap(batches.first)
+    let index = try XCTUnwrap(batch.items.firstIndex { $0.accepted.reference == row.reference })
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch))
+    var json = try XCTUnwrap(encoded as? [String: Any])
+    var items = try XCTUnwrap(json["items"] as? [[String: Any]])
+    items[index]["accepted"] = try JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(CloudFullSyncPersistence.acceptedInput(row)))
+    json["items"] = items
+    try await library.replaceStagedCloudFullBatch(JSONDecoder().decode(
+      CloudFullBatchCommit.self, from: JSONSerialization.data(withJSONObject: json)))
   }
 
   private func syncAll(_ waiting: Waiting) async throws {

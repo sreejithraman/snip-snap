@@ -1091,6 +1091,32 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testAChoiceIsRefusedWhenTheCurrentVersionChangedSinceItWasShown() async throws {
+        let current = Snip(content: "Shown", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Typed here", origin: .quickEntry),
+            conflictingFields: [.text]
+        )
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            recoveryScope: SnipRecoveryScope("changed-review")
+        )
+        await model.reload()
+        await library.replaceText("Arrived since", for: current.id)
+
+        let refused = await model.resolveRecovery(recovered.id, choice: .useRecovered)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(model.currentSnip(for: recovered)?.content, "Arrived since")
+        XCTAssertEqual(model.pendingRecoveredSnips, [recovered])
+
+        let resolved = await model.resolveRecovery(recovered.id, choice: .useRecovered)
+        XCTAssertTrue(resolved)
+    }
+
+    @MainActor
     func testRecoveryReviewLoadsScopedAttentionRefreshesAndResolves() async throws {
         let namespace = ICloudSyncNamespaceBinding(
             scope: "private",
