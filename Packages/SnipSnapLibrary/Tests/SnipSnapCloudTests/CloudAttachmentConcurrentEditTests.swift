@@ -502,20 +502,7 @@ extension CloudAttachmentTransferTests {
     try JSONSnipArchiveTransfer.write(try await owner.library.archive(), to: backup)
     _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
     try await peer.sync.sendPendingUntilSettled()
-    let relaunched = try reopened(owner)
-    try await relaunched.store.prepareInitialFetch()
-    try await relaunched.transport.start(state: nil)
-    let fetched = try await relaunched.transport.fetch(scope: .all)
-    // iCloud omits deleted records from a full fetch instead of reporting them.
-    let complete = CloudFetchedBatch(
-      id: fetched.id,
-      items: fetched.items.filter { if case .deleted = $0 { false } else { true } },
-      databaseEvents: fetched.databaseEvents, zoneEvents: fetched.zoneEvents,
-      engineState: fetched.engineState, isInitialFetch: true
-    )
-    try await relaunched.store.stage(.fetched(complete), outbound: nil)
-    try await relaunched.store.applyStaged(complete.id)
-    try await relaunched.transport.confirmApplied(complete.id)
+    let relaunched = try await refetchEverything(on: owner)
     for client in [relaunched, peer, relaunched, peer] { try await client.sync.fetchThenSend() }
 
     for client in [relaunched, peer] {
@@ -529,6 +516,26 @@ extension CloudAttachmentTransferTests {
     try await relaunched.sync.sendPendingUntilSettled()
     try await peer.sync.fetchRemote()
     try await assertAttachments(["a.txt", "b.txt"], on: [relaunched, peer])
+  }
+
+  /// The merge is only half uploaded: the original snip is gone, and its files haven't moved yet.
+  func testFilesSurviveRefetchingEverythingDuringAPeersMerge() async throws {
+    let (owner, peer, first, second) = try await makeSyncedPairWithTwoAttachments()
+    defer { try? FileManager.default.removeItem(at: owner.root) }
+    let otherID = try await addSyncedSnip(on: peer, sharedWith: owner)
+    try await keepAttachments(
+      [second.metadata.attachmentID, first.metadata.attachmentID], ofSnip: owner.snipID, in: owner.library)
+    try await owner.sync.sendPendingUntilSettled()
+    _ = try await peer.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+    try await peer.sync.sendOneBatch()
+    let relaunched = try await refetchEverything(on: owner)
+    try await peer.sync.sendPendingUntilSettled()
+    for client in [relaunched, peer, relaunched, peer] { try await client.sync.fetchThenSend() }
+
+    for client in [relaunched, peer] {
+      let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(settled.snips.map { Set($0.attachments.map(\.fileName)) }, [["a.txt", "b.txt"]])
+    }
   }
 
   /// The file changes on disk after its position save leaves, before sync next reads the file.
@@ -580,6 +587,25 @@ extension CloudAttachmentTransferTests {
     let published = try await snapshot(owner.library, owner.namespace)
     let order = published.publications.sorted { $0.metadata.position < $1.metadata.position }
     return (owner, peer, try XCTUnwrap(order.first), try XCTUnwrap(order.last))
+  }
+
+  /// Relaunches with no sync state, and fetches the whole zone.
+  private func refetchEverything(on client: AttachmentClient) async throws -> AttachmentClient {
+    let relaunched = try reopened(client)
+    try await relaunched.store.prepareInitialFetch()
+    try await relaunched.transport.start(state: nil)
+    let fetched = try await relaunched.transport.fetch(scope: .all)
+    // iCloud omits deleted records from a full fetch instead of reporting them.
+    let complete = CloudFetchedBatch(
+      id: fetched.id,
+      items: fetched.items.filter { if case .deleted = $0 { false } else { true } },
+      databaseEvents: fetched.databaseEvents, zoneEvents: fetched.zoneEvents,
+      engineState: fetched.engineState, isInitialFetch: true
+    )
+    try await relaunched.store.stage(.fetched(complete), outbound: nil)
+    try await relaunched.store.applyStaged(complete.id)
+    try await relaunched.transport.confirmApplied(complete.id)
+    return relaunched
   }
 
   /// Sends part of the pending work as its own batch, and applies the reply.

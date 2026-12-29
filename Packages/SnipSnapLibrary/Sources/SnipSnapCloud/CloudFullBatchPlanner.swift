@@ -241,6 +241,18 @@ struct CloudFullBatchPlanner {
           incomingParents: incomingParents
         )
         items.append(plan.item)
+        if cleanInitialFetch, case .removeSnip(let snipID) = plan.item.localMutation {
+          // A complete inventory omits deleted files too, and nothing later will report them.
+          let files = local.snips.first { $0.id == snipID }?.attachments ?? []
+          attachmentTransitions += files.compactMap { file in
+            guard let publication = publications[file.id], publication.metadataAccepted,
+              publication.metadata.snipID == snipID
+            else { return nil }
+            let fileID = CloudAttachmentRecordCodec.recordID(publication.metadataIdentity)
+            guard !observedIDs.contains(fileID), !blockedReplayIDs.contains(fileID) else { return nil }
+            return .remoteMetadataDeleted(metadataIdentity: publication.metadataIdentity)
+          }
+        }
         if pendingDeletes[accepted.reference]?.identity == accepted.identity {
           settledDeleteIdentities.append(accepted.identity)
         }
