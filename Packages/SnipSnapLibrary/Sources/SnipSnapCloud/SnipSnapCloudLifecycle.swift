@@ -79,6 +79,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private let operationGate: CloudCollectionOperationGate
   private let automaticResultHandler: @Sendable (SnipSnapCloudSyncResult) -> Void
   private var persistence: SwiftDataSyncModePersistence?
+  /// Sync mode already held the library at launch, but its setup failed.
+  private let setupFailedAtLaunch: Bool
   private var collectionCoordinator: CloudCollectionCoordinator?
   private var collectionOwnerID: UUID?
 
@@ -102,6 +104,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     self.attachmentCacheRootURL = attachmentCacheRootURL
     self.sourceLibrary = sourceLibrary
     persistence = syncModeStore?.persistence
+    setupFailedAtLaunch = syncModeStore == nil
+      && SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL)
     self.cloudScope = cloudScope
     self.accountLineage = accountLineage
     self.accountStateSource = accountStateSource
@@ -408,7 +412,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func disableICloudSync(_ choice: SyncedContentDisableChoice) async throws {
-    guard let persistence else { return }
+    guard let persistence = try persistenceRetryingSetup() else { return }
     do {
       try await disableICloudSync(choice, persistence: persistence)
     } catch {
@@ -529,6 +533,7 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private func persistenceRetryingSetup() throws -> SwiftDataSyncModePersistence? {
     if let persistence { return persistence }
     guard SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
+      if setupFailedAtLaunch { throw SnipLibraryError.storeUnavailable }
       return nil
     }
     guard let opened = try? SwiftDataSyncModePersistence(
@@ -572,8 +577,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   private func modePersistenceAndImportedSource() async throws -> SwiftDataSyncModePersistence {
     let value: SwiftDataSyncModePersistence
-    if let persistence {
-      value = persistence
+    if let opened = try persistenceRetryingSetup() {
+      value = opened
     } else {
       value = try SwiftDataSyncModePersistence(
         rootURL: rootURL,

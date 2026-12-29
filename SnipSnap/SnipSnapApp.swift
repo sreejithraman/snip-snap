@@ -484,6 +484,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                     try await deviceModel.replaceLibraryIfReadable(
                         try await cloudSyncSession.unreadActiveLibrary()
                     )
+                    syncedContentSettings.showActiveSync()
                 } else {
                     try await deviceModel.reloadIfReadable()
                 }
