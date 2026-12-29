@@ -468,25 +468,31 @@ public actor SnipCLIRequestStore {
     let processingURL = paths.processingURL(id)
     if let processing = try readProcessing(at: processingURL),
       processing.fingerprint != receipt?.requestFingerprint {
+      try Self.requireID(id, matches: processing.requestID)
       return .processing(processing, processingURL)
     }
     let pendingURL = paths.pendingURL(id)
-    if let pending = try readRequest(at: pendingURL) { return .pending(pending, pendingURL) }
+    if let pending = try readRequest(at: pendingURL) {
+      try Self.requireID(id, matches: pending.requestID)
+      return .pending(pending, pendingURL)
+    }
     return .missing
   }
 
   private func readReceipt(_ id: UUID) throws -> SnipCLIReceipt? {
     let url = paths.receiptURL(id)
     guard let status = try Self.fileStatus(at: url) else { return nil }
-    guard status.isRegularFile else { throw Self.damagedReceipt("The receipt is not a regular file.") }
+    guard status.isRegularFile else { throw Self.damaged("The receipt is not a regular file.") }
     let receipt = try Self.decoder.decode(SnipCLIReceipt.self, from: readFile(url))
-    guard receipt.requestID == id else {
-      throw Self.damagedReceipt("The receipt belongs to another request.")
-    }
+    try Self.requireID(id, matches: receipt.requestID)
     return receipt
   }
 
-  private static func damagedReceipt(_ reason: String) -> DecodingError {
+  private static func requireID(_ id: UUID, matches storedID: UUID) throws {
+    guard storedID == id else { throw damaged("The file belongs to another request.") }
+  }
+
+  private static func damaged(_ reason: String) -> DecodingError {
     .dataCorrupted(.init(codingPath: [], debugDescription: reason))
   }
 
@@ -756,14 +762,21 @@ public actor SnipCLIRequestStore {
   private static func fileStatus(at url: URL) throws -> (isRegularFile: Bool, modified: Date)? {
     var status = stat()
     guard lstat(url.path, &status) == 0 else {
-      if errno == ENOENT { return nil }
-      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+      let error = errno
+      if error == ENOENT, !isBrokenLink(url.deletingLastPathComponent()) { return nil }
+      throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
     }
     let modified = status.st_mtimespec
     return (
       status.st_mode & S_IFMT == S_IFREG,
       Date(timeIntervalSince1970: TimeInterval(modified.tv_sec) + TimeInterval(modified.tv_nsec) / 1e9)
     )
+  }
+
+  /// A folder that links to a missing place, such as an unmounted disk, hides its files.
+  private static func isBrokenLink(_ folder: URL) -> Bool {
+    var status = stat()
+    return lstat(folder.path, &status) == 0 && stat(folder.path, &status) != 0
   }
 
   private static let recoveryWindow: TimeInterval = 60 * 60
