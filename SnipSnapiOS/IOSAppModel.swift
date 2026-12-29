@@ -62,6 +62,7 @@ final class IOSAppModel {
     let diagnostics: AppDiagnosticRecorder
     private let publishShareDestinations: (([SnipList]) -> Void)?
     private static let libraryLoad: StaticString = "library.load"
+    private static let recoveryChoice: StaticString = "recovery.resolve"
     /// False until the library is read, and after a read fails. The lists may then not be its own.
     @ObservationIgnored private(set) var showsReadLibrary = false
 
@@ -686,9 +687,11 @@ final class IOSAppModel {
     func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
         await withUserMutation { _ in
             do {
-                return try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                if resolved { clearFailure(for: Self.recoveryChoice) }
+                return resolved
             } catch {
-                presentError(error, operation: "recovery.resolve")
+                presentError(error, operation: Self.recoveryChoice)
                 await loadUnlocked()
                 scheduleAttachmentTransferStateRefresh()
                 return false
@@ -1066,9 +1069,11 @@ final class IOSAppModel {
             return true
         } catch {
             showsReadLibrary = false
-            // The startup failure already says this in more detail.
+            // The startup failure already says this in more detail. A recovery choice's failure is the
+            // only sign that the choice wasn't saved, so it stays until a retry works or it is dismissed.
             let shown = failure?.operation
-            if !Task.isCancelled, shown != "app.startup", shown != "\(Self.libraryLoad)" {
+            if !Task.isCancelled, shown != "app.startup", shown != "\(Self.libraryLoad)",
+               shown != "\(Self.recoveryChoice)" {
                 presentError(
                     AppFailure.unreadableLibraryMessage(for: error),
                     operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)

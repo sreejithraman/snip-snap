@@ -4,6 +4,11 @@ import SnipSnapCloud
 import SnipSnapCore
 import SnipSnapPersistence
 
+/// The device library couldn't be read, and its own error already says so.
+struct DeviceLibraryReadFailure: Error {
+    let underlying: any Error
+}
+
 /// One panel and one set of app-wide commands follow the selected library.
 /// Native iCloud work and the clipboard always belong to the device model.
 @MainActor
@@ -117,7 +122,7 @@ final class MacLibrarySelection: ObservableObject {
             } catch {
                 needsDeviceReconciliation = true
                 device.presentLibraryFailure(error)
-                throw error
+                throw error is CancellationError ? error : DeviceLibraryReadFailure(underlying: error)
             }
         }
         let selected = model
@@ -125,9 +130,13 @@ final class MacLibrarySelection: ObservableObject {
         return selected.cliScopeToken
     }
 
-    /// The device library shows its own error when it can't be read.
     func presentReadinessFailure(_ error: any Error) {
-        guard !device.showsLibraryFailure else { return }
+        guard !(error is DeviceLibraryReadFailure) else { return }
+        // A model shows one error at a time, so the device library's own error stays.
+        guard model !== device || !device.showsLibraryFailure else {
+            device.diagnostics.record(.failure(operation: "cli.readiness", error: error, visibility: .background))
+            return
+        }
         model.presentError(error, operation: "cli.readiness")
     }
 }

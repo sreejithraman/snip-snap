@@ -53,7 +53,9 @@ extension AppModelTests {
             do {
                 _ = try await libraries.reconcileCLI { try await relaunched.reloadIfReadable() }
                 XCTFail("The command line must not start on a library that can't be read")
-            } catch SnipLibraryError.invalidStore {}
+            } catch let failure as DeviceLibraryReadFailure {
+                XCTAssertEqual(failure.underlying as? SnipLibraryError, .invalidStore)
+            }
             XCTAssertEqual(published.withLock { $0.count }, publishedCount)
             XCTAssertEqual(try StoreSQL.rows(on: fixture.storeURL), rows)
 
@@ -209,7 +211,9 @@ extension AppModelTests {
                 try await model.replaceLibraryIfReadable(try await failed.unreadActiveLibrary())
             }
             XCTFail("The command line must not start on the old copy")
-        } catch SnipLibraryError.storeUnavailable {}
+        } catch let failure as DeviceLibraryReadFailure {
+            XCTAssertEqual(failure.underlying as? SnipLibraryError, .storeUnavailable)
+        }
         do {
             _ = try await failed.activeLibrary()
             XCTFail("The old copy must not become the active library")
@@ -254,7 +258,9 @@ extension AppModelTests {
         do {
             _ = try await activate()
             XCTFail("The command line must not start before the library opens")
-        } catch SnipLibraryError.storeUnavailable {}
+        } catch let failure as DeviceLibraryReadFailure {
+            XCTAssertEqual(failure.underlying as? SnipLibraryError, .storeUnavailable)
+        }
         XCTAssertEqual(model.presentedError, "The library is unavailable.")
 
         try fixture.allowActivationSave()
