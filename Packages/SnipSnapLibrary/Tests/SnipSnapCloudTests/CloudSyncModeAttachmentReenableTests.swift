@@ -381,7 +381,7 @@ extension ICloudSyncModeCoordinatorTests {
         let missing = { (table: SyncTable, column: String, condition: String) in
             "UPDATE \(table.rawValue) SET \(column) = NULL WHERE \(condition)"
         }
-        for damage in ["another record", "the list", "a value of the list", "another table"] {
+        for damage in ["no damage", "another record", "the list", "a value of the list", "another table"] {
             let root = temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: root) }
             let fixture = try AttachmentReenableFixture(root: root)
@@ -395,6 +395,8 @@ extension ICloudSyncModeCoordinatorTests {
             let storeURL = await fixture.peer.storeFileURL(try await fixture.peer.snapshot().activeStore)
             let entity = SyncTable.entity.rawValue
             switch damage {
+            case "no damage":
+                break
             case "another record":
                 try await repeatRow(of: .entity, rowsDisagree: true, for: snip, fixture: fixture)
             case "the list":
