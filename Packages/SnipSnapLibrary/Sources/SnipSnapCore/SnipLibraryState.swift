@@ -229,7 +229,7 @@ package struct SnipLibraryState: Sendable {
       snips.removeAll { ids.contains($0.id) }
       return .none
 
-    case .restore(let restored):
+    case .restore(let restored), .undoDelete(let restored):
       guard !restored.isEmpty else { return .none }
       try validateImportedSnips(restored)
       let existingIDs = Set(snips.map(\.id))

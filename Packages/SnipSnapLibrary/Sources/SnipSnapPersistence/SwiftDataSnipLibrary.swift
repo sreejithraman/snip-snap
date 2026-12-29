@@ -442,6 +442,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     var before: SnipLibrarySnapshot?
     let update = try change(
       sortedBy: sortMode,
+      keepsRemovedDownloads: true,
       decide: { state in
         let current = makeSnapshot(state: state, sortedBy: sortMode)
         before = current
@@ -461,8 +462,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// Reads the store, applies the command `decide` picks, and saves, all under one store lock.
   /// `afterSave` runs before the lock is released, and only when a command ran. The function it gets
   /// removes attachment files nothing uses, except those of the attachments it is given.
+  /// `keepsRemovedDownloads` keeps a removed snip's downloaded files here for Undo.
   private func change(
     sortedBy sortMode: SnipSortMode,
+    keepsRemovedDownloads: Bool = false,
     decide: (SnipLibraryState) throws -> SnipLibraryCommand?,
     afterSave: (SnipLibraryUpdate, (Set<UUID>) -> Void) -> Void = { _, _ in }
   ) throws -> SnipLibraryUpdate {
@@ -471,7 +474,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     defer { withExtendedLifetime(lock) {} }
     let loaded = try readStore(container: container, lock: lock)
     try Self.validate(loaded.state)
-    guard let command = try decide(loaded.state) else {
+    guard var command = try decide(loaded.state) else {
       remember(loaded.state)
       return SnipLibraryUpdate(
         snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
@@ -488,6 +491,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     let outcome: SnipLibraryOutcome
 
     do {
+      if case .undoDelete(let deleted) = command {
+        command = .undoDelete(snips: try renewingFiles(
+          of: deleted, in: loaded.state, context: context, createdFolders: &createdDirectories))
+      }
       outcome = try state.perform(
         command,
         prepareAttachments: { sourceURLs, currentSnips in
@@ -503,6 +510,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       for index in state.snips.indices where state.snips[index].origin == .agent {
         let snip = state.snips[index]
         state.snips[index].source = StoredSnipRecord.persistedSource(for: snip).decoded(origin: snip.origin)
+      }
+      if keepsRemovedDownloads {
+        createdDirectories += keepRemovedDownloads(from: loaded.state, to: state, context: context)
       }
       let hasNewRequestIDs = !state.seenRequestIDs.isSubset(of: loaded.rows.requestIDs)
       if state.snips != loaded.state.snips || state.lists != loaded.state.lists

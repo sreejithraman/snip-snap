@@ -452,7 +452,7 @@ actor ModelTestLibrary: SnipLibrary {
             attachmentPruneCalls += 1
             attachmentRetentionCalls.append(retainedIDs)
             outcome = .none
-        case .restore(let restored):
+        case .restore(let restored), .undoDelete(let restored):
             if failsRestoreOnce {
                 failsRestoreOnce = false
                 throw SnipLibraryError.storeUnavailable

@@ -303,10 +303,11 @@ public actor SavedSnipsSession {
         sortedBy sortMode: SnipSortMode
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDeletion, pendingDeletion.token == token else { return nil }
-        let update = try await perform(.restore(snips: pendingDeletion.snips), sortedBy: sortMode)
+        let result = try await performWithResult(.undoDelete(snips: pendingDeletion.snips), sortedBy: sortMode)
         // Sync may have brought the snips back already, which changes nothing but still ends Undo.
         self.pendingDeletion = nil
-        return update
+        if !result.didChange { await pruneAttachments(sortedBy: sortMode) }
+        return result.update
     }
 
     public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {

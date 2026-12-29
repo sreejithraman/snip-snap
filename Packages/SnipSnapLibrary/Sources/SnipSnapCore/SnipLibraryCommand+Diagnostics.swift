@@ -11,7 +11,7 @@ public extension SnipLibraryCommand {
     case .deleteList: "list.delete"
     case .moveList: "list.move"
     case .delete: "snip.delete"
-    case .restore: "snip.restore"
+    case .restore, .undoDelete: "snip.restore"
     case .merge: "snip.merge"
     case .setPinned, .togglePinned: "snip.pin"
     case .setDone: "snip.completion"

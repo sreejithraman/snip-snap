@@ -44,8 +44,13 @@ extension SwiftDataSnipLibrary {
   static func updateRecoveryAttachmentPaths(
     events: [StoredCloudRecoveryEvent], context: ModelContext
   ) throws {
-    let paths = Dictionary(uniqueKeysWithValues:
-      try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0.relativePath) })
+    try updateRecoveryAttachmentPaths(events: events, paths: Dictionary(uniqueKeysWithValues:
+      try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0.relativePath) }))
+  }
+
+  static func updateRecoveryAttachmentPaths(
+    events: [StoredCloudRecoveryEvent], paths: [UUID: String]
+  ) throws {
     for event in events where event.eventKey.hasPrefix(recoveryReviewPrefix) {
       let review = try recoveryReview(from: event)
       guard case .snip(let item) = review.recovery else { continue }

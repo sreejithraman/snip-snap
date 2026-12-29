@@ -326,7 +326,7 @@ private actor RestoreFailingLibrary: SnipLibrary {
   }
 
   func perform(_ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode) async throws -> SnipLibraryUpdate {
-    if case .restore = command, failsRestore {
+    if case .undoDelete = command, failsRestore {
       failsRestore = false
       throw SnipLibraryError.storeUnavailable
     }
