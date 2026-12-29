@@ -206,11 +206,13 @@ extension SwiftDataSnipLibrary {
       let knownSnipIDs = unlinked.isEmpty ? [] : try Self.cloudSnipIDs(
         namespaceKey: namespaceKey, context: context
       ).union(loaded.state.snips.map(\.id))
+      let keptFileIDs = unlinked.isEmpty ? [] : Set(loaded.rows.attachments.map(\.id))
       for row in unlinked {
-        // A peer added this file to a snip deleted here before the file arrived. The peer
-        // recovers the snip with the file once it fetches the deletion, so don't delete the file.
-        if row.lifecycle.isMetadataAccepted, row.lifecycle.localSourceRelativePath == nil,
-          !knownSnipIDs.contains(row.snipID)
+        // A peer put this file in a snip this device doesn't have: one deleted here, which the
+        // peer recovers with the file, or a merged one that hasn't arrived. Don't delete the file.
+        // A file added here keeps its record when a peer moves it, but not when it's removed here.
+        if row.lifecycle.isMetadataAccepted, !knownSnipIDs.contains(row.snipID),
+          row.lifecycle.localSourceRelativePath == nil || keptFileIDs.contains(row.attachmentID)
         {
           continue
         }

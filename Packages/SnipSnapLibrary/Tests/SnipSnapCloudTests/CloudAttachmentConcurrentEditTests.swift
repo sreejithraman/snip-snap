@@ -244,6 +244,202 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// The merged snip keeps the files it took from a snip another device was still changing.
+  func testMergedSnipKeepsItsFilesWhenAPeerChangesTheOriginal() async throws {
+    enum Change: CaseIterable { case text, removeFirst, removeFirstAndAdd }
+    for change in Change.allCases {
+      for ownerMerges in [false, true] {
+        for fetchesFirst in [false, true] {
+          let label = "change=\(change) ownerMerges=\(ownerMerges) fetchesFirst=\(fetchesFirst)"
+          let (owner, peer, first, second) = try await makeSyncedPairWithTwoAttachments()
+          defer { try? FileManager.default.removeItem(at: owner.root) }
+          let (editor, merger) = ownerMerges ? (peer, owner) : (owner, peer)
+          let otherID = try await addSyncedSnip(on: merger, sharedWith: editor)
+          switch change {
+          case .text:
+            try await editText(ofSnip: owner.snipID, to: "edited", in: editor.library)
+          case .removeFirst:
+            try await keepAttachments([second.metadata.attachmentID], ofSnip: owner.snipID, in: editor.library)
+          case .removeFirstAndAdd:
+            _ = try await addNewFile(on: editor, keeping: second, first, replacesSecond: true)
+          }
+          _ = try await merger.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+          try await merger.sync.sendPendingUntilSettled()
+          if fetchesFirst { try await editor.sync.fetchRemote() }
+          try await editor.sync.sendPendingUntilSettled()
+          for client in [merger, editor, merger, editor] { try await client.sync.fetchThenSend() }
+
+          // A fetch that moves the file before its removal is sent keeps the file.
+          let merged = change == .text || ownerMerges && fetchesFirst ? ["a.txt", "b.txt"] : ["b.txt"]
+          let expected: [[String]] = switch change {
+          case .text: [[], merged]
+          case .removeFirst: [merged]
+          case .removeFirstAndAdd: [merged, ["new.txt"]]
+          }
+          for client in [editor, merger] {
+            let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+            let names = settled.snips.map { $0.attachments.map(\.fileName) }
+              .sorted { ($0.first ?? "") < ($1.first ?? "") }
+            XCTAssertEqual(names, expected, "\(label) editor=\(client.storeURL == editor.storeURL)")
+            let mergedSnip = settled.snips.first { $0.content.contains("other") }
+            XCTAssertEqual(mergedSnip?.attachments.map(\.fileName), merged, label)
+            if change == .text {
+              let recovered = settled.snips.first { $0.id != mergedSnip?.id }
+              XCTAssertEqual(recovered?.content, "edited", label)
+              XCTAssertEqual(recovered?.listID, SnipList.inbox.id, label)
+            }
+          }
+          let published = try await snapshot(owner.library, owner.namespace)
+          for file in published.publications {
+            let payloadID = CloudAttachmentRecordCodec.recordID(file.metadata.payloadIdentity)
+            let asset = await owner.server.asset(for: payloadID, field: CloudAttachmentRecordCodec.assetField)
+            XCTAssertNotNil(asset, "\(label) \(file.metadata.fileName)")
+          }
+        }
+      }
+    }
+  }
+
+  /// iCloud moved the files into this device's own merge, but the device never heard back.
+  func testFilesSurviveUndoingOrRepeatingAMergeWhoseReplyWasLost() async throws {
+    enum Interruption: Error { case beforeCommit }
+    for mergesAgain in [false, true] {
+      let label = "mergesAgain=\(mergesAgain)"
+      let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      let otherID = try await addSyncedSnip(on: owner, sharedWith: peer)
+      let thirdID = try await addSyncedSnip(on: owner, sharedWith: peer)
+      let original = try await owner.library.checkedSnapshot(sortedBy: .manual)
+      _ = try await owner.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+      if mergesAgain {
+        // The merged snip goes out in an earlier batch, whose reply arrives.
+        try await sendOnly(from: owner) { !$0.name.hasPrefix("a-") }
+      }
+      do {
+        try await owner.sync.sendPendingUntilSettled(beforeApply: { throw Interruption.beforeCommit })
+        XCTFail("Expected the reply to be lost.")
+      } catch Interruption.beforeCommit {}
+      let merged = try await owner.library.checkedSnapshot(sortedBy: .manual)
+      let mergedID = try XCTUnwrap(merged.snips.first { !$0.attachments.isEmpty }).id
+      if mergesAgain {
+        _ = try await owner.library.perform(.merge(ids: [mergedID, thirdID], now: Date()), sortedBy: .manual)
+      } else {
+        _ = try await owner.library.perform(.delete(ids: [mergedID]), sortedBy: .manual)
+        let restored = original.snips.filter { [owner.snipID, otherID].contains($0.id) }
+        _ = try await owner.library.perform(.restore(snips: restored), sortedBy: .manual)
+      }
+      let relaunched = try reopened(owner)
+      try await relaunched.sync.sendPendingUntilSettled()
+      for client in [peer, relaunched, peer] { try await client.sync.fetchThenSend() }
+
+      for client in [relaunched, peer] {
+        let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(settled.snips.flatMap(\.attachments).map(\.fileName), ["a.txt", "b.txt"], label)
+        if mergesAgain { XCTAssertEqual(settled.snips.count, 1, label) }
+      }
+    }
+  }
+
+  func testMergingAgainWhileTheFirstMergeIsSendingKeepsTheFiles() async throws {
+    let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
+    defer { try? FileManager.default.removeItem(at: owner.root) }
+    let otherID = try await addSyncedSnip(on: owner, sharedWith: peer)
+    let thirdID = try await addSyncedSnip(on: owner, sharedWith: peer)
+    _ = try await owner.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+    let outbound = try await owner.store.pendingChanges()
+    let sent = try await owner.transport.send(outbound)
+    let merged = try await owner.library.checkedSnapshot(sortedBy: .manual)
+    let mergedID = try XCTUnwrap(merged.snips.first { !$0.attachments.isEmpty }).id
+    _ = try await owner.library.perform(.merge(ids: [mergedID, thirdID], now: Date()), sortedBy: .manual)
+    _ = try await owner.store.pendingChanges()
+    try await owner.store.stage(.sent(sent), outbound: outbound)
+    try await owner.store.applyStaged(sent.id)
+    try await owner.transport.confirmApplied(sent.id)
+    try await owner.sync.sendPendingUntilSettled()
+    for client in [peer, owner, peer] { try await client.sync.fetchThenSend() }
+
+    try await assertAttachments(["a.txt", "b.txt"], on: [owner, peer])
+  }
+
+  func testReorderingAMergeWhoseReplyWasLostKeepsTheNewOrder() async throws {
+    enum Interruption: Error { case beforeCommit }
+    for ownerMerges in [false, true] {
+      let (owner, peer, first, second) = try await makeSyncedPairWithTwoAttachments()
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      let (merger, other) = ownerMerges ? (owner, peer) : (peer, owner)
+      let otherID = try await addSyncedSnip(on: merger, sharedWith: other)
+      _ = try await merger.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+      do {
+        try await merger.sync.sendPendingUntilSettled(beforeApply: { throw Interruption.beforeCommit })
+        XCTFail("Expected the reply to be lost.")
+      } catch Interruption.beforeCommit {}
+      let merged = try await merger.library.checkedSnapshot(sortedBy: .manual)
+      try await keepAttachments(
+        [second.metadata.attachmentID, first.metadata.attachmentID],
+        ofSnip: XCTUnwrap(merged.snips.first).id, in: merger.library)
+      let relaunched = try reopened(merger)
+      try await relaunched.sync.sendPendingUntilSettled()
+      for client in [other, relaunched] { try await client.sync.fetchThenSend() }
+
+      try await assertAttachments(["b.txt", "a.txt"], on: [relaunched, other], "ownerMerges=\(ownerMerges)")
+    }
+  }
+
+  func testTwoDevicesMergingTheSameSnipKeepItsFilesOnce() async throws {
+    for ownerSendsFirst in [false, true] {
+      let label = "ownerSendsFirst=\(ownerSendsFirst)"
+      let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      let ownerOther = try await addSyncedSnip(on: owner, sharedWith: peer)
+      let peerOther = try await addSyncedSnip(on: owner, sharedWith: peer)
+      _ = try await owner.library.perform(.merge(ids: [owner.snipID, ownerOther], now: Date()), sortedBy: .manual)
+      _ = try await peer.library.perform(.merge(ids: [owner.snipID, peerOther], now: Date()), sortedBy: .manual)
+      let (sender, later) = ownerSendsFirst ? (owner, peer) : (peer, owner)
+      let kept = try await sender.library.checkedSnapshot(sortedBy: .manual)
+      let keptID = try XCTUnwrap(kept.snips.first { !$0.attachments.isEmpty }).id
+      for client in [sender, later] { try await client.sync.sendPendingUntilSettled() }
+      for client in [sender, later, sender] { try await client.sync.fetchThenSend() }
+
+      for client in [owner, peer] {
+        let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(settled.snips.count, 2, label)
+        XCTAssertEqual(settled.snips.flatMap(\.attachments).map(\.fileName), ["a.txt", "b.txt"], label)
+        XCTAssertEqual(settled.snips.first { $0.id == keptID }?.attachments.count, 2, label)
+      }
+    }
+  }
+
+  /// The merged snip reaches the editing device before the new list it belongs to.
+  func testMergedSnipWaitingForItsListKeepsItsFiles() async throws {
+    for ownerMerges in [false, true] {
+      let label = "ownerMerges=\(ownerMerges)"
+      let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
+      defer { try? FileManager.default.removeItem(at: owner.root) }
+      let (editor, merger) = ownerMerges ? (peer, owner) : (owner, peer)
+      let otherID = try await addSyncedSnip(on: merger, sharedWith: editor)
+      _ = try await merger.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+      let merged = try await merger.library.checkedSnapshot(sortedBy: .manual)
+      let mergedID = try XCTUnwrap(merged.snips.first).id
+      let created = try await merger.library.perform(
+        .createList(name: "Later", systemImage: "folder"), sortedBy: .manual)
+      let listID = try XCTUnwrap(created.snapshot.lists.first { $0.name == "Later" }).id
+      _ = try await merger.library.perform(.moveChronologically(ids: [mergedID], to: listID), sortedBy: .manual)
+      try await sendOnly(from: merger) { $0 == .snip(mergedID, in: Self.dataZone) }
+      try await editor.sync.fetchRemote()
+      try await merger.sync.sendPendingUntilSettled()
+      try await editText(ofSnip: owner.snipID, to: "edited", in: editor.library)
+      try await editor.sync.sendPendingUntilSettled()
+      for client in [merger, editor, merger] { try await client.sync.fetchThenSend() }
+
+      for client in [editor, merger] {
+        let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(settled.snips.count, 2, label)
+        let mergedSnip = settled.snips.first { $0.id == mergedID }
+        XCTAssertEqual(mergedSnip?.attachments.map(\.fileName), ["a.txt", "b.txt"], label)
+      }
+    }
+  }
+
   /// A third device that already opened the new file hears about the deletion before its owner does.
   func testNewFileOutlivesAPeersSnipDeletionSeenFirstByAnotherDevice() async throws {
     let (owner, peer, first, second) = try await makeSyncedPairWithTwoAttachments()
@@ -302,27 +498,43 @@ extension CloudAttachmentTransferTests {
   func testSnipDeletionStaysDeletedAfterTheOwnerRefetchesEverything() async throws {
     let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
     defer { try? FileManager.default.removeItem(at: owner.root) }
+    let backup = owner.root.appendingPathComponent("Backup", isDirectory: true)
+    try JSONSnipArchiveTransfer.write(try await owner.library.archive(), to: backup)
     _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
     try await peer.sync.sendPendingUntilSettled()
-    let relaunched = try reopened(owner)
-    try await relaunched.store.prepareInitialFetch()
-    try await relaunched.transport.start(state: nil)
-    let fetched = try await relaunched.transport.fetch(scope: .all)
-    // iCloud omits deleted records from a full fetch instead of reporting them.
-    let complete = CloudFetchedBatch(
-      id: fetched.id,
-      items: fetched.items.filter { if case .deleted = $0 { false } else { true } },
-      databaseEvents: fetched.databaseEvents, zoneEvents: fetched.zoneEvents,
-      engineState: fetched.engineState, isInitialFetch: true
-    )
-    try await relaunched.store.stage(.fetched(complete), outbound: nil)
-    try await relaunched.store.applyStaged(complete.id)
-    try await relaunched.transport.confirmApplied(complete.id)
+    let relaunched = try await refetchEverything(on: owner)
     for client in [relaunched, peer, relaunched, peer] { try await client.sync.fetchThenSend() }
 
     for client in [relaunched, peer] {
       let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
       XCTAssertTrue(settled.snips.isEmpty)
+    }
+
+    // Restoring the snip from a backup uploads its files again.
+    let preview = try await SnipLibraryImport.preview(backupURL: backup, target: relaunched.library)
+    _ = try await relaunched.library.applyImport(preview)
+    try await relaunched.sync.sendPendingUntilSettled()
+    try await peer.sync.fetchRemote()
+    try await assertAttachments(["a.txt", "b.txt"], on: [relaunched, peer])
+  }
+
+  /// The merge is only half uploaded: the original snip is gone, and its files haven't moved yet.
+  func testFilesSurviveRefetchingEverythingDuringAPeersMerge() async throws {
+    let (owner, peer, first, second) = try await makeSyncedPairWithTwoAttachments()
+    defer { try? FileManager.default.removeItem(at: owner.root) }
+    let otherID = try await addSyncedSnip(on: peer, sharedWith: owner)
+    try await keepAttachments(
+      [second.metadata.attachmentID, first.metadata.attachmentID], ofSnip: owner.snipID, in: owner.library)
+    try await owner.sync.sendPendingUntilSettled()
+    _ = try await peer.library.perform(.merge(ids: [owner.snipID, otherID], now: Date()), sortedBy: .manual)
+    try await peer.sync.sendOneBatch()
+    let relaunched = try await refetchEverything(on: owner)
+    try await peer.sync.sendPendingUntilSettled()
+    for client in [relaunched, peer, relaunched, peer] { try await client.sync.fetchThenSend() }
+
+    for client in [relaunched, peer] {
+      let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(settled.snips.map { Set($0.attachments.map(\.fileName)) }, [["a.txt", "b.txt"]])
     }
   }
 
@@ -375,6 +587,36 @@ extension CloudAttachmentTransferTests {
     let published = try await snapshot(owner.library, owner.namespace)
     let order = published.publications.sorted { $0.metadata.position < $1.metadata.position }
     return (owner, peer, try XCTUnwrap(order.first), try XCTUnwrap(order.last))
+  }
+
+  /// Relaunches with no sync state, and fetches the whole zone.
+  private func refetchEverything(on client: AttachmentClient) async throws -> AttachmentClient {
+    let relaunched = try reopened(client)
+    try await relaunched.store.prepareInitialFetch()
+    try await relaunched.transport.start(state: nil)
+    let fetched = try await relaunched.transport.fetch(scope: .all)
+    // iCloud omits deleted records from a full fetch instead of reporting them.
+    let complete = CloudFetchedBatch(
+      id: fetched.id,
+      items: fetched.items.filter { if case .deleted = $0 { false } else { true } },
+      databaseEvents: fetched.databaseEvents, zoneEvents: fetched.zoneEvents,
+      engineState: fetched.engineState, isInitialFetch: true
+    )
+    try await relaunched.store.stage(.fetched(complete), outbound: nil)
+    try await relaunched.store.applyStaged(complete.id)
+    try await relaunched.transport.confirmApplied(complete.id)
+    return relaunched
+  }
+
+  /// Sends part of the pending work as its own batch, and applies the reply.
+  private func sendOnly(from client: AttachmentClient, where isIncluded: (CloudRecordID) -> Bool) async throws {
+    let operations = try await client.store.pendingChanges().operations.filter { isIncluded($0.id) }
+    XCTAssertFalse(operations.isEmpty)
+    let batch = CloudOutboundBatch(operations: operations, zonesToSave: [])
+    let sent = try await client.transport.send(batch)
+    try await client.store.stage(.sent(sent), outbound: batch)
+    try await client.store.applyStaged(sent.id)
+    try await client.transport.confirmApplied(sent.id)
   }
 
   private func addSyncedSnip(on client: AttachmentClient, sharedWith other: AttachmentClient) async throws -> UUID {
