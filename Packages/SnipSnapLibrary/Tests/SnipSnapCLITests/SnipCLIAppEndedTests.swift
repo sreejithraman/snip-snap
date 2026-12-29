@@ -7,7 +7,7 @@ import XCTest
 
 /// The app looks ready, then ends while a command waits for it.
 final class SnipCLIAppEndedTests: XCTestCase {
-  private static let app = URL(fileURLWithPath: "/tmp/Example.app")
+  private static let oldPID: Int32 = 123
   private var root: URL!
 
   override func setUp() {
@@ -17,111 +17,148 @@ final class SnipCLIAppEndedTests: XCTestCase {
   override func tearDown() { try? FileManager.default.removeItem(at: root) }
 
   func testACommandTheAppNeverStartedRunsOnceInTheReopenedApp() async throws {
-    let system = EndingApp()
-    let oldApp = SnipCLIRequestStore(rootURL: root)
-    try await Self.start(Self.process(pid: 123), store: oldApp, in: system)
+    let request = SnipCLIRequest(action: .createList(name: "Once"))
+    let system = System()
+    try await Self.open(Self.oldPID, showing: "library", store: SnipCLIRequestStore(rootURL: root), in: system)
     let newApp = SnipCLIRequestStore(rootURL: root)
-    let runtime = SnipCLIApplicationRuntime(
-      applications: { _ in system.applications },
-      launch: { _, _ in
-        system.launched()
-        try await Self.start(Self.process(pid: 456), store: newApp, in: system)
-      },
-      wait: { try await Task.sleep(for: .milliseconds(1)) },
-      isAlive: { pid in
-        if pid == 123 { system.end(pid) }
-        return pid != 123
-      }
-    )
+    let runtime = makeRuntime(system, launch: {
+      let leftOver = try await newApp.state(for: request.requestID)
+      XCTAssertEqual(leftOver, .missing, "The first copy must be gone before the app reopens.")
+      try await Self.open(456, showing: "library", store: newApp, in: system)
+    })
     let answering = Task {
       while !Task.isCancelled {
-        if system.launches > 0 {
-          await newApp.processPending { request in
-            system.handled()
-            return SnipCLIReceipt(request: request, status: .success)
-          }
-        }
+        if system.isOpen(456) { await newApp.processPending { system.run($0) } }
         try? await Task.sleep(for: .milliseconds(1))
       }
     }
     defer { answering.cancel() }
-    let request = SnipCLIRequest(action: .createList(name: "Once"))
 
     let receipt = try await SnipCLIService.run(
       request, at: location(), store: SnipCLIRequestStore(rootURL: root), runtime: runtime)
 
     XCTAssertEqual(receipt.requestID, request.requestID)
     XCTAssertEqual(system.launches, 1)
-    XCTAssertEqual(system.handledRequests, 1)
+    XCTAssertEqual(system.requestsRun, 1)
   }
 
-  func testACommandTheAppHadStartedIsNotSentAgain() async throws {
-    let system = EndingApp()
-    let oldApp = SnipCLIRequestStore(rootURL: root)
-    try await Self.start(Self.process(pid: 123), store: oldApp, in: system)
-    let runtime = SnipCLIApplicationRuntime(
-      applications: { _ in system.applications },
-      launch: { _, _ in system.launched() },
-      wait: { try await Task.sleep(for: .milliseconds(1)) },
-      isAlive: { _ in system.handledRequests == 0 }
-    )
-    let answering = Task {
-      while !Task.isCancelled, system.handledRequests == 0 {
-        await oldApp.processPending { _ in
-          system.handled()
-          throw SnipCLIOutcomeUncertain()
-        }
-        try? await Task.sleep(for: .milliseconds(1))
-      }
-    }
-    defer { answering.cancel() }
+  func testACommandIsNotSentToADifferentLibraryAfterReopening() async throws {
     let request = SnipCLIRequest(action: .createList(name: "Once"))
+    let system = System()
+    try await Self.open(Self.oldPID, showing: "library", store: SnipCLIRequestStore(rootURL: root), in: system)
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = makeRuntime(system, launch: {
+      try await Self.open(456, showing: "another library", store: newApp, in: system)
+    })
 
     do {
       _ = try await SnipCLIService.run(
         request, at: location(), store: SnipCLIRequestStore(rootURL: root), runtime: runtime)
-      XCTFail("The app may have run the command, so its outcome is unknown.")
-    } catch let error as SnipSnapCLIError {
-      XCTAssertTrue(
-        [.outcomeUnknown(request.requestID), .commandInProgress(request.requestID)].contains(error), "\(error)")
-    }
+      XCTFail("The command was meant for the first library.")
+    } catch SnipCLIRequestError.scopeChanged {}
 
-    XCTAssertEqual(system.launches, 0)
-    XCTAssertEqual(system.handledRequests, 1)
+    XCTAssertEqual(system.launches, 1)
+    await newApp.processPending { system.run($0) }
+    XCTAssertEqual(system.requestsRun, 0)
+  }
+
+  func testACommandTheAppHadStartedIsNotSentAgain() async throws {
+    // A saved result is hidden while the app checks which library is active.
+    for resultIsHidden in [false, true] {
+      let folder = root.appendingPathComponent("\(resultIsHidden)")
+      let request = SnipCLIRequest(action: .createList(name: "Once"))
+      let system = System()
+      let app = SnipCLIRequestStore(rootURL: folder)
+      try await Self.open(Self.oldPID, showing: "library", store: app, in: system)
+      let started = DispatchSemaphore(value: 0)
+      let runtime = makeRuntime(system, launch: {}, beforeDeath: {
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        started.signal()
+      })
+      let answering = Task {
+        while !Task.isCancelled, system.requestsRun == 0 {
+          await app.processPending { request in
+            let receipt = system.run(request)
+            guard resultIsHidden else { throw SnipCLIOutcomeUncertain() }
+            try await app.suspendActiveScope()
+            return receipt
+          }
+          try? await Task.sleep(for: .milliseconds(1))
+        }
+        started.signal()
+      }
+      defer { answering.cancel() }
+
+      do {
+        _ = try await SnipCLIService.run(
+          request, at: location(), store: SnipCLIRequestStore(rootURL: folder), runtime: runtime)
+        XCTFail("The app may have run the command.")
+      } catch {
+        XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+      }
+
+      XCTAssertEqual(system.launches, 0)
+      XCTAssertEqual(system.requestsRun, 1)
+    }
   }
 
   private func location() throws -> SnipCLIApplicationLocation {
     try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
   }
 
-  private static func process(pid: Int32) -> SnipCLIAppProcess {
-    SnipCLIAppProcess(pid: pid, launchDate: Date(timeIntervalSince1970: TimeInterval(pid)), applicationURL: app)
+  /// The first app is gone the first time a waiting command checks on it.
+  private func makeRuntime(
+    _ system: System, launch: @escaping @Sendable () async throws -> Void,
+    beforeDeath: @escaping @Sendable () -> Void = {}
+  ) -> SnipCLIApplicationRuntime {
+    SnipCLIApplicationRuntime(
+      applications: { _ in system.applications },
+      launch: { _, _ in
+        system.countLaunch()
+        try await launch()
+      },
+      wait: { try await Task.sleep(for: .milliseconds(1)) },
+      isAlive: { pid in
+        guard pid == Self.oldPID else { return true }
+        beforeDeath()
+        system.close(pid)
+        return false
+      }
+    )
   }
 
-  private static func start(
-    _ process: SnipCLIAppProcess, store: SnipCLIRequestStore, in system: EndingApp
+  private static func open(
+    _ pid: Int32, showing library: String, store: SnipCLIRequestStore, in system: System
   ) async throws {
+    let process = SnipCLIAppProcess(
+      pid: pid, launchDate: Date(timeIntervalSince1970: TimeInterval(pid)),
+      applicationURL: URL(fileURLWithPath: "/tmp/Example.app"))
     try await store.beginAppSession(SnipCLIAppInstance(
-      pid: process.pid, launchDate: process.launchDate, applicationURL: process.applicationURL))
-    try await store.publishActiveScopeToken("local")
-    system.register(process)
+      pid: pid, launchDate: process.launchDate, applicationURL: process.applicationURL))
+    try await store.publishActiveScopeToken(library)
+    system.open(process)
   }
 
-  private final class EndingApp: Sendable {
-    private let state = Mutex(State())
-
+  private final class System: Sendable {
     private struct State {
       var applications: [SnipCLIAppProcess] = []
       var launches = 0
-      var handledRequests = 0
+      var requestsRun = 0
     }
+
+    private let state = Mutex(State())
 
     var applications: [SnipCLIAppProcess] { state.withLock { $0.applications } }
     var launches: Int { state.withLock { $0.launches } }
-    var handledRequests: Int { state.withLock { $0.handledRequests } }
-    func register(_ process: SnipCLIAppProcess) { state.withLock { $0.applications = [process] } }
-    func end(_ pid: Int32) { state.withLock { $0.applications.removeAll { $0.pid == pid } } }
-    func launched() { state.withLock { $0.launches += 1 } }
-    func handled() { state.withLock { $0.handledRequests += 1 } }
+    var requestsRun: Int { state.withLock { $0.requestsRun } }
+    func isOpen(_ pid: Int32) -> Bool { applications.contains { $0.pid == pid } }
+    func open(_ process: SnipCLIAppProcess) { state.withLock { $0.applications.append(process) } }
+    func close(_ pid: Int32) { state.withLock { $0.applications.removeAll { $0.pid == pid } } }
+    func countLaunch() { state.withLock { $0.launches += 1 } }
+
+    func run(_ request: SnipCLIRequest) -> SnipCLIReceipt {
+      state.withLock { $0.requestsRun += 1 }
+      return SnipCLIReceipt(request: request, status: .success)
+    }
   }
 }

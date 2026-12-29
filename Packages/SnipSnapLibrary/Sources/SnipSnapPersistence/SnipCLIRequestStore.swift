@@ -258,6 +258,21 @@ public actor SnipCLIRequestStore {
     }
   }
 
+  /// Returns true once the request can't run, or false if an app has started on it. Unlike
+  /// `cancelPending`, this also counts work in a library that isn't active.
+  package func withdraw(_ requestID: UUID) throws -> Bool {
+    try withLock {
+      let started = [paths.receiptURL(requestID), paths.processingURL(requestID)]
+      guard !started.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return false }
+      let pendingURL = paths.pendingURL(requestID)
+      if FileManager.default.fileExists(atPath: pendingURL.path) {
+        try FileManager.default.removeItem(at: pendingURL)
+        try DurableFile.syncDirectory(paths.pendingRootURL)
+      }
+      return true
+    }
+  }
+
   /// Remove read results and compact list write results after the CLI displays them.
   public func releaseReceipt(_ requestID: UUID) throws {
     try withLock {

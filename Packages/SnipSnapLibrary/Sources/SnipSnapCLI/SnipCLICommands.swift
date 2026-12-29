@@ -230,11 +230,11 @@ enum SnipCLIService {
         timeout: .seconds(5), clock: ContinuousClock())
     }
     let receipt: SnipCLIReceipt
-    do { receipt = try await attempt(request) } catch is AppWentAway {
-      // The app can end right after it looked ready. The request keeps its ID, so if the app
-      // had already started on it, sending it again reports that instead of running it twice.
+    do { receipt = try await attempt(request) } catch let ended as AppWentAway {
+      // The app can end right after it looked ready. Sending the request again keeps its ID, so it can't
+      // run twice, and its library, so it can't run in whichever one the reopened app shows.
       let resent = SnipCLIRequest(
-        action: request.action, requestID: request.requestID, scopeToken: request.scopeToken)
+        action: request.action, requestID: request.requestID, scopeToken: ended.request.scopeToken)
       do { receipt = try await attempt(resent) } catch is AppWentAway { throw SnipSnapCLIError.appUnavailable }
     }
     try await requireActiveLibrary(for: receipt, store: store)
@@ -242,7 +242,9 @@ enum SnipCLIService {
   }
 
   /// The app ended before it started on the request, which is no longer queued.
-  private struct AppWentAway: Error {}
+  private struct AppWentAway: Error {
+    let request: SnipCLIRequest
+  }
 
   /// A result may be shown only while its library is active.
   static func requireActiveLibrary(
@@ -296,7 +298,7 @@ enum SnipCLIService {
     let request = request.scopeToken == nil ? request.scoped(to: activeScope) : request
     guard request.scopeToken != nil else { throw SnipSnapCLIError.appUnavailable }
     do { return (request, try await store.enqueue(request, readiness: readiness)) }
-    catch SnipCLIAppReadinessError.unavailable { throw AppWentAway() }
+    catch SnipCLIAppReadinessError.unavailable { throw AppWentAway(request: request) }
   }
 
   private static func waitForReceipt<WaitClock: Clock<Duration>>(
@@ -335,6 +337,7 @@ enum SnipCLIService {
       case .missing, .pending, .processing: break
       }
     }
+    if appWentAway, try await store.withdraw(request.requestID) { throw AppWentAway(request: request) }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
       // A transition's result stays hidden until the app shows the library it belongs to.
@@ -349,7 +352,8 @@ enum SnipCLIService {
     if case .processing = final {
       throw SnipSnapCLIError.commandInProgress(request.requestID)
     }
-    if appWentAway { throw AppWentAway() }
+    // The app had started on it, but the library that would show the result isn't active.
+    if appWentAway { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
     throw SnipSnapCLIError.appUnavailable
   }
 
