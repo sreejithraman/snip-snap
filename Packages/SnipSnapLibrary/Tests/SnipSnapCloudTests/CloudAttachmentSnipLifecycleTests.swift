@@ -249,7 +249,8 @@ extension CloudAttachmentTransferTests {
   func testUndecodableDeletedSnipComesBackWithItsAttachment() async throws {
     let (editor, deleter) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: editor.root) }
-    let published = try XCTUnwrap(try await snapshot(editor.library, editor.namespace).publications.first)
+    let editorStorage = try await snapshot(editor.library, editor.namespace)
+    let published = try XCTUnwrap(editorStorage.publications.first)
     let metadataID = CloudAttachmentRecordCodec.recordID(published.metadataIdentity)
     let payloadID = CloudAttachmentRecordCodec.recordID(published.metadata.payloadIdentity)
     _ = try await deleter.library.perform(.delete(ids: [deleter.snipID]), sortedBy: .manual)
