@@ -673,7 +673,9 @@ final class IOSAppModel {
             // The original edit revision still guards the save in that account.
             if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
             selectedSnipID = nil
-            await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+            if await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode) {
+                scheduleCloudSync()
+            }
             if !keepsContent { clearFailure(for: Self.recoveryChoice) }
             let wasRead = await loadUnlocked()
             if !wasRead, !keepsContent { showNoSnips() }

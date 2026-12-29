@@ -8,8 +8,8 @@ import XCTest
 @testable import SnipSnapCloud
 
 final class CloudAttachmentTransferTests: XCTestCase {
-  static let dataZone = CloudZoneID(name: "data", ownerName: "owner")
-  static let payloadZone = CloudZoneID(name: "payload", ownerName: "owner")
+  static let dataZone = CloudZoneID(name: "snips-data", ownerName: "owner")
+  static let payloadZone = CloudZoneID(name: "payloads-data", ownerName: "owner")
 
 
   /// One client with one snip whose attachments come from local files, enrolled but not synced.
@@ -119,7 +119,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
   /// The data-zone identity the app gives an attachment's metadata record.
   func metadataIdentity(of attachmentID: UUID) -> CloudTextStorageIdentity {
     CloudTextStorageIdentity(
-      zoneName: "data",
+      zoneName: Self.dataZone.name,
       ownerName: "owner",
       recordName: "a-\(attachmentID.uuidString.lowercased())"
     )
@@ -128,7 +128,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
   /// A new opaque payload identity in the payload zone.
   func newPayloadIdentity() -> CloudTextStorageIdentity {
     CloudTextStorageIdentity(
-      zoneName: "payload",
+      zoneName: Self.payloadZone.name,
       ownerName: "owner",
       recordName: UUID().uuidString.lowercased()
     )
@@ -352,9 +352,9 @@ final class CloudAttachmentTransferTests: XCTestCase {
   ) async throws {
     try await library.reconcileCloudAttachments(
       namespaceKey: namespace.namespaceKey,
-      metadataZoneName: "data",
+      metadataZoneName: Self.dataZone.name,
       metadataOwnerName: "owner",
-      payloadZoneName: "payload",
+      payloadZoneName: Self.payloadZone.name,
       payloadOwnerName: "owner"
     )
   }

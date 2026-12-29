@@ -146,17 +146,20 @@ public actor SavedSnipsSession {
     }
 
     /// Reads nothing from `library`, which may not be readable.
+    /// Returns whether iCloud was still waiting for a delete, so the caller can start a sync.
+    @discardableResult
     public func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?,
         sortedBy sortMode: SnipSortMode
-    ) async {
+    ) async -> Bool {
         // Discard against the old library: it owns the deleted attachments.
-        if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
+        let deleteWasWaiting = pendingDeletion == nil ? false : await endUndoWindow(sortedBy: sortMode)
         pendingDoneUndo = nil
         self.library = library
         self.recoveryScope = recoveryScope
         importPreview = .none
+        return deleteWasWaiting
     }
 
     public func archive() async throws -> SnipLibraryArchive {
@@ -199,7 +202,7 @@ public actor SavedSnipsSession {
         )
         if result.didChange {
             pendingDoneUndo = nil
-            pendingDeletion = nil
+            await endDeletion()
         }
         return result
     }
@@ -294,13 +297,22 @@ public actor SavedSnipsSession {
         let deletedSnips: @Sendable (SnipLibrarySnapshot) -> [Snip] = { before in
             before.snips.filter { ids.contains($0.id) }
         }
-        let result = try await library.performWithResult(
-            sortedBy: sortMode, onlyIn: nil, retainingAttachments: await attachmentRetention(),
-            decide: { _ in command }
-        )
+        await library.holdDeletes(of: ids, for: token)
+        let result: SnipLibraryCommandResult
+        do {
+            result = try await library.performWithResult(
+                sortedBy: sortMode, onlyIn: nil, retainingAttachments: await attachmentRetention(),
+                decide: { _ in command }
+            )
+        } catch {
+            _ = await library.releaseDeletes(for: token)
+            throw error
+        }
+        let deleted = result.didChange ? deletedSnips(result.before) : []
+        if deleted.isEmpty { _ = await library.releaseDeletes(for: token) }
         if result.didChange {
             pendingDoneUndo = nil
-            let deleted = deletedSnips(result.before)
+            await endDeletion()
             pendingDeletion = deleted.isEmpty ? nil
                 : PendingDeletion(token: token, store: result.store, snips: deleted)
         }
@@ -317,7 +329,7 @@ public actor SavedSnipsSession {
             .undoDelete(snips: pendingDeletion.snips)
         }
         // Sync may have brought the snips back already, which changes nothing but still ends Undo.
-        self.pendingDeletion = nil
+        await endDeletion()
         guard let result else { return nil }
         if !result.didChange { await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode) }
         return result.update
@@ -336,10 +348,27 @@ public actor SavedSnipsSession {
         }
     }
 
-    public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {
-        guard let pendingDeletion, pendingDeletion.token == token else { return }
-        self.pendingDeletion = nil
+    /// Returns whether iCloud was still waiting for the delete, so the caller can start a sync.
+    @discardableResult
+    public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async -> Bool {
+        guard let pendingDeletion, pendingDeletion.token == token else { return false }
+        let wasWaiting = await endDeletion()
         await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode)
+        return wasWaiting
+    }
+
+    /// Lets the delete reach iCloud when the app no longer offers its Undo. The deleted snips stay
+    /// here until the next change. Returns whether iCloud was still waiting for it.
+    public func stopHoldingDeletion(token: UUID) async -> Bool {
+        await library.releaseDeletes(for: token)
+    }
+
+    /// Every way a deletion's Undo ends goes through here, so its delete can't stay held.
+    @discardableResult
+    private func endDeletion() async -> Bool {
+        guard let token = pendingDeletion?.token else { return false }
+        pendingDeletion = nil
+        return await library.releaseDeletes(for: token)
     }
 
     public func refreshRecovery() async -> SnipRecoverySnapshot {
@@ -364,14 +393,16 @@ public actor SavedSnipsSession {
         // Without a deletion to end, cleanup can wait for the next change.
         if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
         pendingDoneUndo = nil
-        let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
         return SavedSnipsSessionState(
-            library: SnipLibrarySnapshot(
-                snips: saved.lists.flatMap { Snip.sorted(snipsByList[$0.id] ?? [], by: sortMode) },
-                lists: saved.lists,
-                attachmentURLs: saved.attachmentURLs
-            ),
-            recovery: await refreshRecovery()
+            library: Self.sorted(saved, by: sortMode), recovery: await refreshRecovery())
+    }
+
+    private static func sorted(_ saved: SnipLibrarySnapshot, by sortMode: SnipSortMode) -> SnipLibrarySnapshot {
+        let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
+        return SnipLibrarySnapshot(
+            snips: saved.lists.flatMap { Snip.sorted(snipsByList[$0.id] ?? [], by: sortMode) },
+            lists: saved.lists,
+            attachmentURLs: saved.attachmentURLs
         )
     }
 
@@ -403,6 +434,7 @@ public actor SavedSnipsSession {
         return true
     }
 
+    /// Succeeds once the import is saved, even if the library can't be read again.
     public func applyPendingImport(
         id: UUID,
         sortedBy sortMode: SnipSortMode
@@ -412,18 +444,21 @@ public actor SavedSnipsSession {
         let applied = try await library.applyImport(preview.value)
         await endUndoWindow(sortedBy: sortMode)
         let result = SnipImportResult(
-            snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
+            snapshot: (try? await library.checkedSnapshot(sortedBy: sortMode))
+                ?? Self.sorted(applied.snapshot, by: sortMode),
             addedSnipCount: applied.addedSnipCount,
             recoveredSnipCount: applied.recoveredSnipCount
         )
         return (result, await refreshRecovery())
     }
 
-    private func endUndoWindow(sortedBy sortMode: SnipSortMode) async {
+    @discardableResult
+    private func endUndoWindow(sortedBy sortMode: SnipSortMode) async -> Bool {
         let store = pendingDeletion?.store
         pendingDoneUndo = nil
-        pendingDeletion = nil
+        let deleteWasWaiting = await endDeletion()
         await pruneAttachments(onlyIn: store, sortedBy: sortMode)
+        return deleteWasWaiting
     }
 
     private func pruneAttachments(onlyIn store: SnipLibraryStore?, sortedBy sortMode: SnipSortMode) async {

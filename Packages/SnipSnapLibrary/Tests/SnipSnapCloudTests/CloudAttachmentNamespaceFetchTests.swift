@@ -18,8 +18,8 @@ extension CloudAttachmentTransferTests {
     let oldStore = CloudFullSyncPersistence(
       library: library,
       namespace: oldNamespace,
-      dataZone: CloudZoneID(name: "data", ownerName: "owner"),
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
+      dataZone: Self.dataZone,
+      payloadZone: Self.payloadZone
     )
     _ = try await oldStore.pendingChanges()
     let oldStorage = try await snapshot(library, oldNamespace)

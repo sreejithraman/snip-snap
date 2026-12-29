@@ -101,6 +101,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   private(set) var container: ModelContainer?
   var reader: StoredLibraryReader?
   private let reuse: LibraryReadReuse?
+  private let heldDeletes: HeldCloudDeletes
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
   let afterMutationBeforeSave: @Sendable () throws -> Void
@@ -128,6 +129,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     checksCloudEnrollment: Bool = true,
     readsOnOpen: Bool = true,
     readCache: LibraryReadCache = LibraryReadCache(),
+    heldDeletes: HeldCloudDeletes = HeldCloudDeletes(),
     afterMutationBeforeSave: @escaping @Sendable () throws -> Void = {},
     beforeImportCommit: @escaping @Sendable () async throws -> Void = {},
     resetRetiredTextNamespace: CloudSyncNamespaceKey? = nil,
@@ -158,6 +160,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     self.container = container
     let reuse = LibraryReadReuse(cache: readCache, storeURL: storeURL)
     self.reuse = reuse
+    self.heldDeletes = heldDeletes
     isAvailable = true
     self.afterMutationBeforeSave = afterMutationBeforeSave
     self.beforeImportCommit = beforeImportCommit
@@ -323,6 +326,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     container = nil
     reuse = nil
+    heldDeletes = HeldCloudDeletes()
     isAvailable = false
     checksCloudEnrollment = true
     afterMutationBeforeSave = {}
@@ -455,6 +459,15 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     try change(sortedBy: sortMode, decide: { _ in command })
   }
 
+  private var store: SnipLibraryStore { SnipLibraryStore(url: lockURL) }
+
+  public func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) { heldDeletes.hold(snipIDs, for: undo) }
+
+  public func releaseDeletes(for undo: UUID) -> Bool { heldDeletes.release(undo) }
+
+  /// Snips whose deletes sync must not send yet.
+  package func snipsWithHeldDeletes() -> Set<UUID> { heldDeletes.snipIDs(in: store) }
+
   /// Nothing here suspends. It is `async` because async callers would otherwise pick the protocol's
   /// default, which reads the library again for each step.
   public func performWithResult(
@@ -464,7 +477,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     decide: @escaping SnipLibraryDecision
   ) async throws -> SnipLibraryCommandResult {
     // The files, not sync mode's store ID, which the original library shares with its first copy.
-    let store = SnipLibraryStore(url: lockURL)
+    let store = self.store
     guard expectedStore == nil || expectedStore == store else { throw SnipLibraryStoreReplaced() }
     var result: SnipLibraryCommandResult?
     var before: SnipLibrarySnapshot?
@@ -540,7 +553,12 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         state.snips[index].source = StoredSnipRecord.persistedSource(for: snip).decoded(origin: snip.origin)
       }
       if keepsRemovedDownloads {
-        createdDirectories += keepRemovedDownloads(from: loaded, to: state, context: context)
+        let removed = Set(loaded.state.snips.map(\.id)).subtracting(state.snips.map(\.id))
+        if !removed.isEmpty {
+          let kept = keepRemovedDownloads(from: loaded, to: state, context: context)
+          createdDirectories += kept.created
+          heldDeletes.save(needed: kept.snipsMissingFiles, removed: removed, in: store)
+        }
       }
       let hasNewRequestIDs = !state.seenRequestIDs.isSubset(of: loaded.rows.requestIDs)
       if state.snips != loaded.state.snips || state.lists != loaded.state.lists

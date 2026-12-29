@@ -8,6 +8,11 @@ extension SwiftDataSyncModePersistence {
     return ModeManagedSnipLibrary(persistence: self, lastKnown: initial)
   }
 
+  nonisolated package var hasHeldDeletes: Bool { heldDeletes.isHolding }
+
+  /// For the last sync before a change of library, which ends every Undo.
+  nonisolated package func pauseHeldDeletes(_ paused: Bool) { heldDeletes.setPaused(paused) }
+
   /// The active library, read on first use. A failed first read shows an empty
   /// library and records store-read attention; it never shows another store.
   nonisolated package func lazyActiveLibrary() -> any SnipLibrary {
@@ -319,6 +324,12 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
     lastKnown = update.snapshot
     return update
   }
+
+  func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) {
+    persistence.heldDeletes.hold(snipIDs, for: undo)
+  }
+
+  func releaseDeletes(for undo: UUID) -> Bool { persistence.heldDeletes.release(undo) }
 
   func performWithResult(
     sortedBy sortMode: SnipSortMode,

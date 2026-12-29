@@ -5,32 +5,45 @@ import SwiftData
 /// A deleted snip's files wait in the attachment root until Undo ends, where one retention rule
 /// covers them all. iCloud may be deleting the originals, so Undo brings the files back as new ones.
 extension SwiftDataSnipLibrary {
-  /// Copies the downloaded files of removed snips to where added files already are, and returns
-  /// what it created. A failed copy doesn't stop the deletion.
+  /// Copies the downloaded files of removed snips to where added files already are. Returns what it
+  /// created, and the snips with a file that only iCloud has. A failed copy doesn't stop the deletion.
   func keepRemovedDownloads(
     from before: LoadedStore, to after: SnipLibraryState, context: ModelContext
-  ) -> [URL] {
+  ) -> (created: [URL], snipsMissingFiles: Set<UUID>) {
     let remaining = Set(after.snips.map(\.id))
     let used = Set(after.snips.flatMap(\.attachments).map(\.id))
-    let downloads = before.state.snips.filter { !remaining.contains($0.id) }.flatMap(\.attachments)
-      .filter { !used.contains($0.id) && $0.relativePath.hasPrefix("CloudDownloads/") }
-    guard !downloads.isEmpty,
+    let files = before.state.snips.filter { !remaining.contains($0.id) }
+      .flatMap { snip in snip.attachments.map { (snipID: snip.id, file: $0) } }
+      .filter { !used.contains($0.file.id) }
+    guard !files.isEmpty,
       let publications = try? context.fetch(FetchDescriptor<StoredCloudAttachmentPublication>())
-    else { return [] }
+    else { return ([], []) }
     let published = Dictionary(
       publications.map { ($0.attachmentID, $0) }, uniquingKeysWith: { first, _ in first })
     var created: [URL] = []
-    for file in downloads {
-      guard let row = published[file.id],
-        let source = try? attachmentURL(relativePath: file.relativePath),
+    var snipsMissingFiles: Set<UUID> = []
+    for (snipID, file) in files {
+      guard let row = published[file.id] else { continue }
+      guard file.relativePath.hasPrefix("CloudDownloads/") else {
+        if row.lifecycle.isPayloadAccepted,
+          (try? attachmentURL(relativePath: file.relativePath).checkResourceIsReachable()) != true
+        {
+          snipsMissingFiles.insert(snipID)
+        }
+        continue
+      }
+      guard let source = try? attachmentURL(relativePath: file.relativePath),
         let copy = try? copyCloudAttachmentToDurableStorage(
           attachmentID: file.id, fileName: file.fileName, source: source,
           expectedByteCount: row.byteCount, expectedSHA256: row.sha256,
           storedAttachments: before.rows.attachments)
-      else { continue }
+      else {
+        if row.lifecycle.isPayloadAccepted { snipsMissingFiles.insert(snipID) }
+        continue
+      }
       if case .created(_, let rollback) = copy { created.append(rollback) }
     }
-    return created
+    return (created, snipsMissingFiles)
   }
 
   /// Gives each file of a deleted snip a new identity and its own copy of the bytes, unless
@@ -56,6 +69,9 @@ extension SwiftDataSnipLibrary {
     let accepted = Set(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
       predicate: #Predicate { $0.kind == snipKind && deletedIDs.contains($0.domainID) }
     )).map(\.domainID))
+
+    let arrivedFiles = try filesWaitingForAList(
+      of: deleted, publications: publications.values.flatMap(\.self), context: context)
 
     var replacements: [UUID: SnipAttachment] = [:]
     let restored = deleted.map { snip -> Snip in
@@ -99,6 +115,7 @@ extension SwiftDataSnipLibrary {
         file.relativePath = livePath ?? file.relativePath
         return file
       }
+      restored.attachments += arrivedFiles[snip.id] ?? []
       return restored
     }
     if !replacements.isEmpty {
@@ -107,6 +124,31 @@ extension SwiftDataSnipLibrary {
       ) { file in file = replacements[file.id] ?? file }
     }
     return restored
+  }
+
+  /// Files another device added to a deleted snip that is coming back but still waits for its list.
+  /// Undo brings the snip back first, so it has to include them.
+  private func filesWaitingForAList(
+    of deleted: [Snip], publications: [StoredCloudAttachmentPublication], context: ModelContext
+  ) throws -> [UUID: [SnipAttachment]] {
+    var waiting: [String: Set<UUID>] = [:]
+    for key in Set(publications.map(\.namespaceKey)) {
+      waiting[key] = try Self.cloudSnipsAwaitingRestore(namespaceKey: key, context: context)
+    }
+    let known = Set(deleted.flatMap(\.attachments).map(\.id))
+    let arrived = publications.filter {
+      waiting[$0.namespaceKey]?.contains($0.snipID) == true && $0.lifecycle.materializesFromCloud
+        && !known.contains($0.attachmentID)
+    }.sorted { $0.position < $1.position }
+    return Dictionary(grouping: arrived, by: \.snipID).mapValues { files in
+      files.map { file in
+        SnipAttachment(
+          id: file.attachmentID, fileName: file.fileName,
+          relativePath: CloudAttachmentCacheFiles.cacheRelativePath(
+            namespaceKey: file.namespaceKey, attachmentID: file.attachmentID, fileName: file.fileName),
+          contentType: file.contentType, byteCount: file.byteCount)
+      }
+    }
   }
 
   /// Keeps the same ID, where the bytes are now, when they can't be copied.

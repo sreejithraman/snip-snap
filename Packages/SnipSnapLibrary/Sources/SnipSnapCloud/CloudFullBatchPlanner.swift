@@ -90,6 +90,13 @@ struct CloudFullBatchPlanner {
     let publications = Dictionary(uniqueKeysWithValues: attachmentStorage.publications.map {
       ($0.metadata.attachmentID, $0)
     })
+    let snipWasRemovedHere = { (snipID: UUID) -> Bool in
+      guard let accepted = byReference[CloudEntityReference(kind: .snip, domainID: snipID)],
+        !local.snips.contains(where: { $0.id == snipID })
+      else { return false }
+      // A snip that waits for its list hasn't been here yet.
+      return !accepted.isDeferred || accepted.wasMaterializedBeforeDeferral
+    }
     let attachmentPlanner = CloudFullAttachmentBatchPlanner(
       dataZone: dataZone,
       payloadZone: payloadZone,
@@ -110,13 +117,7 @@ struct CloudFullBatchPlanner {
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
       },
-      snipWasRemovedHere: { snipID in
-        guard let accepted = byReference[CloudEntityReference(kind: .snip, domainID: snipID)],
-          !local.snips.contains(where: { $0.id == snipID })
-        else { return false }
-        // A snip that waits for its list hasn't been here yet.
-        return !accepted.isDeferred || accepted.wasMaterializedBeforeDeferral
-      }
+      snipWasRemovedHere: snipWasRemovedHere
     )
     var recoveryInputs = normalized.recoveryInputs
     var movedByDeletedList: [UUID: [UUID]] = [:]
@@ -167,7 +168,8 @@ struct CloudFullBatchPlanner {
         .filter { !blockedReplayIDs.contains($0) }
         .map(NormalizedItem.deleted))
     }
-    var replannedDeleteConflictIDs: Set<CloudRecordID> = []
+    /// Planned from the accepted version, so these aren't fetch results.
+    var replannedIDs: Set<CloudRecordID> = []
     if case .fetched = batch {
       // Earlier 0.6.1 betas stored a delete conflict that nothing could settle. Replan its
       // accepted server version so the commit restores it and retires the stored row.
@@ -177,12 +179,12 @@ struct CloudFullBatchPlanner {
         let id = CloudFullSyncPersistence.recordID(accepted.identity)
         guard !plannedIDs.contains(id), !blockedReplayIDs.contains(id) else { continue }
         results.append(.record(try CloudFullSyncPersistence.snapshot(accepted)))
-        replannedDeleteConflictIDs.insert(id)
+        replannedIDs.insert(id)
       }
     }
     var attachmentTransitions: [CloudAttachmentTransition] = []
     var resolvedFetchIDs: Set<CloudRecordID> = []
-    let entityResults = try results.filter { normalizedItem in
+    var entityResults = try results.filter { normalizedItem in
       let result = normalizedItem.fetchResult
       switch try attachmentPlanner.reduce(result) {
       case .unhandled:
@@ -204,6 +206,26 @@ struct CloudFullBatchPlanner {
       }
       return nil
     }, uniquingKeysWith: { _, last in last })
+    var snipsWithNewFiles: Set<CloudEntityReference> = []
+    if case .fetched = batch {
+      // A file another device added to a snip deleted here is an edit of that snip, so the snip
+      // comes back (ADR 0014). Its own record is unchanged and usually isn't in this batch.
+      let readIDs = Set(entityResults.compactMap { item -> CloudRecordID? in
+        if case .failed = item { return nil }
+        return item.id
+      })
+      for case .remoteMetadataAccepted(let file, _, _, _) in attachmentTransitions
+      where publications[file.attachmentID] == nil && snipWasRemovedHere(file.snipID) {
+        let reference = CloudEntityReference(kind: .snip, domainID: file.snipID)
+        guard let accepted = byReference[reference],
+          snipsWithNewFiles.insert(reference).inserted
+        else { continue }
+        let id = CloudFullSyncPersistence.recordID(accepted.identity)
+        guard !readIDs.contains(id), !blockedReplayIDs.contains(id) else { continue }
+        entityResults.append(.record(try CloudFullSyncPersistence.snapshot(accepted)))
+        replannedIDs.insert(id)
+      }
+    }
     let publicationsBySnip = Dictionary(grouping: attachmentStorage.publications, by: \.metadata.snipID)
     let linkedFileIDs = Set(local.snips.flatMap(\.attachments).map(\.id))
     /// A complete inventory omits deleted files too, and nothing later will report them.
@@ -231,10 +253,11 @@ struct CloudFullBatchPlanner {
           accepted: byReference,
           conflicts: stored.conflicts,
           pendingDeleteReferences: standingDeletes,
-          unknownBases: unknownBases
+          unknownBases: unknownBases,
+          snipsWithNewFiles: snipsWithNewFiles
         ) {
           items.append(item)
-          if item.acceptedAction == .upsert, !replannedDeleteConflictIDs.contains(snapshot.id) {
+          if item.acceptedAction == .upsert, !replannedIDs.contains(snapshot.id) {
             resolvedFetchIDs.insert(snapshot.id)
           }
           // A restored record withdraws the unacknowledged deletion queued against its
@@ -321,7 +344,8 @@ struct CloudFullBatchPlanner {
         snapshot, namespaceKey: namespaceKey, local: local, accepted: byReference,
         conflicts: stored.conflicts,
         pendingDeleteReferences: standingDeletes,
-        unknownBases: unknownBases
+        unknownBases: unknownBases,
+        snipsWithNewFiles: snipsWithNewFiles
       ) { items.append(item) }
       // This is a rebase of previously accepted intent, not a successful fetch.
       // Do not add its ID to resolvedFetchIDs: the failed-read sending barrier
@@ -508,7 +532,8 @@ struct CloudFullBatchPlanner {
     accepted: [CloudEntityReference: CloudAcceptedEntity],
     conflicts: [CloudStoredConflict],
     pendingDeleteReferences: Set<CloudEntityReference>,
-    unknownBases: [CloudEntityReference: CloudStoredQuarantine]
+    unknownBases: [CloudEntityReference: CloudStoredQuarantine],
+    snipsWithNewFiles: Set<CloudEntityReference>
   ) throws -> CloudFullBatchItem? {
     if snapshot.recordType == "Snip" {
       let server = try CloudFullRecordCodec.snip(from: snapshot)
@@ -523,8 +548,9 @@ struct CloudFullBatchPlanner {
       let serverFields = try CloudFullSyncPersistence.snipFields(server)
       // A queued deletion was planned against the accepted base. A newer server version
       // wins like an unqueued deletion: it is restored below and the deletion withdrawn.
+      let hasNewFile = snipsWithNewFiles.contains(input.reference)
       let serverChangedSinceDeletion = try current == nil && base.map {
-        try !CloudFullSyncPersistence.sameSnipFields(
+        try hasNewFile || !CloudFullSyncPersistence.sameSnipFields(
           CloudFullSyncPersistence.snipFields(CloudFullSyncPersistence.snipRecord($0)), serverFields
         )
       } == true
@@ -600,7 +626,7 @@ struct CloudFullBatchPlanner {
         let baseFields = try CloudFullSyncPersistence.snipFields(
           CloudFullSyncPersistence.snipRecord(base)
         )
-        if !base.hasUnresolvedLegacyAbsence,
+        if !base.hasUnresolvedLegacyAbsence, !hasNewFile,
           !Self.hasStoredDeleteConflict(input.reference, in: conflicts),
           CloudFullSyncPersistence.sameSnipFields(baseFields, serverFields)
         {
