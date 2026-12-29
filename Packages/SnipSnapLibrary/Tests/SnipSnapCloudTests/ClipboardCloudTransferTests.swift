@@ -31,6 +31,7 @@ private final class ClipboardRecordDatabase: Sendable {
         var deletesZoneAfterManifestRead = false
         var remakesZoneAfterNextStore = false
         var emptiesZoneAfterNextStore = false
+        var emptiesZoneAfterNextCheck = false
 
         /// Versions start over in a zone made again, so one from the old zone can match a new record.
         /// The live CloudKit check saw CloudKit accept such a version.
@@ -71,6 +72,8 @@ private final class ClipboardRecordDatabase: Sendable {
     func remakeZoneAfterNextStore() { state.withLock { $0.remakesZoneAfterNextStore = true } }
     /// Once the next payload is stored, another device makes the zone again and publishes nothing.
     func emptyZoneAfterNextStore() { state.withLock { $0.emptiesZoneAfterNextStore = true } }
+    /// The same, once the next check of stored payloads is answered.
+    func emptyZoneAfterNextCheck() { state.withLock { $0.emptiesZoneAfterNextCheck = true } }
     func removeLargestPayload() throws {
         let sizes = try state.withLock { $0.assets.filter { $0.key != "manifest" } }
             .mapValues { try Data(contentsOf: $0).count }
@@ -126,7 +129,14 @@ private final class ClipboardRecordDatabase: Sendable {
             record: { [self] id, _ in try await read(id) },
             recordMetadata: { [self] ids, _ in
                 guard ids.count <= 400 else { throw CKError(.limitExceeded) }
-                let (zoneExists, assets) = state.withLock { ($0.zoneExists, $0.assets) }
+                let (zoneExists, assets) = state.withLock { state in
+                    let found = (state.zoneExists, state.assets)
+                    if state.emptiesZoneAfterNextCheck {
+                        state.emptiesZoneAfterNextCheck = false
+                        state.dropRecords()
+                    }
+                    return found
+                }
                 guard zoneExists else { throw CKError(.zoneNotFound) }
                 var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
                 for id in ids {
@@ -206,8 +216,11 @@ private final class ClipboardRecordDatabase: Sendable {
             } else if let manifest, policy == .ifServerRecordUnchanged,
                       manifest["revision"] as? Int != state.manifestRevision {
                 rejection = .serverRecordChanged
-            } else if atomically, deleting.contains(where: { state.assets[$0.recordName] == nil }) {
-                rejection = .unknownItem
+            } else if atomically {
+                for id in deleting where state.assets[id.recordName] == nil {
+                    results.deleteResults[id] = .failure(CKError(.unknownItem))
+                    rejection = .batchRequestFailed
+                }
             }
             let gone = kept.filter { state.assets[$0] == nil }
             for record in saving where kept.contains(record.recordID.recordName) {
@@ -766,6 +779,23 @@ private final class RetryWaitHook: Sendable {
         old.entries = [:]
         // Only the version is under test: this manifest lists nothing, so it breaks no reader.
         try await transport().save(old, cancellation: cancellation)
+    }
+
+    @Test func aZoneEmptiedBeforeAnOldPayloadIsDeletedLosesNoClip() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["edited"])
+        database.refuseSaves(.quotaExceeded, after: 1)
+        await #expect(throws: CKError.self) { try await device.run() }
+        database.acceptSaves()
+        let clip = try #require(try await device.store.load().entries.first)
+        try await device.store.setPinned(true, id: clip.id)
+        // The old payload is found, and gone by the time the manifest save deletes it.
+        database.emptyZoneAfterNextCheck()
+        try await device.run()
+        try database.expectOnlyWhatTheManifestLists()
+        #expect(try await other.run().entries.map(\.isPinned) == [true])
     }
 
     @Test func twoDevicesPublishingFirstAtOnceLeaveOneWholeManifest() async throws {

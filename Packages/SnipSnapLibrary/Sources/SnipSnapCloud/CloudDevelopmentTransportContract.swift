@@ -192,9 +192,11 @@ public enum CloudDevelopmentTransportContract {
   ) async throws {
     let live = CloudKitDatabaseCalls.live(database: database, bound: .standard)
     let resets = Mutex(true)
+    let sentManifest = Mutex(false)
     let calls = CloudKitDatabaseCalls(
       record: live.record, recordMetadata: live.recordMetadata,
       modifyRecords: { saving, deleting, policy, atomically, kind in
+        if saving.contains(where: { $0.recordID.recordName == "manifest" }) { sentManifest.withLock { $0 = true } }
         let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
         let resetsNow = resets.withLock { resets in
           defer { resets = false }
@@ -217,6 +219,8 @@ public enum CloudDevelopmentTransportContract {
       do {
         try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
       } catch ClipboardCloudError.conflict {
+        // A payload refused by a zone still being made again would conflict too, and prove nothing.
+        guard sentManifest.withLock({ $0 }) else { throw ContractError.clipboardManifestWasNotSent }
         return
       }
       throw ContractError.clipboardUploadSurvivedReset
@@ -429,6 +433,7 @@ public enum CloudDevelopmentTransportContract {
     case clipboardEntryWasNotFetched
     case clipboardZoneStillExists
     case clipboardUploadSurvivedReset
+    case clipboardManifestWasNotSent
     /// A read of a missing zone returned this `CKError.Code` raw value, or nil when it found a record.
     case missingZoneReadReturned(code: Int?)
   }

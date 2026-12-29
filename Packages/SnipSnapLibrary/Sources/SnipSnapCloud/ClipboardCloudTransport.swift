@@ -237,7 +237,9 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
                                 deleting: deleted.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
         } catch let error as CKError {
             if Self.isConflict(error, recordID: record.recordID) { throw ClipboardCloudError.conflict }
-            if let witness, Self.isGone(error, recordID: witness.recordID) { throw ClipboardCloudError.conflict }
+            if let witness, Self.isConflict(error, recordID: witness.recordID) || Self.isMissingRecord(error) {
+                throw ClipboardCloudError.conflict
+            }
             manifestOutcomeUnknown = CloudKitRetryPolicy.isTransient(error)
             throw error
         }
@@ -303,12 +305,11 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         return nested.code == .serverRecordChanged
     }
 
-    /// Whether a save failed because iCloud no longer has the record.
-    static func isGone(_ error: CKError, recordID: CKRecord.ID) -> Bool {
+    /// Whether a save failed because iCloud no longer has a record it needs, to keep or to delete.
+    static func isMissingRecord(_ error: CKError) -> Bool {
         if error.code == .unknownItem { return true }
-        guard error.code == .partialFailure,
-              let nested = error.partialErrorsByItemID?[recordID] as? CKError else { return false }
-        return nested.code == .unknownItem
+        guard error.code == .partialFailure, let nested = error.partialErrorsByItemID?.values else { return false }
+        return nested.contains { ($0 as? CKError)?.code == .unknownItem }
     }
 
     /// Saves the record with its asset, and in the same request `witness`, whose version must still be there.
@@ -325,9 +326,11 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         try cancellation.check()
         let results = try await calls.modifyRecords([record] + (witness.map { [$0] } ?? []), deleting, policy, true, .transfer)
         guard let result = results.saveResults[record.recordID] else { throw ClipboardCloudError.invalidPayload }
-        // One refused record fails the other with `batchRequestFailed`, which doesn't say why.
-        if let witness, case .failure(let error)? = results.saveResults[witness.recordID],
-           (error as? CKError)?.code != .batchRequestFailed { throw error }
+        if case .failure(let error) = result, (error as? CKError)?.code == .batchRequestFailed {
+            // Another record was refused, and its own error says why.
+            for case .failure(let cause as CKError) in results.saveResults.values where cause.code != .batchRequestFailed { throw cause }
+            for case .failure(let cause as CKError) in results.deleteResults.values where cause.code != .batchRequestFailed { throw cause }
+        }
         return try result.get()
     }
     /// The caller reads the record's asset after this returns, so a late read changes nothing.
