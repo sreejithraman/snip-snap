@@ -466,6 +466,36 @@ extension CloudAttachmentTransferTests {
     await assertNothingDeleted(creator)
   }
 
+  /// An unsettled review stops sync from turning off, so Undo stays and the delete mustn't go.
+  func testAnotherSnipsReviewKeepsTheDeleteWaiting() async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["original"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let (lifecycle, _, library, _) = try await syncModeMissingItsFile(creator)
+    let deletion = try await startDelete(on: creator, library: library)
+    let added = try await library.perform(.add(
+      content: "base", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    let reviewed = try XCTUnwrap(added.snapshot.snips.first)
+    _ = try await lifecycle.retrySynchronization()
+    try await settle(creator)
+    for (device, edit) in [(library, "edit here"), (creator.library, "edit there")] as [(any SnipLibrary, String)] {
+      _ = try await device.perform(.update(
+        id: reviewed.id, content: edit, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()
+      ), sortedBy: .manual)
+    }
+    try await settle(creator)
+
+    do {
+      try await lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("Sync can't turn off with an unsettled review")
+    } catch CloudSyncRetryableError.itemFailure {}
+
+    await assertNothingDeleted(creator)
+    try await deletion.undo()
+    let restored = try await library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(restored.snips.first { $0.id == creator.snipID }?.attachments.count, 1)
+  }
+
   /// Turns sync on for a device that has the creator's snip, then leaves its file only in iCloud.
   private func syncModeMissingItsFile(_ creator: AttachmentClient) async throws -> (
     lifecycle: SnipSnapICloudSyncLifecycle, transport: QueueingTransport, library: any SnipLibrary,
