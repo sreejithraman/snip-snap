@@ -209,6 +209,15 @@ extension SwiftDataSnipLibrary {
             if row.metadata != metadata { row.lifecycle.editMetadataLocally() }
             continue
           }
+          // iCloud still names the upload that this device is replacing with the same bytes.
+          if row.lifecycle.replacedPayload?.identity == metadata.payloadIdentity, row.sha256 == metadata.sha256 {
+            guard row.snipID != metadata.snipID else {
+              try row.lifecycle.recordMetadataConflict(metadataRecord, expectedRevision: row.lifecycle.revision)
+              continue
+            }
+            // The device that moved the file knew of this record, so it kept the upload.
+            if let cleanup = row.lifecycle.undoReplacement() { cleanupQueue.queue(cleanup) }
+          }
           if row.payloadIdentity != metadata.payloadIdentity {
             removeCache(for: metadata.attachmentID)
           }
@@ -324,12 +333,21 @@ extension SwiftDataSnipLibrary {
         else {
           throw CloudAttachmentStorageError.staleTransition
         }
-        deletedPayloads.insert(row.payloadIdentity)
-        // A verified download can stand in for a file added here.
-        let download = row.lifecycle.localSourceRelativePath == nil
-          ? durableCopy(ofDownload: cacheByAttachment[attachmentID]?.first, for: row, as: replacementAttachmentID)
-          : nil
-        if let download { row.lifecycle.setLocalSource(download) }
+        deletedPayloads.formUnion(row.lifecycle.payloadCleanupsAfterMetadataDeletion.map(\.identity))
+        // A verified download can stand in for a file added here. If it can't be copied, as on a full
+        // disk, the batch fails and runs again later, since this can be the last copy.
+        var download: String?
+        if row.lifecycle.localSourceRelativePath == nil,
+          let path = storedAttachments[attachmentID]?.first?.relativePath,
+          let source = try? attachmentURL(relativePath: path),
+          (try? AttachmentFileIO.digest(at: source)) == row.sha256
+        {
+          let copy = try copyCloudAttachmentToDurableStorage(
+            attachmentID: replacementAttachmentID, fileName: row.fileName, source: source,
+            expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: [])
+          download = copy.relativePath
+          row.lifecycle.setLocalSource(copy.relativePath)
+        }
         let originalLifecycle = row.lifecycle
         let (replacementLifecycle, cleanups) = try originalLifecycle.remappedReplacement(
           expectedRevision: expected
@@ -455,7 +473,7 @@ extension SwiftDataSnipLibrary {
             }
           }
         }
-        deletedPayloads.insert(row.payloadIdentity)
+        deletedPayloads.formUnion(row.lifecycle.payloadCleanupsAfterMetadataDeletion.map(\.identity))
         cleanupQueue.queue(row.lifecycle.payloadCleanup)
         for cleanup in row.lifecycle.payloadCleanupsAfterMetadataDeletion {
           cleanupQueue.queue(cleanup)
@@ -477,9 +495,14 @@ extension SwiftDataSnipLibrary {
     // record shares it, and it may not have fetched that record yet. This device has the bytes, so
     // it uploads them under a new name, and the old payload goes once nothing names it. This comes
     // last because the same fetch can hold iCloud's copy of the second record, with the old name.
-    for row in byAttachment.values where deletedPayloads.contains(row.payloadIdentity)
-      && row.lifecycle.isPayloadAccepted && row.lifecycle.localSourceRelativePath != nil
-    {
+    // A file whose snip isn't here waits as it is, or it would look removed.
+    let sharing = byAttachment.values.filter {
+      deletedPayloads.contains($0.payloadIdentity)
+        && $0.lifecycle.isPayloadAccepted && $0.lifecycle.localSourceRelativePath != nil
+    }
+    let linkedIDs = sharing.isEmpty ? []
+      : Set(try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>()).map(\.attachmentID))
+    for row in sharing where linkedIDs.contains(row.attachmentID) {
       let replacement = CloudTextStorageIdentity(
         zoneName: row.payloadZoneName, ownerName: row.payloadOwnerName,
         recordName: UUID().uuidString.lowercased())
@@ -489,20 +512,6 @@ extension SwiftDataSnipLibrary {
       row.lifecycle.editMetadataLocally()
     }
     return refreshedAttachmentIDs
-  }
-
-  private func durableCopy(
-    ofDownload cache: StoredCloudAttachmentCacheEntry?, for row: StoredCloudAttachmentPublication,
-    as attachmentID: UUID
-  ) -> String? {
-    guard let cache, cache.payloadIdentity == row.payloadIdentity,
-      let source = try? cloudAttachmentCacheFileURL(
-        relativePath: cache.relativePath, namespaceKey: row.namespaceKey)
-    else { return nil }
-    return try? copyCloudAttachmentToDurableStorage(
-      attachmentID: attachmentID, fileName: row.fileName, source: source,
-      expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: []
-    ).relativePath
   }
 
   func materializeFetchedAttachments(

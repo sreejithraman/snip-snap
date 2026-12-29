@@ -109,23 +109,20 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
 
   /// Files of a snip deleted here that a merge on another device has moved to another snip. The
   /// deletion doesn't cover them there. A file removed before its snip was deleted stays removed.
-  func attachmentsMovedFromDeletedSnips(
-    _ transitions: [CloudAttachmentTransition], namespaceKey: String, context: ModelContext
+  static func attachmentsMovedFromDeletedSnips(
+    _ transitions: [CloudAttachmentTransition], rows: CloudFullBatchRows
   ) throws -> Set<UUID> {
     let parents = Dictionary(transitions.compactMap { transition -> (UUID, UUID)? in
       guard case .remoteMetadataAccepted(let file, _, _, _) = transition else { return nil }
       return (file.attachmentID, file.snipID)
     }, uniquingKeysWith: { _, last in last })
     guard !parents.isEmpty else { return [] }
-    let moved = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
+    let moved = try cloudAttachmentPublications(namespaceKey: rows.namespaceKey, context: rows.context)
       .filter { row in parents[row.attachmentID].map { $0 != row.snipID } ?? false }
-    guard !moved.isEmpty else { return [] }
-    let snipIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
-    let storedIDs = Set(try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map(\.id))
-    return Set(moved.filter { row in
-      guard !snipIDs.contains(row.snipID) else { return false }
-      return row.lifecycle.isLocallyPresent
-        ? row.lifecycle.localSourceRelativePath != nil && !storedIDs.contains(row.attachmentID)
+    return Set(try moved.filter { row in
+      guard try rows.snips.first(row.snipID) == nil else { return false }
+      return try row.lifecycle.isLocallyPresent
+        ? row.lifecycle.localSourceRelativePath != nil && rows.attachments.records.first(row.attachmentID) == nil
         : row.lifecycle.hasPublishedMetadata && !row.lifecycle.wasRemovedFromKeptSnip
     }.map(\.attachmentID))
   }
@@ -133,7 +130,8 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   /// Runs after the batch's attachment changes, which can settle a deletion or remove the
   /// attachment. Restoring one withdraws its queued metadata delete before any payload cleanup is
   /// owed. An attachment added here gets its record back, so it links to its snip once that is
-  /// here. Without its local file, the staged upload replaces it, or CloudKit's copy is used.
+  /// here. Without its local file, the staged upload replaces it, or CloudKit's copy is used. Throws
+  /// if the staged upload can't be copied, because it can be the last copy.
   func restoreAttachments(
     _ attachmentIDs: Set<UUID>,
     namespaceKey: String,
@@ -152,15 +150,16 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       let file = try Self.validatedChild(relativePath: source, root: attachmentRootURL)
       if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile != true {
         guard let upload = row.lifecycle.queuedUploadRelativePath,
-          let copy = try? copyCloudAttachmentToDurableStorage(
-            attachmentID: row.attachmentID, fileName: row.fileName,
-            source: Self.validatedChild(relativePath: upload, root: uploadRoot),
-            expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: stored)
+          let staged = try? Self.validatedChild(relativePath: upload, root: uploadRoot),
+          (try? AttachmentFileIO.digest(at: staged)) == row.sha256
         else {
           row.lifecycle.forgetLocalSource()
           continue
         }
-        source = copy.relativePath
+        source = try copyCloudAttachmentToDurableStorage(
+          attachmentID: row.attachmentID, fileName: row.fileName, source: staged,
+          expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: stored
+        ).relativePath
         row.lifecycle.setLocalSource(source)
       }
       guard !stored.contains(where: { $0.id == row.attachmentID }) else { continue }

@@ -517,8 +517,8 @@ extension SwiftDataSnipLibrary {
       try lock.check()
       let returningAttachmentIDs = try Self.attachmentsReturning(
         withSnips: returningSnipIDs, deletedHere: deletedHereSnipIDs, rows: rows)
-      let movedAttachmentIDs = try attachmentsMovedFromDeletedSnips(
-        batch.attachmentTransitions, namespaceKey: batch.namespaceKey, context: context)
+      let movedAttachmentIDs = try Self.attachmentsMovedFromDeletedSnips(
+        batch.attachmentTransitions, rows: rows)
       // Taking iCloud's metadata releases a queued upload, which can hold the only copy.
       try restoreAttachments(movedAttachmentIDs, namespaceKey: batch.namespaceKey, context: context)
       let refreshedAttachmentIDs = try applyCloudAttachmentTransitions(

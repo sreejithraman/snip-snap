@@ -262,6 +262,16 @@ struct CloudAttachmentPublicationLifecycle {
     return owedCleanup
   }
 
+  /// Goes back to the payload this one replaced. Returns the cleanup owed by the replacement.
+  mutating func undoReplacement() -> CloudAttachmentOwedCleanup? {
+    guard let original = replacedPayload else { return nil }
+    let owedCleanup = payloadCleanup
+    payloadIdentity = original.identity
+    upload = .published(payload: CloudAttachmentAcceptedRecord(shadowData: original.shadowData, systemFields: nil))
+    replacedPayload = nil
+    return owedCleanup
+  }
+
   /// Returns whether a pending payload's queued upload moved.
   mutating func restageQueuedUpload(_ relativePath: String) -> Bool {
     guard case .payloadPending(let queuedUpload) = upload, queuedUpload != relativePath else {

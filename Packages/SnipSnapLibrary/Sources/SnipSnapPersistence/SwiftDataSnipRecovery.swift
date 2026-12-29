@@ -362,8 +362,8 @@ extension SwiftDataSnipLibrary {
   }
 
   /// A file's iCloud record names one snip, so the second snip gets records of its own for the
-  /// uploads it shares with another. It also gets its own copy of each file that is here. If a copy
-  /// fails, a file that iCloud has can still be downloaded, and any other file stops the choice.
+  /// uploads it shares with another. It also gets its own copy of each file that is here, and a
+  /// failed copy stops the choice.
   private func ownFiles(
     for snip: Snip, sharedWith snips: [Snip], namespaceKey: String, context: ModelContext, createdFolders: inout [URL]
   ) throws -> [SnipAttachment] {
@@ -380,11 +380,8 @@ extension SwiftDataSnipLibrary {
       }
       let row = rows[original.id]
       let id = UUID()
-      var copy: String?
-      if let source = localBytes(of: live, livePath: nil, digest: row?.sha256) {
-        do {
-          copy = try cloneFile(at: source.url, for: id, named: original.fileName, createdFolders: &createdFolders)
-        } catch where row?.lifecycle.isPayloadAccepted == true {}
+      let copy = try localBytes(of: live, livePath: nil, digest: row?.sha256).map {
+        try cloneFile(at: $0.url, for: id, named: original.fileName, createdFolders: &createdFolders)
       }
       let shared = row?.lifecycle.sharingPayload(localSource: copy)
       guard copy != nil || shared != nil else {
@@ -395,7 +392,7 @@ extension SwiftDataSnipLibrary {
         id: id, fileName: original.fileName,
         relativePath: copy ?? CloudAttachmentCacheFiles.cacheRelativePath(
           namespaceKey: namespaceKey, attachmentID: id, fileName: original.fileName),
-        contentType: original.contentType, byteCount: original.byteCount)
+        contentType: original.contentType, byteCount: row?.byteCount ?? live.byteCount)
       files.append(file)
       // Without a finished upload to share, sync publishes the copy like any added file.
       guard let row, let shared else { continue }

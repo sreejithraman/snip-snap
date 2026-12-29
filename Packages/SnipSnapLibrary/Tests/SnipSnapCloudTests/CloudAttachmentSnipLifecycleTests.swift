@@ -172,8 +172,10 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(try Data(contentsOf: opened), Data("original payload".utf8))
   }
 
-  func makeSyncedAttachmentClients() async throws -> (AttachmentClient, AttachmentClient) {
-    let creator = try await makeAttachmentClient(fileNames: ["original"])
+  func makeSyncedAttachmentClients(
+    fileNames: [String] = ["original"]
+  ) async throws -> (AttachmentClient, AttachmentClient) {
+    let creator = try await makeAttachmentClient(fileNames: fileNames)
     let sent = try await creator.sync.sendPendingUntilSettled()
     XCTAssertTrue(sent.settled)
     let peer = try attachmentClient(
@@ -183,11 +185,11 @@ extension CloudAttachmentTransferTests {
     )
     try await peer.sync.fetchRemote()
     let received = try await peer.library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(received.snips.first?.attachments.count, 1)
+    XCTAssertEqual(received.snips.first?.attachments.count, fileNames.count)
     return (creator, peer)
   }
 
-  private func addTextSnip(to client: AttachmentClient, content: String) async throws -> UUID {
+  func addTextSnip(to client: AttachmentClient, content: String) async throws -> UUID {
     let result = try await client.library.perform(.add(
       content: content, origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
       attachmentURLs: [], requestID: UUID(), now: Date()

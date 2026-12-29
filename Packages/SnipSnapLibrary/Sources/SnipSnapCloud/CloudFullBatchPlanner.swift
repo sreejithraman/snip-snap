@@ -97,10 +97,6 @@ struct CloudFullBatchPlanner {
       // A snip that waits for its list hasn't been here yet.
       return !accepted.isDeferred || accepted.wasMaterializedBeforeDeferral
     }
-    let deletedIDs = Set(normalized.results.compactMap { item -> CloudRecordID? in
-      if case .deleted(let id) = item.fetchResult { return id }
-      return nil
-    })
     let attachmentPlanner = CloudFullAttachmentBatchPlanner(
       dataZone: dataZone,
       payloadZone: payloadZone,
@@ -115,17 +111,17 @@ struct CloudFullBatchPlanner {
           let acceptedFields = try? CloudFullSyncPersistence.snipFields(record)
         else { return true }
         let hasUnsentFile = snip.attachments.contains { attachment in
-          guard let file = publications[attachment.id] else { return true }
-          return !file.payloadAccepted || file.metadataShadowData == nil || file.priorPayloadIdentity != nil
+          guard let file = publications[attachment.id], let shadow = file.metadataShadowData else { return true }
+          guard !file.payloadAccepted || file.priorPayloadIdentity != nil else { return false }
+          // Sync can upload the same bytes again under a new name, which isn't an edit.
+          return CloudFullAttachmentBatchPlanner.metadata(
+            of: try? CloudRecordShadow(data: shadow), dataZone: dataZone, payloadZone: payloadZone
+          )?.sha256 != file.metadata.sha256
         }
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
       },
       snipWasRemovedHere: snipWasRemovedHere,
-      snipIsGone: { snipID in
-        byReference[CloudEntityReference(kind: .snip, domainID: snipID)] == nil
-          || deletedIDs.contains(.snip(snipID, in: dataZone))
-      },
       snipsUsingFile: { fileID in
         local.snips.filter { $0.attachments.contains { $0.id == fileID } }.map(\.id)
       }

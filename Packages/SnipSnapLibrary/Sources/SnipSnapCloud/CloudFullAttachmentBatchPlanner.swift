@@ -17,7 +17,6 @@ struct CloudFullAttachmentBatchPlanner {
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
   private let snipWasRemovedHere: (UUID) -> Bool
-  private let snipIsGone: (UUID) -> Bool
   private let snipsUsingFile: (UUID) -> [UUID]
 
   init(
@@ -29,10 +28,8 @@ struct CloudFullAttachmentBatchPlanner {
     storage: CloudAttachmentStorageSnapshot,
     snipHasUnsentEdit: @escaping (UUID) -> Bool,
     snipWasRemovedHere: @escaping (UUID) -> Bool,
-    snipIsGone: @escaping (UUID) -> Bool,
     snipsUsingFile: @escaping (UUID) -> [UUID]
   ) {
-    self.snipIsGone = snipIsGone
     self.snipsUsingFile = snipsUsingFile
     self.snipWasRemovedHere = snipWasRemovedHere
     self.snipHasUnsentEdit = snipHasUnsentEdit
@@ -164,7 +161,7 @@ struct CloudFullAttachmentBatchPlanner {
     let operation = outboundOperations[id]
     if let local = publicationByMetadataIdentity[identity] {
       if operation == nil {
-        if mergedHereFromDeletedSnip(local) { return .handled(metadataUnknown(local)) }
+        if mergedHere(local) { return .handled(metadataUnknown(local)) }
         return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
       }
       if case .delete? = operation {
@@ -259,18 +256,23 @@ struct CloudFullAttachmentBatchPlanner {
       && server.payloadIdentity == local.metadata.payloadIdentity && server.sha256 == local.metadata.sha256
   }
 
-  /// A merge here moved the file out of a snip that another device then deleted, and iCloud
-  /// deleted the file with it. While iCloud still has the snip, someone removed just the file.
-  private func mergedHereFromDeletedSnip(_ local: CloudAttachmentPublication) -> Bool {
-    guard local.isLocallyPresent, local.payloadAccepted,
-      let base = metadata(of: try? local.metadataShadowData.map(CloudRecordShadow.init(data:))),
-      snipIsGone(base.snipID)
+  /// A merge here moved the file out of the snip that iCloud has it in, so a deletion there doesn't
+  /// cover it. The snip's own deletion can arrive later, so this can't tell a removed file.
+  private func mergedHere(_ local: CloudAttachmentPublication) -> Bool {
+    guard local.isLocallyPresent, local.payloadAccepted || local.localSourceURL != nil,
+      let base = metadata(of: try? local.metadataShadowData.map(CloudRecordShadow.init(data:)))
     else { return false }
     let snipIDs = snipsUsingFile(local.metadata.attachmentID)
     return !snipIDs.isEmpty && !snipIDs.contains(base.snipID)
   }
 
   private func metadata(of shadow: CloudRecordShadow?) -> CloudAttachmentMetadataValue? {
+    Self.metadata(of: shadow, dataZone: dataZone, payloadZone: payloadZone)
+  }
+
+  static func metadata(
+    of shadow: CloudRecordShadow?, dataZone: CloudZoneID, payloadZone: CloudZoneID?
+  ) -> CloudAttachmentMetadataValue? {
     guard let payloadZone,
       let record = try? shadow.map({ try CloudKitRecordMapper.snapshot($0.record()) })
     else { return nil }
@@ -285,10 +287,11 @@ struct CloudFullAttachmentBatchPlanner {
     }
   }
 
-  /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
+  /// Removing a sibling shifts positions, and sync can upload the same bytes again under a new name.
+  /// Neither is an edit to keep over a peer's removal.
   private func hasNoFileEdit(_ local: CloudAttachmentPublication, since shadow: CloudRecordShadow?) -> Bool {
     guard let base = metadata(of: shadow),
-      local.metadata.namesSamePayload(as: base),
+      local.metadata.snipID == base.snipID, local.metadata.sha256 == base.sha256,
       local.metadata.fileName == base.fileName, local.metadata.contentType == base.contentType
     else { return false }
     // The file can change before sync next reads it into the stored metadata.
