@@ -93,8 +93,9 @@ private final class ClipboardRecordDatabase: Sendable {
     func emptyZoneAfterNextStore() { state.withLock { $0.emptiesZoneAfterNextStore = true } }
     /// The same, once the next check of stored payloads is answered.
     func emptyZoneAfterNextCheck() { state.withLock { $0.emptiesZoneAfterNextCheck = true } }
-    /// The next check of stored payloads loses its connection at one that is there.
-    func dropConnectionDuringNextCheck() { state.withLock { $0.dropsNextCheck = true } }
+    /// Before the next check, another device deletes every payload but the last one checked and
+    /// replaces the manifest. The check then loses its connection at that last one.
+    func deletePayloadsAndDropNextCheck() { state.withLock { $0.dropsNextCheck = true } }
     /// Whether another device still has to make the zone again.
     var isZoneRemakePending: Bool { state.withLock { $0.remakesZoneAfter != nil } }
     func removeLargestPayload() throws {
@@ -152,8 +153,15 @@ private final class ClipboardRecordDatabase: Sendable {
             record: { [self] id, _ in try await read(id) },
             recordMetadata: { [self] ids, _ in
                 guard ids.count <= 400 else { throw CKError(.limitExceeded) }
-                let (zoneExists, assets) = state.withLock { state in
-                    let found = (state.zoneExists, state.assets)
+                let (zoneExists, assets, drops) = state.withLock { state in
+                    let drops = state.dropsNextCheck
+                    if drops {
+                        state.dropsNextCheck = false
+                        for id in ids.dropLast() { state.assets[id.recordName] = nil }
+                        state.revisions += 1
+                        state.manifestRevision = state.revisions
+                    }
+                    let found = (state.zoneExists, state.assets, drops)
                     if state.emptiesZoneAfterNextCheck {
                         state.emptiesZoneAfterNextCheck = false
                         state.dropRecords()
@@ -167,13 +175,7 @@ private final class ClipboardRecordDatabase: Sendable {
                     results[id] = assets[id.recordName] == nil ? .failure(CKError(.unknownItem))
                         : .success(ClipboardCloudRecordCodec.payloadRecord(id: id))
                 }
-                let drops = state.withLock { state in
-                    defer { state.dropsNextCheck = false }
-                    return state.dropsNextCheck
-                }
-                if drops, let stored = ids.first(where: { assets[$0.recordName] != nil }) {
-                    results[stored] = .failure(CKError(.networkFailure))
-                }
+                if drops, let last = ids.last { results[last] = .failure(CKError(.networkFailure)) }
                 return results
             },
             modifyRecords: { [self] saving, deleting, policy, atomically, _ in
@@ -891,16 +893,11 @@ private final class RetryWaitHook: Sendable {
         let database = try ClipboardRecordDatabase()
         defer { database.removeFiles() }
         let device = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
-        let other = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
         let cancellation = ClipboardCloudCancellation()
-        // Many are missing, so in any order some are checked before the one that fails.
         let clips = Dictionary(uniqueKeysWithValues: texts.map { (UUID(), Data($0.utf8)) })
         try await device.save(ClipboardCloudSnapshot(entries: clips), cancellation: cancellation)
         let mine = try await device.fetch()
-        var theirs = try await other.fetch()
-        theirs.entries = Dictionary(uniqueKeysWithValues: theirs.entries.prefix(1).map { ($0.key, $0.value) })
-        try await other.save(theirs, cancellation: cancellation)
-        database.dropConnectionDuringNextCheck()
+        database.deletePayloadsAndDropNextCheck()
         await #expect(throws: CKError.self) { try await device.save(mine, cancellation: cancellation) }
         await #expect(throws: ClipboardCloudError.conflict) { try await device.save(mine, cancellation: cancellation) }
         #expect(database.payloadRecordCount == 1)
