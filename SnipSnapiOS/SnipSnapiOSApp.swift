@@ -39,7 +39,8 @@ struct SnipSnapiOSApp: App {
                 rootURL: startup.syncModeRootURL,
                 attachmentCacheRootURL: startup.attachmentCacheRootURL,
                 sourceLibrary: startup.sourceLibrary,
-                syncModeStore: startup.syncModeStore
+                syncModeStore: startup.syncModeStore,
+                libraryUnavailable: startup.libraryUnavailable
             )
         } else if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_SYNC_SETTINGS"] == "1" {
             cloudServices = SnipSnapCloudAppAssembly.simulatedServices(
