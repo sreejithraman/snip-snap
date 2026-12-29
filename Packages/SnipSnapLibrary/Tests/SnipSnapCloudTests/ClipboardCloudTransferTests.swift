@@ -798,6 +798,38 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.run().entries.map(\.isPinned) == [true])
     }
 
+    @Test func aZoneEmptiedBeforeAFirstDeletionIsSentStillDeliversIt() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles() }
+        try await device.insert(["deleted"])
+        database.refuseSaves(.quotaExceeded, after: 1)
+        await #expect(throws: CKError.self) { try await device.run() }
+        database.acceptSaves()
+        let clip = try #require(try await device.store.load().entries.first)
+        try await device.store.delete(id: clip.id)
+        database.emptyZoneAfterNextCheck()
+        try await device.run()
+        #expect(try database.expectOnlyWhatTheManifestLists().isEmpty)
+        let reader = CloudKitClipboardTransport(generation: "transfer-test", bound: .standard, calls: database.calls)
+        #expect(try await reader.fetch().tombstones.keys.contains(clip.id))
+    }
+
+    @Test func aLaterManifestKeepsItsOwnErrorWhenADeleteIsRefused() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let transport = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let cancellation = ClipboardCloudCancellation()
+        try await transport.save(ClipboardCloudSnapshot(entries: [UUID(): Data("clip".utf8)]), cancellation: cancellation)
+        var emptied = try await transport.fetch()
+        emptied.entries = [:]
+        try database.removeLargestPayload()
+        do {
+            try await transport.save(emptied, cancellation: cancellation)
+            Issue.record("The delete was refused")
+        } catch { #expect((error as? CKError)?.code == .batchRequestFailed) }
+    }
+
     @Test func twoDevicesPublishingFirstAtOnceLeaveOneWholeManifest() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)

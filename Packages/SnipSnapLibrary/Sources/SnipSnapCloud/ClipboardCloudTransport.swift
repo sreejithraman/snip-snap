@@ -223,23 +223,23 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         let published = Set(references.values.map(\.recordName))
         // `stored` is in the order iCloud reported them, so if the first is still
         // there at the save, the zone was never made again while the others were checked and stored.
-        if zoneWitness == nil, let first = stored.first(where: { published.contains($0.recordID.recordName) }) {
+        // A later manifest has its own version to replace.
+        let isFirst = snapshot.version == nil
+        if isFirst, zoneWitness == nil, let first = stored.first(where: { published.contains($0.recordID.recordName) }) {
             zoneWitness = try Self.versionOnly(first)
         }
-        // A later manifest has its own version to replace.
-        let witness = snapshot.version == nil ? zoneWitness : nil
+        let witness = isFirst ? zoneWitness : nil
         // Clips just deleted go first; leftovers of failed uploads can wait. The manifest and witness take a place each.
         let unpublished = uploaded.subtracting(fetchedReferences).subtracting(published)
         let obsolete = Array(fetchedReferences.subtracting(published)) + unpublished
         let deleted = obsolete.prefix(Self.recordsPerRequest - (witness == nil ? 1 : 2))
         do {
-            try await saveAsset(data, record: record, with: witness, policy: .ifServerRecordUnchanged,
+            try await saveAsset(data, record: record, with: witness, reportsCause: isFirst, policy: .ifServerRecordUnchanged,
                                 deleting: deleted.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
         } catch let error as CKError {
             if Self.isConflict(error, recordID: record.recordID) { throw ClipboardCloudError.conflict }
-            if let witness, Self.isConflict(error, recordID: witness.recordID) || Self.isMissingRecord(error) {
-                throw ClipboardCloudError.conflict
-            }
+            if let witness, Self.isConflict(error, recordID: witness.recordID) { throw ClipboardCloudError.conflict }
+            if isFirst, Self.isMissingRecord(error) { throw ClipboardCloudError.conflict }
             manifestOutcomeUnknown = CloudKitRetryPolicy.isTransient(error)
             throw error
         }
@@ -313,9 +313,10 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     }
 
     /// Saves the record with its asset, and in the same request `witness`, whose version must still be there.
+    /// With `reportsCause`, a save refused because of another record in the request throws that record's error.
     /// Returns the record as iCloud stored it.
     @discardableResult
-    private func saveAsset(_ data: Data, record: CKRecord, with witness: CKRecord? = nil,
+    private func saveAsset(_ data: Data, record: CKRecord, with witness: CKRecord? = nil, reportsCause: Bool = false,
                            policy: CKModifyRecordsOperation.RecordSavePolicy,
                            deleting: [CKRecord.ID] = [], cancellation: ClipboardCloudCancellation) async throws -> CKRecord {
         try cancellation.check()
@@ -326,8 +327,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         try cancellation.check()
         let results = try await calls.modifyRecords([record] + (witness.map { [$0] } ?? []), deleting, policy, true, .transfer)
         guard let result = results.saveResults[record.recordID] else { throw ClipboardCloudError.invalidPayload }
-        if case .failure(let error) = result, (error as? CKError)?.code == .batchRequestFailed {
-            // Another record was refused, and its own error says why.
+        if reportsCause, case .failure(let error) = result, (error as? CKError)?.code == .batchRequestFailed {
             for case .failure(let cause as CKError) in results.saveResults.values where cause.code != .batchRequestFailed { throw cause }
             for case .failure(let cause as CKError) in results.deleteResults.values where cause.code != .batchRequestFailed { throw cause }
         }
