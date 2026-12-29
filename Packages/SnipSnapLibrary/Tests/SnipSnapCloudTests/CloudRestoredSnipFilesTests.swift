@@ -117,29 +117,40 @@ extension CloudAttachmentTransferTests {
     try await assertRemovedElsewhereStaysRemoved(planned: false, losesLocalCopy: true, removalArrivesLater: true)
   }
 
-  // Probes: a file removed here, then its snip deleted here, before the other device's edit arrives.
-  func testProbeRemovedHereByCreatorUnplanned() async throws { try await probeRemovedHere(onCreator: true, plans: false) }
-  func testProbeRemovedHereByCreatorPlanned() async throws { try await probeRemovedHere(onCreator: true, plans: true) }
-  func testProbeRemovedHereByPeerUnplanned() async throws { try await probeRemovedHere(onCreator: false, plans: false) }
-  func testProbeRemovedHereByPeerPlanned() async throws { try await probeRemovedHere(onCreator: false, plans: true) }
+  func testAKeptFileSurvivesWhenItsSiblingWasRemovedByItsCreatorBeforeAnUnplannedDelete() async throws {
+    try await assertKeptSiblingSurvives(onCreator: true, planned: false)
+  }
 
-  private func probeRemovedHere(onCreator: Bool, plans: Bool) async throws {
+  func testAKeptFileSurvivesWhenItsSiblingWasRemovedByItsCreatorBeforeAPlannedDelete() async throws {
+    try await assertKeptSiblingSurvives(onCreator: true, planned: true)
+  }
+
+  func testAKeptFileSurvivesWhenItsSiblingWasRemovedElsewhereBeforeAnUnplannedDelete() async throws {
+    try await assertKeptSiblingSurvives(onCreator: false, planned: false)
+  }
+
+  func testAKeptFileSurvivesWhenItsSiblingWasRemovedElsewhereBeforeAPlannedDelete() async throws {
+    try await assertKeptSiblingSurvives(onCreator: false, planned: true)
+  }
+
+  /// This device removes one file, then deletes the snip.
+  private func assertKeptSiblingSurvives(onCreator: Bool, planned: Bool, line: UInt = #line) async throws {
     let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    try await settleFiles(creator)
+    try await settleFiles(creator, line: line)
     let peer = try await makePeer(of: creator)
     let (device, other) = onCreator ? (creator, peer) : (peer, creator)
     let local = try await device.library.checkedSnapshot(sortedBy: .manual)
     let kept = try XCTUnwrap(local.snips.first?.attachments.first { $0.fileName == "second.txt" })
     try await keepAttachments([kept.id], ofSnip: device.snipID, in: device.library)
-    if plans { _ = try await device.store.pendingChanges() }
+    if planned { _ = try await device.store.pendingChanges() }
     try await deleteSnip(on: device)
-    if plans { _ = try await device.store.pendingChanges() }
+    if planned { _ = try await device.store.pendingChanges() }
     try await editElsewhere(on: other)
-    for client in [device, other, device, other] { try await settleFiles(client) }
+    for client in [device, other, device, other] { try await settleFiles(client, line: line) }
     for client in [device, other] {
       let contents = try await fileContents(on: client)
-      print("W22PROBE onCreator=\(onCreator) plans=\(plans) files=\(contents.keys.sorted())")
+      XCTAssertEqual(contents["second.txt"], "second payload", line: line)
     }
   }
 
@@ -338,8 +349,6 @@ extension CloudAttachmentTransferTests {
       XCTAssertEqual(kept.snips.map(\.content), ["typed elsewhere"], name, line: line)
       XCTAssertEqual(kept.snips.flatMap(\.attachments).count, expected.count, name, line: line)
       let contents = try await fileContents(on: relaunched)
-      // Remove before review: XCTest can drop failures in async tests.
-      print("W22STATE line=\(line) \(name) snips=\(kept.snips.map(\.content)) files=\(contents)")
       XCTAssertEqual(contents, expected, name, line: line)
       let plan = try await relaunched.store.pendingChanges()
       XCTAssertEqual(plan.operations.map(\.id), [], "\(name): nothing left to send", line: line)
