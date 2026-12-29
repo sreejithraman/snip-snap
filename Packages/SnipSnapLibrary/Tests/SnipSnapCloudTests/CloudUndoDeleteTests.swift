@@ -645,7 +645,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  private enum WindowEnd: CaseIterable { case dismissed, anotherChange, undone, alreadyBack, relaunched, crashed }
+  private enum WindowEnd: CaseIterable { case dismissed, anotherChange, undone, alreadyBack, relaunched }
 
   func testKeptFilesAreReleasedWhenUndoEnds() async throws {
     for onCreator in [true, false] {
@@ -659,7 +659,7 @@ extension CloudAttachmentTransferTests {
         let snip = try XCTUnwrap(before.snips.first)
         let folder = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: device.storeURL)
           .appendingPathComponent(try XCTUnwrap(snip.attachments.first).id.uuidString)
-        let session = SavedSnipsSession(library: device.library)
+        var session = SavedSnipsSession(library: device.library)
         let token = UUID()
         _ = try await session.delete(ids: [snip.id], token: token, sortedBy: .manual)
         try await settle(device, label)
@@ -675,13 +675,12 @@ extension CloudAttachmentTransferTests {
           if onCreator { continue }
           _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
           _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
-        case .relaunched, .crashed:
-          if end == .relaunched { await session.forgetDeletion() }
+        case .relaunched:
+          session = SavedSnipsSession(library: device.library)
           let relaunched = SavedSnipsSession(library: try reopened(device).library)
           _ = try await relaunched.perform(addsList, sortedBy: .manual)
         }
-        // After a crash, the file waits in case another copy of the app can still undo the deletion.
-        XCTAssertEqual(FileManager.default.fileExists(atPath: folder.path), end == .crashed, "\(label): released")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "\(label): released")
       }
     }
   }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum SyncedAttachmentUse: Equatable, Sendable {
     case preview
@@ -459,7 +460,7 @@ public protocol SnipLibrary: Sendable {
     /// Applies the command `decide` picks for the current library and reports what it changed.
     /// Deciding nil changes nothing. After a change, attachment files that no snip uses are
     /// removed, except the ones `retainingAttachments` names; nil removes none.
-    /// `undo` says which deletion the change starts or ends, for other running copies of the app.
+    /// `undo` tells other running copies of the app which deleted files Undo needs.
     /// Throws `SnipLibraryStoreReplaced`, changing nothing, if `store` is no longer the one in use.
     func performWithResult(
         sortedBy sortMode: SnipSortMode,
@@ -544,28 +545,39 @@ public struct SnipLibraryStore: Hashable, Sendable {
     private let url: URL
 
     package init(url: URL) { self.url = url }
+}
 
-    package func undoRecordURL(for deletion: UUID) -> URL {
-        url.deletingLastPathComponent().appendingPathComponent("PendingUndo", isDirectory: true)
-            .appendingPathComponent("\(deletion.uuidString).json")
-    }
+/// How a saved change affects Undo for deletions.
+public struct SnipUndoWindow: Sendable {
+    /// Keeps the files of the snips the change removes. The result carries the hold.
+    public let holdsRemovedFiles: Bool
+    /// Released once the change is saved.
+    public let ends: SnipUndoHold?
 
-    /// Lets other running copies of the app clean up the deletion's files.
-    func endUndo(of deletion: UUID) {
-        try? FileManager.default.removeItem(at: undoRecordURL(for: deletion))
+    public init(holdsRemovedFiles: Bool = false, ends: SnipUndoHold?) {
+        self.holdsRemovedFiles = holdsRemovedFiles
+        self.ends = ends
     }
 }
 
-/// The deletions whose Undo a saved change starts and ends. While one can be undone, every running
-/// copy of the app keeps its files.
-public struct SnipUndoWindow: Sendable {
-    public let starts: UUID?
-    public let ends: UUID?
+/// Makes every running copy of the app keep a deletion's files until this is released or the app
+/// ends in any way.
+public final class SnipUndoHold: Sendable {
+    private let onRelease: Mutex<(@Sendable () -> Void)?>
 
-    public init(starts: UUID? = nil, ends: UUID?) {
-        self.starts = starts
-        self.ends = ends
+    package init(onRelease: @escaping @Sendable () -> Void) {
+        self.onRelease = Mutex(onRelease)
     }
+
+    package func release() {
+        let action = onRelease.withLock { action in
+            defer { action = nil }
+            return action
+        }
+        action?()
+    }
+
+    deinit { release() }
 }
 
 /// The library no longer uses the store a command was meant for.

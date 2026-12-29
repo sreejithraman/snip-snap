@@ -6,11 +6,16 @@ public struct SnipLibraryCommandResult: Sendable {
     public let didChange: Bool
     /// The store the command ran in. Nil for a library that never changes stores.
     public let store: SnipLibraryStore?
+    let undoHold: SnipUndoHold?
 
-    public init(before: SnipLibrarySnapshot, update: SnipLibraryUpdate, store: SnipLibraryStore? = nil) {
+    package init(
+        before: SnipLibrarySnapshot, update: SnipLibraryUpdate, store: SnipLibraryStore? = nil,
+        undoHold: SnipUndoHold? = nil
+    ) {
         self.before = before
         self.update = update
         self.store = store
+        self.undoHold = undoHold
         didChange = before != update.snapshot
     }
 
@@ -18,6 +23,7 @@ public struct SnipLibraryCommandResult: Sendable {
     public init(before: SnipLibrarySnapshot, store: SnipLibraryStore? = nil) {
         self.before = before
         self.store = store
+        undoHold = nil
         update = SnipLibraryUpdate(snapshot: before, outcome: .none)
         didChange = false
     }
@@ -80,6 +86,7 @@ public actor SavedSnipsSession {
     private struct PendingDeletion {
         let token: UUID
         let store: SnipLibraryStore?
+        let hold: SnipUndoHold?
         let snips: [Snip]
     }
 
@@ -194,7 +201,7 @@ public actor SavedSnipsSession {
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult {
         let result = try await library.performWithResult(
-            sortedBy: sortMode, onlyIn: store, undo: SnipUndoWindow(ends: pendingDeletion?.token),
+            sortedBy: sortMode, onlyIn: store, undo: SnipUndoWindow(ends: pendingDeletion?.hold),
             retainingAttachments: await attachmentRetention(), decide: decide
         )
         if result.didChange {
@@ -296,7 +303,7 @@ public actor SavedSnipsSession {
         }
         let result = try await library.performWithResult(
             sortedBy: sortMode, onlyIn: nil,
-            undo: SnipUndoWindow(starts: token, ends: pendingDeletion?.token),
+            undo: SnipUndoWindow(holdsRemovedFiles: true, ends: pendingDeletion?.hold),
             retainingAttachments: await attachmentRetention(), decide: { _ in command }
         )
         if result.didChange {
@@ -304,7 +311,7 @@ public actor SavedSnipsSession {
             forgetDeletion()
             let deleted = deletedSnips(result.before)
             pendingDeletion = deleted.isEmpty ? nil
-                : PendingDeletion(token: token, store: result.store, snips: deleted)
+                : PendingDeletion(token: token, store: result.store, hold: result.undoHold, snips: deleted)
         }
         return result
     }
@@ -428,9 +435,8 @@ public actor SavedSnipsSession {
         await pruneAttachments(onlyIn: store, sortedBy: sortMode)
     }
 
-    /// Call when the app quits. The next cleanup removes the deletion's files.
-    public func forgetDeletion() {
-        if let pendingDeletion { pendingDeletion.store?.endUndo(of: pendingDeletion.token) }
+    private func forgetDeletion() {
+        pendingDeletion?.hold?.release()
         pendingDeletion = nil
     }
 

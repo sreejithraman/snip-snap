@@ -109,11 +109,6 @@ final class MacLibrarySelection: ObservableObject {
         return library
     }
 
-    /// Undo ends when the app quits, so other running copies can clean up its files.
-    func forgetDeletions() async {
-        for model in [device] + additional.values { await model.session.forgetDeletion() }
-    }
-
     // Readiness also runs on account switches. Only a native lifecycle event
     // should replace the device session and invalidate its undo and selection.
     func refreshDevice(using lifecycle: SnipCLIAppLifecycle) async throws {

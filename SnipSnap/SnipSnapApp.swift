@@ -620,7 +620,6 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor [self] in
             await coordinator.libraries.model.endCLIAppSession(cliLifecycle)
             coordinator.libraries.model.flushComposerDrafts()
-            await coordinator.libraries.forgetDeletions()
             await deviceModel.clipboardHistory.flushPersistence()
             sender.reply(toApplicationShouldTerminate: true)
         }

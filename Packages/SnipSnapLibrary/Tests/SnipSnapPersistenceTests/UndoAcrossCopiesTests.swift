@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SnipSnapCore
 import XCTest
@@ -43,7 +44,7 @@ final class UndoAcrossCopiesTests: XCTestCase {
       _ = try await world.first.delete(ids: [snip.id], token: token, sortedBy: .manual)
       let record = try XCTUnwrap(world.records().first, "\(end)")
       let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
-      XCTAssertEqual(Set(json.keys), ["created", "attachmentIDs"], "\(end)")
+      XCTAssertEqual(Set(json.keys), ["attachmentIDs"], "\(end)")
       XCTAssertEqual(json["attachmentIDs"] as? [String], snip.attachments.map(\.id.uuidString), "\(end)")
 
       switch end {
@@ -53,7 +54,6 @@ final class UndoAcrossCopiesTests: XCTestCase {
       case .libraryReplaced:
         await world.first.replaceLibrary(
           world.persistence.lazyActiveLibrary(), recoveryScope: nil, sortedBy: .manual)
-      case .quit: await world.first.forgetDeletion()
       }
 
       XCTAssertEqual(try world.records(), [], "\(end)")
@@ -62,7 +62,7 @@ final class UndoAcrossCopiesTests: XCTestCase {
     }
   }
 
-  private enum UndoEnd: CaseIterable { case undone, dismissed, anotherChange, libraryReplaced, quit }
+  private enum UndoEnd: CaseIterable { case undone, dismissed, anotherChange, libraryReplaced }
 
   func testARecordInAReplacedStoreEndsWithItsUndoAndStaysOutOfTheNewStore() async throws {
     let world = try await World()
@@ -138,30 +138,145 @@ final class UndoAcrossCopiesTests: XCTestCase {
     try world.assertHasFile(world.snips[0], in: XCTUnwrap(undone))
   }
 
-  /// A crash leaves the record behind. So does a clock that was wrong when it was written.
-  func testARecordCountsForADayEitherSideOfNow() async throws {
-    let hour: TimeInterval = 60 * 60
-    for (age, isKept) in [(23 * hour, true), (25 * hour, false), (-23 * hour, true), (-25 * hour, false)] {
-      for isDamaged in [false, true] {
-        let label = "age=\(age / hour)h, isDamaged=\(isDamaged)"
-        let world = try await World()
-        defer { world.remove() }
-        _ = try await world.first.delete(ids: [world.snips[0].id], token: UUID(), sortedBy: .manual)
-        let record = try XCTUnwrap(world.records().first, label)
-        let written = Date(timeIntervalSinceNow: -age)
-        if isDamaged {
-          try Data("{".utf8).write(to: record)
-          try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: record.path)
-        } else {
-          let ids = world.snips[0].attachments.map(\.id)
-          try JSONEncoder().encode(PendingUndoRecord(created: written, attachmentIDs: ids)).write(to: record)
-        }
+  /// The lock has to work between processes, and has to go when one is killed.
+  func testAnotherProcessKeepsItsFilesUntilItIsKilled() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let ready = world.root.appendingPathComponent("ready")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    process.arguments = [
+      "-XCTest", "SnipSnapPersistenceTests.UndoAcrossCopiesTests/testDeletesAndWaitsInTheOtherProcess",
+      Bundle(for: Self.self).bundlePath,
+    ]
+    process.environment = ProcessInfo.processInfo.environment.merging([
+      Self.otherProcessStore: world.storeURL.path, Self.otherProcessReady: ready.path,
+    ]) { _, new in new }
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    defer { kill(process.processIdentifier, SIGKILL) }
+    let deadline = ContinuousClock.now + .seconds(30)
+    while !FileManager.default.fileExists(atPath: ready.path), process.isRunning, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: ready.path), "The other process deleted the snip")
 
-        try await world.change(world.second)
+    try await world.change(world.second)
+    XCTAssertEqual(try world.records().count, 1)
+    XCTAssertTrue(world.hasFile(world.snips[0]))
 
-        XCTAssertEqual(world.hasFile(world.snips[0]), isKept, label)
-        XCTAssertEqual(try world.records().count, isKept ? 1 : 0, label)
-      }
+    kill(process.processIdentifier, SIGKILL)
+    process.waitUntilExit()
+    XCTAssertEqual(try world.records().count, 1, "A killed app can't remove its record")
+    try await world.change(world.second)
+    XCTAssertEqual(try world.records(), [])
+    XCTAssertFalse(world.hasFile(world.snips[0]))
+  }
+
+  private static let otherProcessStore = "SNIP_SNAP_UNDO_TEST_STORE"
+  private static let otherProcessReady = "SNIP_SNAP_UNDO_TEST_READY"
+
+  /// Does nothing unless the test above starts it in another process.
+  func testDeletesAndWaitsInTheOtherProcess() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let store = environment[Self.otherProcessStore], let ready = environment[Self.otherProcessReady]
+    else { return }
+    let session = SavedSnipsSession(library: try SwiftDataSnipLibrary(storeURL: URL(fileURLWithPath: store)))
+    let snips = try await session.checkedSnapshot(sortedBy: .manual).snips
+    let snip = try XCTUnwrap(snips.first { $0.content == "One" })
+    _ = try await session.delete(ids: [snip.id], token: UUID(), sortedBy: .manual)
+    try Data().write(to: URL(fileURLWithPath: ready))
+    try await Task.sleep(for: .seconds(60))
+    withExtendedLifetime(session) {}
+  }
+
+  /// A helper that outlives the app must not keep its lock.
+  func testChildProcessesDoNotInheritTheLock() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    _ = try await world.first.delete(ids: [world.snips[0].id], token: UUID(), sortedBy: .manual)
+    let name = try XCTUnwrap(world.records().first).lastPathComponent
+
+    var flags: [Int32] = []
+    for descriptor in 0..<min(getdtablesize(), 4096) {
+      var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+      guard fcntl(descriptor, F_GETPATH, &path) == 0,
+        path.withUnsafeBufferPointer({ String(cString: $0.baseAddress!) }).hasSuffix(name)
+      else { continue }
+      flags.append(fcntl(descriptor, F_GETFD))
+    }
+
+    XCTAssertEqual(flags.map { $0 & FD_CLOEXEC }, [FD_CLOEXEC])
+  }
+
+  /// The system drops the lock of an app that crashed, was killed or quit.
+  func testARecordThatNoAppHoldsIsRemovedAndKeepsNothing() async throws {
+    for contents in ["{\"attachmentIDs\":[\"\(UUID().uuidString)\"]}", "{"] {
+      let world = try await World()
+      defer { world.remove() }
+      let unused = try world.addUnusedFile()
+      let named = contents.replacingOccurrences(
+        of: "[A-F0-9-]{36}", with: unused.deletingLastPathComponent().lastPathComponent, options: .regularExpression)
+      try FileManager.default.createDirectory(at: world.recordFolder(), withIntermediateDirectories: true)
+      try Data(named.utf8).write(to: world.recordFolder().appendingPathComponent("\(UUID().uuidString).json"))
+
+      try await world.change(world.second)
+
+      XCTAssertEqual(try world.records(), [], named)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path), named)
+    }
+  }
+
+  /// Retry Undo has no time limit.
+  func testAnOldUndoStillHasItsFile() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let token = UUID()
+    _ = try await world.first.delete(ids: [world.snips[0].id], token: token, sortedBy: .manual)
+    for url in try world.records() + [world.recordFolder()] {
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSinceNow: -30 * 24 * 60 * 60)], ofItemAtPath: url.path)
+    }
+
+    try await world.change(world.second)
+    let undone = try await world.first.restoreDeletion(token: token, sortedBy: .manual)
+
+    try world.assertHasFile(world.snips[0], in: XCTUnwrap(undone))
+  }
+
+  func testAHeldRecordThatCannotBeReadKeepsEveryFileUntilItsUndoEnds() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let token = UUID()
+    _ = try await world.first.delete(ids: [world.snips[0].id], token: token, sortedBy: .manual)
+    let handle = try FileHandle(forWritingTo: XCTUnwrap(world.records().first))
+    try handle.truncate(atOffset: 1)
+    try handle.close()
+    let unused = try world.addUnusedFile()
+
+    try await world.change(world.second)
+    XCTAssertTrue(world.hasFile(world.snips[0]))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: unused.path))
+
+    await world.first.discardDeletion(token: token, sortedBy: .manual)
+    XCTAssertFalse(world.hasFile(world.snips[0]))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
+  }
+
+  func testAFolderThatCannotBeListedStopsCleanupForOnlyADay() async throws {
+    for isOld in [false, true] {
+      let world = try await World()
+      defer { world.remove() }
+      let unused = try world.addUnusedFile()
+      try Data().write(to: world.recordFolder())
+      let changed = Date(timeIntervalSinceNow: isOld ? -25 * 60 * 60 : 0)
+      try FileManager.default.setAttributes(
+        [.modificationDate: changed], ofItemAtPath: world.recordFolder().path)
+
+      try await world.change(world.second)
+
+      XCTAssertEqual(FileManager.default.fileExists(atPath: unused.path), !isOld, "isOld=\(isOld)")
     }
   }
 
@@ -172,8 +287,10 @@ final class UndoAcrossCopiesTests: XCTestCase {
     let record = try XCTUnwrap(world.records().first)
     var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
     json["later"] = ["field": [UUID().uuidString]]
-    try JSONSerialization.data(withJSONObject: json).write(to: record)
-    try Data("{}".utf8).write(to: world.recordFolder().appendingPathComponent("\(UUID().uuidString).json"))
+    // Writing in place keeps the lock.
+    let handle = try FileHandle(forWritingTo: record)
+    try handle.write(contentsOf: JSONSerialization.data(withJSONObject: json))
+    try handle.close()
     let unused = try world.addUnusedFile()
 
     try await world.change(world.second)

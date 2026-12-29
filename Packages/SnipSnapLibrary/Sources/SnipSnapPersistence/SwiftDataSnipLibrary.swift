@@ -469,17 +469,16 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     guard expectedStore == nil || expectedStore == store else { throw SnipLibraryStoreReplaced() }
     var result: SnipLibraryCommandResult?
     var before: SnipLibrarySnapshot?
-    var isSaved = false
-    let undoRecord = undo?.starts.map(store.undoRecordURL)
-    defer { if !isSaved, let undoRecord { try? FileManager.default.removeItem(at: undoRecord) } }
+    // A failed save drops this, which releases it.
+    var hold: SnipUndoHold?
     let update = try change(
       sortedBy: sortMode,
       keepsRemovedDownloads: true,
       beforeSave: { loaded, state in
-        guard let undoRecord else { return }
+        guard undo?.holdsRemovedFiles == true else { return }
         let remaining = Set(state.snips.map(\.id))
-        PendingUndoRecord.write(
-          for: loaded.state.snips.filter { !remaining.contains($0.id) }, to: undoRecord)
+        hold = PendingUndoRecord.hold(
+          filesOf: loaded.state.snips.filter { !remaining.contains($0.id) }, besideStoreAt: lockURL)
       },
       decide: { state in
         let current = makeSnapshot(state: state, sortedBy: sortMode)
@@ -487,12 +486,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         return try decide(current)
       },
       afterSave: { update, prune in
-        isSaved = true
         guard let before else { return }
-        let change = SnipLibraryCommandResult(before: before, update: update, store: store)
+        let change = SnipLibraryCommandResult(before: before, update: update, store: store, undoHold: hold)
         result = change
         guard change.didChange else { return }
-        if let ended = undo?.ends { try? FileManager.default.removeItem(at: store.undoRecordURL(for: ended)) }
+        undo?.ends?.release()
         guard let retainingAttachments else { return }
         prune(retainingAttachments(before))
       }
@@ -596,7 +594,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     retaining retainedIDs: Set<UUID>, snips: [Snip], loaded: LoadedStore, context: ModelContext
   ) {
     guard let recoveryFiles = try? Self.pendingRecoveryAttachments(context: context),
-      let undoIDs = PendingUndoRecord.attachmentIDs(besideStoreAt: lockURL)
+      let undoIDs = PendingUndoRecord.heldAttachmentIDs(besideStoreAt: lockURL)
     else { return }
     let retainedIDs = retainedIDs.union(undoIDs)
     // Sync keeps the record of an attachment whose merged snip hasn't arrived yet. A change only

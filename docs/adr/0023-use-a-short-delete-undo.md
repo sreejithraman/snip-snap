@@ -19,8 +19,9 @@ changed or deleted since the action and cannot modify a replacement store.
 Deletion remains safe during its short restore window because the app retains
 the deleted snips and attachments until the user acts or the snackbar ends.
 Two copies of the Mac app can share a library, so each deletion also records its
-attachment IDs beside the store, and every copy keeps those files. The record
-ends with Undo or when the app quits. One left by a crash counts for a day.
+attachment IDs beside the store, and every copy keeps those files. The app holds
+a file lock on the record until Undo ends. The system drops the lock however the
+app ends, and a record without one no longer counts.
 
 The default Undo window is six seconds. Hover, keyboard focus, and assistive
 access keep an actionable snackbar available while it is being used. Ordinary
