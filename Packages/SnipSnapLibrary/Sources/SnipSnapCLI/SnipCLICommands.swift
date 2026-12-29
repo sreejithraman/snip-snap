@@ -250,9 +250,18 @@ enum SnipCLIService {
   static func requireActiveLibrary(
     for receipt: SnipCLIReceipt, store: SnipCLIRequestStore
   ) async throws {
-    try await reportingBusyLock(as: .busyAfterSending(receipt.requestID)) {
+    try await reportingHiddenResult(of: receipt.requestID) {
       try await requireActiveScope(receipt.visibleScopeToken, store: store)
     }
+  }
+
+  /// Once a request is sent, a library switch hides whether it ran.
+  private static func reportingHiddenResult<Value>(
+    of requestID: UUID, _ operation: () async throws -> Value
+  ) async throws -> Value {
+    do {
+      return try await reportingBusyLock(as: .busyAfterSending(requestID), operation)
+    } catch SnipCLIRequestError.scopeChanged { throw SnipSnapCLIError.outcomeUnknown(requestID) }
   }
 
   private static func reportingBusyLock<Value>(
@@ -282,10 +291,18 @@ enum SnipCLIService {
     let (sent, initial) = try await reportingBusyLock(as: .busyBeforeSending) {
       try await send(request, store: store, readiness: readiness)
     }
-    return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
-      try await waitForReceipt(
-        sent, initial: initial, store: store, timeout: timeout, clock: clock,
-        isAppRunning: { readiness.map { isAlive($0.instance.pid) } ?? true })
+    do {
+      return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
+        try await waitForReceipt(
+          sent, initial: initial, store: store, timeout: timeout, clock: clock,
+          isAppRunning: { readiness.map { isAlive($0.instance.pid) } ?? true })
+      }
+    } catch SnipCLIRequestError.scopeChanged {
+      // This error suggests a new request ID, which is safe only if the request never ran.
+      guard (try? await store.withdraw(sent)) == true else {
+        throw SnipSnapCLIError.outcomeUnknown(request.requestID)
+      }
+      throw SnipCLIRequestError.scopeChanged
     }
   }
 
@@ -299,6 +316,13 @@ enum SnipCLIService {
     guard request.scopeToken != nil else { throw SnipSnapCLIError.appUnavailable }
     do { return (request, try await store.enqueue(request, readiness: readiness)) }
     catch SnipCLIAppReadinessError.unavailable { throw AppWentAway(request: request) }
+    catch SnipCLIRequestError.scopeChanged {
+      // An earlier attempt with this ID may have run, or may still run, in another library.
+      guard (try? await store.hasRecord(of: request.requestID)) == false else {
+        throw SnipSnapCLIError.outcomeUnknown(request.requestID)
+      }
+      throw SnipCLIRequestError.scopeChanged
+    }
   }
 
   private static func waitForReceipt<WaitClock: Clock<Duration>>(
@@ -334,7 +358,10 @@ enum SnipCLIService {
     }
     // Checked again because the app may have ended during the last wait.
     let appWentAway = !isAppRunning()
-    if appWentAway, try await store.withdraw(request.requestID) { throw AppWentAway(request: request) }
+    if try await store.withdraw(request) {
+      if appWentAway { throw AppWentAway(request: request) }
+      throw SnipSnapCLIError.appUnavailable
+    }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
       // A transition's result stays hidden until the app shows the library it belongs to.
@@ -349,18 +376,12 @@ enum SnipCLIService {
     if case .processing = final {
       throw SnipSnapCLIError.commandInProgress(request.requestID)
     }
-    // The app may have started on it, but the library that would show the result isn't active. A
-    // transition moves between libraries, so its own checks above decide.
-    var mayHaveRun = appWentAway
-    if !mayHaveRun, !request.action.allowsScopeTransition {
-      mayHaveRun = try await !store.withdraw(request.requestID)
-    }
-    if mayHaveRun { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
-    throw SnipSnapCLIError.appUnavailable
+    // It left the queue, so the app may have run it. The result is hidden, or was already cleared.
+    throw SnipSnapCLIError.outcomeUnknown(request.requestID)
   }
 
   static func status(_ id: UUID, store: SnipCLIRequestStore) async throws -> SnipCLIRequestState {
-    try await reportingBusyLock(as: .busyAfterSending(id)) {
+    try await reportingHiddenResult(of: id) {
       try await store.pruneAbandoned()
       let scope = try await store.activeScopeToken()
       let state = try await store.state(for: id)
@@ -373,18 +394,14 @@ enum SnipCLIService {
   }
 
   /// Shows what `status` found. A result that could not be shown stays for the next check.
+  /// The caller shows a failed result, then clears it.
   static func deliver(
     _ state: SnipCLIRequestState, requestID: UUID, json: Bool, store: SnipCLIRequestStore
   ) async throws {
     if case .completed(let receipt) = state {
       try await requireActiveLibrary(for: receipt, store: store)
     }
-    do {
-      try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
-    } catch {
-      if case SnipSnapCLIError.importFailed = error { try? await store.releaseReceipt(requestID) }
-      throw error
-    }
+    try SnipCLIPrinter.printState(state, requestID: requestID, json: json)
     if case .completed = state { try? await store.releaseReceipt(requestID) }
   }
 
@@ -448,75 +465,76 @@ enum SnipCLIPrinter {
     }
   }
 
+  /// Returns only once the whole result has been written.
   static func printReceipt(_ receipt: SnipCLIReceipt, json: Bool) throws {
+    // `print` to standard output buffers and ignores errors, so it can't tell whether this worked.
+    try FileHandle.standardOutput.write(contentsOf: output(for: receipt, json: json))
+  }
+
+  private static func output(for receipt: SnipCLIReceipt, json: Bool) throws -> Data {
     guard receipt.status == .success else {
       throw SnipSnapCLIError.importFailed(receipt.message ?? "Snip Snap could not complete the command.")
     }
-    if json {
-      FileHandle.standardOutput.write(try jsonData(for: receipt))
-      FileHandle.standardOutput.write(Data("\n".utf8))
-      return
-    }
+    if json { return try jsonData(for: receipt) + Data("\n".utf8) }
+    var output = ""
     switch receipt.action {
     case .extended(.application(.diagnosticLogs)):
       guard case .application(let result) = receipt.extendedResult,
             let text = result.values["log"] else {
         throw SnipSnapCLIError.importFailed("Snip Snap did not return diagnostic logs.")
       }
-      FileHandle.standardOutput.write(Data(text.utf8))
-      if !text.hasSuffix("\n") { FileHandle.standardOutput.write(Data("\n".utf8)) }
+      print(text, terminator: text.hasSuffix("\n") ? "" : "\n", to: &output)
     case .extended:
       if let result = receipt.extendedResult {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(result)
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data("\n".utf8))
+        print(String(decoding: try encoder.encode(result), as: UTF8.self), to: &output)
       } else if let message = receipt.message {
-        print(message)
+        print(message, to: &output)
       }
       for snip in receipt.snips {
-        print("\(snip.id.uuidString)\t\(snip.content)")
+        print("\(snip.id.uuidString)\t\(snip.content)", to: &output)
       }
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
     case .add:
       guard let id = receipt.resultSnipID else {
         throw SnipSnapCLIError.importFailed("Snip Snap did not return the added snip.")
       }
-      print("Added agent snip \(id.uuidString).")
+      print("Added agent snip \(id.uuidString).", to: &output)
     case .listSnips:
       for snip in receipt.snips {
         let preview = snip.content.components(separatedBy: .newlines).first ?? ""
         let revision = receipt.snipRevisions[snip.id.uuidString] ?? ""
-        print("\(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(revision)\t\(preview)")
+        print("\(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(revision)\t\(preview)", to: &output)
       }
     case .showSnip:
-      guard let snip = receipt.snips.first else { return }
-      print("ID: \(snip.id.uuidString)")
-      print("Updated at: \(snip.updatedAt.timeIntervalSinceReferenceDate)")
+      guard let snip = receipt.snips.first else { break }
+      print("ID: \(snip.id.uuidString)", to: &output)
+      print("Updated at: \(snip.updatedAt.timeIntervalSinceReferenceDate)", to: &output)
       if let revision = receipt.snipRevisions[snip.id.uuidString] {
-        print("Revision: \(revision)")
+        print("Revision: \(revision)", to: &output)
       }
-      print("List: \(receipt.lists.first(where: { $0.id == snip.listID })?.name ?? "Unknown")")
-      print("\n\(snip.content)")
+      print("List: \(receipt.lists.first(where: { $0.id == snip.listID })?.name ?? "Unknown")", to: &output)
+      print("\n\(snip.content)", to: &output)
     case .updateSnip:
       print(receipt.message ?? receipt.snips.first.map { "Updated snip \($0.id.uuidString)." }
-            ?? "Updated snip.")
+            ?? "Updated snip.", to: &output)
     case .deleteSnip, .deleteList:
-      print(receipt.message ?? "Deleted.")
+      print(receipt.message ?? "Deleted.", to: &output)
     case .listLists:
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
     case .createList, .updateList:
-      if receipt.lists.isEmpty, let message = receipt.message { print(message) }
-      else { for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") } }
+      if receipt.lists.isEmpty, let message = receipt.message { print(message, to: &output) }
+      else { for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) } }
     case .showList:
-      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)") }
-      if let revision = receipt.listRevision { print("Revision: \(revision)") }
+      for list in receipt.lists { print("\(list.id.uuidString)\t\(list.name)", to: &output) }
+      if let revision = receipt.listRevision { print("Revision: \(revision)", to: &output) }
       for snip in receipt.snips {
         let preview = snip.content.components(separatedBy: .newlines).first ?? ""
-        print("  \(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(preview)")
+        print("  \(snip.id.uuidString)\t\(snip.updatedAt.timeIntervalSinceReferenceDate)\t\(preview)", to: &output)
       }
     }
+    return Data(output.utf8)
   }
 
   static func jsonData(for receipt: SnipCLIReceipt) throws -> Data {

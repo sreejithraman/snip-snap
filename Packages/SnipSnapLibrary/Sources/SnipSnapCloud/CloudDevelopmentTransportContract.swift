@@ -2,6 +2,7 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import Synchronization
 
 @_spi(Maintainer)
 public enum CloudDevelopmentTransportContract {
@@ -90,6 +91,9 @@ public enum CloudDevelopmentTransportContract {
           requireMissingZone: { try await requireManifestReadReportsZoneNotFound(clipboardZone, in: database) },
           validateAccount: validateAccount
         )
+        try await exerciseFirstClipboardUploadDuringReset(
+          generation: clipboardGeneration, zone: clipboardZone, database: database, validateAccount: validateAccount
+        )
       },
       cleanup: {
         try await step("CloudKit: cleanup \(clipboardZone.zoneName)") {
@@ -177,6 +181,58 @@ public enum CloudDevelopmentTransportContract {
     }
     try await step("\(name) clipboard: a deleted zone reads as missing") {
       try await requireMissingZone()
+    }
+  }
+
+  /// The zone is deleted and made again, still empty, once the first payload is stored. Only real CloudKit
+  /// shows that saving a record's bare version keeps its payload, and fails once that record is gone.
+  private static func exerciseFirstClipboardUploadDuringReset(
+    generation: String, zone: CKRecordZone.ID, database: CKDatabase,
+    validateAccount: () async throws -> Void
+  ) async throws {
+    let live = CloudKitDatabaseCalls.live(database: database, bound: .standard)
+    let resets = Mutex(true)
+    let sentManifest = Mutex(false)
+    let calls = CloudKitDatabaseCalls(
+      record: live.record, recordMetadata: live.recordMetadata,
+      modifyRecords: { saving, deleting, policy, atomically, kind in
+        if saving.contains(where: { $0.recordID.recordName == "manifest" }) { sentManifest.withLock { $0 = true } }
+        let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
+        let resetsNow = resets.withLock { resets in
+          defer { resets = false }
+          return resets
+        }
+        if resetsNow {
+          try await database.deleteRecordZone(withID: zone)
+          _ = try await database.save(CKRecordZone(zoneID: zone))
+        }
+        return results
+      },
+      modifyRecordZones: live.modifyRecordZones, saveZone: live.saveZone
+    )
+    let transport = CloudKitClipboardTransport(generation: generation, bound: .standard, calls: calls)
+    let snapshot = ClipboardCloudSnapshot(entries: [
+      UUID(): Data("Snip Snap Cloud Dev first clip".utf8), UUID(): Data("Snip Snap Cloud Dev second clip".utf8),
+    ])
+    try await step("CloudKit clipboard: a zone emptied during the first upload conflicts") {
+      try await validateAccount()
+      do {
+        try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+      } catch ClipboardCloudError.conflict {
+        // A payload refused by a zone still being made again would conflict too, and prove nothing.
+        guard sentManifest.withLock({ $0 }) else { throw ContractError.clipboardManifestWasNotSent }
+        return
+      }
+      throw ContractError.clipboardUploadSurvivedReset
+    }
+    try await step("CloudKit clipboard: the next upload reaches a new reader whole") {
+      try await validateAccount()
+      guard try await transport.fetch().version == nil else { throw ContractError.clipboardFetchWasNotEmpty }
+      try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+      let reader = CloudKitClipboardTransport(database: database, generation: generation)
+      guard try await reader.fetch().entries == snapshot.entries else {
+        throw ContractError.clipboardEntryWasNotFetched
+      }
     }
   }
 
@@ -345,8 +401,11 @@ public enum CloudDevelopmentTransportContract {
   private static func step<Value>(
     _ name: String, operation: () async throws -> Value
   ) async throws -> Value {
-    do { return try await operation() }
-    catch { throw StepFailure(stage: name, detail: String(reflecting: error)) }
+    do {
+      let value = try await operation()
+      print("Passed: \(name)")
+      return value
+    } catch { throw StepFailure(stage: name, detail: String(reflecting: error)) }
   }
 
   struct StepFailure: Error, LocalizedError {
@@ -373,6 +432,8 @@ public enum CloudDevelopmentTransportContract {
     case clipboardZoneWasNotCreated
     case clipboardEntryWasNotFetched
     case clipboardZoneStillExists
+    case clipboardUploadSurvivedReset
+    case clipboardManifestWasNotSent
     /// A read of a missing zone returned this `CKError.Code` raw value, or nil when it found a record.
     case missingZoneReadReturned(code: Int?)
   }

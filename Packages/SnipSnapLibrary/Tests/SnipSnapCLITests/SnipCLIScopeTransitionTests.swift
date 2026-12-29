@@ -146,7 +146,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     }
   }
 
-  func testOrdinaryCommandStillFailsWhenHandlerSwitchesScope() async throws {
+  func testOrdinaryCommandHidesItsResultWhenHandlerSwitchesScope() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = SnipCLIRequestStore(rootURL: root)
@@ -162,7 +162,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     do {
       _ = try await execution.value
       XCTFail("Ordinary reads must fail across a scope change")
-    } catch SnipCLIRequestError.scopeChanged {}
+    } catch SnipSnapCLIError.outcomeUnknown(let id) { XCTAssertEqual(id, request.requestID) }
     let hidden = try await SnipCLIService.status(request.requestID, store: store)
     XCTAssertEqual(hidden, .missing)
   }
@@ -318,7 +318,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     XCTAssertEqual(receipt.status, .success)
   }
 
-  func testRejectedTransitionWhileTheLibraryIsSuspendedKeepsTheTimeoutMessage() async throws {
+  func testRejectedTransitionWhileTheLibraryIsSuspendedReportsAnUnknownOutcome() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let store = SnipCLIRequestStore(rootURL: root)
@@ -339,7 +339,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
     do {
       _ = try await execution.value
       XCTFail("A refused transition stays in its own library and must not report that it ran")
-    } catch SnipSnapCLIError.appUnavailable {}
+    } catch SnipSnapCLIError.outcomeUnknown(let id) { XCTAssertEqual(id, request.requestID) }
   }
 
   func testRetryingALatePublishedRetrySyncNeverRunsItAgain() async throws {

@@ -203,8 +203,12 @@ final class SnipCLILockLimitTests: XCTestCase {
         XCTAssertEqual(id, export.requestID)
         XCTAssertEqual(error as? SnipSnapCLIError, .importFailed("Secret details"))
       }
-      let released = try await app.state(for: id)
-      XCTAssertNotEqual(released, found, "A shown result must be released")
+      let afterwards = try await app.state(for: id)
+      if id == read.requestID {
+        XCTAssertNotEqual(afterwards, found, "A shown result must be released")
+      } else {
+        XCTAssertEqual(afterwards, found, "The error is shown later, so its result must stay until then")
+      }
     }
   }
 
