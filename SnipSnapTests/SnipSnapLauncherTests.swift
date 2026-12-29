@@ -114,14 +114,14 @@ final class SnipSnapLauncherTests: XCTestCase {
     func testARepeatedRequestDoesNotShowThePanelAgain() {
         let copy = OpenCopy(rootURL: rootURL)
         answer { copy.requests += 1; return true }
-        for _ in 0..<2 {
+        for request in ["one", "two", "one"] {
             DistributedNotificationCenter.default().postNotificationName(
                 Notification.Name("world.sree.snipsnap.show-open-copy"), object: rootURL.path,
-                userInfo: ["request": "one"], deliverImmediately: true)
+                userInfo: ["request": request], deliverImmediately: true)
         }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
 
-        XCTAssertEqual(copy.requests, 1)
+        XCTAssertEqual(copy.requests, 2)
     }
 
     /// The new copy arrives just before the old one starts to quit, which then takes longer than an answer may.
@@ -151,7 +151,7 @@ final class SnipSnapLauncherTests: XCTestCase {
     func testAnOlderVersionIsNoticedWithoutTheLock() {
         recordOpenCopy()
 
-        guard case .openInOlderVersion(let instance) = SnipSnapLauncher.openLibrary(
+        guard case .openInOlderVersion(let instance, _) = SnipSnapLauncher.openLibrary(
             at: rootURL, isOpen: { _ in true }
         ) else { return XCTFail("The older version has the library") }
         XCTAssertEqual(instance.pid, 123)
@@ -185,6 +185,51 @@ final class SnipSnapLauncherTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOlderVersionThatIsStuckQuittingIsReported() throws {
+        recordOpenCopy()
+        let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
+        after(0.3) { try? FileManager.default.removeItem(at: record) }
+
+        guard case .noAnswer = SnipSnapLauncher.openLibrary(
+            at: rootURL, launchOrQuitLimit: .milliseconds(300), isOpen: { _ in true }
+        ) else { return XCTFail("The older version can still write") }
+    }
+
+    @MainActor
+    func testAnOlderVersionIsShownByItsOwnCommand() throws {
+        let app = try olderVersion(command: "exit 0")
+        recordOpenCopy(app)
+        XCTAssertEqual(SnipSnapLauncher.showOlderVersion(app, at: rootURL, isOpen: { _ in true }), .shown)
+    }
+
+    @MainActor
+    func testAnOlderVersionWhoseCommandIsMissingFailsOrHangsIsReported() throws {
+        for command in [nil, "exit 1", "exec sleep 60"] {
+            let app = try olderVersion(command: command)
+            recordOpenCopy(app)
+            XCTAssertEqual(
+                SnipSnapLauncher.showOlderVersion(
+                    app, at: rootURL, answerLimit: .milliseconds(300), isOpen: { _ in true }),
+                .noAnswer, command ?? "missing")
+        }
+    }
+
+    @MainActor
+    func testAnOlderVersionThatQuitsInsteadOfShowingIsWaitedFor() throws {
+        let app = try olderVersion(command: nil)
+        recordOpenCopy(app)
+        let listing = Listing(includesTheCopy: true)
+        let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
+        after(0.3) { try? FileManager.default.removeItem(at: record) }
+        after(1) { listing.includesTheCopy = false }
+
+        let outcome = SnipSnapLauncher.showOlderVersion(app, at: rootURL, isOpen: { _ in listing.includesTheCopy })
+
+        XCTAssertEqual(outcome, .quit)
+        XCTAssertFalse(listing.includesTheCopy)
+    }
+
+    @MainActor
     func testADeadProcessIsNotOpen() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
@@ -207,6 +252,19 @@ final class SnipSnapLauncherTests: XCTestCase {
         }, forMode: .common)
     }
 
+    /// An app whose bundled command is a script.
+    private func olderVersion(command: String?) throws -> SnipCLIAppInstance {
+        let app = rootURL.appendingPathComponent("\(UUID().uuidString).app", isDirectory: true)
+        let tool = app.appendingPathComponent("Contents/MacOS/snipsnap")
+        try FileManager.default.createDirectory(
+            at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let command {
+            try Data("#!/bin/sh\n\(command)\n".utf8).write(to: tool)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        }
+        return SnipCLIAppInstance(pid: 123, launchDate: Date(timeIntervalSince1970: 10), applicationURL: app)
+    }
+
     private func instance(pid: Int32) -> SnipCLIAppInstance {
         SnipCLIAppInstance(
             pid: pid, launchDate: Date(timeIntervalSince1970: 10),
@@ -214,10 +272,10 @@ final class SnipSnapLauncherTests: XCTestCase {
     }
 
     @MainActor
-    private func recordOpenCopy() {
+    private func recordOpenCopy(_ copy: SnipCLIAppInstance? = nil) {
         let recorded = expectation(description: "The open copy recorded itself")
         let store = SnipCLIRequestStore(rootURL: rootURL)
-        let instance = instance(pid: 123)
+        let instance = copy ?? instance(pid: 123)
         Task.detached {
             do { try await store.beginAppSession(instance) } catch { XCTFail("\(error)") }
             recorded.fulfill()
