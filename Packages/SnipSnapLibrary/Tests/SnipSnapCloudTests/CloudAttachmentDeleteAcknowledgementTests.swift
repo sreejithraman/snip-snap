@@ -89,8 +89,8 @@ extension CloudAttachmentTransferTests {
     let reopenedStore = CloudFullSyncPersistence(
       library: reopenedLibrary,
       namespace: fixture.namespace,
-      dataZone: CloudZoneID(name: "data", ownerName: "owner"),
-      payloadZone: CloudZoneID(name: "payload", ownerName: "owner")
+      dataZone: Self.dataZone,
+      payloadZone: Self.payloadZone
     )
     let next = try await reopenedStore.pendingChanges()
     XCTAssertTrue(

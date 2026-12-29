@@ -1142,7 +1142,7 @@ extension CloudAttachmentTransferTests {
     if !onCreator, downloadsFirst { try await assertFileOpens(on: device, label, file: file, line: line) }
     let published = try await snapshot(device.library, device.namespace)
     let fileRecord = try XCTUnwrap(published.publications.first)
-    let snipRecordID = CloudRecordID.snip(snip.id, in: CloudZoneID(name: "data", ownerName: "owner"))
+    let snipRecordID = CloudRecordID.snip(snip.id, in: Self.dataZone)
     let failures: [CloudRecordID: CloudOperationFailure] = switch failing {
     case .snip: [snipRecordID: .networkUnavailable]
     case .file: [CloudAttachmentRecordCodec.recordID(fileRecord.metadataIdentity): .networkUnavailable]

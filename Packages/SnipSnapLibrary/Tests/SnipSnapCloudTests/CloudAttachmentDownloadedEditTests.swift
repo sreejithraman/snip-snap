@@ -208,7 +208,7 @@ extension CloudAttachmentTransferTests {
     defer { try? FileManager.default.removeItem(at: pair.root) }
     let kept = pair.first
     let deleted = pair.second
-    let dataZone = CloudZoneID(name: "data", ownerName: "owner")
+    let dataZone = Self.dataZone
     let received = try await snapshot(pair.receiverLibrary, pair.namespace)
     let deletedPayload = try publication(of: deleted.id, in: received).metadata.payloadIdentity
     let deletedPayloadID = CloudAttachmentRecordCodec.recordID(deletedPayload)

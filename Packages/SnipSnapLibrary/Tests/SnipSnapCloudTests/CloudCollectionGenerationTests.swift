@@ -287,7 +287,8 @@ extension CloudCollectionCoordinatorTests {
     XCTAssertEqual(automaticControlEvents, [])
     // The probe returns no records, so the retry reports an unsettled fetch.
     XCTAssertEqual(retried, .contentUpdated)
-    XCTAssertEqual(events, ["started", "fetched"])
+    // Nothing is left to send, so the engine is told to drop any older work.
+    XCTAssertEqual(events, ["started", "fetched", "scheduled"])
   }
 
   func testTryAgainStopsWhenAnotherGenerationAppearsBeforeItsSend() async throws {
