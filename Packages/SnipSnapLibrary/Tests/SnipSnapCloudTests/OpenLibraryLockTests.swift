@@ -46,7 +46,7 @@ final class OpenLibraryLockTests: XCTestCase {
     let older = instance(pid: 123)
     try await SnipCLIRequestStore(rootURL: root).beginAppSession(older)
 
-    guard case .openElsewhere(let found) = take(waitingAtMost: .zero, isRunning: { _ in true }) else {
+    guard case .openInOlderVersion(let found) = take(waitingAtMost: .zero, isRunning: { _ in true }) else {
       return XCTFail("The older copy has the library open")
     }
     XCTAssertEqual(found, older)
@@ -270,7 +270,7 @@ final class OpenLibraryLockTests: XCTestCase {
       try await Task.sleep(for: .seconds(60))
     case (.quitAfterASecond, _):
       try await Task.sleep(for: .seconds(1))
-    case (_, .openElsewhere):
+    case (_, .openElsewhere), (_, .openInOlderVersion):
       break
     case (.changeTheLibrary, _):
       _ = try await Library(root: root).session.perform(

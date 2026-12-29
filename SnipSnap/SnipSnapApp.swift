@@ -43,57 +43,6 @@ private extension View {
     }
 }
 
-@main
-@MainActor
-enum SnipSnapLauncher {
-    private static let showOpenCopy = Notification.Name("world.sree.snipsnap.show-open-copy")
-    private static var libraryLock: OpenLibraryLock?
-    private static let rootURL = LocalSnipStorePaths(storeURL: SwiftDataSnipLibrary.defaultStoreURL()).rootDirectory
-
-    /// Runs before the app delegate, which opens the library.
-    static func main() {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            switch OpenLibraryLock.take(rootURL: rootURL, isRunning: isOpen) {
-            case .opened(let lock): libraryLock = lock
-            case .openElsewhere(let instance): return show(instance)
-            case .unavailable: break
-            }
-        }
-        SnipSnapApp.main()
-    }
-
-    static func observeRequestsToShow(_ show: @escaping @MainActor @Sendable () -> Void) -> NSObjectProtocol {
-        DistributedNotificationCenter.default().addObserver(
-            forName: showOpenCopy, object: rootURL.path, queue: .main
-        ) { _ in
-            Task { @MainActor in show() }
-        }
-    }
-
-    private static func isOpen(_ instance: SnipCLIAppInstance) -> Bool {
-        guard instance.pid != ProcessInfo.processInfo.processIdentifier,
-              let app = NSRunningApplication(processIdentifier: instance.pid) else { return false }
-        return !app.isTerminated && app.launchDate == instance.launchDate
-    }
-
-    private static func show(_ instance: SnipCLIAppInstance?) {
-        DistributedNotificationCenter.default().postNotificationName(
-            showOpenCopy, object: rootURL.path, userInfo: nil, deliverImmediately: true
-        )
-        guard let instance else { return }
-        NSRunningApplication(processIdentifier: instance.pid)?.activate()
-        // Versions without the observer show their panel when opened again. At this copy's own path,
-        // that could reach this copy instead.
-        guard instance.applicationPath != Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
-        else { return }
-        let opened = DispatchSemaphore(value: 0)
-        NSWorkspace.shared.openApplication(
-            at: URL(fileURLWithPath: instance.applicationPath), configuration: NSWorkspace.OpenConfiguration()
-        ) { _, _ in opened.signal() }
-        _ = opened.wait(timeout: .now() + 5)
-    }
-}
-
 @MainActor
 struct SnipSnapApp: App {
     @NSApplicationDelegateAdaptor(SnipSnapApplicationDelegate.self) private var appDelegate
@@ -578,8 +527,11 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 await self?.processPendingCLIRequests()
             }
         }
-        showRequestObserver = SnipSnapLauncher.observeRequestsToShow { [weak self] in
-            self?.coordinator.reopenPanel()
+        showRequestObserver = SnipSnapLauncher.answerRequestsToShow { [weak self] in
+            // While quitting, the other copy waits for this one to end and then opens.
+            guard let self, !isFlushingBeforeTermination else { return false }
+            coordinator.reopenPanel()
+            return true
         }
         cliCleanupTask = Task { [weak self] in
             while !Task.isCancelled {

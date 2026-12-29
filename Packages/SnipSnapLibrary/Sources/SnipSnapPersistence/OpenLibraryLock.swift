@@ -8,6 +8,8 @@ public final class OpenLibraryLock: Sendable {
     case opened(OpenLibraryLock)
     /// Nil when the other copy is still starting, or hasn't finished quitting.
     case openElsewhere(SnipCLIAppInstance?)
+    /// Open in a version that doesn't take the lock.
+    case openInOlderVersion(SnipCLIAppInstance)
     /// The lock can't be used, which must not keep anyone out of their library.
     case unavailable
   }
@@ -35,7 +37,7 @@ public final class OpenLibraryLock: Sendable {
       let isLocked = flock(descriptor, LOCK_EX | LOCK_NB) == 0
       guard isLocked || errno == EWOULDBLOCK || errno == EINTR else { return .unavailable }
       if let instance = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL), isRunning(instance) {
-        return .openElsewhere(instance)
+        return isLocked ? .openInOlderVersion(instance) : .openElsewhere(instance)
       }
       if isLocked { return .opened(lock) }
       guard ContinuousClock.now < deadline else { return .openElsewhere(nil) }

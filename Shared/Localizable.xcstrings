@@ -356,6 +356,8 @@
     "Use recovered" : {},
     "View options" : {},
     "Wait for sync to finish." : {},
+    "Snip Snap is already open but isn’t responding" : {},
+    "Wait a moment and try again. If that doesn’t help, force quit it, then open Snip Snap again." : {},
     "Waiting for connection" : {},
     "Your changes will sync when you’re back online." : {},
     "Your iCloud account is unavailable. Try again later." : {},
