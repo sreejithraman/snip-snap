@@ -110,7 +110,8 @@ Use `recovery drafts` and `recovery move-draft` for recovered legacy drafts.
 Recovery choices are `keep-current`, `use-recovered`, `keep-both`, `edit-snip`,
 and `edit-list`. Edited choices accept `--edited-json FILE` containing the
 complete corresponding snip or list from the recovery read. Recovery revisions
-cover the reviewed record and its current linked snip or list.
+cover the reviewed record and its current linked snip or list. `currentSnip` in
+the recovery read is the version that `keep-current` keeps.
 
 ## Settings and app controls
 

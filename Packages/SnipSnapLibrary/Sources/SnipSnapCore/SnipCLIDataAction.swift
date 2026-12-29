@@ -100,10 +100,13 @@ public struct SnipCLIDraft: Codable, Equatable, Sendable {
 
 public struct SnipCLIRecoveredRecord: Codable, Equatable, Sendable {
   public let record: SnipRecoveryRecord
+  /// The version that `keep-current` keeps.
+  public let currentSnip: Snip?
   public let revision: String
 
   public init(record: SnipRecoveryRecord, currentSnip: Snip?, currentList: SnipList?) {
     self.record = record
+    self.currentSnip = currentSnip
     struct State: Encodable {
       let record: SnipRecoveryRecord
       let currentSnip: Snip?

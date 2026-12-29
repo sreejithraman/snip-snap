@@ -231,7 +231,10 @@ extension SwiftDataSnipLibrary {
           acceptedItems.append(item)
           continue
         }
-        let exactReplay = current.matches(item.accepted, isDeferred: current.isDeferred)
+        // Settling a review changes a waiting change but not the accepted record.
+        let changesWaitingSnip = current.isDeferred && item.localMutation != .none
+        let exactReplay = !changesWaitingSnip
+          && current.matches(item.accepted, isDeferred: current.isDeferred)
         if !exactReplay {
           guard item.expectedLocalRevision == current.localRevision,
             item.expectedSystemFields == current.systemFields
@@ -314,6 +317,7 @@ extension SwiftDataSnipLibrary {
       for item in acceptedItems {
         try lock.check()
         let value = item.accepted
+        let localMutation = Self.mutationAfterListMoves(item.localMutation, movedSnips: movedSnips)
         let domainKey = StoredCloudEntityRecord.domainKey(
           namespaceKey: batch.namespaceKey,
           reference: value.reference
@@ -357,7 +361,7 @@ extension SwiftDataSnipLibrary {
         let plannedDeferredMutation = deferred
           ? CloudDeferredLocalMutation(
             precondition: item.localPrecondition,
-            mutation: item.localMutation,
+            mutation: localMutation,
             wasMaterializedBeforeDeferral: submittedSaveIdentities.contains(value.identity) ? true : nil
           )
           : nil
@@ -408,7 +412,7 @@ extension SwiftDataSnipLibrary {
           try Self.insertConflictIfNeeded(conflict, rows: rows)
         }
         if !deferred {
-          try Self.applyLocalMutation(item.localMutation, rows: rows)
+          try Self.applyLocalMutation(localMutation, rows: rows)
           if case .upsertSnip(let snip) = item.localMutation, item.localPrecondition == .requireMissing {
             newSnipIDs.insert(snip.snipID)
           }
@@ -429,10 +433,11 @@ extension SwiftDataSnipLibrary {
           let deferred = try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
           guard deferred.storageVersion == 1 else { continue }
           let precondition = Self.preconditionAfterListMoves(deferred.precondition, movedSnips: movedSnips)
-          guard precondition != deferred.precondition else { continue }
+          let mutation = Self.mutationAfterListMoves(deferred.mutation, movedSnips: movedSnips)
+          guard precondition != deferred.precondition || mutation != deferred.mutation else { continue }
           record.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
             precondition: precondition,
-            mutation: deferred.mutation,
+            mutation: mutation,
             wasMaterializedBeforeDeferral: deferred.wasMaterializedBeforeDeferral,
             hasUnresolvedLegacyAbsence: deferred.hasUnresolvedLegacyAbsence,
             graphRepair: deferred.graphRepair
@@ -628,6 +633,16 @@ extension SwiftDataSnipLibrary {
     let cleanups = try cloudAttachmentCleanups(namespaceKey: batch.namespaceKey, context: context)
     guard !cleanups.contains(where: { $0.identity == identity }) else { return batch.nextNamespaceState }
     return current.committingSend(.delivered(needsRetry: false, savedDataZone: false))
+  }
+
+  /// Settling a review can point a waiting change at a list that this batch deletes.
+  private static func mutationAfterListMoves(
+    _ mutation: CloudFullLocalMutation,
+    movedSnips: [UUID: CloudLocalSnipMutation]
+  ) -> CloudFullLocalMutation {
+    guard case .upsertSnip(let snip) = mutation, movedSnips[snip.snipID]?.listID == snip.listID
+    else { return mutation }
+    return .upsertSnip(snip.replacingListID(SnipList.inbox.id))
   }
 
   private static func preconditionAfterListMoves(

@@ -194,6 +194,11 @@ extension SwiftDataSnipLibrary {
       guard case .list(let item) = review else { return nil }
       return item
     }
+    let pendingSnipIDs = Set(snips.filter { $0.state == .pending }.map(\.currentSnipID))
+    let waiting = try Self.waitingChanges(
+      snipIDs: pendingSnipIDs, namespaceKey: scope.rawValue, skipsDamage: true, context: context)
+    let current = waiting.isEmpty
+      ? [] : try Self.load(context: context, seenRequestIDs: seenRequestIDs).state.snips
     return SnipRecoverySnapshot(
       pendingSnips: snips.filter { $0.state == .pending }.sorted {
         $0.id.uuidString < $1.id.uuidString
@@ -201,7 +206,10 @@ extension SwiftDataSnipLibrary {
       promotedSnips: snips.filter { $0.state == .promoted }.sorted {
         $0.id.uuidString < $1.id.uuidString
       },
-      pendingLists: lists.sorted { $0.id.uuidString < $1.id.uuidString }
+      pendingLists: lists.sorted { $0.id.uuidString < $1.id.uuidString },
+      waitingSnips: current.compactMap { snip in waiting[snip.id]?.applied(to: snip) }.sorted {
+        $0.id.uuidString < $1.id.uuidString
+      }
     )
   }
 
@@ -243,12 +251,20 @@ extension SwiftDataSnipLibrary {
 
       let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
       var state = loaded.state
+      var waiting: WaitingSnipChange?
+      if case .snip(let recovery) = review.recovery {
+        waiting = try Self.waitingChanges(
+          snipIDs: [recovery.currentSnipID], namespaceKey: scope.rawValue, skipsDamage: false,
+          context: context
+        )[recovery.currentSnipID]
+      }
       if let expectation {
         guard expectation.record == review.recovery else { throw SnipLibraryError.recoveryChanged }
         switch review.recovery {
         case .snip(let recovery):
+          let current = state.snips.first { $0.id == recovery.currentSnipID }
           guard expectation.currentList == nil,
-                expectation.currentSnip == state.snips.first(where: { $0.id == recovery.currentSnipID })
+                expectation.currentSnip == current.map({ waiting?.applied(to: $0) ?? $0 })
           else { throw SnipLibraryError.recoveryChanged }
         case .list(let recovery):
           guard expectation.currentSnip == nil,
@@ -263,12 +279,31 @@ extension SwiftDataSnipLibrary {
           conflict.kind == CloudEntityKind.snip.rawValue,
           conflict.domainID == recovery.currentSnipID
         else { throw SnipLibraryError.recoveryChanged }
+        let index = state.snips.firstIndex { $0.id == recovery.currentSnipID }
+        // The review showed the waiting version as current, so settle from it, not from the text it
+        // replaces. Its list isn't here yet, so the snip can't move there.
+        if let waiting, let index {
+          let shown = waiting.applied(to: state.snips[index])
+          Self.apply(
+            shown, fields: recovery.conflictingFields.subtracting([.placement]),
+            to: &state.snips[index], state: state)
+          // An edit based on the replaced text must not pass for one based on this text.
+          state.snips[index].updatedAt = shown.updatedAt
+        }
         try Self.resolve(
           recovery,
           choice: choice,
           state: &state,
           promotedReview: &promotedReview
         )
+        if let waiting, let settled = state.snips.first(where: { $0.id == recovery.currentSnipID }) {
+          var fields = recovery.conflictingFields
+          switch choice {
+          case .keepCurrent, .keepBoth: fields.remove(.placement)
+          case .useRecovered, .editSnip, .editList: break
+          }
+          try waiting.settle(fields, as: settled)
+        }
       case .list(let recovery):
         guard conflict.kind == CloudEntityKind.list.rawValue,
           conflict.domainID == recovery.currentListID
@@ -389,6 +424,8 @@ extension SwiftDataSnipLibrary {
     if fields.contains(.text) { current.content = candidate.content }
     if fields.contains(.source) { current.source = candidate.source }
     if fields.contains(.done) {
+      // A pinned snip can't be Done, so choosing Done unpins it.
+      if candidate.isDone { current.pinnedAt = nil }
       current.isDone = candidate.isDone
       current.doneAt = candidate.doneAt
     }
@@ -468,4 +505,98 @@ extension SwiftDataSnipLibrary {
     "\(recoveryReviewPrefix)\(id.uuidString.lowercased())"
   }
 
+  /// Snips whose accepted change waits for a list that hasn't arrived. Listing reviews skips a
+  /// damaged change, because turning sync off lists them too. Settling one refuses it.
+  private static func waitingChanges(
+    snipIDs: Set<UUID>, namespaceKey: String, skipsDamage: Bool, context: ModelContext
+  ) throws -> [UUID: WaitingSnipChange] {
+    guard !snipIDs.isEmpty else { return [:] }
+    // Matches on the row ID, because reading a missing `domainID` from a damaged row crashes.
+    let snipIDsByRow = Dictionary(uniqueKeysWithValues: snipIDs.map {
+      (StoredCloudEntityRecord.domainKey(
+        namespaceKey: namespaceKey, reference: CloudEntityReference(kind: .snip, domainID: $0)), $0)
+    })
+    let rowIDs = Array(snipIDsByRow.keys)
+    let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
+      predicate: #Predicate { rowIDs.contains($0.id) }
+    ))
+    return try Dictionary(grouping: rows, by: \.id).reduce(into: [:]) { result, group in
+      guard let snipID = snipIDsByRow[group.key] else { return }
+      do {
+        result[snipID] = try waitingChange(of: snipID, in: group.value)
+      } catch where skipsDamage {}
+    }
+  }
+
+  private static func waitingChange(
+    of snipID: UUID, in rows: [StoredCloudEntityRecord]
+  ) throws -> WaitingSnipChange? {
+    guard rows.count == 1, let row = rows.first else { throw SnipLibraryError.invalidStore }
+    guard row.isDeferred, let data = row.deferredMutationData else { return nil }
+    guard let stored = try? JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
+    else { throw SnipLibraryError.invalidStore }
+    guard case .exactSnip(let before) = stored.precondition,
+      case .upsertSnip(let incoming) = stored.mutation
+    else { return nil }
+    guard before.snipID == snipID, incoming.snipID == snipID else { throw SnipLibraryError.invalidStore }
+    return WaitingSnipChange(row: row, stored: stored, before: before, incoming: incoming)
+  }
+}
+
+/// A fetched change to a snip that stays out of the library until its list arrives.
+private struct WaitingSnipChange {
+  let row: StoredCloudEntityRecord
+  let stored: CloudDeferredLocalMutation
+  let before: CloudLocalSnipMutation
+  let incoming: CloudLocalSnipMutation
+
+  /// The snip once the list arrives. An edit made since the fetch wins, as it does then.
+  func applied(to snip: Snip) -> Snip {
+    var result = snip
+    result.updatedAt = incoming.updatedAt
+    if snip.content == before.content { result.content = incoming.content }
+    if snip.source == before.source { result.source = incoming.source }
+    if snip.pinnedAt == before.pinnedAt { result.pinnedAt = incoming.pinnedAt }
+    if snip.isDone == before.isDone { result.isDone = incoming.isDone }
+    if snip.doneAt == before.doneAt { result.doneAt = incoming.doneAt }
+    if snip.listID == before.listID, snip.manualSortKey == before.orderKey {
+      result.listID = incoming.listID
+      result.manualSortKey = incoming.orderKey
+    }
+    return result
+  }
+
+  /// Makes the change agree with the settled values, so that the list's arrival can't replace them.
+  /// Both sides of it change, so that a later edit still counts as an edit.
+  func settle(_ fields: Set<RecoveredSnipField>, as settled: Snip) throws {
+    row.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
+      precondition: .exactSnip(before.replacing(fields, from: settled)),
+      mutation: .upsertSnip(incoming.replacing(fields, from: settled)),
+      wasMaterializedBeforeDeferral: stored.wasMaterializedBeforeDeferral,
+      hasUnresolvedLegacyAbsence: stored.hasUnresolvedLegacyAbsence,
+      graphRepair: stored.graphRepair
+    ))
+    row.localRevision += 1
+  }
+}
+
+private extension CloudLocalSnipMutation {
+  func replacing(_ fields: Set<RecoveredSnipField>, from snip: Snip) -> Self {
+    let takesDone = fields.contains(.done)
+    let takesPlacement = fields.contains(.placement)
+    return Self(
+      snipID: snipID,
+      requestID: requestID,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      content: fields.contains(.text) ? snip.content : content,
+      origin: origin,
+      source: fields.contains(.source) ? snip.source : source,
+      listID: takesPlacement ? snip.listID : listID,
+      isDone: takesDone ? snip.isDone : isDone,
+      doneAt: takesDone ? snip.doneAt : doneAt,
+      pinnedAt: takesDone && snip.isDone ? nil : pinnedAt,
+      orderKey: takesPlacement ? snip.manualSortKey : orderKey
+    )
+  }
 }

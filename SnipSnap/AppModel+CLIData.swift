@@ -68,9 +68,8 @@ extension AppModel {
                     editedSnip: editedSnip, editedList: editedList)
                 let expectation: SnipRecoveryExpectation
                 switch record.record {
-                case .snip(let recovered):
-                    expectation = .init(record: record.record,
-                        currentSnip: archive.snips.first { $0.id == recovered.currentSnipID })
+                case .snip:
+                    expectation = .init(record: record.record, currentSnip: record.currentSnip)
                 case .list(let recovered):
                     expectation = .init(record: record.record,
                         currentList: archive.lists.first { $0.id == recovered.currentListID })
@@ -235,7 +234,7 @@ extension AppModel {
                                       archive: SnipLibrarySnapshot) -> [SnipCLIRecoveredRecord] {
         let snips = (recovery.pendingSnips + recovery.promotedSnips).map { record in
             SnipCLIRecoveredRecord(record: .snip(record),
-                currentSnip: archive.snips.first { $0.id == record.currentSnipID }, currentList: nil)
+                currentSnip: recovery.currentSnip(for: record, in: archive.snips), currentList: nil)
         }
         let lists = recovery.pendingLists.map { record in
             SnipCLIRecoveredRecord(record: .list(record), currentSnip: nil,

@@ -1069,6 +1069,60 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testReviewShowsTheVersionThatWaitsForItsList() async throws {
+        let current = Snip(content: "Typed here", origin: .quickEntry)
+        var waiting = current
+        waiting.content = "Typed on another device"
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Typed here", origin: .quickEntry),
+            conflictingFields: [.text]
+        )
+        let model = AppModel(
+            library: InMemorySnipLibrary(
+                snips: [current],
+                recovery: SnipRecoverySnapshot(pendingSnips: [recovered], waitingSnips: [waiting])),
+            defaults: defaults(),
+            recoveryScope: SnipRecoveryScope("waiting-review")
+        )
+        await model.reload()
+        XCTAssertEqual(model.currentSnip(for: recovered)?.content, "Typed on another device")
+        XCTAssertEqual(model.snips.map(\.content), ["Typed here"])
+    }
+
+    @MainActor
+    func testAChoiceIsRefusedWhenTheCurrentVersionChangedSinceItWasShown() async throws {
+        let current = Snip(content: "Shown", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Typed here", origin: .quickEntry),
+            conflictingFields: [.text]
+        )
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            recoveryScope: SnipRecoveryScope("changed-review")
+        )
+        await model.reload()
+        await library.replaceText("Arrived since", for: current.id)
+
+        let refused = await model.resolveRecovery(recovered.id, choice: .useRecovered)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(model.currentSnip(for: recovered)?.content, "Arrived since")
+        XCTAssertEqual(model.pendingRecoveredSnips, [recovered])
+
+        let shown = model.recoveryExpectation(for: recovered.id)
+        await library.replaceText("Loaded after the tap", for: current.id)
+        await model.reload()
+        let late = await model.resolveRecovery(recovered.id, choice: .useRecovered, shown: shown)
+        XCTAssertFalse(late)
+
+        let resolved = await model.resolveRecovery(recovered.id, choice: .useRecovered)
+        XCTAssertTrue(resolved)
+    }
+
+    @MainActor
     func testRecoveryReviewLoadsScopedAttentionRefreshesAndResolves() async throws {
         let namespace = ICloudSyncNamespaceBinding(
             scope: "private",
