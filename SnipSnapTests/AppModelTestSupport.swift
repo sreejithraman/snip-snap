@@ -19,6 +19,7 @@ actor InMemorySnipLibrary: SnipLibrary {
     private var failsBeforeNextWrite = false
     private var failsRecoveryReadAfterNextWrite = false
     private var failsNextCheckedSnapshot = false
+    private var failsNextRecoveryChoice = false
     private var checkedReadError: any Error = SnipLibraryError.storeUnavailable
     private var recoveryOnCheckedFailure: SnipRecoverySnapshot?
     private var returnsFallbackSnapshot = false
@@ -181,6 +182,10 @@ actor InMemorySnipLibrary: SnipLibrary {
         failsNextCheckedSnapshot = true
     }
 
+    func failNextRecoveryChoice() {
+        failsNextRecoveryChoice = true
+    }
+
     func failNextCheckedRead(
         with error: any Error = SnipLibraryError.storeUnavailable,
         recording recovery: SnipRecoverySnapshot? = nil
@@ -212,8 +217,15 @@ actor InMemorySnipLibrary: SnipLibrary {
         guard recovery.pendingSnips.contains(where: { $0.id == recoveryID })
             || recovery.pendingLists.contains(where: { $0.id == recoveryID })
         else { throw SnipLibraryError.recoveryNotFound }
+        if failsNextRecoveryChoice {
+            failsNextRecoveryChoice = false
+            throw SnipLibraryError.storeUnavailable
+        }
         recoveryChoices.append(choice)
-        recovery = .empty
+        recovery = SnipRecoverySnapshot(
+            pendingSnips: recovery.pendingSnips.filter { $0.id != recoveryID },
+            pendingLists: recovery.pendingLists.filter { $0.id != recoveryID }
+        )
         return makeSnapshot(sortedBy: .chronological)
     }
 

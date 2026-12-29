@@ -373,6 +373,8 @@ final class AppModel: ObservableObject {
         -> SnipPasteboardExport
     private let publishShareDestinations: (([SnipList]) -> Void)?
     private static let libraryLoad: StaticString = "library.load"
+    private static let recoveryChoice: StaticString = "recovery.resolve"
+    private var unsavedRecoveryID: UUID?
     let clipboardWrites = ClipboardWriteSequence()
     private var initialLoadTask: Task<Void, Never>?
     let clipboardHistory: ClipboardHistory
@@ -646,6 +648,7 @@ final class AppModel: ObservableObject {
         let previousListIDs = Set(lists.map(\.id))
         await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
         let recovery = await session.refreshRecovery()
+        if self.recoveryScope != recoveryScope { clearFailure(for: Self.recoveryChoice) }
         self.recoveryScope = recoveryScope
         if scopeChanged {
             composerDrafts.switchScope(to: newDraftScope)
@@ -728,7 +731,9 @@ final class AppModel: ObservableObject {
 
     /// Startup, reloads and command-line readiness can all find the same unreadable library.
     func presentLibraryFailure(_ error: any Error) {
-        guard !Task.isCancelled, !showsLibraryFailure else { return }
+        // A recovery choice's failure is the only sign that the choice wasn't saved, so it stays until
+        // a retry works or it is dismissed.
+        guard !Task.isCancelled, !showsLibraryFailure, !showsRecoveryFailure else { return }
         presentError(
             AppFailure.unreadableLibraryMessage(for: error),
             operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
@@ -743,6 +748,10 @@ final class AppModel: ObservableObject {
     var showsLibraryFailure: Bool {
         let shown = snackbarAndErrors.presentedFailure?.operation
         return shown == "app.startup" || shown == "\(Self.libraryLoad)"
+    }
+
+    var showsRecoveryFailure: Bool {
+        snackbarAndErrors.presentedFailure?.operation == "\(Self.recoveryChoice)"
     }
 
     var needsAttentionCount: Int {
@@ -760,14 +769,22 @@ final class AppModel: ObservableObject {
     var pendingRecoveredSnips: [RecoveredSnip] { recoverySnapshot.pendingSnips }
     var pendingRecoveredLists: [RecoveredListEdit] { recoverySnapshot.pendingLists }
 
+    /// Saving another choice doesn't explain why this one is still pending.
+    func recoveryChoiceSaved(_ id: UUID) {
+        if id == unsavedRecoveryID { clearFailure(for: Self.recoveryChoice) }
+    }
+
     @discardableResult
     func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
         await withCommandLock {
             guard editingID == nil else { return false }
             do {
-                return try await resolveSavedSnipsRecovery(id, choice: choice)
+                let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
+                if resolved { recoveryChoiceSaved(id) }
+                return resolved
             } catch {
-                presentError(error, operation: "recovery.resolve")
+                unsavedRecoveryID = id
+                presentError(error, operation: Self.recoveryChoice)
                 await reloadUnlocked()
                 return false
             }

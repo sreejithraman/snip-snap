@@ -162,6 +162,134 @@ final class IOSAppModelTests: IOSModelTestCase {
         await fulfillment(of: [syncRequested], timeout: TestReadiness.timeout)
     }
 
+    func testAnUnsavedRecoveryChoiceKeepsItsErrorWhenTheLibraryAlsoCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.setUnreadable(true)
+
+        let failed = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertFalse(failed)
+        await library.setUnreadable(false)
+        await model.load()
+
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+        XCTAssertEqual(model.recoverySnapshot.pendingSnips, [recovered])
+
+        let retried = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testSavingAnotherRecoveryChoiceKeepsTheUnsavedOnesError() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = ["First", "Second"].map {
+            RecoveredSnip(
+                id: UUID(), currentSnipID: current.id,
+                recovered: Snip(content: $0, origin: .quickEntry), conflictingFields: [.text]
+            )
+        }
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: recovered))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("account-a"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        _ = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+
+        let other = await model.resolveRecovery(recovered[1].id, choice: .keepCurrent)
+        XCTAssertTrue(other)
+        XCTAssertEqual(model.recoverySnapshot.pendingSnips, [recovered[0]])
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+
+        let retried = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.failure)
+    }
+
+    func testAnUnsavedRecoveryChoiceDoesNotHideAnotherAccountsUnreadableLibrary() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = ["First", "Second"].map {
+            RecoveredSnip(
+                id: UUID(), currentSnipID: current.id,
+                recovered: Snip(content: $0, origin: .quickEntry), conflictingFields: [.text]
+            )
+        }
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: recovered))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("account-a"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        _ = await model.resolveRecovery(recovered[0].id, choice: .keepCurrent)
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+        let other = ModelTestLibrary()
+        await other.setUnreadable(true)
+
+        await model.replaceLibrary(other, recoveryScope: SnipRecoveryScope("account-b"))
+
+        XCTAssertEqual(model.failure?.operation, "library.load")
+    }
+
+    func testClosingTheRecoveryReviewShowsThatTheLibraryCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.setUnreadable(true)
+        _ = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+
+        await model.endRecoveryReview()
+        XCTAssertEqual(model.failure?.operation, "library.load")
+
+        await library.setUnreadable(false)
+        await model.load()
+        XCTAssertNil(model.failure)
+    }
+
+    func testClosingTheRecoveryReviewDuringAFailingSaveShowsThatTheLibraryCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.suspendNextCommand()
+        let saving = Task { await model.resolveRecovery(recovered.id, choice: .keepCurrent) }
+        await library.waitUntilFirstCommandStarts()
+        await library.setUnreadable(true)
+
+        var isClosing = false
+        let closing = Task {
+            isClosing = true
+            await model.endRecoveryReview()
+        }
+        let closed = await TestReadiness.wait(timeout: 2) { isClosing }
+        XCTAssertTrue(closed)
+        await library.resumeFirstCommand()
+        let saved = await saving.value
+        await closing.value
+
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.failure?.operation, "library.load")
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)

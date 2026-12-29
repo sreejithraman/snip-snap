@@ -79,6 +79,7 @@ extension AppModel {
                     expectation: expectation, sortedBy: sortMode)
                 else { throw SnipLibraryError.recoveryNotFound }
                 recoverySnapshot = state.recovery
+                recoveryChoiceSaved(id)
                 let receipt = SnipCLIReceipt(request: request, status: .success,
                     snips: state.library.snips, lists: state.library.lists,
                     message: "Resolved recovered edit.", extendedResult: .data(.init(
