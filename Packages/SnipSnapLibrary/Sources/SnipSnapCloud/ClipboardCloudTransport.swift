@@ -258,17 +258,20 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         cache = cache.filter { references.contains($0.key) || !fetchedReferences.contains($0.key) }
         uploaded.formUnion(references)
         fetchedReferences = references
-        lostNames.subtract(references)
         manifestOutcomeUnknown = false
     }
 
-    /// Forgets payloads that iCloud no longer has, from an earlier try or the current manifest, so this
-    /// try stores the ones it lists again. A manifest that lists a missing payload breaks sync on every
-    /// device. Each record is checked, since a zone made again during an upload keeps only the later
-    /// ones. That includes records about to be deleted: deleting a missing one could fail the whole
-    /// manifest save. Returns the ones iCloud has, without their payloads.
+    /// Forgets payloads that iCloud no longer has, so this try stores the ones it lists again. A manifest
+    /// that lists a missing payload breaks sync on every device. Each record is checked, since a zone made
+    /// again during an upload keeps only the later ones. That includes records about to be deleted:
+    /// deleting a missing one could fail the whole manifest save.
+    ///
+    /// A missing payload that the fetched manifest listed most likely means another device has replaced
+    /// that manifest, so this conflicts. If the manifest still lists it after another fetch, it's lost.
+    /// Returns the ones iCloud has, without their payloads.
     private func forgetMissingPayloads() async throws -> [CKRecord] {
         var found: [CKRecord] = []
+        var manifestMayBeOld = false
         let names = uploaded.map { CKRecord.ID(recordName: $0, zoneID: zone) }
         for start in stride(from: 0, to: names.count, by: Self.recordsPerRequest) {
             let ids = Array(names[start..<min(start + Self.recordsPerRequest, names.count)])
@@ -278,12 +281,15 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
                 case .success(let record)?: found.append(record)
                 case .failure(let error)? where (error as? CKError)?.code != .unknownItem: throw error
                 case .failure?, nil:
+                    if lostNames.insert(id.recordName).inserted, fetchedReferences.contains(id.recordName) {
+                        manifestMayBeOld = true
+                    }
                     uploaded.remove(id.recordName)
                     fetchedReferences.remove(id.recordName)
-                    lostNames.insert(id.recordName)
                 }
             }
         }
+        if manifestMayBeOld { throw ClipboardCloudError.conflict }
         return found
     }
 
