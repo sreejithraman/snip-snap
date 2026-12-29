@@ -26,14 +26,19 @@ extension CloudFullSyncPersistence {
     resolved: Set<CloudRecordID>
   ) throws -> [CloudFullRecoveryChange] {
     guard !resolved.isEmpty else { return [] }
-    return try recovery.compactMap { event in
-      guard event.kind == .retryableFetch || event.kind == .terminalFetch else { return nil }
+    var changes: [CloudFullRecoveryChange] = []
+    for event in recovery where event.kind == .retryableFetch || event.kind == .terminalFetch {
+      // Encoding the same event twice can list its zones in another order, so copies share a change.
+      if let copy = changes.first(where: { $0.expected == event }) {
+        changes.append(copy)
+        continue
+      }
       let prior = try Self.recoveredFetch(event)
       let remaining = prior.items.filter { item in
         guard case .failed(let id?, _) = item else { return true }
         return !resolved.contains(id)
       }
-      guard remaining.count != prior.items.count else { return nil }
+      guard remaining.count != prior.items.count else { continue }
       let next = CloudFetchedBatch(id: prior.id, items: remaining,
         databaseEvents: prior.databaseEvents, zoneEvents: prior.zoneEvents, engineState: prior.engineState)
       let replacement = try CloudFullBatchPlanner.fetchRecoveryKind(next).map { kind in
@@ -41,8 +46,9 @@ extension CloudFullSyncPersistence {
           kind: kind, outboundData: event.outboundData,
           resultData: try Self.rawBatchData(.fetched(next), outbound: nil))
       }
-      return CloudFullRecoveryChange(expected: event, replacement: replacement)
+      changes.append(CloudFullRecoveryChange(expected: event, replacement: replacement))
     }
+    return changes
   }
 
   private static func recoveredFetch(_ recovery: CloudFullRecoveryInput) throws -> CloudFetchedBatch {

@@ -23,7 +23,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let data = try Self.fullBatchData(batch)
     let digest = Self.batchReceiptDigest(batch, encoded: data)
     let operation = CloudFullReceiptOperation.committedBatch(batch.batchID)
@@ -74,9 +74,9 @@ extension SwiftDataSnipLibrary {
     let existing = try context.fetch(FetchDescriptor(
       predicate: #Predicate<StoredCloudEntityRecord> { $0.namespaceKey == namespaceKey }
     ))
-    var byDomain = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
-    var identityByDomain = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0.identityID) })
-    var domainByIdentity = Dictionary(uniqueKeysWithValues: existing.map { ($0.identityID, $0.id) })
+    var byDomain = try Dictionary(uniqueStoredRows: existing.map { ($0.id, $0) })
+    var identityByDomain = try Dictionary(uniqueStoredRows: existing.map { ($0.id, $0.identityID) })
+    var domainByIdentity = try Dictionary(uniqueStoredRows: existing.map { ($0.identityID, $0.id) })
     var batchDomains: Set<String> = []
     var batchIdentities: Set<String> = []
     var outboundIdentities: Set<String> = []
@@ -528,7 +528,7 @@ extension SwiftDataSnipLibrary {
         let listReferences = Set(enrollment.filter { $0.kind == .list }.map(\.domainID))
         let snipReferences = enrollment.filter { $0.kind == .snip }
         let localByID = Dictionary(uniqueKeysWithValues: final.state.snips.map { ($0.id, $0) })
-        let acceptedByID = Dictionary(uniqueKeysWithValues:
+        let acceptedByID = try Dictionary(uniqueStoredRows:
           try context.fetch(FetchDescriptor(
             predicate: #Predicate<StoredCloudEntityRecord> { $0.namespaceKey == namespaceKey }
           ))
@@ -576,7 +576,7 @@ extension SwiftDataSnipLibrary {
       )
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
       afterSave()
       lastKnownState = final.state
       seenRequestIDs = final.state.seenRequestIDs

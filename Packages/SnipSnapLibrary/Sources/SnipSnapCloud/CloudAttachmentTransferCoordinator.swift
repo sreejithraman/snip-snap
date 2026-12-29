@@ -258,7 +258,7 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
 
   package func transferStates() async throws -> [UUID: CloudAttachmentTransferState] {
     let snapshot = try await library.cloudAttachmentStorageSnapshot(namespaceKey: namespaceKey)
-    return Dictionary(uniqueKeysWithValues: snapshot.publications.map {
+    return try Dictionary(uniqueStoredRows: snapshot.publications.map {
       ($0.metadata.attachmentID, $0.transferState)
     })
   }

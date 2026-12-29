@@ -10,7 +10,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let payload = try CloudWirePayloadEnvelope(
@@ -33,7 +33,7 @@ extension SwiftDataSnipLibrary {
     )
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func cloudFullRecoveryEvents(
@@ -43,7 +43,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     return try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
       .filter { $0.namespaceKey == namespaceKey && $0.eventKey.hasPrefix("full-recovery-") }
       .map { event in
@@ -67,7 +67,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     return try context.fetch(FetchDescriptor<StoredCloudStagedBatch>())
       .filter { $0.namespaceKey == namespaceKey }
       .compactMap { record in
@@ -89,7 +89,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let payload = try Self.fullBatchData(batch)
     let id = "\(batch.namespaceKey)|\(batch.batchID.uuidString.lowercased())"
     if try SwiftDataCloudFullOperationReceipts.isReplay(
@@ -115,7 +115,7 @@ extension SwiftDataSnipLibrary {
     )
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// Replaces only an uncommitted plan for the same durable raw transport batch.
@@ -126,7 +126,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let id = "\(batch.namespaceKey)|\(batch.batchID.uuidString.lowercased())"
     guard let current = try context.fetch(FetchDescriptor<StoredCloudStagedBatch>())
       .first(where: { $0.id == id }),
@@ -144,7 +144,7 @@ extension SwiftDataSnipLibrary {
     current.payload = try Self.fullBatchData(batch)
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func cloudFullStorageSnapshot(
@@ -155,7 +155,7 @@ extension SwiftDataSnipLibrary {
     SnipStoreUse.observer?(.acceptedRead)
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
@@ -209,7 +209,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for value in values {
       let id = StoredCloudEntityRecord.domainKey(
@@ -238,7 +238,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// Binds exact recovery revisions and restores only their missing accepted metadata.
@@ -252,7 +252,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let archives = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
     var accepted = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
     let candidateCounts = Dictionary(grouping: candidates, by: { $0.archive.reference }).mapValues(\.count)
@@ -285,7 +285,7 @@ extension SwiftDataSnipLibrary {
     try Self.startFullFetchInventory(namespaceKey: namespaceKey.rawValue, reset: true, context: context)
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// Moves each exact archive into its recovery marker in one store commit. The complete fetch
@@ -299,7 +299,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let records = try context.fetch(FetchDescriptor<StoredCloudMappingQuarantine>())
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey.rawValue)
     for value in expected {
@@ -330,7 +330,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   private static func quarantine(
@@ -359,10 +359,10 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let current = try Self.cloudPendingDeletes(namespaceKey: namespaceKey, context: context)
-    var byDomain = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
-    var domainByIdentity = Dictionary(uniqueKeysWithValues: current.map { ($0.identityID, $0.id) })
+    var byDomain = try Dictionary(uniqueStoredRows: current.map { ($0.id, $0) })
+    var domainByIdentity = try Dictionary(uniqueStoredRows: current.map { ($0.identityID, $0.id) })
     for value in values {
       let domainKey = StoredCloudPendingDelete.domainKey(
         namespaceKey: namespaceKey,
@@ -389,7 +389,7 @@ extension SwiftDataSnipLibrary {
     guard !values.isEmpty else { return }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func clearCloudFullRecoveryEvents(
@@ -400,7 +400,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     for event in try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
       where event.namespaceKey == namespaceKey && keys.contains(event.eventKey)
     {
@@ -408,7 +408,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   static func cloudPendingDeletes(
@@ -430,11 +430,11 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let snips = references.filter { $0.kind == .snip }
     let entities = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>())
       .filter { $0.namespaceKey == namespaceKey }
-    var dependencies = Dictionary(uniqueKeysWithValues: entities.compactMap { entity in
+    var dependencies = try Dictionary(uniqueStoredRows: entities.compactMap { entity in
       entity.kind == CloudEntityKind.snip.rawValue
         ? entity.dependencyListID.map { (entity.domainID, $0) }
         : nil
@@ -459,14 +459,14 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func dormantCloudBases() throws -> [CloudDormantBase] {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     return try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).map { record in
       guard let kind = CloudEntityKind(rawValue: record.kind) else {
         throw SnipLibraryError.invalidStore

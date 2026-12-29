@@ -196,7 +196,7 @@ extension StoredLibraryRows {
 
 extension Dictionary {
   /// A store that holds the same key twice is damaged.
-  init(uniqueStoredRows rows: some Sequence<(Key, Value)>) throws {
+  package init(uniqueStoredRows rows: some Sequence<(Key, Value)>) throws {
     self.init()
     reserveCapacity(rows.underestimatedCount)
     for (key, value) in rows {

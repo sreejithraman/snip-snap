@@ -51,7 +51,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let loaded = try readSaved(container: container)
     guard let attachment = try context.fetch(
       FetchDescriptor<StoredAttachmentRecord>(predicate: #Predicate { $0.id == attachmentID })
@@ -131,7 +131,7 @@ extension SwiftDataSnipLibrary {
       attachment.relativePath = copy.relativePath
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
     } catch {
       context.rollback()
       durableCopy?.rollBack()

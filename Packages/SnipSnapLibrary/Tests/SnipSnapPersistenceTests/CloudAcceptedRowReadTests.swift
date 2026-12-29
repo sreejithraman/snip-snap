@@ -59,20 +59,11 @@ final class CloudAcceptedRowReadTests: XCTestCase {
     XCTAssertEqual(read.readyEntities + read.deferredEntities, [])
   }
 
-  func testReadsARepeatedRecordTheSameWayAsSwiftData() async throws {
+  func testARepeatedRecordIsRefused() async throws {
     let library = try await makeLibrary(seed: 2)
-    try StoreSQL.run(
-      ["DELETE FROM \(Self.table) WHERE ZNAMESPACEKEY = '\(otherAccount.rawValue)'"], on: storeURL)
     try StoreSQL.duplicateFirstRow(of: Self.table, on: storeURL)
-    try StoreSQL.run([
-      "UPDATE \(Self.table) SET ZLOCALREVISION = 77 WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(Self.table))"
-    ], on: storeURL)
-    let objects = try await objectEntities(library, account)
-    let read = try await library.cloudFullStorageSnapshot(namespaceKey: account)
-    XCTAssertEqual(objects.count, 61)
-    XCTAssertEqual(objects.filter { $0.localRevision == 77 }.count, 1)
-    XCTAssertEqual(read.readyEntities, objects.filter { !$0.isDeferred })
-    XCTAssertEqual(read.deferredEntities, objects.filter(\.isDeferred))
+    let read = await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) }
+    XCTAssertThrowsError(try read.get()) { XCTAssertEqual($0 as? SnipLibraryError, .invalidStore) }
   }
 
   func testReadsDamagedRowsTheSameWayAsSwiftData() async throws {

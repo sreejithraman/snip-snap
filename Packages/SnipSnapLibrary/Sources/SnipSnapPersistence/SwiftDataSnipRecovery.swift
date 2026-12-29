@@ -44,7 +44,7 @@ extension SwiftDataSnipLibrary {
   static func updateRecoveryAttachmentPaths(
     events: [StoredCloudRecoveryEvent], context: ModelContext
   ) throws {
-    let paths = Dictionary(uniqueKeysWithValues:
+    let paths = try Dictionary(uniqueStoredRows:
       try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0.relativePath) })
     try updateRecoveryAttachments(events: events) { attachment in
       guard let path = paths[attachment.id] else { return }
@@ -87,7 +87,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let reviews = try Self.recoveryReviews(namespaceKey: namespaceKey, context: context)
     let keys = Set(reviews.map(\.conflictKey))
     let keysByID = Dictionary(uniqueKeysWithValues: keys.map {
@@ -114,7 +114,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     try copyFiles(ofPending: reviews, from: sourceRoot, context: context)
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for conflict in conflicts {
@@ -125,7 +125,7 @@ extension SwiftDataSnipLibrary {
     }
     try afterMutationBeforeSave()
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   /// A pending review can hold the only use of a file, which the library transfer then leaves behind.
@@ -172,7 +172,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try syncContext(container: container)
     let reviewed = Set(try Self.recoveryReviews(namespaceKey: namespaceKey.rawValue, context: context)
       .map { StoredCloudFullConflict.key(namespaceKey: namespaceKey.rawValue, conflictKey: $0.conflictKey) })
     return try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
@@ -183,7 +183,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let reviews = try Self.recoveryReviews(namespaceKey: scope.rawValue, context: context)
       .map(\.recovery)
     let snips = reviews.compactMap { review -> RecoveredSnip? in
@@ -225,7 +225,7 @@ extension SwiftDataSnipLibrary {
     do {
       let lock = try SnipStoreFileLock(url: lockURL)
       defer { withExtendedLifetime(lock) {} }
-      let context = Self.makeContext(container: container)
+      let context = try syncContext(container: container)
       guard let event = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
         .first(where: {
           $0.namespaceKey == scope.rawValue && $0.eventKey == Self.recoveryEventKey(id)
@@ -291,7 +291,7 @@ extension SwiftDataSnipLibrary {
       }
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
       seenRequestIDs = state.seenRequestIDs
       lastKnownState = state
       rememberAttachments(in: state)

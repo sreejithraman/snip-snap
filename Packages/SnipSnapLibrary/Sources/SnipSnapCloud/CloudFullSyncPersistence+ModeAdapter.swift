@@ -179,7 +179,7 @@ extension CloudFullSyncPersistence {
     guard stored.deferredEntities.isEmpty else {
       throw CloudFullReenableError.deferredDependencies
     }
-    let accepted = Dictionary(uniqueKeysWithValues: stored.readyEntities.map { ($0.reference, $0) })
+    let accepted = try Dictionary(uniqueStoredRows: stored.readyEntities.map { ($0.reference, $0) })
     let attachmentEdits = try await resolvePeerAttachmentDeletes(
       source: source, transitionID: transitionID, bases: bases, accepted: accepted,
       sharedAttachmentDigests: sharedAttachmentDigests

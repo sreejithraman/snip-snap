@@ -16,7 +16,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let attachmentData = try readTransferAttachments(in: current.snips, lock: lock) {
       try Data(contentsOf: $0)
     }
@@ -40,7 +40,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let files = try readTransferAttachments(in: current.snips, lock: lock) {
       (url: $0, digest: try AttachmentFileIO.digest(at: $0))
     }
@@ -90,10 +90,10 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     context.insert(StoredRequestRecord(id: transitionID))
     try lock.check()
-    try context.save()
+    try save(context)
   }
 
   package func acceptedAttachmentMetadataShadows(
@@ -102,7 +102,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     let shadows = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey.rawValue, context: context)
       .reduce(into: [UUID: Data]()) { $0[$1.attachmentID] = $1.metadataShadowData }
     try lock.check()
@@ -115,7 +115,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     try requireContentWritesAllowed(context: context)
     let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
     let currentSnips = loaded.state.allSnips(sortMode: .manual)
@@ -205,7 +205,7 @@ extension SwiftDataSnipLibrary {
       }
       try afterMutationBeforeSave()
       try lock.check()
-      try context.save()
+      try save(context)
       seenRequestIDs = state.seenRequestIDs
       lastKnownState = state
       rememberAttachments(in: state)

@@ -94,7 +94,7 @@ public actor SnipSnapCloudAttachmentHandler: SyncedAttachmentHandling {
         let library = try await persistence.libraryForOneOperation(storeID: storage.activeStore.id)
         let snapshot = try await library.cloudAttachmentStorageSnapshot(namespaceKey: binding.namespaceKey)
         try await requireCurrentSource(storage, persistence: persistence)
-        return Dictionary(uniqueKeysWithValues: snapshot.publications.map { publication in
+        return try Dictionary(uniqueStoredRows: snapshot.publications.map { publication in
             let state: SyncedAttachmentTransferState = switch publication.transferState {
             case .waitingForUpload, .waitingForMetadata, .waitingForDeletion: .waiting
             case .available: .available
@@ -143,7 +143,7 @@ public actor SnipSnapCloudAttachmentHandler: SyncedAttachmentHandling {
         }
         let snapshot = try await source.library.cloudAttachmentStorageSnapshot(namespaceKey: source.namespaceKey)
         var values = ["store": source.storeID.uuidString, "namespace": source.namespaceKey.rawValue]
-        let states = Dictionary(uniqueKeysWithValues: snapshot.publications.map { publication in
+        let states = try Dictionary(uniqueStoredRows: snapshot.publications.map { publication in
             let id = publication.metadata.attachmentID
             values["publication.\(id)"] = String(publication.revision)
             let state: SyncedAttachmentTransferState = switch publication.transferState {

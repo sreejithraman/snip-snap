@@ -367,7 +367,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       let listSnips = try rows.context.fetch(FetchDescriptor(
         predicate: #Predicate<StoredSnipRecord> { $0.listID == listID }
       ))
-      let listSnipsByID = Dictionary(uniqueKeysWithValues: listSnips.map { ($0.id, $0) })
+      let listSnipsByID = try Dictionary(uniqueStoredRows: listSnips.map { ($0.id, $0) })
       guard expected == precondition,
         let record = try rows.lists.first(expected.listID),
         try matches(record, expected: expected, rows: rows),
@@ -606,7 +606,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   static func resolveStoredListNames(context: ModelContext) throws {
     let records = try context.fetch(FetchDescriptor<StoredListRecord>())
     let metadata = try context.fetch(FetchDescriptor<StoredLibraryMetadataRecord>())
-    let byID = Dictionary(uniqueKeysWithValues: metadata.map { ($0.id, $0) })
+    let byID = try Dictionary(uniqueStoredRows: metadata.map { ($0.id, $0) })
     let lists = try records.map { record -> SnipList in
       let value = byID[StoredLibraryMetadataRecord.identifier(kind: .list, domainID: record.id)]
       return SnipList(

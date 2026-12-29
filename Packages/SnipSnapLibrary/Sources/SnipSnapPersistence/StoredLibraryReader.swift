@@ -16,7 +16,7 @@ final class StoredLibraryReader: Sendable {
 
   // Core Data makes a model immutable once a coordinator uses it. That happens here, so readers on
   // different threads never share a model that can still change.
-  nonisolated(unsafe) private static let model = makeFixedModel()
+  nonisolated(unsafe) static let model = makeFixedModel()
 
   static func makeFixedModel() -> NSManagedObjectModel? {
     let model = NSManagedObjectModel.makeManagedObjectModel(
@@ -57,7 +57,7 @@ final class StoredLibraryReader: Sendable {
     try read { try Self.acceptedEntities(namespaceKey: namespaceKey, in: $0) }
   }
 
-  private func read<Value>(_ body: (NSManagedObjectContext) throws -> Value) throws -> Value {
+  func read<Value>(_ body: (NSManagedObjectContext) throws -> Value) throws -> Value {
     // A context left in an outer pool would keep the store open after this reader is released.
     try autoreleasepool {
       let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)

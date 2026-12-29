@@ -69,6 +69,8 @@ enum SnipStoreUse {
   case reusedRead
   /// A full read that builds a SwiftData object for every row.
   case objectRead
+  /// A check that every row in every table has its own ID.
+  case rowCheck
 
   @TaskLocal static var observer: (@Sendable (SnipStoreUse) -> Void)?
 }
@@ -100,7 +102,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   let retirementMarkers: StoreRetirementMarkers
   private(set) var container: ModelContainer?
   var reader: StoredLibraryReader?
-  private let reuse: LibraryReadReuse?
+  let reuse: LibraryReadReuse?
   let isAvailable: Bool
   let checksCloudEnrollment: Bool
   let afterMutationBeforeSave: @Sendable () throws -> Void
@@ -303,6 +305,9 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       reader = nil
       diagnostics.record(
         .failure(operation: "library.fast_read", error: error, visibility: .background))
+      if (try? StoredLibraryReader(container: container).rowDamage()) == .missingID {
+        throw SnipLibraryError.invalidStore
+      }
       return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
     }
     let loaded = LoadedStore(
@@ -508,7 +513,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
       )
     }
-    let context = Self.makeContext(container: container)
+    let context = try libraryContext(container: container)
     try requireContentWritesAllowed(context: context)
     knownAttachmentPaths.merge(
       loaded.rows.attachments.map { ($0.id, $0.relativePath) },
@@ -549,7 +554,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         try Self.applyChanges(from: loaded, to: state, context: context)
         try afterMutationBeforeSave()
         try lock.check()
-        try context.save()
+        try save(context)
       }
     } catch {
       context.rollback()

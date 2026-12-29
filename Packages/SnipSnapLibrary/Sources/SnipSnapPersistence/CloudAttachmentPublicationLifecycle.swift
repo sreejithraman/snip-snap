@@ -544,7 +544,7 @@ struct CloudAttachmentCleanupQueue {
     )
     self.namespaceKey = namespaceKey
     self.context = context
-    rows = Dictionary(uniqueKeysWithValues: stored.map { ($0.identity, $0) })
+    rows = try Dictionary(uniqueStoredRows: stored.map { ($0.identity, $0) })
   }
 
   /// Queues a cleanup, or merges into the one already queued for that payload, keeping its first

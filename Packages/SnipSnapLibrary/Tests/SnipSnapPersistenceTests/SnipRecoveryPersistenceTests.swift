@@ -535,6 +535,38 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
     XCTAssertEqual(recovery, .empty)
   }
 
+  func testARowThatLosesItsIDIsRefusedByAChoiceAndAnImport() async throws {
+    let location = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: location.root) }
+    let scope = SnipRecoveryScope("private|account-a|generation-a")
+    let current = Snip(content: "Current", origin: .quickEntry)
+    let recovered = Snip(id: UUID(), content: "Recovered", origin: .quickEntry)
+    let item = RecoveredSnip(
+      id: recovered.id, currentSnipID: current.id, recovered: recovered, conflictingFields: [.text])
+    let store = try SwiftDataSnipLibrary(storeURL: location.store)
+    _ = try await store.perform(.restore(snips: [current]), sortedBy: .manual)
+    try await store.testStoreCloudConflict(
+      namespaceKey: CloudSyncNamespaceKey(rawValue: scope.rawValue), key: "damaged",
+      reference: CloudEntityReference(kind: .snip, domainID: current.id), payload: Data("wire".utf8),
+      recovery: .snip(item))
+    let target = try await store.transferSnapshot(revision: 0)
+    let plan = try SnipLibraryTransferPlanner.plan(source: target, target: target, transitionID: UUID())
+    try StoreSQL.run(["UPDATE ZSTOREDSNIPRECORD SET ZLISTID = NULL"], on: location.store)
+    let rows = try StoreSQL.rows(on: location.store)
+
+    let steps: [(String, () async throws -> Void)] = [
+      ("choice", { _ = try await store.resolveRecovery(item.id, in: scope, choice: .useRecovered) }),
+      ("import", { _ = try await store.applyTransferPlan(plan) }),
+    ]
+    for (name, run) in steps {
+      do {
+        try await run()
+        XCTFail("\(name) must be refused")
+      } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, name) }
+      XCTAssertEqual(try StoreSQL.rows(on: location.store), rows, name)
+    }
+  }
+
   func testRecoverySnapshotsStayNamespaceScopedAndMissingCurrentDoesNotConsumeRecovery() async throws {
     let location = temporaryStore()
     defer { try? FileManager.default.removeItem(at: location.root) }
