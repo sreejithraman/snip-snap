@@ -187,7 +187,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         else { record = try await firstManifestRecord(for: snapshot, cancellation: cancellation) }
         // If iCloud took that manifest, another device may have deleted some of its payloads since.
         // Storing them again would leave them unused, and the save below conflicts anyway.
-        if !manifestOutcomeUnknown { try await forgetMissingUploads() }
+        if !manifestOutcomeUnknown { try await checkUnpublishedPayloads() }
         // An entry that changed since an earlier try no longer needs its old payload's bytes here.
         let payloads = Set(snapshot.entries.values)
         cache = cache.filter { fetchedReferences.contains($0.key) || payloads.contains($0.value) }
@@ -265,18 +265,20 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         manifestOutcomeUnknown = false
     }
 
-    /// Forgets payloads an earlier try stored that iCloud no longer has, so this one stores them
-    /// again. A manifest that lists a missing payload breaks sync on every device. Each record is
-    /// checked, since a zone made again during an upload keeps only the later ones. That includes
-    /// records about to be deleted: deleting a missing one could fail the whole manifest save.
-    private func forgetMissingUploads() async throws {
-        let unpublished = uploaded.subtracting(fetchedReferences).map { CKRecord.ID(recordName: $0, zoneID: zone) }
+    /// Finds which payloads of earlier tries iCloud holds, including those whose upload got no answer.
+    /// This try stores the missing ones again, and deletes the others it doesn't list. A manifest that
+    /// lists a missing payload breaks sync on every device. Each record is checked, since a zone made
+    /// again during an upload keeps only the later ones. That includes records about to be deleted:
+    /// deleting a missing one could fail the whole manifest save.
+    private func checkUnpublishedPayloads() async throws {
+        let unpublished = uploaded.union(cache.keys).subtracting(fetchedReferences)
+            .map { CKRecord.ID(recordName: $0, zoneID: zone) }
         for start in stride(from: 0, to: unpublished.count, by: Self.recordsPerRequest) {
             let ids = Array(unpublished[start..<min(start + Self.recordsPerRequest, unpublished.count)])
             let results = try await bound.read(.small) { [calls] in try await calls.recordMetadata(ids, .small) }
             for id in ids {
                 switch results[id] {
-                case .success?: break
+                case .success?: uploaded.insert(id.recordName)
                 case .failure(let error)? where (error as? CKError)?.code != .unknownItem: throw error
                 case .failure?, nil: uploaded.remove(id.recordName)
                 }
