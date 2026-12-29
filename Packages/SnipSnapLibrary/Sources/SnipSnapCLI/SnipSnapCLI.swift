@@ -29,12 +29,13 @@ enum SnipSnapCLIError: Error, Equatable, CustomStringConvertible {
     case .resultPending(let id):
       "Snip Snap ran the command, but its result is in a library Snip Snap isn't showing yet. Once it is, check 'snipsnap status \(id)'."
     case .outcomeUnknown(let id):
-      "The outcome of request \(id) is unknown. Inspect the snip or list before retrying."
+      "The outcome of request \(id) is unknown. Inspect the snip or list before retrying. If Snip Snap has switched libraries since, switch back first."
     case .busyBeforeSending:
       "Snip Snap stayed busy, so this command did not run. It is safe to run the same command again."
     case .busyAfterSending(let id):
       "Snip Snap stayed busy, so the outcome of request \(id) is unknown. Check 'snipsnap status \(id)' before running the command again."
-    case .requestNotFound: "No request with that UUID exists."
+    case .requestNotFound:
+      "No request with that UUID exists in the library Snip Snap is showing. If you sent it to another library, switch back and check again."
     }
   }
 
