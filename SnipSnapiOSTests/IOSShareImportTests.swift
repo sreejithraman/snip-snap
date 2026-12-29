@@ -421,10 +421,12 @@ final class IOSShareImportTests: IOSModelTestCase {
             content: "Shared", destinationListID: SnipList.inboxID))
         let session = IOSAppSession(
             library: assembly.library, shareImports: imports,
-            startupError: "The library is unavailable.", cloudSyncSession: cloud.syncSession
+            startupError: "The library is unavailable.",
+            syncedContentSettings: cloud.syncedContentSettings, cloudSyncSession: cloud.syncSession
         )
         await session.launch()
         XCTAssertEqual(session.model.errorMessage, "The library is unavailable.")
+        XCTAssertEqual(session.syncedContentSettings.mode, .localOnly)
         XCTAssertEqual(session.model.snips, [])
 
         try current.allowActivationSave()
@@ -432,6 +434,7 @@ final class IOSShareImportTests: IOSModelTestCase {
 
         XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
         XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.syncedContentSettings.mode, .iCloudSync, "Settings must match the recovered library")
         let pending = await imports.pendingImportCount()
         XCTAssertEqual(pending, 0)
 
@@ -443,6 +446,29 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertEqual(untouched.snips.map(\.content), ["Old copy"])
     }
 #endif
+
+    func testALibraryThatOpenedAfterAStartupErrorIsReloadedInPlace() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let session = IOSAppSession(
+            library: library, startupError: "The local copy is unavailable.",
+            cloudSyncSession: SnipSnapCloudSyncSession(
+                synchronize: { .noChange }, enable: { .enabled },
+                activeLibrary: { SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil) },
+                activeRecoveryScope: { nil }
+            )
+        )
+        await session.launch()
+        session.model.selectedSnipID = snip.id
+        await library.setUnreadable(true)
+        await session.model.load()
+        await library.setUnreadable(false)
+
+        await session.foreground()
+
+        XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.model.selectedSnipID, snip.id, "Replacing the library would drop work in progress")
+    }
 
     func testImportFailureReportsRetryWithoutRedundantSync() async {
         let model = IOSAppModel(library: ModelTestLibrary())
