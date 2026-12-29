@@ -167,6 +167,26 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     "full-recovery-\(batchID.uuidString.lowercased())"
   }
 
+  /// The event a batch's recovery input is stored as. Events are keyed by batch ID, and one batch
+  /// can both fail to read a record and move a deleted list's snips to Inbox, so the move is stored
+  /// under an ID derived from the batch's. Staged batches keep the batch's own ID, because every
+  /// version requires it there, and every version can read the stored event because its key and
+  /// contents still agree.
+  static func storedFullRecovery(_ input: CloudFullRecoveryInput) -> CloudFullRecoveryInput {
+    guard input.kind == .deletedListPlacement else { return input }
+    return CloudFullRecoveryInput(
+      namespaceKey: input.namespaceKey,
+      batchID: SnipLibraryTransferPlanner.derivedUUID(
+        transitionID: input.batchID, sourceID: deletedListPlacementSalt),
+      kind: input.kind,
+      outboundData: input.outboundData,
+      resultData: input.resultData
+    )
+  }
+
+  private static let deletedListPlacementSalt =
+    UUID(uuidString: "55555555-5555-5555-8555-555555555555")!
+
   static func insertFullRecoveryIfNeeded(
     _ input: CloudFullRecoveryInput,
     rows: CloudFullBatchRows

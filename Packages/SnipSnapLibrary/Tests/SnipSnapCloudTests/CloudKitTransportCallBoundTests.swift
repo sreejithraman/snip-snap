@@ -128,6 +128,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             DatabaseCall(name: "record", kind: .transfer),
             DatabaseCall(name: "record", kind: .transfer),
             DatabaseCall(name: "saveZone", kind: .small),
+            DatabaseCall(name: "recordMetadata", kind: .small),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
         ])
@@ -161,7 +162,8 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
 
         XCTAssertEqual(log.recordWrites, [
             RecordWrite(recordTypes: ["SnipSnapClipboardPayload"], policy: .allKeys, atomically: true),
-            RecordWrite(recordTypes: ["SnipSnapClipboardManifest"], policy: .ifServerRecordUnchanged, atomically: true)
+            RecordWrite(recordTypes: ["SnipSnapClipboardManifest", "SnipSnapClipboardPayload"],
+                        policy: .ifServerRecordUnchanged, atomically: true)
         ])
     }
 
@@ -374,7 +376,7 @@ private final class DatabaseCallLog: Sendable {
     }
 }
 
-/// Logs every call into `log`. Reads go to `read`; every write succeeds.
+/// Logs every call into `log`. Reads go to `read`; every payload exists and every write succeeds.
 private func recordingCalls(
     _ log: DatabaseCallLog,
     onSave: @escaping @Sendable (CKRecord) throws -> Void = { _ in },
@@ -385,9 +387,9 @@ private func recordingCalls(
             log.append("record", kind, reading: id)
             return try await read(id)
         },
-        recordMetadata: { _, kind in
+        recordMetadata: { ids, kind in
             log.append("recordMetadata", kind)
-            return [:]
+            return Dictionary(uniqueKeysWithValues: ids.map { ($0, .success(ClipboardCloudRecordCodec.payloadRecord(id: $0))) })
         },
         modifyRecords: { saving, deleting, policy, atomically, kind in
             log.append("modifyRecords", kind, writing: RecordWrite(
