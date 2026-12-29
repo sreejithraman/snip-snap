@@ -1,4 +1,5 @@
 import SnipSnapCore
+import SnipSnapTestSupport
 import Synchronization
 @testable import SnipSnapPersistence
 @testable import SnipSnapCloud
@@ -177,6 +178,66 @@ extension ICloudSyncModeCoordinatorTests {
         XCTAssertEqual(after.activeStore.id, before.activeStore.id)
         XCTAssertNil(after.transition)
         XCTAssertEqual(after.attentionReason, .terminalFetchFailure)
+    }
+
+    /// Sync refuses these stores, so turning it off is the way out.
+    func testOptOutKeepsSnipsAndFilesWhenASyncTableRepeatsARow() async throws {
+        for table in SyncTable.allCases {
+            try await assertOptOutKeepsEverything(repeating: table, rowsDisagree: false)
+        }
+    }
+
+    func testOptOutKeepsSnipsAndFilesWhenRepeatedRowsDisagree() async throws {
+        try await assertOptOutKeepsEverything(repeating: .entity, rowsDisagree: true)
+        try await assertOptOutKeepsEverything(repeating: .dormant, rowsDisagree: true)
+    }
+
+    private func assertOptOutKeepsEverything(repeating table: SyncTable, rowsDisagree: Bool) async throws {
+        let name = "\(table), rows disagree: \(rowsDisagree)"
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        try await fixture.sync(fixture.peer)
+        let source = try await fixture.peer.snapshot().activeStore
+        let library = try await fixture.peer.libraryForTransition(storeID: source.id)
+        let before = try await library.checkedSnapshot(sortedBy: .manual)
+        let attachment = try XCTUnwrap(before.snips.first?.attachments.first)
+        XCTAssertNil(before.attachmentURLs[attachment.id], "The file must still need downloading")
+        let storeURL = await fixture.peer.storeFileURL(source)
+        try await table.addRowIfEmpty(
+            to: library, at: storeURL, namespaceKey: fixture.namespace.namespaceKey, snipID: snip.id)
+        try StoreSQL.duplicateFirstRow(of: table.rawValue, on: storeURL)
+        if rowsDisagree {
+            let column = table == .entity ? "ZACCEPTEDDATA" : "ZPAYLOAD"
+            try StoreSQL.run([
+                "UPDATE \(table.rawValue) SET \(column) = x'7B' "
+                    + "WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table.rawValue))"
+            ], on: storeURL)
+        }
+
+        let optedOut = try await fixture.mode(for: fixture.peer).optOut(.useCurrentCacheAfterStaleDataWarning)
+
+        XCTAssertEqual(optedOut.state, .off, name)
+        let after = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(after.snips.map(\.id), before.snips.map(\.id), name)
+        XCTAssertEqual(after.snips.map(\.content), before.snips.map(\.content), name)
+        XCTAssertEqual(after.snips.map { $0.attachments.map(\.id) }, before.snips.map { $0.attachments.map(\.id) }, name)
+        XCTAssertEqual(after.lists.map(\.id), before.lists.map(\.id), name)
+        let file = try XCTUnwrap(after.attachmentURLs[attachment.id], name)
+        XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: fixture.initialURL), name)
+        let deletions = await fixture.server.acceptedDeletionCount()
+        XCTAssertEqual(deletions, 0, name)
+
+        // The new store has none of the damage, so sync works again.
+        let reenabled = try await fixture.mode(for: fixture.peer).enableOrRetry()
+        XCTAssertEqual(reenabled.state, .on, name)
+        try await fixture.sync(fixture.peer)
+        let kept = try await fixture.snip(snip.id, on: fixture.peer)
+        XCTAssertEqual(kept.content, snip.content, name)
+        let bytes = try await fixture.openAttachment(try XCTUnwrap(kept.attachments.first?.id), on: fixture.peer)
+        XCTAssertEqual(bytes, try Data(contentsOf: fixture.initialURL), name)
+        print("Opt-out checked: \(name)")
     }
 
     private func addAttachmentOnFirstClient(

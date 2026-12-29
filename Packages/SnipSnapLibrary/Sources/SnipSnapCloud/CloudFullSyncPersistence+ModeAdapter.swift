@@ -99,12 +99,13 @@ extension CloudFullSyncPersistence {
   }
 
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
-    let stored = try await library.cloudFullStorageSnapshot(namespaceKey: namespaceKey)
+    let stored = try await library.cloudFullStorageSnapshot(
+      namespaceKey: namespaceKey, allowingRepeatedRows: true)
     let prior = try await library.dormantCloudBases()
     let attachmentsBySnip = try await sharedAttachmentsBySnip()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    let priorBundle = try CloudDormantAcceptedBaseBundle(entries: prior.map {
+    let priorBundle = try CloudDormantAcceptedBaseBundle(storedRows: prior.map {
       CloudDormantAcceptedBaseBundle.Entry(
         namespaceKey: $0.namespaceKey,
         reference: $0.reference,
@@ -112,7 +113,7 @@ extension CloudFullSyncPersistence {
         payload: $0.payload
       )
     })
-    let acceptedBundle = try CloudDormantAcceptedBaseBundle(entries:
+    let acceptedBundle = try CloudDormantAcceptedBaseBundle(storedRows:
       (stored.readyEntities + stored.deferredEntities).map { entity in
         CloudDormantAcceptedBaseBundle.Entry(
           namespaceKey: namespaceKey.rawValue,

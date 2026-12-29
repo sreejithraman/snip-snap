@@ -9,7 +9,7 @@ import XCTest
 @testable import SnipSnapPersistence
 
 /// The iCloud sync tables of a damaged store.
-private enum SyncTable: String, CaseIterable {
+enum SyncTable: String, CaseIterable {
   case text = "ZSTOREDCLOUDTEXTRECORD"
   case engine = "ZSTOREDCLOUDENGINESTATE"
   case staged = "ZSTOREDCLOUDSTAGEDBATCH"
@@ -40,13 +40,26 @@ private enum SyncTable: String, CaseIterable {
     }
   }
 
-  func newRow(namespaceKey: String, snipID: UUID) -> any PersistentModel {
+  func addRowIfEmpty(
+    to library: SwiftDataSnipLibrary, at storeURL: URL, namespaceKey: CloudSyncNamespaceKey, snipID: UUID
+  ) async throws {
+    guard try StoreDump.strings(storeURL, "SELECT COUNT(*) FROM \(rawValue)") == ["0"] else { return }
+    let container = await library.container
+    let context = SwiftDataSnipLibrary.makeContext(container: try XCTUnwrap(container))
+    context.insert(try newRow(namespaceKey: namespaceKey.rawValue, snipID: snipID))
+    try context.save()
+  }
+
+  private func newRow(namespaceKey: String, snipID: UUID) throws -> any PersistentModel {
     let snip = CloudEntityReference(kind: .snip, domainID: snipID)
     let identity = CloudTextStorageIdentity(zoneName: "data", ownerName: "owner", recordName: "damaged")
+    let batchID = UUID()
     return switch self {
     case .text: StoredCloudTextRecord(namespaceKey: namespaceKey, identity: identity, snipID: snipID)
     case .engine: StoredCloudEngineState(namespaceKey: namespaceKey, envelopeData: Data())
-    case .staged: StoredCloudStagedBatch(namespaceKey: namespaceKey, batchID: UUID(), payload: Data())
+    case .staged: StoredCloudStagedBatch(namespaceKey: namespaceKey, batchID: batchID,
+      payload: try SwiftDataSnipLibrary.fullBatchData(CloudFullBatchCommit(namespaceKey: namespaceKey,
+        batchID: batchID, expectedEngineState: nil, nextEngineState: nil, items: [])))
     case .recovery: StoredCloudRecoveryEvent(namespaceKey: namespaceKey, eventKey: "event", payload: Data())
     case .namespace: StoredCloudNamespaceState(namespaceKey: namespaceKey, phase: "active",
       approvedSnipIDs: Data(), excludedSnipIDs: Data(), zoneCreationPending: false)
@@ -56,8 +69,8 @@ private enum SyncTable: String, CaseIterable {
     case .conflict: StoredCloudFullConflict(namespaceKey: namespaceKey, key: "conflict", reference: snip,
       format: .snipMergeV1, payload: Data())
     case .enrollment: StoredCloudFullEnrollment(namespaceKey: namespaceKey, referencesData: Data())
-    case .dormant: StoredCloudDormantBaseRecord(namespaceKey: namespaceKey, reference: snip,
-      identity: identity, payload: Data())
+    case .dormant: StoredCloudDormantBaseRecord(namespaceKey: namespaceKey,
+      reference: CloudEntityReference(kind: .snip, domainID: UUID()), identity: identity, payload: Data())
     case .quarantine: StoredCloudMappingQuarantine(namespaceKey: namespaceKey, value: CloudQuarantineInput(
       key: "quarantine", reference: snip, identity: identity, payload: Data()))
     case .receipt: StoredCloudFullBatchReceipt(namespaceKey: namespaceKey,
@@ -97,12 +110,16 @@ extension CloudAttachmentTransferTests {
       try StoreSQL.duplicateFirstRow(of: table.rawValue, on: client.storeURL)
       try await assertSyncRefused(client, "\(table)")
 
-      // Snips stay usable, and so does turning sync off.
+      // Snips and their files stay usable.
       let edited = try await client.library.perform(.add(
         content: "Added here", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
         attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
       XCTAssertEqual(edited.snapshot.snips.count, 2, "\(table)")
+      let attachment = try XCTUnwrap(edited.snapshot.snips.flatMap(\.attachments).first)
+      let opened = try await downloads(for: client).prepare(attachmentID: attachment.id, for: .open)
+      XCTAssertEqual(try Data(contentsOf: opened).count, Int(attachment.byteCount), "\(table)")
       _ = try await client.library.transferSnapshot(revision: 0)
+      print("Repeated row checked: \(table)")
       try? FileManager.default.removeItem(at: client.root)
     }
   }
@@ -118,6 +135,7 @@ extension CloudAttachmentTransferTests {
         try await assertRefused(client, "\(table) \(id): edit") {
           _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual)
         }
+        print("Missing ID checked: \(table) \(id)")
         try? FileManager.default.removeItem(at: client.root)
       }
     }
@@ -192,31 +210,59 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(checks.withLock { $0 }, 1)
   }
 
+  /// The command-line tool, another copy of the app or an older version can write to a store this
+  /// library has already checked.
+  func testAStoreWrittenElsewhereIsCheckedAgain() async throws {
+    let (creator, client) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let checks = Mutex(0)
+    try await SnipStoreUse.$observer.withValue({ use in
+      if use == .rowCheck { checks.withLock { $0 += 1 } }
+    }) {
+      _ = try await client.store.pendingChanges()
+      let first = checks.withLock { $0 }
+      _ = try await client.store.pendingChanges()
+      XCTAssertEqual(checks.withLock { $0 }, first, "Nothing was written")
+
+      let other = try reopened(client)
+      _ = try await other.library.perform(.add(
+        content: "Added elsewhere", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+        attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+      let afterWrite = checks.withLock { $0 }
+      let pending = try await client.store.pendingChanges()
+      XCTAssertFalse(pending.operations.isEmpty)
+      XCTAssertEqual(checks.withLock { $0 }, afterWrite + 1, "A healthy write elsewhere")
+    }
+
+    try StoreSQL.duplicateFirstRow(of: SyncTable.entity.rawValue, on: client.storeURL)
+    try await assertSyncRefused(client, "damaged elsewhere")
+    try StoreSQL.removeLastRow(of: SyncTable.entity.rawValue, on: client.storeURL)
+    let sent = try await client.sync.sendPendingUntilSettled()
+    XCTAssertTrue(sent.settled)
+  }
+
   // MARK: Helpers
+
+  private func downloads(for client: AttachmentClient) -> CloudAttachmentTransferCoordinator {
+    CloudAttachmentTransferCoordinator(
+      library: client.library, namespace: client.namespace, payloadZone: Self.payloadZone,
+      transport: client.transport, maximumCacheBytes: 1_024)
+  }
 
   /// A device that synced a snip and downloaded its file, with an upload folder no row names.
   private func makeClientWithARow(in table: SyncTable) async throws -> AttachmentClient {
     let (_, client) = try await makeSyncedAttachmentClients()
     let snips = try await client.library.checkedSnapshot(sortedBy: .manual).snips
     let attachment = try XCTUnwrap(snips.first?.attachments.first)
-    let downloads = CloudAttachmentTransferCoordinator(
-      library: client.library, namespace: client.namespace, payloadZone: Self.payloadZone,
-      transport: client.transport, maximumCacheBytes: 1_024)
-    _ = try await downloads.prepare(attachmentID: attachment.id, for: .open)
+    _ = try await downloads(for: client).prepare(attachmentID: attachment.id, for: .open)
     let uploads = try await client.library.cloudAttachmentUploadRoot(
       namespaceKey: client.namespace.namespaceKey.rawValue)
     let unused = uploads.appendingPathComponent(UUID().uuidString.lowercased())
     try FileManager.default.createDirectory(at: unused, withIntermediateDirectories: true)
     try Data("unused".utf8).write(to: unused.appendingPathComponent("payload"))
 
-    let count = try StoreDump.strings(client.storeURL, "SELECT COUNT(*) FROM \(table.rawValue)")
-    if count == ["0"] {
-      let container = await client.library.container
-      let context = SwiftDataSnipLibrary.makeContext(container: try XCTUnwrap(container))
-      context.insert(table.newRow(
-        namespaceKey: client.namespace.namespaceKey.rawValue, snipID: client.snipID))
-      try context.save()
-    }
+    try await table.addRowIfEmpty(
+      to: client.library, at: client.storeURL, namespaceKey: client.namespace.namespaceKey, snipID: client.snipID)
     return client
   }
 
@@ -226,7 +272,6 @@ extension CloudAttachmentTransferTests {
       ("plan", { _ = try await client.store.pendingChanges() }),
       ("fetch", { try await client.sync.fetchRemote() }),
       ("records", { _ = try await library.cloudFullStorageSnapshot(namespaceKey: key) }),
-      ("files", { _ = try await library.cloudAttachmentStorageSnapshot(namespaceKey: key) }),
       ("reconcile files", { _ = try await library.reconcileCloudAttachments(
         namespaceKey: key, metadataZoneName: "data", metadataOwnerName: "owner",
         payloadZoneName: "payload", payloadOwnerName: "owner") }),

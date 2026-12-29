@@ -20,7 +20,7 @@ extension SwiftDataSnipLibrary {
     let attachmentData = try readTransferAttachments(in: current.snips, lock: lock) {
       try Data(contentsOf: $0)
     }
-    let transferMetadata = try Self.transferMetadata(context: context)
+    let transferMetadata = try Self.transferMetadata(context: context, allowingRepeatedRows: true)
     let requests = try context.fetch(FetchDescriptor<StoredRequestRecord>())
     return SnipLibraryTransferSnapshot(
       revision: revision,
@@ -44,7 +44,7 @@ extension SwiftDataSnipLibrary {
     let files = try readTransferAttachments(in: current.snips, lock: lock) {
       (url: $0, digest: try AttachmentFileIO.digest(at: $0))
     }
-    let transferMetadata = try Self.transferMetadata(context: context)
+    let transferMetadata = try Self.transferMetadata(context: context, allowingRepeatedRows: true)
     return SnipLibraryTransferSnapshot(
       revision: revision,
       snips: current.snips,
@@ -245,7 +245,7 @@ extension SwiftDataSnipLibrary {
   }
 
   static func transferMetadata(
-    context: ModelContext
+    context: ModelContext, allowingRepeatedRows: Bool = false
   ) throws -> (
     opaqueSyncStateDigest: Data,
     opaqueSyncStatePayload: Data
@@ -253,7 +253,7 @@ extension SwiftDataSnipLibrary {
     let bases = try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).sorted(
       by: { ($0.namespaceKey, $0.id) < ($1.namespaceKey, $1.id) }
     )
-    let bundle = try CloudDormantAcceptedBaseBundle(entries: bases.map { base in
+    let entries = try bases.map { base in
       guard let kind = CloudEntityKind(rawValue: base.kind) else {
         throw SnipLibraryError.invalidStore
       }
@@ -267,7 +267,10 @@ extension SwiftDataSnipLibrary {
         ),
         payload: base.payload
       )
-    }).encoded()
+    }
+    let bundle = try (allowingRepeatedRows
+      ? CloudDormantAcceptedBaseBundle(storedRows: entries)
+      : CloudDormantAcceptedBaseBundle(entries: entries)).encoded()
     return (Data(SHA256.hash(data: bundle)), bundle)
   }
 

@@ -269,7 +269,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try syncContext(container: container)
+    let context = try libraryContext(container: container)
     let uploadRoot = try cloudAttachmentUploadRoot(namespaceKey: namespaceKey)
     let publications = try Self.cloudAttachmentPublications(
       namespaceKey: namespaceKey,
@@ -429,7 +429,7 @@ extension SwiftDataSnipLibrary {
     let lock = try SnipStoreFileLock(url: lockURL)
     var step = CloudAttachmentCacheInstallStep.validating
     defer { finishCloudAttachmentCacheInstall(step, lock: lock) }
-    let context = try syncContext(container: container)
+    let context = try libraryContext(container: container)
     var filesToRemoveAfterCommit: [URL] = []
     guard let publication = try Self.cloudAttachmentPublications(
       namespaceKey: namespaceKey,
@@ -468,11 +468,10 @@ extension SwiftDataSnipLibrary {
       namespaceKey: namespaceKey,
       attachmentID: attachmentID
     )
-    if let old = try Self.cloudAttachmentCacheEntries(
+    for old in try Self.cloudAttachmentCacheEntries(
       namespaceKey: namespaceKey,
       context: context
-    ).first(where: { $0.id == key })
-    {
+    ) where old.id == key {
       if let oldURL = try? cloudAttachmentFiles.cacheFileURL(
         relativePath: old.relativePath,
         namespaceKey: namespaceKey
@@ -647,7 +646,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try syncContext(container: container)
+    let context = try libraryContext(container: container)
     guard let row = try Self.cloudAttachmentCacheEntries(
       namespaceKey: namespaceKey,
       context: context

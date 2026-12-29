@@ -238,7 +238,7 @@ package struct CloudDormantBase: Equatable, Sendable {
 }
 
 package struct CloudDormantAcceptedBaseBundle: Codable, Equatable, Sendable {
-  package struct Entry: Codable, Equatable, Sendable {
+  package struct Entry: Codable, Hashable, Sendable {
     package let namespaceKey: String
     package let reference: CloudEntityReference
     package let identity: CloudTextStorageIdentity
@@ -272,6 +272,19 @@ package struct CloudDormantAcceptedBaseBundle: Codable, Equatable, Sendable {
       }
     }
     self.entries = entries.sorted(by: Self.less)
+  }
+
+  /// Bases read from stored rows. Identical rows count once. A collection whose rows disagree has
+  /// no known base, so all of its rows are left out and turning sync on again merges without one.
+  package init(storedRows entries: [Entry]) throws {
+    if let bundle = try? Self(entries: entries) {
+      self = bundle
+      return
+    }
+    let usable = Dictionary(grouping: entries, by: \.namespaceKey).values.flatMap {
+      (try? Self(entries: Array(Set($0))))?.entries ?? []
+    }
+    try self.init(entries: usable)
   }
 
   package static func decode(_ data: Data) throws -> Self {

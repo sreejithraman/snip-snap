@@ -133,7 +133,8 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
         )
       } catch {
         didSweepCache = false
-        throw error
+        // A repeated row stops the sweep, which deletes files, but files can still be opened.
+        guard (error as? SnipLibraryError) == .invalidStore else { throw error }
       }
     }
     return try await library.touchCloudAttachmentCache(

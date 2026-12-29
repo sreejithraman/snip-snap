@@ -148,14 +148,15 @@ extension SwiftDataSnipLibrary {
   }
 
   package func cloudFullStorageSnapshot(
-    namespaceKey: CloudSyncNamespaceKey
+    namespaceKey: CloudSyncNamespaceKey, allowingRepeatedRows: Bool = false
   ) throws -> CloudFullStorageSnapshot {
     let namespaceKey = namespaceKey.rawValue
     guard let container else { throw SnipLibraryError.storeUnavailable }
     SnipStoreUse.observer?(.acceptedRead)
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try syncContext(container: container)
+    let context = try allowingRepeatedRows
+      ? libraryContext(container: container) : syncContext(container: container)
     let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
@@ -466,7 +467,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try syncContext(container: container)
+    let context = try libraryContext(container: container)
     return try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).map { record in
       guard let kind = CloudEntityKind(rawValue: record.kind) else {
         throw SnipLibraryError.invalidStore
