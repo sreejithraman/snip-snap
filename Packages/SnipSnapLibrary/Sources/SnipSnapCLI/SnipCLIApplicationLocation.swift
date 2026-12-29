@@ -12,6 +12,7 @@ struct SnipCLIApplicationRuntime: Sendable {
   var applications: @Sendable (String) async -> [SnipCLIAppProcess]
   var launch: @Sendable (URL?, String) async throws -> Void
   var wait: @Sendable () async throws -> Void
+  var isAlive: @Sendable (Int32) -> Bool = SnipCLIRequestStore.processIsAlive
 
   static let live = Self(
     applications: { bundleID in
