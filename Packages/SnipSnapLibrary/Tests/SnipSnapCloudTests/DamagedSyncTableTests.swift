@@ -156,18 +156,6 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  func testSyncRefusesCopiesOfARecoveryEventThatDisagree() async throws {
-    let client = try await makeClientWithARow(in: .recovery)
-    defer { try? FileManager.default.removeItem(at: client.root) }
-    let table = SyncTable.recovery.rawValue
-    try StoreSQL.duplicateFirstRow(of: table, on: client.storeURL)
-    try await client.library.requireSyncableRows()
-    try StoreSQL.run([
-      "UPDATE \(table) SET ZPAYLOAD = x'7B' WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
-    ], on: client.storeURL)
-    try await assertSyncRefused(client, "recovery copies disagree")
-  }
-
   func testSyncRefusesASecondLinkBetweenASnipAndItsFile() async throws {
     let (creator, client) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }

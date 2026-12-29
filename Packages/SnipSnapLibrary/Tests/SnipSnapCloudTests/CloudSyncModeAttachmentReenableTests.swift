@@ -480,6 +480,15 @@ extension ICloudSyncModeCoordinatorTests {
         }
         let repeated = try await library.recoverySnapshot(in: scope)
         XCTAssertEqual(repeated.pendingSnips, [review])
+        let lastCopy = "Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
+        let payload = try XCTUnwrap(StoreDump.strings(
+            storeURL, "SELECT quote(ZPAYLOAD) FROM \(table) WHERE \(lastCopy)").first)
+        try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = x'7B' WHERE \(lastCopy)"], on: storeURL)
+        do {
+            _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
+            XCTFail("Copies that disagree can't be settled")
+        } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(error)") }
+        try StoreSQL.run(["UPDATE \(table) SET ZPAYLOAD = \(payload) WHERE \(lastCopy)"], on: storeURL)
         _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
         let settled = try await library.recoverySnapshot(in: scope)
         XCTAssertEqual(settled.needsAttentionCount, 0)

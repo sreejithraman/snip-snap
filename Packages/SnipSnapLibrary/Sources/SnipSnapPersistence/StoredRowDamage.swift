@@ -38,17 +38,14 @@ extension StoredLibraryReader {
         }
         return missesItem ? .missingItem : .missingValue
       }
+      // Failed fetches and reviews can repeat. Whatever settles one requires its copies to agree and
+      // clears them all.
       let events = Schema.entityName(for: StoredCloudRecoveryEvent.self)
       let links = Schema.entityName(for: StoredSnipAttachmentReference.self)
-      for entity in entities {
-        for key in Self.uniqueKeys(of: entity) where try Self.repeats([key], of: entity, in: context) {
-          // Identical failed fetches and reviews are safe to repeat, and every copy is cleared.
-          if entity.name == events, try !Self.copiesDiffer(key, of: entity, in: context) { continue }
-          return .repeatedID
-        }
-        if entity.name == links, try Self.repeats(["snipID", "attachmentID"], of: entity, in: context) {
-          return .repeatedID
-        }
+      for entity in entities where entity.name != events {
+        var keys = Self.uniqueKeys(of: entity).map { [$0] }
+        if entity.name == links { keys.append(["snipID", "attachmentID"]) }
+        if try keys.contains(where: { try Self.repeats($0, of: entity, in: context) }) { return .repeatedID }
       }
       return nil
     }
@@ -101,26 +98,6 @@ extension StoredLibraryReader {
   private static func repeats(
     _ keys: [String], of entity: NSEntityDescription, in context: NSManagedObjectContext
   ) throws -> Bool {
-    try !context.fetch(repeatedKeys(keys, of: entity)).isEmpty
-  }
-
-  private static func copiesDiffer(
-    _ key: String, of entity: NSEntityDescription, in context: NSManagedObjectContext
-  ) throws -> Bool {
-    let repeated = try repeatedKeys([key], of: entity)
-    repeated.fetchLimit = 0
-    let request = try keyRequest(entity)
-    request.fetchLimit = 0
-    request.predicate = NSPredicate(
-      format: "%K IN %@", key, try context.fetch(repeated).compactMap { $0[key] } as NSArray)
-    request.propertiesToFetch = entity.attributesByName.keys.sorted()
-    let rows = try context.fetch(request)
-    return Set(rows).count != Set(rows.compactMap { $0[key] as? String }).count
-  }
-
-  private static func repeatedKeys(
-    _ keys: [String], of entity: NSEntityDescription
-  ) throws -> NSFetchRequest<NSDictionary> {
     let count = NSExpressionDescription()
     count.name = "rowCount"
     count.expression = NSExpression(forFunction: "count:", arguments: [NSExpression(forKeyPath: keys[0])])
@@ -129,7 +106,7 @@ extension StoredLibraryReader {
     request.propertiesToFetch = keys as [Any] + [count]
     request.propertiesToGroupBy = keys
     request.havingPredicate = NSPredicate(format: "%@ > 1", NSExpression(forVariable: "rowCount"))
-    return request
+    return try !context.fetch(request).isEmpty
   }
 
   private static func keyRequest(_ entity: NSEntityDescription) throws -> NSFetchRequest<NSDictionary> {
