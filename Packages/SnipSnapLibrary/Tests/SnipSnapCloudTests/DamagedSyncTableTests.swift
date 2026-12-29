@@ -40,6 +40,8 @@ enum SyncTable: String, CaseIterable {
     }
   }
 
+  var uuids: Set<String> { Set(ids).intersection(["ZSNIPID", "ZBATCHID", "ZDOMAINID", "ZATTACHMENTID"]) }
+
   func addRowIfEmpty(
     to library: SwiftDataSnipLibrary, at storeURL: URL, namespaceKey: CloudSyncNamespaceKey, snipID: UUID
   ) async throws {
@@ -60,7 +62,11 @@ enum SyncTable: String, CaseIterable {
     case .staged: StoredCloudStagedBatch(namespaceKey: namespaceKey, batchID: batchID,
       payload: try SwiftDataSnipLibrary.fullBatchData(CloudFullBatchCommit(namespaceKey: namespaceKey,
         batchID: batchID, expectedEngineState: nil, nextEngineState: nil, items: [])))
-    case .recovery: StoredCloudRecoveryEvent(namespaceKey: namespaceKey, eventKey: "event", payload: Data())
+    case .recovery: StoredCloudRecoveryEvent(namespaceKey: namespaceKey,
+      eventKey: SwiftDataSnipLibrary.fullRecoveryEventKey(batchID),
+      payload: try CloudWirePayloadEnvelope(format: .fullRecordV1, payload: JSONEncoder().encode(
+        CloudFullRecoveryInput(namespaceKey: namespaceKey, batchID: batchID, kind: .deletedListPlacement,
+          outboundData: Data(), resultData: Data()))).encoded())
     case .namespace: StoredCloudNamespaceState(namespaceKey: namespaceKey, phase: "active",
       approvedSnipIDs: Data(), excludedSnipIDs: Data(), zoneCreationPending: false)
     case .entity: StoredCloudEntityRecord(namespaceKey: namespaceKey, value: CloudAcceptedEntityInput(
@@ -98,9 +104,8 @@ extension CloudAttachmentTransferTests {
     }
     for table in SyncTable.allCases {
       let entity = try XCTUnwrap(entities.first { "Z" + ($0.name ?? "").uppercased() == table.rawValue })
-      XCTAssertEqual(
-        Set(StoredLibraryReader.requiredKeys(of: entity).map { "Z" + $0.uppercased() }), Set(table.ids),
-        table.rawValue)
+      let checked = Set(StoredLibraryReader.requiredValues(of: entity).map { "Z" + $0.uppercased() })
+      XCTAssertTrue(checked.isSuperset(of: table.ids), table.rawValue)
     }
   }
 
@@ -132,8 +137,13 @@ extension CloudAttachmentTransferTests {
           "UPDATE \(table.rawValue) SET \(id) = NULL WHERE Z_PK = (SELECT MIN(Z_PK) FROM \(table.rawValue))"
         ], on: client.storeURL)
         try await assertSyncRefused(client, "\(table) \(id)")
-        try await assertRefused(client, "\(table) \(id): edit") {
-          _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual)
+        // SwiftData crashes on a missing UUID, so edits stop too. A row without its text ID can't
+        // be read, but the snips can.
+        let delete = { _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual) }
+        if table.uuids.contains(id) {
+          try await assertRefused(client, "\(table) \(id): edit", delete)
+        } else {
+          try await delete()
         }
         print("Missing ID checked: \(table) \(id)")
         try? FileManager.default.removeItem(at: client.root)
@@ -149,6 +159,8 @@ extension CloudAttachmentTransferTests {
     for table in damages {
       let client = try await makeAttachmentClient(fileNames: ["original"])
       defer { try? FileManager.default.removeItem(at: client.root) }
+      let first = try await client.sync.sendPendingUntilSettled()
+      XCTAssertTrue(first.settled, table)
       let created = try await client.library.perform(
         .createList(name: "Work", systemImage: "folder", color: nil), sortedBy: .manual)
       guard case .listCreated(let list) = created.outcome else { return XCTFail("No list") }
@@ -187,6 +199,60 @@ extension CloudAttachmentTransferTests {
     ], on: client.storeURL)
     try await assertRefused(client, "accepted records") {
       _ = try await client.library.cloudFullStorageSnapshot(namespaceKey: client.namespace.namespaceKey)
+    }
+  }
+
+  /// Reads leave such a row out, so sync would take it for deleted and delete it everywhere.
+  func testSyncRefusesARowWithoutARequiredValue() async throws {
+    let damages = [
+      ("ZSTOREDSNIPRECORD", "ZCONTENT", true), ("ZSTOREDSNIPRECORD", "ZORIGIN", true),
+      ("ZSTOREDSNIPRECORD", "ZCREATEDAT", false), ("ZSTOREDLISTRECORD", "ZNAME", true),
+      ("ZSTOREDLISTRECORD", "ZSYSTEMIMAGE", true), ("ZSTOREDATTACHMENTRECORD", "ZFILENAME", true),
+      ("ZSTOREDSNIPATTACHMENTREFERENCE", "ZID", true), ("ZSTOREDLIBRARYMETADATARECORD", "ZID", false),
+      (SyncTable.entity.rawValue, "ZRECORDNAME", false), (SyncTable.publication.rawValue, "ZFILENAME", false),
+    ]
+    for (table, column, copyIsRefused) in damages {
+      let name = "\(table) \(column)"
+      let client = try await makeAttachmentClient(fileNames: ["original"])
+      defer { try? FileManager.default.removeItem(at: client.root) }
+      let created = try await client.library.perform(
+        .createList(name: "Work", systemImage: "folder", color: nil), sortedBy: .manual)
+      guard case .listCreated(let list) = created.outcome else { return XCTFail("No list") }
+      _ = try await client.library.perform(.add(
+        content: "In Work", origin: .quickEntry, source: nil, listID: list.id,
+        attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+      _ = try await client.library.perform(
+        .createList(name: "Empty", systemImage: "folder", color: nil), sortedBy: .manual)
+      let sent = try await client.sync.sendPendingUntilSettled()
+      XCTAssertTrue(sent.settled, name)
+      let before = try await client.library.checkedSnapshot(sortedBy: .manual)
+
+      let row = "Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
+      let value = try XCTUnwrap(StoreDump.strings(
+        client.storeURL, "SELECT quote(\(column)) FROM \(table) WHERE \(row)").first)
+      try StoreSQL.run(["UPDATE \(table) SET \(column) = NULL WHERE \(row)"], on: client.storeURL)
+      try await assertSyncRefused(client, name)
+      if copyIsRefused {
+        try await assertRefused(client, "\(name): copy") {
+          _ = try await client.library.transferSnapshot(revision: 0)
+        }
+      } else {
+        let copy = try await client.library.transferSnapshot(revision: 0)
+        XCTAssertEqual(copy.snips.map(\.id), before.snips.map(\.id), name)
+      }
+      // Opening a store replaces a missing order row, so that value could not be put back here.
+      let relaunched = copyIsRefused ? try? reopened(client) : nil
+      if let relaunched { try await assertSyncRefused(relaunched, "\(name), relaunched") }
+
+      try StoreSQL.run(["UPDATE \(table) SET \(column) = \(value) WHERE \(row)"], on: client.storeURL)
+      let resent = try await client.sync.sendPendingUntilSettled()
+      XCTAssertTrue(resent.settled, name)
+      let deletions = await client.server.acceptedDeletionCount()
+      XCTAssertEqual(deletions, 0, name)
+      let after = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(after.snips, before.snips, name)
+      XCTAssertEqual(after.lists, before.lists, name)
+      print("Missing value checked: \(name), reopened: \(relaunched != nil)")
     }
   }
 

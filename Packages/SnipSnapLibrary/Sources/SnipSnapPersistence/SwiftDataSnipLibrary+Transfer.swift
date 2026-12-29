@@ -16,7 +16,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try copyContext(container: container).context
     let attachmentData = try readTransferAttachments(in: current.snips, lock: lock) {
       try Data(contentsOf: $0)
     }
@@ -40,7 +40,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try copyContext(container: container).context
     let files = try readTransferAttachments(in: current.snips, lock: lock) {
       (url: $0, digest: try AttachmentFileIO.digest(at: $0))
     }
@@ -90,7 +90,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try copyContext(container: container).context
     context.insert(StoredRequestRecord(id: transitionID))
     try lock.check()
     try save(context)
@@ -102,7 +102,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try copyContext(container: container).context
     let shadows = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey.rawValue, context: context)
       .reduce(into: [UUID: Data]()) { $0[$1.attachmentID] = $1.metadataShadowData }
     try lock.check()
@@ -115,7 +115,7 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try copyContext(container: container).context
     try requireContentWritesAllowed(context: context)
     let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
     let currentSnips = loaded.state.allSnips(sortMode: .manual)

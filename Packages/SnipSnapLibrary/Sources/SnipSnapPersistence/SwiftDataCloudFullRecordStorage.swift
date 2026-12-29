@@ -147,17 +147,21 @@ extension SwiftDataSnipLibrary {
     try save(context)
   }
 
+  /// Turning sync off also reads a store whose sync rows are damaged. If a value is missing there,
+  /// the accepted records are left out, because Core Data can crash while reading them.
   package func cloudFullStorageSnapshot(
-    namespaceKey: CloudSyncNamespaceKey, allowingRepeatedRows: Bool = false
+    namespaceKey: CloudSyncNamespaceKey, forTurningSyncOff: Bool = false
   ) throws -> CloudFullStorageSnapshot {
     let namespaceKey = namespaceKey.rawValue
     guard let container else { throw SnipLibraryError.storeUnavailable }
     SnipStoreUse.observer?(.acceptedRead)
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try allowingRepeatedRows
-      ? libraryContext(container: container) : syncContext(container: container)
-    let entities = try acceptedEntities(namespaceKey: namespaceKey, container: container)
+    let source: (context: ModelContext, damage: StoredRowDamage?) = try forTurningSyncOff
+      ? copyContext(container: container) : (syncContext(container: container), nil)
+    let context = source.context
+    let entities = source.damage == .missingValue
+      ? [] : try acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
       .map { record -> CloudStoredConflict in
@@ -467,7 +471,8 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let (context, damage) = try copyContext(container: container)
+    guard damage != .missingValue else { return [] }
     return try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).map { record in
       guard let kind = CloudEntityKind(rawValue: record.kind) else {
         throw SnipLibraryError.invalidStore

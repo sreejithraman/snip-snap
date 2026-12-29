@@ -94,7 +94,8 @@ extension CloudFullSyncPersistenceTests {
       }, engineState: nil)
       try await store.stage(.fetched(refetch))
       let changes = try await store.stagedBatches().flatMap(\.recoveryChanges)
-      XCTAssertEqual(changes.count, 2)
+      // Saving the first replacement twice leaves one row.
+      XCTAssertEqual(changes.count, 2 - index)
       XCTAssertEqual(changes.first, changes.last)
       XCTAssertEqual(changes.first?.replacement == nil, index == 1)
       try await store.applyStaged(refetch.id)

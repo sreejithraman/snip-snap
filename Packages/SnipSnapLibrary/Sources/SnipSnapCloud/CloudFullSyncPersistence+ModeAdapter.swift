@@ -100,7 +100,7 @@ extension CloudFullSyncPersistence {
 
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
     let stored = try await library.cloudFullStorageSnapshot(
-      namespaceKey: namespaceKey, allowingRepeatedRows: true)
+      namespaceKey: namespaceKey, forTurningSyncOff: true)
     let prior = try await library.dormantCloudBases()
     let attachmentsBySnip = try await sharedAttachmentsBySnip()
     let encoder = JSONEncoder()
