@@ -222,7 +222,10 @@ actor InMemorySnipLibrary: SnipLibrary {
             throw SnipLibraryError.storeUnavailable
         }
         recoveryChoices.append(choice)
-        recovery = .empty
+        recovery = SnipRecoverySnapshot(
+            pendingSnips: recovery.pendingSnips.filter { $0.id != recoveryID },
+            pendingLists: recovery.pendingLists.filter { $0.id != recoveryID }
+        )
         return makeSnapshot(sortedBy: .chronological)
     }
 

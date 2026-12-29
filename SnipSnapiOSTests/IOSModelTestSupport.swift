@@ -299,7 +299,10 @@ actor ModelTestLibrary: SnipLibrary {
             throw SnipLibraryError.storeUnavailable
         }
         resolvedChoices.append(choice)
-        recovery = .empty
+        recovery = SnipRecoverySnapshot(
+            pendingSnips: recovery.pendingSnips.filter { $0.id != id },
+            pendingLists: recovery.pendingLists.filter { $0.id != id }
+        )
         return makeSnapshot(sortMode: .chronological)
     }
 
