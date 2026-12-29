@@ -421,9 +421,12 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   /// Undo doesn't carry over to the local library, so this is the last chance to send the deletes
   /// that wait for it. If that fails, sync stays on and they go on waiting.
   private func sendHeldDeletes(
-    with coordinator: CloudCollectionCoordinator, persistence: SwiftDataSyncModePersistence
+    with coordinator: CloudCollectionCoordinator, in namespace: CloudSyncNamespace,
+    persistence: SwiftDataSyncModePersistence
   ) async throws -> CloudCollectionStatus? {
-    guard persistence.hasHeldDeletes else { return nil }
+    guard persistence.hasHeldDeletes,
+      try await canCopyToLocalLibrary(namespace, persistence: persistence)
+    else { return nil }
     persistence.pauseHeldDeletes(true)
     do {
       let status = try await coordinator.synchronize()
@@ -435,6 +438,22 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       try? await scheduleAutomaticSync(requestsFetch: false)
       throw error
     }
+  }
+
+  /// Turning sync off refuses a library with an unsettled review or failure.
+  private func canCopyToLocalLibrary(
+    _ namespace: CloudSyncNamespace, persistence: SwiftDataSyncModePersistence
+  ) async throws -> Bool {
+    let descriptor = try cachedDescriptor(for: namespace.binding)
+    let storeID = try await persistence.snapshot().activeStore.id
+    let library = try await persistence.libraryForTransition(storeID: storeID)
+    let evidence = try await CloudFullSyncPersistence(
+      library: library, namespace: namespace, dataZone: descriptor.metadataZone,
+      payloadZone: descriptor.payloadZone
+    ).enrollmentEvidence()
+    let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
+    return try await evidence.isActive && evidence.retryableEventKeys.isEmpty
+      && library.recoverySnapshot(in: scope).needsAttentionCount == 0
   }
 
   private func disableICloudSync(
@@ -452,8 +471,9 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
         let status = try await Self.$refreshingForLocalCopy.withValue(true) {
           let status = try await coordinator.synchronize()
           switch status {
-          case .on, .settled:
-            return try await sendHeldDeletes(with: coordinator, persistence: persistence) ?? status
+          case .on(let refreshed), .settled(let refreshed):
+            return try await sendHeldDeletes(
+              with: coordinator, in: refreshed, persistence: persistence) ?? status
           case .scheduled, .requiresEnable, .purged: return status
           }
         }
