@@ -452,8 +452,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       payloadZone: descriptor.payloadZone
     ).enrollmentEvidence()
     let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
-    return try await evidence.isActive && evidence.retryableEventKeys.isEmpty
-      && library.recoverySnapshot(in: scope).needsAttentionCount == 0
+    let recovery = try await library.recoverySnapshot(in: scope)
+    return evidence.isActive && evidence.retryableEventKeys.isEmpty && recovery.needsAttentionCount == 0
   }
 
   private func disableICloudSync(
