@@ -71,7 +71,7 @@ struct BackupImportPresentation {
 @MainActor
 extension SavedSnipsCommandModel {
     func currentSnip(for recovery: RecoveredSnip) -> Snip? {
-        snips.first { $0.id == recovery.currentSnipID }
+        recoverySnapshot.currentSnip(for: recovery, in: snips)
     }
 
     func currentList(for recovery: RecoveredListEdit) -> SnipList? {
@@ -276,8 +276,22 @@ extension SavedSnipsCommandModel {
         }
     }
 
-    func resolveSavedSnipsRecovery(_ id: UUID, choice: SnipRecoveryChoice) async throws -> Bool {
-        guard let state = try await session.resolveRecovery(id, choice: choice, sortedBy: sortMode) else {
+    /// What the open review shows. A choice is refused if either version has changed since.
+    func recoveryExpectation(for id: UUID) -> SnipRecoveryExpectation? {
+        if let recovery = recoverySnapshot.pendingSnips.first(where: { $0.id == id }) {
+            return SnipRecoveryExpectation(record: .snip(recovery), currentSnip: currentSnip(for: recovery))
+        }
+        return recoverySnapshot.pendingLists.first { $0.id == id }.map {
+            SnipRecoveryExpectation(record: .list($0), currentList: currentList(for: $0))
+        }
+    }
+
+    func resolveSavedSnipsRecovery(
+        _ id: UUID, choice: SnipRecoveryChoice, expectation: SnipRecoveryExpectation?
+    ) async throws -> Bool {
+        guard let state = try await session.resolveRecovery(
+            id, choice: choice, expectation: expectation, sortedBy: sortMode
+        ) else {
             return false
         }
         clearPendingUndoToast()

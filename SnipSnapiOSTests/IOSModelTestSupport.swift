@@ -287,6 +287,20 @@ actor ModelTestLibrary: SnipLibrary {
     func resolveRecovery(
         _ id: UUID,
         in scope: SnipRecoveryScope,
+        choice: SnipRecoveryChoice,
+        expectation: SnipRecoveryExpectation?
+    ) async throws -> SnipLibrarySnapshot {
+        if let expectation, case .snip(let review) = expectation.record {
+            guard expectation.currentSnip == recovery.currentSnip(for: review, in: snips) else {
+                throw SnipLibraryError.recoveryChanged
+            }
+        }
+        return try await resolveRecovery(id, in: scope, choice: choice)
+    }
+
+    func resolveRecovery(
+        _ id: UUID,
+        in scope: SnipRecoveryScope,
         choice: SnipRecoveryChoice
     ) async throws -> SnipLibrarySnapshot {
         recoveryStarted = true
