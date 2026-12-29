@@ -46,6 +46,8 @@ extension SwiftDataSnipLibrary {
     var local: [UUID: (UUID, Int, SnipAttachment)] = [:]
     for snip in loaded.state.snips {
       for (position, attachment) in snip.attachments.enumerated() {
+        // Two snips share a file until a choice about them is made. Its record stays with the snip it names.
+        guard local[attachment.id] == nil || byAttachment[attachment.id]?.snipID == snip.id else { continue }
         local[attachment.id] = (snip.id, position, attachment)
       }
     }

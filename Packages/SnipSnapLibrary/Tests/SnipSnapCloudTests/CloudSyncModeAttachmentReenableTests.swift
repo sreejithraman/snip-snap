@@ -708,10 +708,10 @@ extension ICloudSyncModeCoordinatorTests {
             let review = try XCTUnwrap(pending.first)
             let before = try await fixture.snip(review.id, on: fixture.first)
             XCTAssertEqual(before.attachments.map(\.id), snip.attachments.map(\.id))
-            // The server can already name the second snip, and Keep Both then moves the file back.
+            // The file's record stays with the first snip while the choice is open.
             let fileID = try XCTUnwrap(snip.attachments.first?.id)
             let owner = try await fixture.serverOwner(of: fileID)
-            XCTAssertEqual(owner, syncsBeforeChoice ? review.id : snip.id)
+            XCTAssertEqual(owner, snip.id)
             _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
             for client in [fixture.first, fixture.peer, fixture.first] { try await fixture.sync(client) }
 

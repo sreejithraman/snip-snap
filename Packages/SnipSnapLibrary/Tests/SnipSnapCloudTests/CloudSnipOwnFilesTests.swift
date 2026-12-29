@@ -388,6 +388,27 @@ extension CloudAttachmentTransferTests {
     await assertPayloads(1, on: creator)
   }
 
+  /// The next fetch can return the record this device sent before the merge.
+  func testAMergeIsNotUndoneByTheVersionThisDeviceSentBefore() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let textID = try await addTextSnip(to: creator, content: "text")
+    let sent = try await creator.sync.sendPendingUntilSettled()
+    XCTAssertTrue(sent.settled)
+    try await merge([creator.snipID, textID], on: creator)
+    _ = try await creator.store.pendingChanges()
+    try await creator.sync.fetchRemote()
+    let merged = try await creator.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(merged.snips.map(\.attachments.count), [1])
+    try await syncAll([creator, peer, creator])
+    for client in [creator, peer] {
+      let library = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(library.snips.map(\.id), merged.snips.map(\.id), client.storeURL.path)
+      let files = try await openFiles(on: client)
+      XCTAssertEqual(files.values.map { $0 }, [["original payload"]], client.storeURL.path)
+    }
+  }
+
   func testAMergedSnipKeepsItsFileWhenItsCreatorDeletesTheOriginal() async throws {
     try await assertMergeKeepsTheFile(deletesOnCreator: true, .unplanned)
   }
