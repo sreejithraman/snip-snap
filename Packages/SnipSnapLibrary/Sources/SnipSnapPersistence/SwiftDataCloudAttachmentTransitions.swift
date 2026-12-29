@@ -415,6 +415,11 @@ extension SwiftDataSnipLibrary {
         removeCache(for: attachmentID)
         context.delete(row)
         byAttachment.removeValue(forKey: attachmentID)
+      case .metadataDeleteUndone(let attachmentID, let expected):
+        guard let row = byAttachment[attachmentID] else {
+          throw CloudAttachmentStorageError.staleTransition
+        }
+        try row.lifecycle.undoMetadataDeletion(expectedRevision: expected)
       case .metadataDeleteConflict(
         let attachmentID,
         let expected,

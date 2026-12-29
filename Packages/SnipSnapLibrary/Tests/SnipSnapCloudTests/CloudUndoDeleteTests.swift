@@ -309,7 +309,19 @@ extension CloudAttachmentTransferTests {
     try await assertUndoKeepsAttachment(onCreator: false, stage: .resultLost)
   }
 
-  private enum DeleteStage { case planned, inFlight, resultLost }
+  func testUndoThenReopenAndSendBeforeFetchingKeepsAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .resultLostThenSent)
+  }
+
+  func testUndoThenReopenAndSendBeforeFetchingKeepsADownloadedAttachment() async throws {
+    try await assertUndoKeepsAttachment(onCreator: false, stage: .resultLostThenSent)
+  }
+
+  func testUndoAfterAConfirmedDeleteKeepsAnAttachmentAddedHere() async throws {
+    try await assertUndoKeepsAttachment(onCreator: true, stage: .confirmed)
+  }
+
+  private enum DeleteStage { case planned, inFlight, resultLost, resultLostThenSent, confirmed }
 
   private func assertUndoKeepsAttachment(
     onCreator: Bool, stage: DeleteStage, file: StaticString = #filePath, line: UInt = #line
@@ -336,10 +348,15 @@ extension CloudAttachmentTransferTests {
     case .planned:
       _ = try await device.store.pendingChanges()
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
-    case .resultLost:
+    case .resultLost, .resultLostThenSent:
       _ = try await device.server.send(device.store.pendingChanges(), failures: [:])
       _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
       device = try reopened(device)
+      if stage == .resultLostThenSent { _ = try await device.sync.sendPendingUntilSettled() }
+    case .confirmed:
+      let sent = try await device.sync.sendPendingUntilSettled()
+      XCTAssertTrue(sent.settled, file: file, line: line)
+      _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
     }
 
     for client in [device, other] {

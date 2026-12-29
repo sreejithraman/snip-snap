@@ -254,6 +254,9 @@ package enum CloudAttachmentTransition: Codable, Equatable, Sendable {
     failure: CloudAttachmentFailure
   )
   case metadataDeleteAccepted(attachmentID: UUID, expectedRevision: UInt64)
+  /// Undo restored the snip after CloudKit deleted its records. The payload is still there,
+  /// because its cleanup waits for this deletion, so only the metadata publishes again.
+  case metadataDeleteUndone(attachmentID: UUID, expectedRevision: UInt64)
   case metadataDeleteConflict(
     attachmentID: UUID,
     expectedRevision: UInt64,

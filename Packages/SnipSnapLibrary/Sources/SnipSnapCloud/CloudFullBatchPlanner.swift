@@ -178,6 +178,18 @@ struct CloudFullBatchPlanner {
         return false
       }
     }
+    attachmentTransitions = keepingFilesOfRestoredSnips(
+      attachmentTransitions,
+      deletedIDs: Set(results.compactMap { item in
+        if case .deleted(let id) = item.fetchResult { return id }
+        return nil
+      }),
+      outboundOperations: normalized.outboundOperations,
+      accepted: byReference,
+      pendingDeleteReferences: Set(pendingDeletes.keys),
+      publications: publications,
+      attachmentPlanner: attachmentPlanner
+    )
     let deletedMetadata = Set(attachmentTransitions.compactMap { transition -> CloudTextStorageIdentity? in
       if case .remoteMetadataDeleted(let identity, _) = transition { return identity }
       return nil
@@ -409,6 +421,82 @@ struct CloudFullBatchPlanner {
       attachmentTransitions: attachmentTransitions,
       items: items
     )
+  }
+
+  /// Undo keeps a snip's files with it (ADR 0023). When iCloud deleted the snip's records,
+  /// this publishes its files again instead of applying their deletion.
+  private func keepingFilesOfRestoredSnips(
+    _ transitions: [CloudAttachmentTransition],
+    deletedIDs: Set<CloudRecordID>,
+    outboundOperations: [CloudRecordID: CloudOutboundOperation],
+    accepted: [CloudEntityReference: CloudAcceptedEntity],
+    pendingDeleteReferences: Set<CloudEntityReference>,
+    publications: [UUID: CloudAttachmentPublication],
+    attachmentPlanner: CloudFullAttachmentBatchPlanner
+  ) -> [CloudAttachmentTransition] {
+    var kept = transitions
+    for snip in local.snips {
+      let reference = CloudEntityReference(kind: .snip, domainID: snip.id)
+      let base = accepted[reference]
+      let isRestored = pendingDeleteReferences.contains(reference)
+      guard isRestored || base == nil else { continue }
+      let snipWasDeleted = base.map { deletedIDs.contains(CloudFullSyncPersistence.recordID($0.identity)) } == true
+      for publication in snip.attachments.compactMap({ publications[$0.id] }) {
+        let index = kept.firstIndex { Self.names(publication, in: $0) }
+        let deletesFileHere = if case .delete? = outboundOperations[
+          CloudAttachmentRecordCodec.recordID(publication.metadataIdentity)] { true } else { false }
+        guard isRestored else {
+          // The snip and this file wait to upload again, so a fetched deletion is the old one.
+          if publication.metadataShadowData == nil, !deletesFileHere, let index,
+            case .remoteMetadataDeleted = kept[index]
+          {
+            kept.remove(at: index)
+          }
+          continue
+        }
+        guard publication.metadataShadowData != nil else { continue }
+        if let index {
+          switch kept[index] {
+          case .metadataDeleteAccepted, .remoteMetadataDeleted, .metadataUnknown, .operationFailed:
+            guard snipWasDeleted || deletesFileHere else { continue }
+            kept.remove(at: index)
+          default:
+            // iCloud still holds this file's metadata.
+            continue
+          }
+        } else if !snipWasDeleted {
+          continue
+        }
+        // A file added here uploads again whole, in case another device removed its payload.
+        kept.append(publication.localSourceURL != nil
+          ? attachmentPlanner.metadataUnknown(publication)
+          : .metadataDeleteUndone(
+            attachmentID: publication.metadata.attachmentID,
+            expectedRevision: publication.revision
+          ))
+      }
+    }
+    return kept
+  }
+
+  private static func names(
+    _ publication: CloudAttachmentPublication, in transition: CloudAttachmentTransition
+  ) -> Bool {
+    let attachmentID = publication.metadata.attachmentID
+    switch transition {
+    case .remoteMetadataAccepted(let metadata, _, _, _):
+      return metadata.attachmentID == attachmentID
+    case .remoteMetadataDeleted(let identity, _):
+      return identity == publication.metadataIdentity
+    case .payloadAccepted(let id, _, _, _), .metadataAccepted(let id, _, _, _),
+      .metadataConflict(let id, _, _, _), .payloadCollision(let id, _, _),
+      .metadataUnknown(let id, _, _, _), .operationFailed(let id, _, _),
+      .metadataDeleteAccepted(let id, _), .metadataDeleteUndone(let id, _),
+      .metadataDeleteConflict(let id, _, _, _, _):
+      return id == attachmentID
+    case .cleanupAccepted, .cleanupConflict, .cleanupFailed:
+      return false
+    }
   }
 
   private static func savedItem(

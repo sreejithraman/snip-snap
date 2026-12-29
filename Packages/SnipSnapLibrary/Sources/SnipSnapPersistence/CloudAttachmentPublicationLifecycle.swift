@@ -384,6 +384,16 @@ struct CloudAttachmentPublicationLifecycle {
     return payloadCleanupsAfterMetadataDeletion
   }
 
+  /// Publishes metadata CloudKit deleted again, naming the payload it still holds.
+  mutating func undoMetadataDeletion(expectedRevision: UInt64) throws {
+    try requireRevision(expectedRevision)
+    _ = restoreLocalPresence()
+    if case .published(let payload) = upload { upload = .metadataPending(payload: payload) }
+    metadataRecord = .unrecorded
+    failure = nil
+    revision += 1
+  }
+
   /// Adopts the server's metadata after a delete conflict, so the delete retries from it.
   /// Returns the cleanup owed by the old payload when the server names another one.
   mutating func recordMetadataDeletionConflict(

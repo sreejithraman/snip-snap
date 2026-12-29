@@ -244,7 +244,7 @@ struct CloudFullAttachmentBatchPlanner {
     return local.localSourceURL.map { (try? AttachmentFileIO.digest(at: $0)) == base.sha256 } ?? true
   }
 
-  private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
+  func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
     let replacementAttachmentID = UUID()
     return .metadataUnknown(
       attachmentID: local.metadata.attachmentID,
