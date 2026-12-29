@@ -154,6 +154,143 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// A full fetch leaves a deleted file out instead of reporting it.
+  func testAFileTheOtherDeviceRemovedStaysRemovedAfterAFullFetch() async throws {
+    let (creator, peer) = try await makePairWithTwoFiles()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await deleteSnip(on: creator)
+    let local = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    let kept = try XCTUnwrap(local.snips.first?.attachments.first { $0.fileName == "second.txt" })
+    try await keepAttachments([kept.id], ofSnip: peer.snipID, in: peer.library)
+    try await editElsewhere(on: peer)
+    let relaunched = try await refetchEverything(on: creator)
+    for client in [relaunched, peer, relaunched, peer] { try await settleFiles(client) }
+
+    try await assertFiles(["second.txt": "second payload"], on: [relaunched, peer])
+  }
+
+  func testAFileAddedHereSurvivesWhenItsSnipRecordCannotBeRead() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await damageAcceptedSnip(of: creator)
+    try await deleteSnip(on: creator)
+    try await editElsewhere(on: peer)
+    try await creator.sync.prepareManualRetry()
+    for client in [creator, peer, creator, peer] { try await settleFiles(client) }
+
+    try await assertFiles(["original.txt": "original payload"], on: [creator, peer])
+  }
+
+  /// A full fetch shows that the snip's list never reached iCloud, so the snip goes to Inbox at once.
+  func testAFileSurvivesAPlannedDeleteWhenItsSnipGoesToInbox() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await deleteSnip(on: creator)
+    _ = try await creator.store.pendingChanges()
+    let created = try await peer.library.perform(
+      .createList(name: "Later", systemImage: "folder"), sortedBy: .manual)
+    guard case .listCreated(let list) = created.outcome else { return XCTFail("Expected a list") }
+    _ = try await peer.library.perform(
+      .place(ids: [peer.snipID], in: list.id, before: nil, basedOn: .manual), sortedBy: .manual)
+    try await editText(ofSnip: peer.snipID, to: "typed elsewhere", in: peer.library)
+    let plan = try await peer.store.pendingChanges()
+    let snipRecordID = CloudRecordID.snip(peer.snipID, in: Self.dataZone)
+    let snipOnly = try await peer.transport.send(CloudOutboundBatch(
+      operations: plan.operations.filter { $0.id == snipRecordID }))
+    try await peer.transport.confirmApplied(snipOnly.id)
+    let relaunched = try await refetchEverything(on: creator)
+    let back = try await relaunched.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(back.snips.map(\.listID), [SnipList.inbox.id])
+    XCTAssertEqual(back.snips.flatMap(\.attachments).map(\.fileName), ["original.txt"])
+    for client in [relaunched, peer, relaunched, peer] { try await settleFiles(client) }
+
+    try await assertFiles(["original.txt": "original payload"], on: [relaunched, peer])
+  }
+
+  /// iCloud refuses the snip's delete, but deletes its file.
+  func testSyncSettlesWhenICloudDeletesTheFileButKeepsItsSnip() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await deleteSnip(on: creator)
+    let deletion = try await creator.store.pendingChanges()
+    try await editElsewhere(on: peer)
+    try await sendDeletion(deletion, from: creator)
+    let staged = try await creator.store.stagedBatches()
+    XCTAssertEqual(staged, [])
+    for client in [creator, peer, creator, peer] { try await settleFiles(client) }
+
+    for client in [creator, peer] {
+      let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(kept.snips.map(\.content), ["typed elsewhere"])
+      XCTAssertEqual(kept.snips.flatMap(\.attachments), [])
+    }
+  }
+
+  func testFilesSurviveWhenICloudRefusesEveryDelete() async throws {
+    let (creator, peer) = try await makePairWithTwoFiles()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await deleteSnip(on: creator)
+    let deletion = try await creator.store.pendingChanges()
+    let local = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    let order = try XCTUnwrap(local.snips.first).attachments.map(\.id)
+    try await keepAttachments(order.reversed(), ofSnip: peer.snipID, in: peer.library)
+    try await editElsewhere(on: peer)
+    try await sendDeletion(deletion, from: creator)
+    let staged = try await creator.store.stagedBatches()
+    XCTAssertEqual(staged, [])
+    for client in [creator, peer, creator, peer] { try await settleFiles(client) }
+
+    try await assertFiles(
+      ["first.txt": "first payload", "second.txt": "second payload"], on: [creator, peer])
+  }
+
+  /// This device merged the snip after an unsent new file order. The merged snip keeps the files.
+  func testAReturningSnipLeavesItsFilesInTheSnipMergedHere() async throws {
+    for plansReorder in [false, true] {
+      let label = "plansReorder=\(plansReorder)"
+      let (creator, peer) = try await makePairWithTwoFiles()
+      defer { try? FileManager.default.removeItem(at: creator.root) }
+      let added = try await peer.library.perform(
+        .add(content: "other", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+          attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+      guard case .add(.added(let otherID)) = added.outcome else { return XCTFail("Expected a snip") }
+      for client in [peer, creator] { try await settleFiles(client, label) }
+      let local = try await peer.library.checkedSnapshot(sortedBy: .manual)
+      let snip = try XCTUnwrap(local.snips.first { $0.id == peer.snipID })
+      try await keepAttachments(snip.attachments.map(\.id).reversed(), ofSnip: snip.id, in: peer.library)
+      if plansReorder { _ = try await peer.store.pendingChanges() }
+      _ = try await peer.library.perform(.merge(ids: [snip.id, otherID], now: Date()), sortedBy: .manual)
+      try await editElsewhere(on: creator, label)
+      try await peer.sync.fetchRemote()
+      for step in ["fetched", "settled"] {
+        let current = try await peer.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(current.snips.count, 2, "\(label) \(step)")
+        XCTAssertEqual(
+          current.snips.filter { !$0.attachments.isEmpty }.map(\.attachments.count), [2], "\(label) \(step)")
+        XCTAssertEqual(
+          current.snips.first { $0.id == snip.id }?.attachments, [], "\(label) \(step)")
+        if step == "fetched" {
+          for client in [peer, creator, peer, creator] { try await settleFiles(client, label) }
+        }
+      }
+      let contents = try await fileContents(on: creator)
+      XCTAssertEqual(contents, ["first.txt": "first payload", "second.txt": "second payload"], label)
+    }
+  }
+
+  private func makePairWithTwoFiles() async throws -> (AttachmentClient, AttachmentClient) {
+    let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
+    try await settleFiles(creator)
+    return (creator, try await makePeer(of: creator))
+  }
+
+  private func sendDeletion(_ deletion: CloudOutboundBatch, from client: AttachmentClient) async throws {
+    let sent = try await client.transport.send(deletion)
+    try await client.store.stage(.sent(sent), outbound: deletion)
+    try await client.store.applyStaged(sent.id)
+    try await client.transport.confirmApplied(sent.id)
+  }
+
   private func assertRemovedElsewhereStaysRemoved(
     planned: Bool, losesLocalCopy: Bool = false, removalArrivesLater: Bool = false, line: UInt = #line
   ) async throws {

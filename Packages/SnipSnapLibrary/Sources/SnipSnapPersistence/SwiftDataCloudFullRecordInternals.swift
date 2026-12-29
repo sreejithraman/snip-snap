@@ -84,36 +84,49 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   }
 
   /// A remote edit can restore a snip this device deleted before CloudKit saw the delete
-  /// (ADR 0014). Attachments CloudKit still holds come back with it, which withdraws their queued
-  /// metadata deletes before any payload cleanup is owed.
-  func restoreRemovedCloudAttachments(
-    ofSnip snipID: UUID,
+  /// (ADR 0014). These are the attachments the deletion took from it: ones waiting for a metadata
+  /// delete, and, in a snip that was here before, ones added here whose deletion sync hadn't
+  /// planned. Those still name their local file, but have no record.
+  static func attachmentsReturning(
+    withSnips snipIDs: Set<UUID>,
+    deletedHere: Set<UUID>,
     rows: CloudFullBatchRows
-  ) throws {
-    for row in try rows.publicationsBySnip.all(snipID)
-    where !row.lifecycle.isLocallyPresent && row.lifecycle.canReturnFromCloud
-    {
-      _ = row.lifecycle.restoreLocalPresence()
+  ) throws -> Set<UUID> {
+    var attachmentIDs: Set<UUID> = []
+    for snipID in snipIDs {
+      for row in try rows.publicationsBySnip.all(snipID) {
+        let returns = if row.lifecycle.isLocallyPresent {
+          try deletedHere.contains(snipID) && row.lifecycle.localSourceRelativePath != nil
+            && rows.attachments.records.first(row.attachmentID) == nil
+        } else {
+          row.lifecycle.hasPublishedMetadata
+        }
+        if returns { attachmentIDs.insert(row.attachmentID) }
+      }
     }
+    return attachmentIDs
   }
 
-  /// Before sync plans the deletion, an attachment added here still names its local file, but the
-  /// deletion removed its record. Put the record back, so the attachment links to its snip once
-  /// that is here. Without the file, CloudKit's copy is used.
-  func restoreLocalAttachmentRecords(
-    ofSnip snipID: UUID,
-    rows: CloudFullBatchRows
+  /// Runs after the batch's attachment changes, which can settle a deletion or remove the
+  /// attachment. Restoring one withdraws its queued metadata delete before any payload cleanup is
+  /// owed. An attachment added here gets its record back, so it links to its snip once that is
+  /// here. Without its local file, CloudKit's copy is used.
+  func restoreAttachments(
+    _ attachmentIDs: Set<UUID>,
+    namespaceKey: String,
+    context: ModelContext
   ) throws {
-    for row in try rows.publicationsBySnip.all(snipID) {
-      guard let source = row.lifecycle.localSourceRelativePath,
-        try rows.attachments.records.first(row.attachmentID) == nil
-      else { continue }
+    guard !attachmentIDs.isEmpty else { return }
+    for row in try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
+    where attachmentIDs.contains(row.attachmentID) {
+      _ = row.lifecycle.restoreLocalPresence()
+      guard let source = row.lifecycle.localSourceRelativePath else { continue }
       let file = try Self.validatedChild(relativePath: source, root: attachmentRootURL)
       guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
         row.lifecycle.forgetLocalSource()
         continue
       }
-      rows.attachments.records.insert(StoredAttachmentRecord(SnipAttachment(
+      context.insert(StoredAttachmentRecord(SnipAttachment(
         id: row.attachmentID,
         fileName: row.fileName,
         relativePath: source,

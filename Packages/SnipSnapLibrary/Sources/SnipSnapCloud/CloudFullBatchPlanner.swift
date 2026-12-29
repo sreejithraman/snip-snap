@@ -204,6 +204,14 @@ struct CloudFullBatchPlanner {
       }
       return nil
     }, uniquingKeysWith: { _, last in last })
+    /// A complete inventory omits deleted files too, and nothing later will report them.
+    func unreportedDeletions(_ files: [CloudAttachmentPublication]) -> [CloudAttachmentTransition] {
+      files.compactMap { file in
+        let id = CloudAttachmentRecordCodec.recordID(file.metadataIdentity)
+        guard file.metadataAccepted, !observedIDs.contains(id), !blockedReplayIDs.contains(id) else { return nil }
+        return .remoteMetadataDeleted(metadataIdentity: file.metadataIdentity)
+      }
+    }
     for normalizedItem in entityResults {
       let result = normalizedItem.fetchResult
       if case .saved(let snapshot) = normalizedItem {
@@ -234,6 +242,12 @@ struct CloudFullBatchPlanner {
           {
             settledDeleteIdentities.append(pending.identity)
           }
+          if cleanInitialFetch, Self.restoresMissingLocalRow(item), item.accepted.reference.kind == .snip {
+            attachmentTransitions += unreportedDeletions(
+              attachmentStorage.publications.filter {
+                $0.metadata.snipID == item.accepted.reference.domainID
+              })
+          }
         }
       case .deleted(let id):
         resolvedFetchIDs.insert(id)
@@ -255,16 +269,9 @@ struct CloudFullBatchPlanner {
         )
         items.append(plan.item)
         if cleanInitialFetch, case .removeSnip(let snipID) = plan.item.localMutation {
-          // A complete inventory omits deleted files too, and nothing later will report them.
           let files = local.snips.first { $0.id == snipID }?.attachments ?? []
-          attachmentTransitions += files.compactMap { file in
-            guard let publication = publications[file.id], publication.metadataAccepted,
-              publication.metadata.snipID == snipID
-            else { return nil }
-            let fileID = CloudAttachmentRecordCodec.recordID(publication.metadataIdentity)
-            guard !observedIDs.contains(fileID), !blockedReplayIDs.contains(fileID) else { return nil }
-            return .remoteMetadataDeleted(metadataIdentity: publication.metadataIdentity)
-          }
+          attachmentTransitions += unreportedDeletions(
+            files.compactMap { publications[$0.id] }.filter { $0.metadata.snipID == snipID })
         }
         // While a record is held, its queued deletion marks a snip Undo restored, so a repeated
         // recovery keeps it too. Resolving the archive settles the deletion.

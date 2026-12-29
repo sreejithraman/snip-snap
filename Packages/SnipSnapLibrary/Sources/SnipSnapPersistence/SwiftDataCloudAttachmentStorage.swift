@@ -195,7 +195,7 @@ extension SwiftDataSnipLibrary {
       // so no metadata delete or payload cleanup goes out in that window.
       let awaitingRestore = try Self.cloudSnipsAwaitingRestore(namespaceKey: namespaceKey, context: context)
       for row in existing where local[row.attachmentID] == nil && awaitingRestore.contains(row.snipID)
-        && !row.lifecycle.isLocallyPresent && row.lifecycle.canReturnFromCloud
+        && !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
       {
         if row.lifecycle.restoreLocalPresence() { changed = true }
       }

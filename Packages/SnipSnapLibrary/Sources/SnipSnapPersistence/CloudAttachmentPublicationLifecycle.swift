@@ -157,9 +157,6 @@ struct CloudAttachmentPublicationLifecycle {
     isLocallyPresent && isMetadataAccepted && localSourceRelativePath == nil
   }
 
-  /// Its snip can come back with this attachment, because CloudKit holds its metadata or its bytes.
-  var canReturnFromCloud: Bool { hasPublishedMetadata || isPayloadAccepted }
-
   /// Present with unpublished metadata, so a cleanup at its location must wait for it.
   var isPresentAwaitingMetadata: Bool { isLocallyPresent && !isMetadataAccepted }
 
