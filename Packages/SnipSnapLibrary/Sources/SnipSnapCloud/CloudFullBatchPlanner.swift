@@ -103,6 +103,10 @@ struct CloudFullBatchPlanner {
         }
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
+      },
+      snipWasRemovedHere: { snipID in
+        byReference[CloudEntityReference(kind: .snip, domainID: snipID)] != nil
+          && !local.snips.contains { $0.id == snipID }
       }
     )
     var recoveryInputs = normalized.recoveryInputs
