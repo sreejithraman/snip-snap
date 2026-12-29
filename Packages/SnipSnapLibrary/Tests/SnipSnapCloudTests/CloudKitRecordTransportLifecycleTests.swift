@@ -1787,3 +1787,128 @@ private func fetchedZones(in scope: CKSyncEngine.FetchChangesOptions.Scope) -> S
     guard case .zoneIDs(let zoneIDs) = scope else { return nil }
     return Set(zoneIDs.map { CloudKitRecordMapper.id(for: $0) })
 }
+
+
+extension CloudKitRecordTransportLifecycleTests {
+    /// Another device deletes a record this device just created. The fetch that reports the
+    /// deletion finishes before the send cycle that created it, so its batch is applied first.
+    func testADeletionFetchedBeforeItsCreatingSendFinishesRemovesTheSnip() async throws {
+        try await assertDeletionOfAJustCreatedSnipApplies(fetchFinishesFirst: true)
+    }
+
+    /// Control: the same events, with the send cycle finishing first.
+    func testADeletionFetchedAfterItsCreatingSendFinishesRemovesTheSnip() async throws {
+        try await assertDeletionOfAJustCreatedSnipApplies(fetchFinishesFirst: false)
+    }
+
+    private func assertDeletionOfAJustCreatedSnipApplies(
+        fetchFinishesFirst: Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let label = fetchFinishesFirst ? "fetch first" : "send first"
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storeURL = root.appendingPathComponent("device.store")
+        let fixture = makeFixture()
+        let (transport, zone) = (fixture.transport, fixture.zones[0])
+        let library = try SwiftDataSnipLibrary(storeURL: storeURL)
+        let store = CloudFullSyncPersistence(library: library, namespace: fixture.namespace, dataZone: zone)
+        let added = try await library.perform(.add(
+            content: "just created", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let recordID = CloudRecordID.snip(snip.id, in: zone)
+        try await store.approveEnrollment(references: [
+            CloudEntityReference(kind: .list, domainID: SnipList.inbox.id),
+            CloudEntityReference(kind: .snip, domainID: snip.id),
+        ])
+
+        // First fetch, then the Inbox, so the snip is the only record left to create.
+        try await transport.start(state: nil)
+        let engine = try fixture.engine(0)
+        await transport.emit(.willFetchChanges, fixture.zoneFetched(0), .didFetchChanges, from: engine)
+        _ = try await applyQueuedBatches(transport, to: store)
+        let first = try await store.pendingChanges()
+        try await transport.scheduleAutomaticSync(CloudOutboundBatch(
+            operations: first.operations.filter { $0.id != recordID }, zonesToSave: first.zonesToSave))
+        await transport.emit(.willSendChanges, from: engine)
+        let inbox = await transport.nextRecordZoneChangeBatch(scope: .all, from: engine)
+        await transport.emit(sentRecords(inbox?.recordsToSave ?? []), .didSendChanges, from: engine)
+        _ = try await applyQueuedBatches(transport, to: store)
+
+        let plan = try await store.pendingChanges()
+        guard plan.operations.count == 1, case .save(let draft)? = plan.operations.first else {
+            return XCTFail("\(label): expected one create, got \(plan.operations.map(\.id))", file: file, line: line)
+        }
+        XCTAssertEqual(draft.id, recordID, file: file, line: line)
+        XCTAssertNil(draft.base, "A create has no base", file: file, line: line)
+
+        try await transport.scheduleAutomaticSync(plan)
+        await transport.emit(.willSendChanges, from: engine)
+        let provided = await transport.nextRecordZoneChangeBatch(scope: .all, from: engine)
+        XCTAssertEqual(provided?.recordsToSave.count, 1, file: file, line: line)
+        await transport.emit(.willFetchChanges, from: engine)
+        await transport.emit(sentRecords(provided?.recordsToSave ?? []), from: engine)
+        await transport.emit(.fetchedRecordZoneChanges(
+            modifications: [], deletions: [CloudKitRecordMapper.recordID(for: recordID)]
+        ), from: engine)
+        if fetchFinishesFirst {
+            await transport.emit(fixture.zoneFetched(0), .didFetchChanges, .didSendChanges, from: engine)
+        } else {
+            await transport.emit(.didSendChanges, fixture.zoneFetched(0), .didFetchChanges, from: engine)
+        }
+        let applied = try await applyQueuedBatches(transport, to: store)
+        print("\(label) | batches applied: \(applied)")
+        XCTAssertEqual(applied.count, 2, file: file, line: line)
+        XCTAssertEqual(applied.first?.hasPrefix("fetched"), fetchFinishesFirst, file: file, line: line)
+
+        let reopened = try SwiftDataSnipLibrary(storeURL: storeURL)
+        let reopenedStore = CloudFullSyncPersistence(
+            library: reopened, namespace: fixture.namespace, dataZone: zone)
+        let kept = try await reopened.checkedSnapshot(sortedBy: .manual)
+        let stored = try await reopened.cloudFullStorageSnapshot(
+            namespaceKey: fixture.namespace.namespaceKey)
+        let accepted = (stored.readyEntities + stored.deferredEntities).contains {
+            $0.reference == CloudEntityReference(kind: .snip, domainID: snip.id)
+        }
+        let staged = try await reopenedStore.stagedBatches()
+        let next = try await reopenedStore.pendingChanges()
+        let reviews = try await reopened.recoverySnapshot(
+            in: SnipRecoveryScope(rawValue: fixture.namespace.namespaceKey.rawValue))
+        print("\(label) | after reopening: snips=\(kept.snips.map(\.content)) acceptedRecord=\(accepted) staged=\(staged.count) planned=\(next.operations.count) reviews=\(reviews.pendingSnips.count)")
+
+        XCTAssertEqual(kept.snips.map(\.content), [], "\(label): the deleted snip is gone", file: file, line: line)
+        XCTAssertFalse(accepted, "\(label): no accepted record is left", file: file, line: line)
+    }
+
+    /// Applies queued batches in the order the transport gives them, as the app does.
+    private func applyQueuedBatches(
+        _ transport: CloudKitRecordTransport, to store: CloudFullSyncPersistence
+    ) async throws -> [String] {
+        var applied: [String] = []
+        while let event = await transport.headEvent(), applied.count < 32 {
+            if case .batch(let pending) = event {
+                try await store.stage(pending.batch, outbound: pending.outbound)
+                try await store.applyStaged(event.id)
+                switch pending.batch {
+                case .fetched(let batch): applied.append("fetched \(batch.items.map(itemKind))")
+                case .sent(let batch): applied.append("sent \(batch.items.map(itemKind))")
+                }
+            }
+            try await transport.confirmApplied(event.id)
+        }
+        return applied
+    }
+
+    private func itemKind(_ item: CloudFetchItemResult) -> String {
+        if case .deleted = item { return "deleted" }
+        return "other"
+    }
+
+    private func itemKind(_ item: CloudSendItemResult) -> String {
+        if case .saved = item { return "saved" }
+        return "other"
+    }
+}
