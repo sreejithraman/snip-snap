@@ -289,7 +289,7 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
                 activeLibrary: {
                     let library = try await persistence.activeLibrary()
                     // The mode changes after the scope is known, and before the app reads the snips.
-                    try await self.replaceStore(in: persistence, content: "New library")
+                    try await replaceStore(in: persistence, content: "New library")
                     return SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil)
                 },
                 activeRecoveryScope: { nil }
@@ -342,15 +342,6 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         try await assertShows("New library", of: persistence, in: sessions.active.model)
     }
 
-    private nonisolated func replaceStore(in persistence: SwiftDataSyncModePersistence, content: String) async throws {
-        try await persistence.seedEmptyActiveStore(namespace: CloudCollectionDescriptor.fresh(ownerName: "owner")
-            .namespace(cloudScope: "private", accountLineage: "account").binding)
-        _ = try await persistence.activeLibrary().perform(.add(
-            content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
-            attachmentURLs: [], requestID: UUID(), now: Date()
-        ), sortedBy: .manual)
-    }
-
     private func assertShows(
         _ content: String, of persistence: SwiftDataSyncModePersistence, in model: IOSAppModel
     ) async throws {
@@ -391,5 +382,14 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         let clipboardRetries = await native.retryCount()
         XCTAssertEqual(clipboardRetries, 1)
     }
+}
+
+private func replaceStore(in persistence: SwiftDataSyncModePersistence, content: String) async throws {
+    try await persistence.seedEmptyActiveStore(namespace: CloudCollectionDescriptor.fresh(ownerName: "owner")
+        .namespace(cloudScope: "private", accountLineage: "account").binding)
+    _ = try await persistence.activeLibrary().perform(.add(
+        content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+        attachmentURLs: [], requestID: UUID(), now: Date()
+    ), sortedBy: .manual)
 }
 #endif
