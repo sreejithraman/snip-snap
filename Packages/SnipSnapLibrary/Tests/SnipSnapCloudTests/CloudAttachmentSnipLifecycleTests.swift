@@ -330,7 +330,7 @@ extension CloudAttachmentTransferTests {
   }
 
   /// Damages the accepted snip record and lets a plan set it aside.
-  private func damageAcceptedSnip(of client: AttachmentClient) async throws {
+  func damageAcceptedSnip(of client: AttachmentClient) async throws {
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
     let context = ModelContext(try ModelContainer(for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
       configurations: [ModelConfiguration("SnipSnapLocal", schema: schema, url: client.storeURL,

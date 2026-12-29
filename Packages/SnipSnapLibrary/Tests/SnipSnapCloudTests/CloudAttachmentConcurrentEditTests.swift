@@ -590,7 +590,7 @@ extension CloudAttachmentTransferTests {
   }
 
   /// Relaunches with no sync state, and fetches the whole zone.
-  private func refetchEverything(on client: AttachmentClient) async throws -> AttachmentClient {
+  func refetchEverything(on client: AttachmentClient) async throws -> AttachmentClient {
     let relaunched = try reopened(client)
     try await relaunched.store.prepareInitialFetch()
     try await relaunched.transport.start(state: nil)

@@ -79,6 +79,11 @@ struct CloudFullAttachmentBatchPlanner {
       guard let local = publicationByMetadataIdentity[identity] else { return .handled(nil) }
       if case .delete = operation {
         if !local.isLocallyPresent {
+          // The snip can come back in this batch, and its file then needs all of iCloud's metadata.
+          // If it doesn't, the delete is sent again from this version.
+          if case .conflict? = sentItemResults[.snip(local.metadata.snipID, in: dataZone)] {
+            return .handled(remoteAcceptance)
+          }
           return .handled(.metadataDeleteConflict(
             attachmentID: local.metadata.attachmentID,
             expectedRevision: local.revision,
