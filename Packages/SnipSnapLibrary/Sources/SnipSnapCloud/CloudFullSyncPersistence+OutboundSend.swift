@@ -188,8 +188,13 @@ extension CloudFullSyncPersistence {
             }
             proofs[id] = proof
           }
-          acceptedSnips[id] = try Self.snipRecord(value)
-        case .list: acceptedLists[value.reference.domainID] = try Self.listRecord(value)
+          let record = try Self.snipRecord(value)
+          _ = try Self.snipFields(record)
+          acceptedSnips[id] = record
+        case .list:
+          let record = try Self.listRecord(value)
+          _ = try Self.listFields(record)
+          acceptedLists[value.reference.domainID] = record
         }
       } catch {
         corruptAccepted.append(value)
