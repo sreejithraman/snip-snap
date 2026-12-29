@@ -34,6 +34,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
   let operationGate = AsyncOperationGate()
   private let session: SnipSnapCloudSyncSession?
   @ObservationIgnored private var scheduled: Task<Void, Never>?
+  @ObservationIgnored private var showingDownload: Task<Void, Never>?
   @ObservationIgnored private var connected = true
 
   public var needsSignIn: Bool {
@@ -102,7 +103,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
       // `refresh` applies every other result when the transfer ends.
       automaticResultHandler: { result in
         guard result == .contentUpdated else { return }
-        Task { @MainActor in await downloads.account?.onDownload?() }
+        Task { @MainActor in downloads.account?.showDownload() }
       }
     )
     let sync = SnipSnapCloudSyncSession(
@@ -146,6 +147,14 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
     await onReload?(active)
   }
 
+  private func showDownload() {
+    let previous = showingDownload
+    showingDownload = Task { [weak self] in
+      await previous?.value
+      await self?.onDownload?()
+    }
+  }
+
   /// Nil when this device can't connect the account.
   public var librarySync: (any LibrarySyncing)? { session == nil ? nil : self }
 
@@ -172,6 +181,7 @@ public final class LibraryAccount: Identifiable, LibrarySyncing {
 
   func waitForDisconnect() async {
     await operationGate.close()
+    await showingDownload?.value
   }
 
   public func activeRecoveryScope() async throws -> SnipRecoveryScope? {
