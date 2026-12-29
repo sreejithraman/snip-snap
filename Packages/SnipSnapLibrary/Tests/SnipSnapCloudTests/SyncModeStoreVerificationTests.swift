@@ -331,7 +331,8 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         try StoreSQL.removeLastRow(of: Self.snips, on: change.newStoreURL)
         _ = try? await lifecycle.retrySynchronization()
         XCTAssertFalse(FileManager.default.fileExists(atPath: change.oldStoreURL.path))
-        try await assertRelaunchFinishes(change)
+        let shown = try await lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(shown.snips.map(\.content), ["Kept"])
     }
 
     /// The activation file can't be saved at launch, so the library first opens later.
