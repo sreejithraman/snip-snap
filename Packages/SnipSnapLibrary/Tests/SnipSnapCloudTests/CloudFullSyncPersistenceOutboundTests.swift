@@ -231,12 +231,12 @@ extension CloudFullSyncPersistenceTests {
       XCTAssertEqual(error.issue, .appDataIssue)
     }
 
-    let repaired = try await persistence.pendingChanges()
+    let held = try await persistence.pendingChanges()
     let snapshot = try await library.cloudFullStorageSnapshot(
       namespaceKey: namespace.namespaceKey
     )
     XCTAssertEqual(snapshot.quarantines.map(\.reference.domainID), [snipID])
-    XCTAssertTrue(repaired.operations.contains(where: { $0.id == .snip(snipID, in: zone) }))
+    XCTAssertFalse(held.operations.contains(where: { $0.id == .snip(snipID, in: zone) }))
   }
 
   func testDeleteLedgerRetriesAfterItemFailureAndSettlesOnlyAfterAcceptance() async throws {

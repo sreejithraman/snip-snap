@@ -124,7 +124,7 @@ extension CloudFullSyncPersistence {
     let attachmentStorage = try await library.cloudAttachmentStorageSnapshot(
       namespaceKey: namespaceKey
     )
-    return try CloudFullBatchPlanner(
+    let planner = CloudFullBatchPlanner(
       namespaceKey: namespaceKey,
       dataZone: dataZone,
       payloadZone: payloadZone,
@@ -133,10 +133,17 @@ extension CloudFullSyncPersistence {
       stored: stored,
       attachmentStorage: attachmentStorage,
       recoveryEvents: try await library.cloudFullRecoveryEvents(namespaceKey: namespaceKey)
-    ).plan(
-      recoveryFetchBatch(batch, stored: stored, recovery: recovery), inventorySource: batch,
-      blockedReplayIDs: recovery.unpreparedRecordIDs,
-      outbound: outbound, rawBatchData: rawBatchData
     )
+    do {
+      return try planner.plan(
+        recoveryFetchBatch(batch, stored: stored, recovery: recovery), inventorySource: batch,
+        recovery: recovery, outbound: outbound, rawBatchData: rawBatchData
+      )
+    } catch {
+      // A malformed send result is recorded as such; it isn't the accepted record's damage.
+      if case .sent = batch, (error as? CloudTransportError) == .invalidRecord { throw error }
+      guard try await setAsideUnreadableRecords(in: stored) else { throw error }
+      throw CloudSyncIssueError(.appDataIssue)
+    }
   }
 }

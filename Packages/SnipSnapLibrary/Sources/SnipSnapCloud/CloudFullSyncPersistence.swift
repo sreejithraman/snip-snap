@@ -261,7 +261,7 @@ package actor CloudFullSyncCoordinator {
     }
     var sendCount = 0
     while send, !state.blocksOutbound, !session.requiresInitialFetch {
-      let outbound = try await pendingChangesOrResetEngine()
+      let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
       guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else { break }
       guard sendCount < 16 else { break }
       try await beforeSend(outbound)
@@ -522,18 +522,29 @@ package actor CloudFullSyncCoordinator {
 
   private func schedulePendingChanges(beforeSchedule: @Sendable () async throws -> Void) async throws {
     guard let scheduler = transport as? any CloudAutomaticSyncScheduling else { return }
-    let outbound = try await pendingChangesOrResetEngine()
+    let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeSchedule)
     try await beforeSchedule()
     try await scheduler.scheduleAutomaticSync(outbound)
   }
 
-  private func pendingChangesOrResetEngine() async throws -> CloudOutboundBatch {
+  private func pendingChangesOrResetEngine(
+    beforeSchedule: @Sendable () async throws -> Void = {}
+  ) async throws -> CloudOutboundBatch {
     do { return try await store.pendingChanges() }
     catch is CloudRecordError {
       try await store.clearEngineState()
       await transport.reset()
       session.reset()
       throw CloudSyncRetryableError.itemFailure
+    } catch let error as CloudSyncIssueError {
+      // The plan set damaged records aside. A new plan replaces the work a running engine still
+      // holds for them.
+      if session.isRunning, let scheduler = transport as? any CloudAutomaticSyncScheduling {
+        let held = try await store.pendingChanges()
+        try await beforeSchedule()
+        try await scheduler.scheduleAutomaticSync(held)
+      }
+      throw error
     }
   }
 
@@ -670,11 +681,12 @@ extension CloudFullSyncPersistence {
       try await clearRecoveredFailure(in: batch)
       try await afterCommitHook()
     } catch let error where (error as? CloudFullStorageError) == .staleLocalEntity
+      || (error as? CloudFullStorageError) == .staleAcceptedEntity
       || (error as? CloudFullStorageError) == .invalidEnrollment
       || (error as? CloudAttachmentStorageError) == .staleTransition
       || (error as? CloudAttachmentStorageError) == .missingPublication
     {
-      // Local edits can invalidate a staged plan. Recompute once from the raw result;
+      // Local edits, or setting a damaged record aside, can invalidate a staged plan. Recompute once from the raw result;
       // the fresh commit must still validate.
       guard let rawData = batch.rawBatchData else { throw error }
       let raw = try JSONDecoder().decode(RawStagedBatch.self, from: rawData)

@@ -238,8 +238,8 @@ extension SwiftDataSnipLibrary {
           else { throw CloudFullStorageError.staleAcceptedEntity }
         }
       } else {
-        guard item.acceptedAction == .upsert,
-          item.expectedLocalRevision == nil,
+        // A removal without expectations settles a record whose unreadable base was set aside.
+        guard item.expectedLocalRevision == nil,
           item.expectedSystemFields == nil
         else { throw CloudFullStorageError.staleAcceptedEntity }
       }
@@ -315,10 +315,7 @@ extension SwiftDataSnipLibrary {
           reference: value.reference
         )
         if item.acceptedAction == .remove {
-          guard let current = byDomain.removeValue(forKey: domainKey) else {
-            throw CloudFullStorageError.staleAcceptedEntity
-          }
-          context.delete(current)
+          if let current = byDomain.removeValue(forKey: domainKey) { context.delete(current) }
           if let conflict = item.conflict {
             try Self.insertConflictIfNeeded(conflict, rows: rows)
           } else {
