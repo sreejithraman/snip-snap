@@ -103,11 +103,19 @@ public enum SnipSnapCloudAppAssembly {
         enableAction: { try await session.enableICloudSync() },
         cancelEnableAction: { try await session.cancelICloudSyncSetup() },
         hasFailedPendingEnable: { hasPendingSetup(rootURL: rootURL) },
-        disableAction: { choice in try await session.disableICloudSync(choice) }
+        disableAction: { choice in try await session.disableICloudSync(choice) },
+        isSyncActive: { isSyncActive(rootURL: rootURL) }
       ),
       syncSession: session,
       attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
     )
+  }
+
+  private static func isSyncActive(rootURL: URL) -> Bool {
+    if case .active = SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: rootURL) {
+      return true
+    }
+    return false
   }
 
   private static func hasPendingSetup(rootURL: URL) -> Bool {
@@ -235,7 +243,8 @@ public enum SnipSnapCloudAppAssembly {
         mode: .localOnly,
         issueMapper: SnipSnapCloudSyncIssueMapper.issue(for:),
         enableAction: { try await session.enableICloudSync() },
-        disableAction: { choice in try await session.disableICloudSync(choice) }
+        disableAction: { choice in try await session.disableICloudSync(choice) },
+        isSyncActive: { isSyncActive(rootURL: rootURL) }
       ),
       syncSession: session,
       attachmentHandler: lifecycle.makeAttachmentHandler(operationGate: appOperationGate)
