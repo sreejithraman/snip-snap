@@ -320,6 +320,12 @@ private actor ModeManagedSnipLibrary: SnipLibrary {
     return update
   }
 
+  func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) {
+    persistence.heldDeletes.hold(snipIDs, for: undo)
+  }
+
+  func releaseDeletes(for undo: UUID) -> Bool { persistence.heldDeletes.release(undo) }
+
   func performWithResult(
     sortedBy sortMode: SnipSortMode,
     onlyIn store: SnipLibraryStore?,

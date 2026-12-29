@@ -27,7 +27,7 @@ extension CloudFullSyncPersistence {
 
   package func isSyncSettled() async throws -> Bool {
     let plan = try await mutate { try await self.planWithinMutation() }
-    guard plan.batch.operations.isEmpty, plan.batch.zonesToSave.isEmpty else { return false }
+    guard plan.batch.operations.isEmpty, plan.batch.zonesToSave.isEmpty, !plan.holdsDeletes else { return false }
     // A plan with no work left the accepted rows as it read them, and only the coordinator, which
     // is waiting for this check, commits new ones. The user can still settle a review meanwhile.
     guard plan.stored.namespaceState.phase == .active else { return false }
@@ -105,9 +105,10 @@ extension CloudFullSyncPersistence {
     try await mutate { try await self.planWithinMutation().batch }
   }
 
-  /// The outbound work, and the accepted rows it was planned from.
+  /// The outbound work, and the accepted rows it was planned from. `holdsDeletes` is true when a
+  /// delete was left out because its Undo is still open.
   private func planWithinMutation() async throws -> (
-    batch: CloudOutboundBatch, stored: CloudFullStorageSnapshot
+    batch: CloudOutboundBatch, stored: CloudFullStorageSnapshot, holdsDeletes: Bool
   ) {
     // The durable local rows and request ledger, compared with the durable accepted shadows,
     // are the change-history seam. Share imports use this same path; keep one sync driver and
@@ -117,7 +118,7 @@ extension CloudFullSyncPersistence {
       snipMatches = [:]
       diagnostics.record(.syncSnapshot(scope: .records, environment: CloudSyncDiagnostics.environment,
         phase: .blocked, reason: .namespaceBlocked))
-      return (CloudOutboundBatch(operations: [], zonesToSave: []), stored)
+      return (CloudOutboundBatch(operations: [], zonesToSave: []), stored, false)
     }
     let local: SnipLibrarySnapshot
     if let payloadZone {
@@ -262,6 +263,7 @@ extension CloudFullSyncPersistence {
     eligible.formUnion(pendingDeletes.keys)
     var operations: [CloudOutboundOperation] = []
     var hasEligiblePayloadSave = false
+    var holdsDeletes = false
     for reference in eligible.sorted(by: Self.referenceOrder) {
       if archivedReferences.contains(reference) { continue }
       if pendingDeletes[reference] != nil {
@@ -337,6 +339,21 @@ extension CloudFullSyncPersistence {
         return draft.recordType == CloudAttachmentRecordCodec.payloadRecordType
       }
     }
+    // Undo needs iCloud's copy of a file that isn't here. The delete stays queued, so if Undo
+    // ends or the app quits, a later plan sends it. Other work isn't affected.
+    let heldSnips = await library.snipsWithHeldDeletes().filter { snips[$0] == nil }
+    if !heldSnips.isEmpty {
+      let heldIDs = Set(heldSnips.compactMap { id in
+        accepted[CloudEntityReference(kind: .snip, domainID: id)].map { Self.recordID($0.identity) }
+      }).union(attachments.publications.filter { heldSnips.contains($0.metadata.snipID) }
+        .map { CloudAttachmentRecordCodec.recordID($0.metadataIdentity) })
+      let planned = operations.count
+      operations.removeAll { operation in
+        guard case .delete(let id, _) = operation else { return false }
+        return heldIDs.contains(id)
+      }
+      holdsDeletes = operations.count != planned
+    }
     var zonesToSave: Set<CloudZoneID> = stored.namespaceState.zoneCreationPending
       ? [dataZone] : []
     if let payloadZone, hasEligiblePayloadSave {
@@ -359,7 +376,7 @@ extension CloudFullSyncPersistence {
       phase: phase, reason: failedFetchIDs.isEmpty ? nil : .recordBlocked,
       pendingUploads: batch.operations.count, pendingDownloads: stored.deferredEntities.count,
       blockedRecords: failedFetchIDs.count))
-    return (batch, stored)
+    return (batch, stored, holdsDeletes)
   }
 
   private struct AttachmentOperationPlan {

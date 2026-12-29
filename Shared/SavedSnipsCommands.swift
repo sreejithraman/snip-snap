@@ -110,17 +110,19 @@ extension SavedSnipsCommandModel {
 
     func dismissToast(_ presentedToast: AppToast) {
         Task {
-            await session.withExclusiveAccess { session in
+            let deleteWasWaiting = await session.withExclusiveAccess { session in
                 switch presentedToast.action {
                 case .undoDelete:
-                    await session.discardDeletion(token: presentedToast.id, sortedBy: sortMode)
+                    return await session.discardDeletion(token: presentedToast.id, sortedBy: sortMode)
                 case .undoDone:
                     await session.discardDone(token: presentedToast.id)
                 default:
                     break
                 }
+                return false
             }
             closeSnackbar(presentedToast)
+            if deleteWasWaiting { scheduleCloudSync() }
         }
     }
 

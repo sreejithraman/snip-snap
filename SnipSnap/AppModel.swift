@@ -1174,7 +1174,14 @@ final class AppModel: ObservableObject {
     }
 
     func showSnackbar(_ snackbar: AppToast) {
+        let replaced = toast
         snackbarAndErrors.show(snackbar)
+        // Nothing offers the replaced Undo anymore, so its delete can go to iCloud.
+        guard let replaced, replaced.action == .undoDelete, replaced.id != snackbar.id,
+              !snackbarAndErrors.retainsUndo(replaced.id) else { return }
+        Task {
+            if await session.stopHoldingDeletion(token: replaced.id) { scheduleCloudSync() }
+        }
     }
 
     func showSnackbarUnlessActionable(_ snackbar: AppToast) {
