@@ -20,8 +20,7 @@ extension SwiftDataSnipLibrary {
     let published = Dictionary(
       publications.map { ($0.attachmentID, $0) }, uniquingKeysWith: { first, _ in first })
     var created: [URL] = []
-    var paths: [UUID: String] = [:]
-    for file in downloads where paths[file.id] == nil {
+    for file in downloads {
       guard let row = published[file.id],
         let source = try? attachmentURL(relativePath: file.relativePath),
         let copy = try? copyCloudAttachmentToDurableStorage(
@@ -29,10 +28,8 @@ extension SwiftDataSnipLibrary {
           expectedByteCount: row.byteCount, expectedSHA256: row.sha256,
           storedAttachments: before.rows.attachments)
       else { continue }
-      paths[file.id] = copy.relativePath
       if case .created(_, let rollback) = copy { created.append(rollback) }
     }
-    pointRecoveryReviews(at: paths, context: context)
     return created
   }
 
@@ -40,6 +37,7 @@ extension SwiftDataSnipLibrary {
   /// nothing can be deleting the original or its bytes aren't here. A failed copy keeps the
   /// original, so it never stops the snip from coming back.
   /// A snip that is already back gets only the files it came back without.
+  /// An open version choice shares its file with the snip, so it follows the snip's new file.
   func renewingFiles(
     of deleted: [Snip], in snips: [Snip], context: ModelContext, createdFolders: inout [URL]
   ) throws -> [Snip] {
@@ -59,20 +57,7 @@ extension SwiftDataSnipLibrary {
       predicate: #Predicate { $0.kind == snipKind && deletedIDs.contains($0.domainID) }
     )).map(\.domainID))
 
-    var keptPaths: [UUID: String] = [:]
-    var created: [URL] = []
-    func renew(_ file: SnipAttachment) -> SnipAttachment? {
-      guard let bytes = localBytes(of: file, livePath: livePaths[file.id]) else { return nil }
-      if let copy = try? prepareAttachments([bytes.url], currentSnips: []), var renewed = copy.attachments.first {
-        created += copy.createdDirectories
-        renewed.fileName = file.fileName
-        renewed.contentType = file.contentType
-        return renewed
-      }
-      var file = file
-      file.relativePath = bytes.path
-      return file
-    }
+    var replacements: [UUID: SnipAttachment] = [:]
     let restored = deleted.map { snip -> Snip in
       var restored = snip
       if let current = present[snip.id] {
@@ -83,7 +68,9 @@ extension SwiftDataSnipLibrary {
               $0.fileName == file.fileName && $0.byteCount == file.byteCount
             })
           else { return nil }
-          return renew(file)
+          let renewed = renew(file, livePath: nil, createdFolders: &createdFolders)
+          replacements[file.id] = renewed
+          return renewed
         }
         return restored
       }
@@ -92,18 +79,43 @@ extension SwiftDataSnipLibrary {
         let published = publications[file.id] ?? []
         let fileUntouched = !published.isEmpty
           && published.allSatisfy { $0.lifecycle.isLocallyPresent && $0.snipID == snip.id }
-        var result = snipUntouched && fileUntouched ? file : renew(file) ?? file
-        if result.id == file.id {
-          result.relativePath = livePaths[file.id] ?? result.relativePath
-          keptPaths[file.id] = result.relativePath
+        let livePath = livePaths[file.id]
+        if !(snipUntouched && fileUntouched),
+          let renewed = renew(file, livePath: livePath, createdFolders: &createdFolders)
+        {
+          if livePath == nil { replacements[file.id] = renewed }
+          return renewed
         }
-        return result
+        var file = file
+        file.relativePath = livePath ?? file.relativePath
+        return file
       }
       return restored
     }
-    createdFolders += created
-    pointRecoveryReviews(at: keptPaths, context: context)
+    if !replacements.isEmpty {
+      try Self.updateRecoveryAttachments(
+        events: try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
+      ) { file in file = replacements[file.id] ?? file }
+    }
     return restored
+  }
+
+  /// Nil when the bytes aren't here. The same ID, where the bytes are now, when they can't be copied.
+  private func renew(
+    _ file: SnipAttachment, livePath: String?, createdFolders: inout [URL]
+  ) -> SnipAttachment? {
+    guard let bytes = localBytes(of: file, livePath: livePath) else { return nil }
+    guard let copy = try? prepareAttachments([bytes.url], currentSnips: []),
+      var renewed = copy.attachments.first
+    else {
+      var file = file
+      file.relativePath = bytes.path
+      return file
+    }
+    createdFolders += copy.createdDirectories
+    renewed.fileName = file.fileName
+    renewed.contentType = file.contentType
+    return renewed
   }
 
   /// Where the file's bytes are now: a snip that still uses it, its own path, or its copy kept for Undo.
@@ -118,13 +130,5 @@ extension SwiftDataSnipLibrary {
       return (url, path)
     }
     return nil
-  }
-
-  /// An open version choice can name the same file, and must find it wherever it is now.
-  private func pointRecoveryReviews(at paths: [UUID: String], context: ModelContext) {
-    guard !paths.isEmpty,
-      let events = try? context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-    else { return }
-    try? Self.updateRecoveryAttachmentPaths(events: events, paths: paths)
   }
 }

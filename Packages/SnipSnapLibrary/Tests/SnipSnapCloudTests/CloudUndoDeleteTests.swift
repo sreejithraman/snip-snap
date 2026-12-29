@@ -849,48 +849,65 @@ extension CloudAttachmentTransferTests {
     try await assertOneFileEverywhere([device, other], "guarded")
   }
 
-  /// Keeping both versions adds a snip that still names the deleted file.
+  /// A version choice shares its file with the snip. Deleting the snip and undoing that must leave
+  /// every device with the files it has when nothing was deleted.
   func testAnOpenVersionChoiceKeepsItsFileAfterUndo() async throws {
     for onCreator in [true, false] {
-      for sendsDeletion in [true, false] {
-        let label = "onCreator=\(onCreator), sendsDeletion=\(sendsDeletion)"
-        let (creator, peer) = try await makeSyncedAttachmentClients()
-        defer { try? FileManager.default.removeItem(at: creator.root) }
-        let device = onCreator ? creator : peer
-        if !onCreator { try await assertFileOpens(on: device, label) }
-        for (client, text) in [(onCreator ? peer : creator, "typed elsewhere"), (device, "typed here")] {
-          _ = try await client.library.perform(.update(
-            id: client.snipID, content: text, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()
-          ), sortedBy: .manual)
-          _ = try await client.sync.fetchThenSendOneBatch()
-        }
-        let scope = SnipRecoveryScope(rawValue: device.namespace.namespaceKey.rawValue)
-        let review = try await device.library.recoverySnapshot(in: scope).pendingSnips.first
-        let choice = try XCTUnwrap(review, label)
-
-        let undo = try await deleteSnip(on: device)
-        if sendsDeletion { _ = try await device.sync.sendPendingUntilSettled() }
-        try await undo()
-        let relaunched = try self.reopened(device)
-        let resolved = try await relaunched.library.resolveRecovery(choice.id, in: scope, choice: .keepBoth)
-
-        XCTAssertEqual(Set(resolved.snips.map(\.content)), ["typed elsewhere", "typed here"], label)
-        XCTAssertEqual(resolved.snips.map(\.attachments.count), [1, 1], "\(label): each keeps its file")
-        for file in resolved.snips.flatMap(\.attachments) {
-          let url = try XCTUnwrap(resolved.attachmentURLs[file.id], "\(label): the file is here")
-          XCTAssertEqual(try Data(contentsOf: url), Data("original payload".utf8), label)
-        }
-        let archive = try await relaunched.library.archive()
-        let paths = archive.attachmentURLs.values.map(\.path)
-        XCTAssertEqual(Set(paths).count, paths.count, "\(label): no two files share a path")
-        guard sendsDeletion else { continue }
-        for client in [relaunched, onCreator ? peer : creator, relaunched] { try await settle(client, label) }
-        for client in [relaunched, onCreator ? peer : creator] {
-          let kept = try await self.reopened(client).library.checkedSnapshot(sortedBy: .manual)
-          XCTAssertEqual(kept.snips.map(\.attachments.count), [1, 1], "\(label): on every device")
+      for choice in [SnipRecoveryChoice.keepBoth, .keepCurrent, .useRecovered] {
+        let untouched = try await filesAfterAVersionChoice(choice, onCreator: onCreator, deletion: .none)
+        for deletion in [VersionChoiceDeletion.unsent, .sent, .sentAndSyncedElsewhere] {
+          let undone = try await filesAfterAVersionChoice(choice, onCreator: onCreator, deletion: deletion)
+          XCTAssertEqual(undone, untouched, "onCreator=\(onCreator), \(choice), \(deletion)")
         }
       }
     }
+  }
+
+  private enum VersionChoiceDeletion { case none, unsent, sent, sentAndSyncedElsewhere }
+
+  /// Resolves a version choice, with or without an undone deletion first, and syncs both devices.
+  /// The other device syncs late unless told otherwise. The result is how many files each snip has, by device.
+  private func filesAfterAVersionChoice(
+    _ choice: SnipRecoveryChoice, onCreator: Bool, deletion: VersionChoiceDeletion
+  ) async throws -> [[Int]] {
+    let label = "onCreator=\(onCreator), \(choice), \(deletion)"
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = onCreator ? creator : peer
+    let other = onCreator ? peer : creator
+    if !onCreator { try await assertFileOpens(on: device, label) }
+    for (client, text) in [(other, "typed elsewhere"), (device, "typed here")] {
+      _ = try await client.library.perform(.update(
+        id: client.snipID, content: text, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()
+      ), sortedBy: .manual)
+      _ = try await client.sync.fetchThenSendOneBatch()
+    }
+    let scope = SnipRecoveryScope(rawValue: device.namespace.namespaceKey.rawValue)
+    let reviews = try await device.library.recoverySnapshot(in: scope).pendingSnips
+    let review = try XCTUnwrap(reviews.first, label)
+    if deletion != .none {
+      let undo = try await deleteSnip(on: device)
+      if deletion != .unsent { _ = try await device.sync.sendPendingUntilSettled() }
+      if deletion == .sentAndSyncedElsewhere { try await settle(other, label) }
+      try await undo()
+    }
+
+    let relaunched = try reopened(device)
+    let resolved = try await relaunched.library.resolveRecovery(review.id, in: scope, choice: choice)
+    for file in resolved.snips.flatMap(\.attachments) {
+      let url = try XCTUnwrap(resolved.attachmentURLs[file.id], "\(label): the file is here")
+      XCTAssertEqual(try Data(contentsOf: url), Data("original payload".utf8), label)
+    }
+    XCTAssertTrue(resolved.snips.allSatisfy { $0.attachments.count == 1 }, "\(label): each version has the file")
+    for client in [relaunched, other, relaunched, other] { try await settle(client, label) }
+    var files: [[Int]] = []
+    for client in [relaunched, other] {
+      let kept = try await reopened(client).library.checkedSnapshot(sortedBy: .manual)
+      files.append(kept.snips.map(\.attachments.count).sorted())
+      let plan = try await client.store.pendingChanges()
+      XCTAssertEqual(plan.operations.map(\.id), [], "\(label): nothing left to send")
+    }
+    return files
   }
 
   func testADeleteThatIsNeverUndoneRemovesItsFileEverywhere() async throws {
