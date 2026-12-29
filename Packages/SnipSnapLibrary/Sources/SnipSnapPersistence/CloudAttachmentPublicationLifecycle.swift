@@ -210,6 +210,12 @@ struct CloudAttachmentPublicationLifecycle {
     presence = .present(localSource: relativePath)
   }
 
+  /// The local file is gone, so its snip shows the attachment from CloudKit's copy.
+  mutating func forgetLocalSource() {
+    guard case .present = presence, isPayloadAccepted else { return }
+    presence = .present(localSource: nil)
+  }
+
   /// An in-flight metadata save may already name an accepted payload. Keep the first on the
   /// publication and return any additional accepted payload for blocked cleanup.
   mutating func replacePayload(

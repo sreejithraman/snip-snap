@@ -84,16 +84,69 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
   }
 
   /// A remote edit can restore a snip this device deleted before CloudKit saw the delete
-  /// (ADR 0014). Attachments whose metadata CloudKit still holds come back with it, which
-  /// withdraws their queued metadata deletes before any payload cleanup is owed.
-  static func restoreRemovedCloudAttachments(
-    ofSnip snipID: UUID,
+  /// (ADR 0014). These are the attachments the deletion took from it: ones waiting for a metadata
+  /// delete, and, in a snip that was here before, ones added here whose deletion sync hadn't
+  /// planned. Those still name their local file, but have no record.
+  static func attachmentsReturning(
+    withSnips snipIDs: Set<UUID>,
+    deletedHere: Set<UUID>,
     rows: CloudFullBatchRows
+  ) throws -> Set<UUID> {
+    var attachmentIDs: Set<UUID> = []
+    for snipID in snipIDs {
+      for row in try rows.publicationsBySnip.all(snipID) {
+        let returns = if row.lifecycle.isLocallyPresent {
+          try deletedHere.contains(snipID) && row.lifecycle.localSourceRelativePath != nil
+            && rows.attachments.records.first(row.attachmentID) == nil
+        } else {
+          row.lifecycle.hasPublishedMetadata
+        }
+        if returns { attachmentIDs.insert(row.attachmentID) }
+      }
+    }
+    return attachmentIDs
+  }
+
+  /// Runs after the batch's attachment changes, which can settle a deletion or remove the
+  /// attachment. Restoring one withdraws its queued metadata delete before any payload cleanup is
+  /// owed. An attachment added here gets its record back, so it links to its snip once that is
+  /// here. Without its local file, the staged upload replaces it, or CloudKit's copy is used.
+  func restoreAttachments(
+    _ attachmentIDs: Set<UUID>,
+    namespaceKey: String,
+    context: ModelContext
   ) throws {
-    for row in try rows.publicationsBySnip.all(snipID)
-    where !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
-    {
+    guard !attachmentIDs.isEmpty else { return }
+    let uploadRoot = try cloudAttachmentUploadRoot(namespaceKey: namespaceKey)
+    let stored = try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map {
+      SnipAttachment(id: $0.id, fileName: $0.fileName, relativePath: $0.relativePath,
+        contentType: $0.contentType, byteCount: $0.byteCount)
+    }
+    for row in try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
+    where attachmentIDs.contains(row.attachmentID) {
       _ = row.lifecycle.restoreLocalPresence()
+      guard var source = row.lifecycle.localSourceRelativePath else { continue }
+      let file = try Self.validatedChild(relativePath: source, root: attachmentRootURL)
+      if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile != true {
+        guard let upload = row.lifecycle.queuedUploadRelativePath,
+          let copy = try? copyCloudAttachmentToDurableStorage(
+            attachmentID: row.attachmentID, fileName: row.fileName,
+            source: Self.validatedChild(relativePath: upload, root: uploadRoot),
+            expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: stored)
+        else {
+          row.lifecycle.forgetLocalSource()
+          continue
+        }
+        source = copy.relativePath
+        row.lifecycle.setLocalSource(source)
+      }
+      context.insert(StoredAttachmentRecord(SnipAttachment(
+        id: row.attachmentID,
+        fileName: row.fileName,
+        relativePath: source,
+        contentType: row.contentType,
+        byteCount: row.byteCount
+      )))
     }
   }
 

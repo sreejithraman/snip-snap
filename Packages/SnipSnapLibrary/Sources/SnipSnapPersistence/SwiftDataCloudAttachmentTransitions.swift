@@ -480,8 +480,9 @@ extension SwiftDataSnipLibrary {
     guard !refreshedAttachmentIDs.isEmpty || !newSnipIDs.isEmpty else { return }
     let durable = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
       .filter {
-        $0.lifecycle.localSourceRelativePath != nil && $0.lifecycle.isMetadataAccepted
-          && (refreshedAttachmentIDs.contains($0.attachmentID) || newSnipIDs.contains($0.snipID))
+        $0.lifecycle.localSourceRelativePath != nil
+          && (newSnipIDs.contains($0.snipID)
+            || $0.lifecycle.isMetadataAccepted && refreshedAttachmentIDs.contains($0.attachmentID))
       }
     guard !durable.isEmpty else { return }
     let parentIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
