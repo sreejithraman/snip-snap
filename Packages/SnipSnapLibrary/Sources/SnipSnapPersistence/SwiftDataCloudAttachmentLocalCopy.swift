@@ -198,11 +198,14 @@ extension SwiftDataSnipLibrary {
     let directory = destination.deletingLastPathComponent()
     let directoryExisted = FileManager.default.fileExists(atPath: directory.path)
     // The destination can be an attachment's own source, where sync reads a partial file as an
-    // edit. Only complete bytes get that name.
-    let staged = directory.appendingPathComponent(".partial-copy")
+    // edit. Only complete bytes get that name. A new folder can't hold another attachment's file,
+    // and the sweep of unused attachment folders removes one that a crash leaves behind.
+    let stagingDirectory = attachmentRootURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let staged = stagingDirectory.appendingPathComponent("copy")
+    defer { try? FileManager.default.removeItem(at: stagingDirectory) }
     do {
       try DurableFile.createDirectory(directory)
-      try? FileManager.default.removeItem(at: staged)
+      try DurableFile.createDirectory(stagingDirectory)
       let copied = try AttachmentFileIO.copyRegularFile(
         from: source,
         to: staged,
@@ -221,7 +224,6 @@ extension SwiftDataSnipLibrary {
       )
     } catch {
       if directoryExisted {
-        try? FileManager.default.removeItem(at: staged)
         try? FileManager.default.removeItem(at: destination)
       } else {
         try? FileManager.default.removeItem(at: directory)
