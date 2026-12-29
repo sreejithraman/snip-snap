@@ -53,4 +53,28 @@ public struct ManagedLibraryFixture: Sendable {
       $0["syncProtocol"] = "legacyTextV1"
     }
   }
+
+  /// Leaves an unfinished mode change, which sync mode clears as it starts, and makes saving that
+  /// fail until `allowActivationSave()`.
+  public func blockActivationSave() async throws {
+    let persistence = try SwiftDataSyncModePersistence(rootURL: modeRootURL)
+    let namespace = try await persistence.snapshot().activeStore.namespace
+    _ = try await persistence.beginTransition(
+      to: namespace == nil ? .iCloudSync : .localOnly,
+      namespace: namespace == nil
+        ? ICloudSyncNamespaceBinding(
+          scope: "private", accountLineage: "account", generation: UUID(),
+          zones: [ICloudSyncZoneBinding(name: "data", ownerName: "owner")])
+        : nil)
+    try setModeRootPermissions(0o500)
+  }
+
+  public func allowActivationSave() throws {
+    try setModeRootPermissions(0o700)
+  }
+
+  private func setModeRootPermissions(_ permissions: Int) throws {
+    try FileManager.default.setAttributes(
+      [.posixPermissions: permissions], ofItemAtPath: modeRootURL.path)
+  }
 }

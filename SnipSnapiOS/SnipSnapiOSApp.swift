@@ -39,7 +39,8 @@ struct SnipSnapiOSApp: App {
                 rootURL: startup.syncModeRootURL,
                 attachmentCacheRootURL: startup.attachmentCacheRootURL,
                 sourceLibrary: startup.sourceLibrary,
-                syncModeStore: startup.syncModeStore
+                syncModeStore: startup.syncModeStore,
+                libraryUnavailable: startup.libraryUnavailable
             )
         } else if ProcessInfo.processInfo.environment["SNIP_SNAP_UI_TEST_SYNC_SETTINGS"] == "1" {
             cloudServices = SnipSnapCloudAppAssembly.simulatedServices(
@@ -52,6 +53,7 @@ struct SnipSnapiOSApp: App {
                 attachmentCacheRootURL: startup.attachmentCacheRootURL,
                 sourceLibrary: startup.sourceLibrary,
                 syncModeStore: startup.syncModeStore,
+                libraryUnavailable: startup.libraryUnavailable,
                 containerIdentifier: Bundle.main.object(
                     forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
                 ) as? String
@@ -63,6 +65,7 @@ struct SnipSnapiOSApp: App {
             attachmentCacheRootURL: startup.attachmentCacheRootURL,
             sourceLibrary: startup.sourceLibrary,
             syncModeStore: startup.syncModeStore,
+            libraryUnavailable: startup.libraryUnavailable,
             containerIdentifier: Bundle.main.object(
                 forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
             ) as? String
@@ -74,6 +77,7 @@ struct SnipSnapiOSApp: App {
             recoveryScope: startup.recoveryScope,
             shareImports: startup.shareImports,
             startupError: startup.error,
+            libraryUnavailable: startup.libraryUnavailable,
             syncedContentSettings: cloudServices.syncedContentSettings,
             cloudSyncSession: cloudServices.syncSession,
             attachmentHandler: cloudServices.attachmentHandler,
@@ -161,6 +165,7 @@ struct SnipSnapiOSApp: App {
                 seedsCopyShareFixtures: false,
                 recoveryScope: SnipRecoveryScope("ui-test|account-a|generation-a"),
                 syncModeStore: nil,
+                libraryUnavailable: false,
                 syncModeRootURL: FileManager.default.temporaryDirectory.appendingPathComponent(
                     "SnipSnap-Recovery-UI-Test-SyncMode", isDirectory: true
                 ),
@@ -265,6 +270,7 @@ struct SnipSnapiOSApp: App {
                 seedsCopyShareFixtures: seedsCopyShareFixtures,
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 syncModeRootURL: syncModeRootURL,
                 libraryRootURL: libraryRootURL,
                 clipboardRootURL: clipboardRootURL,
@@ -287,6 +293,7 @@ struct SnipSnapiOSApp: App {
                 seedsCopyShareFixtures: false,
                 recoveryScope: assembly.recoveryScope,
                 syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 syncModeRootURL: syncModeRootURL,
                 libraryRootURL: libraryRootURL,
                 clipboardRootURL: clipboardRootURL,

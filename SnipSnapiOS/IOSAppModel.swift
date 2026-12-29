@@ -1061,6 +1061,7 @@ final class IOSAppModel {
     private func loadUnlocked() async -> Bool {
         do {
             apply(try await session.state(sortedBy: sortMode))
+            clearFailure(for: "app.startup")
             clearFailure(for: Self.libraryLoad)
             return true
         } catch {

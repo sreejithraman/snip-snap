@@ -380,13 +380,15 @@ final class IOSShareImportTests: IOSModelTestCase {
         let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
         XCTAssertTrue(assembly.libraryUnavailable)
         let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
-            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore)
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable)
         let imports = ShareImportStore(sharedRootURL: root)
         _ = try await imports.save(ShareImportRequest(
             content: "Shared", destinationListID: SnipList.inboxID))
         let session = IOSAppSession(
             library: assembly.library, shareImports: imports,
-            startupError: "The library is unavailable.", cloudSyncSession: cloud.syncSession
+            startupError: "The library is unavailable.",
+            libraryUnavailable: assembly.libraryUnavailable, cloudSyncSession: cloud.syncSession
         )
 
         await session.launch()
@@ -399,7 +401,89 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertFalse(created)
         XCTAssertEqual(try [oldURL, current.storeURL].map { try StoreSQL.rows(on: $0) }, rows)
     }
+
+    func testReturningToTheFrontRecoversALibraryWhoseSetupFailed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modeRoot = root.appendingPathComponent("SyncMode", isDirectory: true)
+        let old = try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store"))
+        _ = try await old.perform(.add(
+            content: "Old copy", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let current = try await ManagedLibraryFixture(modeRootURL: modeRoot, synced: true)
+        try await current.blockActivationSave()
+        defer { try? current.allowActivationSave() }
+        let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
+        XCTAssertTrue(assembly.libraryUnavailable)
+        let cloud = SnipSnapCloudAppAssembly.simulatedLocalOnlyServices(
+            rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable)
+        let savedMode = SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: modeRoot)
+        XCTAssertNotNil(savedMode.namespace)
+        // Looks up the real library but never syncs, because the fake account isn't this library's.
+        let lookup = try XCTUnwrap(cloud.syncSession)
+        let imports = ShareImportStore(sharedRootURL: root)
+        _ = try await imports.save(ShareImportRequest(
+            content: "Shared", destinationListID: SnipList.inboxID))
+        let session = IOSAppSession(
+            library: assembly.library, shareImports: imports,
+            startupError: "The library is unavailable.", libraryUnavailable: assembly.libraryUnavailable,
+            syncedContentSettings: cloud.syncedContentSettings,
+            cloudSyncSession: SnipSnapCloudSyncSession(
+                synchronize: { .noChange }, enable: { .enabled },
+                activeLibrary: { try await lookup.activeLibrary() },
+                activeRecoveryScope: { try await lookup.activeRecoveryScope() }
+            )
+        )
+        await session.launch()
+        XCTAssertEqual(session.model.errorMessage, "The library is unavailable.")
+        XCTAssertEqual(session.syncedContentSettings.mode, .localOnly)
+        XCTAssertEqual(session.model.snips, [])
+
+        try current.allowActivationSave()
+        await session.foreground()
+
+        XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
+        XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.syncedContentSettings.mode, .iCloudSync, "Settings must match the recovered library")
+        let pending = await imports.pendingImportCount()
+        XCTAssertEqual(pending, 0)
+
+        await session.foreground()
+        XCTAssertEqual(session.model.snips.map(\.content).sorted(), [ManagedLibraryFixture.snip, "Shared"])
+        XCTAssertEqual(session.syncedContentSettings.mode, .iCloudSync)
+        XCTAssertEqual(
+            SyncModeActivationManifestReader.iCloudStartupState(atSyncModeRootURL: modeRoot), savedMode)
+        let created = await session.model.createSnip(content: "New", in: SnipList.inboxID)
+        XCTAssertTrue(created)
+        let untouched = try await old.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(untouched.snips.map(\.content), ["Old copy"])
+    }
 #endif
+
+    func testALibraryThatOpenedAfterAStartupErrorIsReloadedInPlace() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        let session = IOSAppSession(
+            library: library, startupError: "The local copy is unavailable.",
+            cloudSyncSession: SnipSnapCloudSyncSession(
+                synchronize: { .noChange }, enable: { .enabled },
+                activeLibrary: { SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil) },
+                activeRecoveryScope: { nil }
+            )
+        )
+        await session.launch()
+        session.model.selectedSnipID = snip.id
+        await library.setUnreadable(true)
+        await session.model.load()
+        await library.setUnreadable(false)
+
+        await session.foreground()
+
+        XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.model.selectedSnipID, snip.id, "Replacing the library would drop work in progress")
+    }
 
     func testImportFailureReportsRetryWithoutRedundantSync() async {
         let model = IOSAppModel(library: ModelTestLibrary())

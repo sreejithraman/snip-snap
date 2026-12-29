@@ -212,6 +212,7 @@ public final class SyncedContentSettingsModel {
   private let cancelEnableAction: CancelEnableAction?
   private let hasFailedPendingEnable: @MainActor () -> Bool
   private let disableAction: DisableAction?
+  private let isSyncActive: @MainActor () -> Bool
   private let diagnostics: AppDiagnosticRecorder
   private var enableCompletionAction: CompletionAction?
   private var disableCompletionAction: CompletionAction?
@@ -229,6 +230,7 @@ public final class SyncedContentSettingsModel {
     cancelEnableAction: CancelEnableAction? = nil,
     hasFailedPendingEnable: @escaping @MainActor () -> Bool = { false },
     disableAction: DisableAction? = nil,
+    isSyncActive: @escaping @MainActor () -> Bool = { false },
     diagnostics: AppDiagnosticRecorder = AppDiagnosticRecorder.live
   ) {
     status = Status(mode: mode, state: initialState)
@@ -237,6 +239,7 @@ public final class SyncedContentSettingsModel {
     self.cancelEnableAction = cancelEnableAction
     self.hasFailedPendingEnable = hasFailedPendingEnable
     self.disableAction = disableAction
+    self.isSyncActive = isSyncActive
     self.diagnostics = diagnostics
     switch initialState {
     case .failed(let issue): record(issue, operation: "sync.run")
@@ -513,6 +516,16 @@ public final class SyncedContentSettingsModel {
       guard acceptsEnableCompletion(started: started) else { return false }
       status.state = .failed(issueMapper(error))
       return false
+    }
+  }
+
+  /// At launch, an activation file that can't be read looks like sync is off. Once the library
+  /// opens, this shows the sync it uses and keeps any issue. A change in progress sets its own status.
+  public func showActiveSync() {
+    guard mode == .localOnly, !hasUnshownSwitch, isSyncActive() else { return }
+    switch state {
+    case .ready, .failed: status.mode = .iCloudSync
+    case .enabling, .syncing, .disabling: break
     }
   }
 

@@ -300,7 +300,8 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 rootURL: syncModeRootURL,
                 attachmentCacheRootURL: attachmentCacheRootURL,
                 sourceLibrary: library,
-                syncModeStore: assembly.syncModeStore
+                syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable
             )
         } else if usesSimulatedSyncSettings {
             cloudServices = SnipSnapCloudAppAssembly.simulatedServices(
@@ -313,6 +314,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 attachmentCacheRootURL: attachmentCacheRootURL,
                 sourceLibrary: library,
                 syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 containerIdentifier: Bundle.main.object(
                     forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
                 ) as? String
@@ -324,6 +326,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             attachmentCacheRootURL: attachmentCacheRootURL,
             sourceLibrary: library,
             syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable,
             containerIdentifier: Bundle.main.object(
                 forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
             ) as? String
@@ -484,6 +487,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                     try await deviceModel.replaceLibraryIfReadable(
                         try await cloudSyncSession.unreadActiveLibrary()
                     )
+                    syncedContentSettings.showActiveSync()
                 } else {
                     try await deviceModel.reloadIfReadable()
                 }

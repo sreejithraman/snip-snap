@@ -22,6 +22,42 @@ final class SyncedContentSettingsModelTests: XCTestCase {
   }
 
   @MainActor
+  func testARecoveredLibraryShowsItsSyncAfterAFailedEnableAndKeepsTheIssue() async {
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly,
+      enableAction: { throw SnipLibraryError.storeUnavailable },
+      disableAction: { _ in },
+      isSyncActive: { true }
+    )
+    await model.enableICloudSync()
+    XCTAssertEqual(model.state, .failed(.appDataIssue))
+
+    model.showActiveSync()
+
+    XCTAssertEqual(model.mode, .iCloudSync)
+    XCTAssertEqual(model.state, .failed(.appDataIssue))
+    XCTAssertTrue(model.canDisable)
+    model.recordOutstandingSyncRecovered()
+    XCTAssertEqual(model.state, .ready)
+  }
+
+  @MainActor
+  func testShowingActiveSyncDoesNotOvertakeAChangeInProgress() async {
+    let model = SyncedContentSettingsModel(
+      mode: .localOnly, enableAction: { .enabled }, disableAction: { _ in }, isSyncActive: { true })
+    model.setEnableCompletionAction {
+      model.showActiveSync()
+      XCTAssertEqual(model.mode, .localOnly)
+    }
+    model.setDisableCompletionAction { model.showActiveSync() }
+
+    await model.enableICloudSync()
+    XCTAssertEqual(model.mode, .iCloudSync)
+    await model.disableICloudSync(.useCurrentCache)
+    XCTAssertEqual(model.mode, .localOnly)
+  }
+
+  @MainActor
   func testExplicitEnableSwitchesModeOnlyAfterLibraryReplacement() async {
     let calls = DeleteEventRecorder()
     let model = SyncedContentSettingsModel(
