@@ -644,6 +644,186 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     }
   }
 
+  /// An older build can accept another device's edit beside the archive and the older deletion.
+  func testAQueuedDeleteFromAnOlderBuildLosesToTheEditAcceptedBesideItsArchive() async throws {
+    for kind: CloudEntityKind in [.snip, .list] {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let reference = try await fixture.reference(kind)
+      try await fixture.queueDelete(of: reference)
+      let archive = try await fixture.archiveUndecodable(reference)
+      try await fixture.changeServer(archive)
+      try await fixture.acceptServerVersion(archive.identity)
+      try await fixture.recover()
+
+      let remote = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(archive.identity))
+      XCTAssertNotNil(remote, "\(kind)")
+      let hasLocal = try await fixture.hasLocal(reference)
+      XCTAssertTrue(hasLocal, "\(kind)")
+      let pendingDeletes = try await fixture.stored().pendingDeletes
+      XCTAssertEqual(pendingDeletes, [], "\(kind)")
+    }
+  }
+
+  /// The bytes hold a record, but not one this item can use.
+  func testARecordWithUnusableContentRecoversOnTheFirstTry() async throws {
+    for kind: CloudEntityKind in [.snip, .list] {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let reference = try await fixture.reference(kind)
+      let stored = try await fixture.stored()
+      let accepted = try XCTUnwrap(stored.readyEntities.first { $0.reference == reference })
+      let value = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(accepted.identity))
+      let server = try XCTUnwrap(value)
+      let draft = CloudRecordDraft(id: server.id, recordType: "List", schemaVersion: server.schemaVersion,
+        routingFields: [:], encryptedFields: [:])
+      let bytes = try CloudKitRecordMapper.snapshot(CloudKitRecordMapper.record(for: draft)).shadow.data
+      let archive = try await fixture.archiveUndecodable(reference, bytes: bytes)
+      let held = try await fixture.store.outboundAdmission()
+      XCTAssertTrue(held.blockedRecordIDs.contains(server.id), "\(kind)")
+      try await fixture.recover()
+      let recovered = try await fixture.stored()
+      XCTAssertEqual(recovered.quarantines.map(\.key), [archive.corruptShadowResolutionMarker.key], "\(kind)")
+      XCTAssertEqual(recovered.conflicts.map(\.reference), [], "\(kind)")
+      let hasLocal = try await fixture.hasLocal(reference)
+      XCTAssertTrue(hasLocal, "\(kind)")
+      let issue = try await fixture.store.unresolvedSyncIssue()
+      XCTAssertNil(issue, "\(kind)")
+    }
+  }
+
+  func testAConflictingSendOfAnUndecodableRecordKeepsTheOtherDevicesEdit() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    try await fixture.queueDelete(of: reference)
+    let outbound = try await fixture.store.pendingChanges()
+    let identity = try await fixture.damageAcceptedRecord(reference)
+    try await fixture.changeServer(reference, identity: identity)
+    let id = CloudFullSyncPersistence.recordID(identity)
+    let value = await fixture.server.fullSnapshot(for: id)
+    let sent = CloudSentBatch(id: UUID(), items: [.conflict(id, server: try XCTUnwrap(value))], engineState: nil)
+    await XCTAssertThrowsErrorAsync { try await fixture.store.stage(.sent(sent), outbound: outbound) }
+    try await fixture.store.stage(.sent(sent), outbound: outbound)
+    try await fixture.store.applyStaged(sent.id)
+    try await fixture.recover()
+
+    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips.first { $0.id == reference.domainID }?.content, "changed remotely")
+    let remote = await fixture.server.fullSnapshot(for: id)
+    XCTAssertNotNil(remote)
+  }
+
+  func testAMalformedSendIsStillRecordedBesideAnUndecodableRecord() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    try await fixture.queueDelete(of: reference)
+    let outbound = try await fixture.store.pendingChanges()
+    try await fixture.damageAcceptedRecord(reference)
+    let sent = CloudSentBatch(id: UUID(), items: [.unknownItem(.list(UUID(), in: fixture.zone))], engineState: nil)
+    await XCTAssertThrowsErrorAsync { try await fixture.store.stage(.sent(sent), outbound: outbound) }
+    let events = try await fixture.library.cloudFullRecoveryEvents(namespaceKey: fixture.namespace.namespaceKey)
+    XCTAssertEqual(events.map(\.kind), [.malformedSentBatch])
+  }
+
+  func testDamageFoundWhileReplanningAStagedFetchDoesNotStopSync() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    let stored = try await fixture.stored()
+    let identity = try XCTUnwrap(stored.readyEntities.first { $0.reference == reference }).identity
+    try await fixture.changeServer(reference, identity: identity)
+    let value = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(identity))
+    let fetched = CloudFetchedBatch(id: UUID(), items: [.record(try XCTUnwrap(value))], engineState: nil)
+    try await fixture.store.stage(.fetched(fetched))
+    try await fixture.edit(reference, to: "edited here")
+    try await fixture.damageAcceptedRecord(reference)
+    await XCTAssertThrowsErrorAsync { try await fixture.store.applyStaged(fetched.id) }
+    try await fixture.recover()
+
+    let staged = try await fixture.store.stagedBatches()
+    XCTAssertEqual(staged.map(\.batchID), [])
+    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips.first { $0.id == reference.domainID }?.content, "changed remotely")
+    let conflicts = try await fixture.stored().conflicts
+    XCTAssertEqual(conflicts.map(\.reference), [reference])
+  }
+
+  /// The second recovery meets the same iCloud version with other text here.
+  func testASecondRecoveryAtTheSameICloudVersionAddsItsOwnReview() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    for content in ["first edit", "second edit"] {
+      try await fixture.edit(reference, to: content)
+      _ = try await fixture.archiveUndecodable(reference)
+      try await fixture.recover()
+    }
+    let conflicts = try await fixture.stored().conflicts
+    let payloads = try conflicts.map {
+      try JSONDecoder().decode(CloudSnipConflictPayload.self, from: $0.payload)
+    }
+    XCTAssertEqual(Set(payloads.map(\.local.text)), ["first edit", "second edit"])
+    let staged = try await fixture.store.stagedBatches()
+    XCTAssertEqual(staged.map(\.batchID), [])
+  }
+
+  /// iCloud reports the deletion, and the recovery meets the missing record again: in a later
+  /// batch of the same fetch, or after a relaunch.
+  func testARestoredSnipKeepsItsIDWhenRecoveryRepeats() async throws {
+    for readable in [false, true] {
+      for relaunches in [false, true] {
+        let label = "readable=\(readable) relaunches=\(relaunches)"
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let reference = try await fixture.reference(.snip)
+        let before = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+        let snip = try XCTUnwrap(before.snips.first { $0.id == reference.domainID })
+        try await fixture.queueDelete(of: reference)
+        _ = try await fixture.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+        let archive = readable
+          ? try await fixture.quarantineAcceptedRecord() : try await fixture.archiveUndecodable(reference)
+        try await fixture.changeServer(archive, delete: true)
+        try await prepareFreshEngine(fixture.store)
+        let deletion = CloudFetchedBatch(id: UUID(),
+          items: [.deleted(CloudFullSyncPersistence.recordID(archive.identity))],
+          engineState: CloudEngineStateEnvelope(namespace: fixture.namespace,
+            serialization: Data("partial".utf8), requiresInitialFetch: true), isInitialFetch: true)
+        try await fixture.store.stage(.fetched(deletion))
+        try await fixture.store.applyStaged(deletion.id)
+        if relaunches { try await prepareFreshEngine(fixture.reopenedStore()) }
+        try await fixture.applyCleanCompletion()
+
+        let after = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(after.snips.map(\.id), [snip.id], label)
+        let stored = try await fixture.stored()
+        XCTAssertEqual(stored.pendingDeletes, [], label)
+        XCTAssertEqual(stored.quarantines.map(\.key), [archive.corruptShadowResolutionMarker.key], label)
+        let pending = try await fixture.store.pendingChanges()
+        XCTAssertEqual(pending.operations.map(\.id), [CloudFullSyncPersistence.recordID(archive.identity)], label)
+      }
+    }
+  }
+
+  func testSettingARecordAsideDropsWorkTheRunningEngineStillHolds() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    let transport = AutomaticSyncTransportProbe()
+    let coordinator = CloudFullSyncCoordinator(store: fixture.store, transport: transport)
+    try await fixture.queueDelete(of: reference)
+    try await coordinator.prepareAutomaticSync()
+    try await fixture.damageAcceptedRecord(reference)
+    await XCTAssertThrowsErrorAsync { try await coordinator.prepareAutomaticSync() }
+    let resets = await transport.resetCount()
+    XCTAssertEqual(resets, 1)
+    try await coordinator.prepareAutomaticSync()
+    let states = await transport.startedEngineStates()
+    XCTAssertEqual(states.count, 2)
+    XCTAssertNil(states.last ?? nil, "recovery needs a fetch of everything")
+  }
+
   func testAnUndecodableSnipGoneHereAndInICloudSettlesWithoutACopy() async throws {
     for kind: CloudEntityKind in [.snip, .list] {
       let fixture = try await Fixture()
@@ -1448,19 +1628,23 @@ private struct Fixture {
   }
 
   @discardableResult
-  func damageAcceptedRecord(_ reference: CloudEntityReference) async throws -> CloudTextStorageIdentity {
+  func damageAcceptedRecord(
+    _ reference: CloudEntityReference, bytes: Data = Data("broken shadow".utf8)
+  ) async throws -> CloudTextStorageIdentity {
     let context = try self.context()
     let id = reference.domainID
     let record = try XCTUnwrap(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
       predicate: #Predicate { $0.domainID == id })).first)
-    record.shadowData = Data("broken shadow".utf8)
+    record.shadowData = bytes
     try context.save()
     return record.identity
   }
 
   /// Damages the accepted record and lets a plan find it and set it aside.
-  func archiveUndecodable(_ reference: CloudEntityReference) async throws -> CloudStoredQuarantine {
-    try await damageAcceptedRecord(reference)
+  func archiveUndecodable(
+    _ reference: CloudEntityReference, bytes: Data = Data("broken shadow".utf8)
+  ) async throws -> CloudStoredQuarantine {
+    try await damageAcceptedRecord(reference, bytes: bytes)
     do {
       _ = try await store.pendingChanges()
       XCTFail("Expected the damaged record to be reported")
@@ -1490,6 +1674,24 @@ private struct Fixture {
         encryptedFields: fields, base: current.shadow))
     }
     _ = try await server.send(CloudOutboundBatch(operations: [operation]), failures: [:])
+  }
+
+  /// Stores the current iCloud version as accepted, as an older build did beside an archive.
+  func acceptServerVersion(_ identity: CloudTextStorageIdentity) async throws {
+    let value = await server.fullSnapshot(for: CloudFullSyncPersistence.recordID(identity))
+    let snapshot = try XCTUnwrap(value)
+    let accepted = snapshot.recordType == "Snip"
+      ? try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.snip(from: snapshot), snapshot: snapshot)
+      : try CloudFullBatchPlanner.acceptedInput(CloudFullRecordCodec.list(from: snapshot), snapshot: snapshot)
+    let context = try self.context()
+    context.insert(StoredCloudEntityRecord(namespaceKey: namespace.namespaceKey.rawValue,
+      value: accepted, isDeferred: false))
+    try context.save()
+  }
+
+  func edit(_ reference: CloudEntityReference, to content: String) async throws {
+    _ = try await library.perform(.update(id: reference.domainID, content: content,
+      attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()), sortedBy: .manual)
   }
 
   func recover() async throws {
