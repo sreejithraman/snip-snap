@@ -86,23 +86,78 @@ extension CloudAttachmentTransferTests {
     try await assertFiles(["original.txt": "original payload", "new.txt": "new payload"], on: [creator, peer])
   }
 
-  func testAFileTheOtherDeviceRemovedStaysRemoved() async throws {
-    for planned in [false, true] {
-      let label = "planned=\(planned)"
-      let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
-      defer { try? FileManager.default.removeItem(at: creator.root) }
-      try await settleFiles(creator, label)
-      let peer = try await makePeer(of: creator)
-      try await deleteSnip(on: creator)
-      if planned { _ = try await creator.store.pendingChanges() }
+  func testAFileTheOtherDeviceRemovedStaysRemovedAfterAnUnplannedDelete() async throws {
+    try await assertRemovedElsewhereStaysRemoved(planned: false)
+  }
+
+  func testAFileTheOtherDeviceRemovedStaysRemovedAfterAPlannedDelete() async throws {
+    try await assertRemovedElsewhereStaysRemoved(planned: true)
+  }
+
+  func testAFileTheOtherDeviceRemovedStaysRemovedAfterItsLocalCopyIsGone() async throws {
+    try await assertRemovedElsewhereStaysRemoved(planned: false, losesLocalCopy: true)
+  }
+
+  /// The edit brings the snip back first, and the removal arrives later.
+  func testAFileTheOtherDeviceRemovesLaterGoesAway() async throws {
+    try await assertRemovedElsewhereStaysRemoved(planned: false, removalArrivesLater: true)
+  }
+
+  func testAFileTheOtherDeviceRemovesLaterGoesAwayAfterItsLocalCopyIsGone() async throws {
+    try await assertRemovedElsewhereStaysRemoved(planned: false, losesLocalCopy: true, removalArrivesLater: true)
+  }
+
+  // Probes: a file removed here, then its snip deleted here, before the other device's edit arrives.
+  func testProbeRemovedHereByCreatorUnplanned() async throws { try await probeRemovedHere(onCreator: true, plans: false) }
+  func testProbeRemovedHereByCreatorPlanned() async throws { try await probeRemovedHere(onCreator: true, plans: true) }
+  func testProbeRemovedHereByPeerUnplanned() async throws { try await probeRemovedHere(onCreator: false, plans: false) }
+  func testProbeRemovedHereByPeerPlanned() async throws { try await probeRemovedHere(onCreator: false, plans: true) }
+
+  private func probeRemovedHere(onCreator: Bool, plans: Bool) async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await settleFiles(creator)
+    let peer = try await makePeer(of: creator)
+    let (device, other) = onCreator ? (creator, peer) : (peer, creator)
+    let local = try await device.library.checkedSnapshot(sortedBy: .manual)
+    let kept = try XCTUnwrap(local.snips.first?.attachments.first { $0.fileName == "second.txt" })
+    try await keepAttachments([kept.id], ofSnip: device.snipID, in: device.library)
+    if plans { _ = try await device.store.pendingChanges() }
+    try await deleteSnip(on: device)
+    if plans { _ = try await device.store.pendingChanges() }
+    try await editElsewhere(on: other)
+    for client in [device, other, device, other] { try await settleFiles(client) }
+    for client in [device, other] {
+      let contents = try await fileContents(on: client)
+      print("W22PROBE onCreator=\(onCreator) plans=\(plans) files=\(contents.keys.sorted())")
+    }
+  }
+
+  private func assertRemovedElsewhereStaysRemoved(
+    planned: Bool, losesLocalCopy: Bool = false, removalArrivesLater: Bool = false, line: UInt = #line
+  ) async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["first", "second"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await settleFiles(creator, line: line)
+    let peer = try await makePeer(of: creator)
+    try await deleteSnip(on: creator)
+    if losesLocalCopy { try await endUndo(on: creator) }
+    if planned { _ = try await creator.store.pendingChanges() }
+    let removeFirst = {
       let local = try await peer.library.checkedSnapshot(sortedBy: .manual)
       let kept = try XCTUnwrap(local.snips.first?.attachments.first { $0.fileName == "second.txt" })
-      try await keepAttachments([kept.id], ofSnip: peer.snipID, in: peer.library)
-      try await editElsewhere(on: peer, label)
-      for client in [creator, peer, creator, peer] { try await settleFiles(client, label) }
-
-      try await assertFiles(["second.txt": "second payload"], on: [creator, peer], label)
+      try await self.keepAttachments([kept.id], ofSnip: peer.snipID, in: peer.library)
     }
+    if !removalArrivesLater { try await removeFirst() }
+    try await editElsewhere(on: peer)
+    if removalArrivesLater {
+      try await settleFiles(creator, line: line)
+      try await removeFirst()
+      try await settleFiles(peer, line: line)
+    }
+    for client in [creator, peer, creator, peer] { try await settleFiles(client, line: line) }
+
+    try await assertFiles(["second.txt": "second payload"], on: [creator, peer], line: line)
   }
 
   private func assertFileSurvives(
