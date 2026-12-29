@@ -7,7 +7,7 @@ extension SwiftDataSnipLibrary {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    let context = try libraryContext(container: container)
+    let context = try libraryContext(container: container, reading: [StoredCloudStagedBatch.self])
     do {
       try Self.requireNoCloudReset(context: context, checkEnrollment: false)
       return false

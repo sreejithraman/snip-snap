@@ -5,8 +5,8 @@ import SwiftData
 
 /// Damage that makes a store's rows unsafe to match by ID, or to read at all.
 enum StoredRowDamage: Equatable {
-  /// SwiftData crashes when it reads a missing UUID from one of these entities.
-  case missingID(entities: Set<String>)
+  /// SwiftData crashes when it reads a missing UUID.
+  case missingID
   /// Reads leave out a row whose required text is missing, so a snip, list, file or pending review
   /// looks deleted.
   case missingItem
@@ -25,10 +25,7 @@ extension StoredLibraryReader {
         try Self.hasRow($0, missingAnyOf: Self.requiredValues(of: $0), in: context)
       }
       if !incomplete.isEmpty {
-        let withoutID = try incomplete.filter {
-          try Self.hasRow($0, missingAnyOf: Self.requiredValues(of: $0, type: .UUIDAttributeType), in: context)
-        }
-        if !withoutID.isEmpty { return .missingID(entities: Set(withoutID.compactMap(\.name))) }
+        if try incomplete.contains(where: { try Self.missesUUID($0, in: context) }) { return .missingID }
         let items = Set([
           Schema.entityName(for: StoredSnipRecord.self), Schema.entityName(for: StoredListRecord.self),
           Schema.entityName(for: StoredAttachmentRecord.self),
@@ -55,6 +52,21 @@ extension StoredLibraryReader {
       }
       return nil
     }
+  }
+
+  /// Checks only these entities for a missing UUID. The caller holds the store lock.
+  func missesUUID(in names: Set<String>) throws -> Bool {
+    try read { context in
+      try (Self.model?.entities ?? []).contains {
+        try names.contains($0.name ?? "") && Self.missesUUID($0, in: context)
+      }
+    }
+  }
+
+  private static func missesUUID(
+    _ entity: NSEntityDescription, in context: NSManagedObjectContext
+  ) throws -> Bool {
+    try hasRow(entity, missingAnyOf: requiredValues(of: entity, type: .UUIDAttributeType), in: context)
   }
 
   static func uniqueKeys(of entity: NSEntityDescription) -> [String] {
@@ -151,16 +163,29 @@ extension SwiftDataSnipLibrary {
   /// A context for changing the library. Repeated rows in the sync tables can't harm that, so it
   /// still works. The caller holds the store lock.
   ///
-  /// `records` names everything the caller reads, so that opening a file still works when only
-  /// another table is damaged. Without it, a missing UUID in any table is refused.
+  /// `records` are the ones the caller reads as SwiftData objects without knowing that they have
+  /// their UUIDs. Only those are checked, so an edit stays fast in a large library and damage in
+  /// another table doesn't stop it. Without `records`, a missing UUID in any table is refused.
   func libraryContext(
     container: ModelContainer, reading records: [any PersistentModel.Type]? = nil
   ) throws -> ModelContext {
     // The read that follows reports a store that can't be read.
-    if case .missingID(let entities)? = try? rowDamage(container: container),
-      records.map({ !entities.isDisjoint(with: $0.map { Schema.entityName(for: $0) }) }) ?? true
-    { throw SnipLibraryError.invalidStore }
+    if let records {
+      do {
+        try requireUUIDs(in: records, container: container)
+      } catch SnipLibraryError.storeUnavailable {}
+    } else if (try? rowDamage(container: container)) == .missingID {
+      throw SnipLibraryError.invalidStore
+    }
     return Self.makeContext(container: container)
+  }
+
+  func requireUUIDs(in records: [any PersistentModel.Type], container: ModelContainer) throws {
+    guard reuse?.cache.hasIntactRows(at: reuse?.revision()) != true else { return }
+    let names = Set(records.map { Schema.entityName(for: $0) })
+    guard try !checkRows(container: container, { try $0.missesUUID(in: names) }) else {
+      throw SnipLibraryError.invalidStore
+    }
   }
 
   /// A context for copying the library elsewhere, such as when turning sync on or off. An item that
@@ -181,26 +206,31 @@ extension SwiftDataSnipLibrary {
     if wasChecked { reuse?.cache.keepIntactRows(at: reuse?.revision()) }
   }
 
-  /// Throws if the store can't be checked.
   private func rowDamage(container: ModelContainer) throws -> StoredRowDamage? {
     let revision = reuse?.revision()
     if reuse?.cache.hasIntactRows(at: revision) == true { return nil }
     SnipStoreUse.observer?(.rowCheck)
-    let damage: StoredRowDamage?
+    let damage = try checkRows(container: container) { try $0.rowDamage() }
+    if damage == nil { reuse?.cache.keepIntactRows(at: revision) }
+    return damage
+  }
+
+  /// Throws `storeUnavailable` if the store can't be checked.
+  private func checkRows<Value>(
+    container: ModelContainer, _ check: (StoredLibraryReader) throws -> Value
+  ) throws -> Value {
     do {
       let current = try reader ?? StoredLibraryReader(container: container)
       reader = current
-      damage = try current.rowDamage()
+      return try check(current)
     } catch {
       // The kept reader can be the problem, so ask a new one before giving up.
       do {
-        damage = try StoredLibraryReader(container: container).rowDamage()
+        return try check(StoredLibraryReader(container: container))
       } catch {
         diagnostics.record(.failure(operation: "library.row_check", error: error, visibility: .background))
         throw SnipLibraryError.storeUnavailable
       }
     }
-    if damage == nil { reuse?.cache.keepIntactRows(at: revision) }
-    return damage
   }
 }

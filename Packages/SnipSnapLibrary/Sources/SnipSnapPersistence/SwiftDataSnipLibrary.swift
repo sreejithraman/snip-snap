@@ -305,7 +305,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       reader = nil
       diagnostics.record(
         .failure(operation: "library.fast_read", error: error, visibility: .background))
-      if case .missingID? = try? StoredLibraryReader(container: container).rowDamage() {
+      if (try? StoredLibraryReader(container: container).rowDamage()) == .missingID {
         throw SnipLibraryError.invalidStore
       }
       return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)
@@ -513,7 +513,11 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         snapshot: makeSnapshot(state: loaded.state, sortedBy: sortMode), outcome: .none
       )
     }
-    let context = try libraryContext(container: container)
+    // The read above refuses a missing ID in every other table a change uses.
+    let context = try libraryContext(container: container, reading: [
+      StoredLibraryMetadataRecord.self, StoredCloudStagedBatch.self,
+      StoredCloudAttachmentPublication.self,
+    ])
     try requireContentWritesAllowed(context: context)
     knownAttachmentPaths.merge(
       loaded.rows.attachments.map { ($0.id, $0.relativePath) },

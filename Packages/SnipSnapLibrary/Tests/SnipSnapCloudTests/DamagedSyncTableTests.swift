@@ -143,10 +143,9 @@ extension CloudAttachmentTransferTests {
           in: SnipRecoveryScope(client.namespace.namespaceKey.rawValue))
         let exported = try await client.library.archive()
         XCTAssertEqual(exported.snips, shown.snips, "\(table) \(id): export")
-        // SwiftData crashes on a missing UUID, so edits stop too. A row without its text ID can't
-        // be read, but the snips can.
+        // SwiftData crashes on a missing UUID, so an edit that reads that table stops too.
         let delete = { _ = try await client.library.perform(.delete(ids: [client.snipID]), sortedBy: .manual) }
-        if table.uuids.contains(id) {
+        if table.uuids.contains(id), [.staged, .publication].contains(table) {
           try await assertRefused(client, "\(table) \(id): edit", delete)
         } else {
           try await delete()
@@ -371,6 +370,27 @@ extension CloudAttachmentTransferTests {
       }
     }
     XCTAssertEqual(checks.withLock { $0 }, 1)
+  }
+
+  /// The app opens the library again for each edit, which forgets what was checked.
+  func testEditsDoNotCheckTheWholeStore() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("EditChecks-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    let library = try await persistence.activeLibrary()
+    let checks = Mutex(0)
+    try await SnipStoreUse.$observer.withValue({ use in
+      if use == .rowCheck { checks.withLock { $0 += 1 } }
+    }) {
+      for text in ["one", "two", "three"] {
+        _ = try await library.perform(.add(
+          content: text, origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+          attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+      }
+    }
+    XCTAssertEqual(checks.withLock { $0 }, 0)
+    let shown = try await library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(shown.snips.count, 3)
   }
 
   /// The command-line tool, another copy of the app or an older version can write to a store this

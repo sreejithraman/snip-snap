@@ -43,6 +43,9 @@ extension SwiftDataSnipLibrary {
   ) throws -> [Snip] {
     // Without sync, nothing else can delete a file.
     guard try context.fetchCount(FetchDescriptor<StoredCloudFullEnrollment>()) > 0 else { return deleted }
+    guard let container else { throw SnipLibraryError.storeUnavailable }
+    try requireUUIDs(
+      in: [StoredCloudPendingDelete.self, StoredCloudEntityRecord.self], container: container)
     let present = Dictionary(snips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let livePaths = Dictionary(
       snips.flatMap(\.attachments).map { ($0.id, $0.relativePath) }, uniquingKeysWith: { first, _ in first })
