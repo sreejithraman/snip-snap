@@ -17,7 +17,10 @@ Undo does not survive an app restart and does not cover edits, moves, imports,
 list changes, or sync work. Done Undo uses guarded inverse edits. It skips snips
 changed or deleted since the action and cannot modify a replacement store.
 Deletion remains safe during its short restore window because the app retains
-the deleted snips and attachments until the user acts or the snackbar ends.
+the deleted snips and attachments until the user acts or the snackbar ends. On
+Mac, a second copy of the app switches to the open one instead of opening the
+library, so it can't remove those files. An older version opened second still can,
+and so can any copy if the library's lock file can't be used.
 
 The default Undo window is six seconds. Hover, keyboard focus, and assistive
 access keep an actionable snackbar available while it is being used. Ordinary

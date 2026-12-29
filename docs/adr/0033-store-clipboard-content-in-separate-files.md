@@ -70,8 +70,9 @@ as complete.
 ## Writers
 
 Only the Mac app and the iOS app write history. The command-line tool asks the
-running app. Two copies of the Mac app can run at once, so a Mac save holds a
-file lock from its read to its last removal. This also stops one copy from
+running app. A second copy of the Mac app switches to the open one instead of
+opening the library. An older version still can, and so can any copy if the
+library's lock file can't be used. So a Mac save holds a file lock from its read to its last removal. This also stops one copy from
 undoing the other's change, which the single file allowed. iOS history is in the
 App Group, where a file lock can end the app
 ([ADR 0031](0031-keep-ios-locks-out-of-the-app-group.md)), and one app process
