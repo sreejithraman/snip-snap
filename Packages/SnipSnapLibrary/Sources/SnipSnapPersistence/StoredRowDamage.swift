@@ -45,7 +45,9 @@ extension StoredLibraryReader {
       for entity in entities where entity.name != events {
         var keys = Self.uniqueKeys(of: entity).map { [$0] }
         if entity.name == links { keys.append(["snipID", "attachmentID"]) }
-        if try keys.contains(where: { try Self.repeats($0, of: entity, in: context) }) { return .repeatedID }
+        if try keys.contains(where: {
+          try !Self.repeatedRows($0, of: entity, limit: 1, in: context).isEmpty
+        }) { return .repeatedID }
       }
       return nil
     }
@@ -105,9 +107,10 @@ extension StoredLibraryReader {
     return count > 0
   }
 
-  static func repeats(
-    _ keys: [String], of entity: NSEntityDescription, in context: NSManagedObjectContext
-  ) throws -> Bool {
+  /// The values of `keys` that more than one row has.
+  static func repeatedRows(
+    _ keys: [String], of entity: NSEntityDescription, limit: Int = 0, in context: NSManagedObjectContext
+  ) throws -> [NSDictionary] {
     let count = NSExpressionDescription()
     count.name = "rowCount"
     count.expression = NSExpression(forFunction: "count:", arguments: [NSExpression(forKeyPath: keys[0])])
@@ -116,7 +119,8 @@ extension StoredLibraryReader {
     request.propertiesToFetch = keys as [Any] + [count]
     request.propertiesToGroupBy = keys
     request.havingPredicate = NSPredicate(format: "%@ > 1", NSExpression(forVariable: "rowCount"))
-    return try !context.fetch(request).isEmpty
+    request.fetchLimit = limit
+    return try context.fetch(request)
   }
 
   private static func keyRequest(_ entity: NSEntityDescription) throws -> NSFetchRequest<NSDictionary> {
