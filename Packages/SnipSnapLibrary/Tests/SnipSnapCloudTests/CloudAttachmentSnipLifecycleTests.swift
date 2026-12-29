@@ -72,7 +72,7 @@ extension CloudAttachmentTransferTests {
     let deletion = try await creator.sync.sendPendingUntilSettled()
     XCTAssertTrue(deletion.settled)
     let fetched = try await peer.transport.fetch(scope: .zones([
-      CloudZoneID(name: "data", ownerName: "owner")
+      Self.dataZone
     ]))
     try await peer.store.stage(.fetched(fetched))
 
@@ -368,7 +368,7 @@ extension CloudAttachmentTransferTests {
         .place(ids: [editor.snipID], in: list.id, before: nil, basedOn: .manual), sortedBy: .manual)
       // E's snip reaches iCloud before its new list does.
       let plan = try await editor.store.pendingChanges()
-      let snipRecordID = CloudRecordID.snip(editor.snipID, in: CloudZoneID(name: "data", ownerName: "owner"))
+      let snipRecordID = CloudRecordID.snip(editor.snipID, in: Self.dataZone)
       let snipOnly = try await editor.transport.send(CloudOutboundBatch(
         operations: plan.operations.filter { $0.id == snipRecordID }))
       try await editor.transport.confirmApplied(snipOnly.id)

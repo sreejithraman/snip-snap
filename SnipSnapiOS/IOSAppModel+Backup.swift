@@ -62,6 +62,7 @@ extension IOSAppModel {
                 return try await applyBackupImport(preview.id, sortedBy: .chronological)
             }
             presentImportedBackup(imported)
+            scheduleCloudSync()
         } catch {
             await discardBackupImport(preview.id)
             if !(error is CancellationError) {

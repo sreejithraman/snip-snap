@@ -649,7 +649,9 @@ final class AppModel: ObservableObject {
             closeInlineEditor()
         }
         let previousListIDs = Set(lists.map(\.id))
-        await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+        if await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode) {
+            scheduleCloudSync()
+        }
         let recovery = await session.refreshRecovery()
         if self.recoveryScope != recoveryScope { clearFailure(for: Self.recoveryChoice) }
         self.recoveryScope = recoveryScope
@@ -1177,7 +1179,11 @@ final class AppModel: ObservableObject {
     }
 
     func showSnackbar(_ snackbar: AppToast) {
+        let replaced = toast
         snackbarAndErrors.show(snackbar)
+        guard let replaced, replaced.action == .undoDelete, replaced.id != snackbar.id,
+              !snackbarAndErrors.retainsUndo(replaced.id) else { return }
+        stopHoldingDeletion(token: replaced.id)
     }
 
     func showSnackbarUnlessActionable(_ snackbar: AppToast) {

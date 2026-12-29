@@ -131,6 +131,32 @@ final class IOSLibrarySessionsTests: IOSModelTestCase {
         XCTAssertNil(sessions.active.model.toast)
     }
 
+    /// A delete can wait for Retry Undo without a time limit because switching back still offers it.
+    func testRetryUndoIsStillThereAfterSwitchingAccountsAndBack() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = LibraryAccounts(testRootURL: root)
+        let snip = Snip(content: "Deleted", origin: .quickEntry)
+        let device = try deviceSession(library: ModelTestLibrary(snips: [snip], failsRestoreOnce: true))
+        let sessions = IOSLibrarySessions(device: device, accounts: accounts)
+        await device.model.load()
+        _ = await device.model.deleteSavedSnips(ids: [snip.id])
+        let undo = try XCTUnwrap(device.model.toast)
+        device.model.closeSnackbar(undo)
+        await device.model.performToastActionNow(undo)
+        let failure = try XCTUnwrap(device.model.failure)
+        XCTAssertTrue(device.model.canRetryFailure(failure))
+
+        _ = try await addWork(to: accounts)
+        XCTAssertFalse(sessions.active === device)
+        accounts.select(nil)
+
+        XCTAssertTrue(sessions.active === device)
+        XCTAssertTrue(device.model.canRetryFailure(failure))
+        await device.model.retryPendingUndoNow(failure)
+        XCTAssertEqual(device.model.snips.map(\.id), [snip.id])
+    }
+
     func testEnablingSyncForTheSameAccountKeepsItsUnsavedEdit() async throws {
         let original = Snip(content: "Original", origin: .quickEntry)
         let library = ModelTestLibrary(snips: [original])

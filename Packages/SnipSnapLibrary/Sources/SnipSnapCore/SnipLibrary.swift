@@ -467,6 +467,14 @@ public protocol SnipLibrary: Sendable {
         decide: @escaping SnipLibraryDecision
     ) async throws -> SnipLibraryCommandResult
 
+    /// Call before deleting snips that `undo` can bring back. While it's open, sync doesn't delete
+    /// a snip from iCloud if a file of it is only there.
+    func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) async
+
+    /// Lets sync send the deletes held for `undo`. Returns whether any was waiting, so the caller
+    /// can start a sync.
+    func releaseDeletes(for undo: UUID) async -> Bool
+
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
 
     func previewTransferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot
@@ -582,6 +590,10 @@ public extension SnipLibrary {
         }
         return result
     }
+
+    func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) async {}
+
+    func releaseDeletes(for undo: UUID) async -> Bool { false }
 
     func transferSnapshot(revision: UInt64) async throws -> SnipLibraryTransferSnapshot {
         throw SnipLibraryError.transferUnsupported

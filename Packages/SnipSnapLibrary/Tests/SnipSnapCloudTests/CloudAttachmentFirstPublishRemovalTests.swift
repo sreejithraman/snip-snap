@@ -473,7 +473,7 @@ extension CloudAttachmentTransferTests {
     XCTAssertNotNil(persistedState, "The relaunch must restore the persisted fetch cursors.")
     try await relaunched.transport.start(state: persistedState)
     let fetched = try await relaunched.transport.fetch(scope: .zones([
-      CloudZoneID(name: "data", ownerName: "owner")
+      Self.dataZone
     ]))
     XCTAssertTrue(fetched.items.contains(where: { item in
       if case .deleted(let id) = item { id == metadataID } else { false }

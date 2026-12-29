@@ -22,6 +22,13 @@ Mac, a second copy of the app switches to the open one instead of opening the
 library, so it can't remove those files. An older version opened second still can,
 and so can any copy if the library's lock file can't be used.
 
+When a deleted snip has an attachment whose only good copy is in iCloud, sync
+holds back that snip's deletion until its Undo ends, because iCloud can't return
+an attachment it has deleted. Other work keeps syncing. The hold is kept in
+memory, so a relaunch sends the deletion. While **Retry Undo** is available the
+hold has no time limit. Turning sync off sends held deletions first when iCloud
+can be reached. If that fails, sync stays on and they keep waiting.
+
 The default Undo window is six seconds. Hover, keyboard focus, and assistive
 access keep an actionable snackbar available while it is being used. Ordinary
 confirmations last three seconds. A failed inverse write retains its token for

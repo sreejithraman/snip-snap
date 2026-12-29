@@ -418,6 +418,44 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     }
   }
 
+  /// Undo doesn't carry over to the local library, so this is the last chance to send the deletes
+  /// that wait for it. If that fails, sync stays on and they go on waiting.
+  private func sendHeldDeletes(
+    with coordinator: CloudCollectionCoordinator, in namespace: CloudSyncNamespace,
+    persistence: SwiftDataSyncModePersistence
+  ) async throws -> CloudCollectionStatus? {
+    guard persistence.hasHeldDeletes,
+      try await canCopyToLocalLibrary(namespace, persistence: persistence)
+    else { return nil }
+    persistence.pauseHeldDeletes(true)
+    do {
+      let status = try await coordinator.synchronize()
+      persistence.pauseHeldDeletes(false)
+      return status
+    } catch {
+      persistence.pauseHeldDeletes(false)
+      // The engine keeps what it couldn't send until a new plan replaces it.
+      try? await scheduleAutomaticSync(requestsFetch: false)
+      throw error
+    }
+  }
+
+  /// Turning sync off refuses a library with an unsettled review or failure.
+  private func canCopyToLocalLibrary(
+    _ namespace: CloudSyncNamespace, persistence: SwiftDataSyncModePersistence
+  ) async throws -> Bool {
+    let descriptor = try cachedDescriptor(for: namespace.binding)
+    let storeID = try await persistence.snapshot().activeStore.id
+    let library = try await persistence.libraryForTransition(storeID: storeID)
+    let evidence = try await CloudFullSyncPersistence(
+      library: library, namespace: namespace, dataZone: descriptor.metadataZone,
+      payloadZone: descriptor.payloadZone
+    ).enrollmentEvidence()
+    let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
+    let recovery = try await library.recoverySnapshot(in: scope)
+    return evidence.isActive && evidence.retryableEventKeys.isEmpty && recovery.needsAttentionCount == 0
+  }
+
   private func disableICloudSync(
     _ choice: SyncedContentDisableChoice, persistence: SwiftDataSyncModePersistence
   ) async throws {
@@ -431,7 +469,13 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       case .refreshThenCopy:
         guard let coordinator = try await activeCollectionCoordinator() else { return }
         let status = try await Self.$refreshingForLocalCopy.withValue(true) {
-          try await coordinator.synchronize()
+          let status = try await coordinator.synchronize()
+          switch status {
+          case .on(let refreshed), .settled(let refreshed):
+            return try await sendHeldDeletes(
+              with: coordinator, in: refreshed, persistence: persistence) ?? status
+          case .scheduled, .requiresEnable, .purged: return status
+          }
         }
         switch status {
         case .on(let refreshed), .settled(let refreshed):

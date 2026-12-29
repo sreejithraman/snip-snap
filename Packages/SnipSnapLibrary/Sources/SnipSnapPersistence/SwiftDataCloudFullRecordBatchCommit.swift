@@ -372,10 +372,11 @@ extension SwiftDataSnipLibrary {
             item.localPrecondition == .requireMissing
           } else { false }
           let deferredMutation = plannedDeferredMutation.map {
-            let materialized = $0.wasMaterializedBeforeDeferral
-              || currentDeferredMutation?.wasMaterializedBeforeDeferral == true
-              || (!current.isDeferred && deferred && !restoresMissingSnip
-                && currentDeferredMutation?.hasUnresolvedLegacyAbsence != true)
+            let materialized = !restoresMissingSnip
+              && ($0.wasMaterializedBeforeDeferral
+                || currentDeferredMutation?.wasMaterializedBeforeDeferral == true
+                || (!current.isDeferred && deferred
+                  && currentDeferredMutation?.hasUnresolvedLegacyAbsence != true))
             return CloudDeferredLocalMutation(
               precondition: $0.precondition,
               mutation: $0.mutation,

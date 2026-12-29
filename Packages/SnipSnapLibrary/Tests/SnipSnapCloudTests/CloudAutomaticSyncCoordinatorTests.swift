@@ -318,6 +318,24 @@ final class CloudAutomaticSyncCoordinatorTests: XCTestCase {
     XCTAssertEqual(sendCount, 1)
   }
 
+  /// A fetch can bring back a snip whose delete the engine still holds. Nothing is left to send,
+  /// so the engine has to be told to drop it.
+  func testASendWithNothingLeftDropsWorkTheEngineStillHolds() async throws {
+    let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
+    let fetched = CloudFetchedBatch(
+      id: UUID(), items: [], zoneEvents: [.fetched(zone)], engineState: completedFetchState())
+    let transport = AutomaticSyncTransportProbe(fetched: fetched)
+    let coordinator = CloudFullSyncCoordinator(store: AutomaticSyncStoreProbe(), transport: transport)
+
+    try await coordinator.fetchRemote()
+    try await coordinator.sendPendingUntilSettled()
+
+    let scheduled = await transport.scheduledBatches()
+    let sendCount = await transport.sendCount()
+    XCTAssertEqual(scheduled.last, CloudOutboundBatch(operations: []))
+    XCTAssertEqual(sendCount, 0)
+  }
+
   func testExpiredChangeTokenClearsStateAndRefetchesBeforeSending() async throws {
     let zone = CloudZoneID(name: "snips-test", ownerName: "owner")
     let id = CloudRecordID(zone: zone, name: "record")

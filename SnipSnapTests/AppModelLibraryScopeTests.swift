@@ -431,6 +431,46 @@ extension AppModelTests {
         XCTAssertEqual(work.snips.map(\.content), ["Downloaded"])
     }
 
+    /// Switching hides Retry Undo, even after its error was closed, so the delete can't keep waiting.
+    @MainActor
+    func testSwitchingAccountsAfterUndoFailsSyncsADeleteThatWaited() async throws {
+        let library = HoldingLibrary(base: try JSONSnipLibrary(fileURL: storeURL()))
+        let added = try await library.perform(.add(
+            content: "Synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+            attachmentURLs: [], requestID: UUID(), now: Date()
+        ), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let (syncs, continuation) = AsyncStream.makeStream(of: Void.self)
+        let device = AppModel(
+            library: library, defaults: defaults(),
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { continuation.yield() }))
+        await device.waitForInitialLoad()
+        let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
+        let libraries = MacLibrarySelection(device: device)
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        _ = await device.deleteSavedSnips(ids: [snip.id])
+        var synced = syncs.makeAsyncIterator()
+        await synced.next()
+        await library.failUndo()
+        let undo = try XCTUnwrap(device.toast)
+        device.closeSnackbar(undo)
+        await device.performToastActionNow(undo)
+        device.snackbarAndErrors.dismissPresentedFailure()
+        XCTAssertNotNil(device.snackbarAndErrors.retryUndoFailure)
+        let stillHeld = await library.held
+        XCTAssertEqual(stillHeld, [undo.id])
+
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(libraries.model === device)
+
+        await synced.next()
+        let remaining = await library.held
+        XCTAssertEqual(remaining, [])
+    }
+
     @MainActor
     func testAModeChangeWhileAnAdditionalAccountReloadsNeverPairsItsSnipsWithTheOldScope() async throws {
         let root = try storeURL().deletingLastPathComponent()

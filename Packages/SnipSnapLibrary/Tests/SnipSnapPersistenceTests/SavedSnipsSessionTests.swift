@@ -682,6 +682,23 @@ final class SavedSnipsSessionTests: XCTestCase {
     XCTAssertTrue(snapshot.snips.isEmpty)
   }
 
+  /// The import ended Undo, so the app has to know it happened to sync a delete that waited.
+  func testAnImportSucceedsWhenTheLibraryCannotBeReadAfterwards() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let backupURL = try await makeBackup(at: root.appendingPathComponent("Backup.json"), content: "From backup")
+    let base = try JSONSnipLibrary(fileURL: root.appendingPathComponent("target.json"))
+    let session = SavedSnipsSession(
+      library: UnreadableAfterImportLibrary(base: base),
+      previewBackupImport: { url, _ in try await SnipLibraryImport.preview(backupURL: url, target: base) })
+    let preview = try await session.previewImport(from: backupURL)
+
+    let applied = try await session.applyPendingImport(id: preview.id, sortedBy: .manual)
+
+    XCTAssertEqual(applied?.0.snapshot.snips.map(\.content), ["From backup"])
+    XCTAssertEqual(applied?.0.addedSnipCount, 1)
+  }
+
   func testCheckingForAPendingImportDoesNotConsumeIt() async throws {
     let root = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -805,6 +822,32 @@ private actor ControlledDoneUndoLibrary: SnipLibrary {
       _ = try await base.perform(precedingCommand, sortedBy: sortMode)
     }
     return try await base.perform(command, sortedBy: sortMode)
+  }
+}
+
+private actor UnreadableAfterImportLibrary: SnipLibrary {
+  private let base: JSONSnipLibrary
+  private var imported = false
+
+  init(base: JSONSnipLibrary) { self.base = base }
+
+  func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+    await base.snapshot(sortedBy: sortMode)
+  }
+
+  func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+    if imported { throw SnipLibraryError.storeUnavailable }
+    return try await base.checkedSnapshot(sortedBy: sortMode)
+  }
+
+  func perform(_ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode) async throws -> SnipLibraryUpdate {
+    try await base.perform(command, sortedBy: sortMode)
+  }
+
+  func applyImport(_ preview: SnipImportPreview) async throws -> SnipImportResult {
+    let result = try await base.applyImport(preview)
+    imported = true
+    return result
   }
 }
 

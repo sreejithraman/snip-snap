@@ -2,10 +2,91 @@ import XCTest
 import AppKit
 import Combine
 import SnipSnapCore
+import SnipSnapTestSupport
 @testable import SnipSnap
 @testable import SnipSnapPersistence
 
 extension AppModelTests {
+    /// iCloud waits for some deletes until Undo ends, so ending it must start a sync.
+    @MainActor
+    func testDismissingUndoSyncsADeleteThatWaited() async throws {
+        let library = HoldingLibrary(base: try JSONSnipLibrary(fileURL: storeURL()))
+        let added = try await library.perform(
+            .add(content: "Synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                 attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let (syncs, continuation) = AsyncStream.makeStream(of: Void.self)
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { continuation.yield() }))
+        await model.waitForInitialLoad()
+        _ = await model.deleteSavedSnips(ids: [snip.id])
+        var synced = syncs.makeAsyncIterator()
+        await synced.next()
+        let toast = try XCTUnwrap(model.toast)
+        let held = await library.held
+        XCTAssertEqual(held, [toast.id])
+
+        model.closeSnackbar(toast)
+        model.dismissToast(toast)
+
+        await synced.next()
+        let remaining = await library.held
+        XCTAssertEqual(remaining, [])
+    }
+
+    /// Undo for deleted clipboard entries replaces the snips' Undo, so their delete stops waiting.
+    @MainActor
+    func testReplacingTheUndoToastSyncsADeleteThatWaited() async throws {
+        let library = HoldingLibrary(base: try JSONSnipLibrary(fileURL: storeURL()))
+        let added = try await library.perform(
+            .add(content: "Synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                 attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let (syncs, continuation) = AsyncStream.makeStream(of: Void.self)
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { continuation.yield() }))
+        await model.waitForInitialLoad()
+        _ = await model.deleteSavedSnips(ids: [snip.id])
+        var synced = syncs.makeAsyncIterator()
+        await synced.next()
+
+        model.showSnackbarUnlessActionable(.copied(count: 1))
+        let stillHeld = await library.held
+        XCTAssertEqual(stillHeld.count, 1, "A confirmation doesn't replace Undo")
+        model.showSnackbar(.deletedClipboardEntries(count: 1))
+
+        await synced.next()
+        let remaining = await library.held
+        XCTAssertEqual(remaining, [])
+    }
+
+    /// The app can open the same library again, such as after a command-line request.
+    @MainActor
+    func testReloadingTheLibrarySyncsADeleteThatWaited() async throws {
+        let library = HoldingLibrary(base: try JSONSnipLibrary(fileURL: storeURL()))
+        let added = try await library.perform(
+            .add(content: "Synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                 attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let (syncs, continuation) = AsyncStream.makeStream(of: Void.self)
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { continuation.yield() }))
+        await model.waitForInitialLoad()
+        _ = await model.deleteSavedSnips(ids: [snip.id])
+        var synced = syncs.makeAsyncIterator()
+        await synced.next()
+
+        await model.replaceLibrary(library, recoveryScope: nil)
+
+        await synced.next()
+        let remaining = await library.held
+        XCTAssertEqual(remaining, [])
+        XCTAssertNil(model.toast)
+    }
+
     @MainActor
     func testToggleDoneItemChangesOnlyThatItemAndKeepsSelection() async throws {
         let repository = try JSONSnipLibrary(fileURL: storeURL())
@@ -602,4 +683,32 @@ extension AppModelTests {
         XCTAssertEqual(model.snips.first?.id, id)
         XCTAssertEqual(model.latestAddedSnipID, id)
     }
+}
+
+/// Holds every delete, as a synced library does when a file is only in iCloud.
+actor HoldingLibrary: SnipLibrary {
+    private let base: JSONSnipLibrary
+    private(set) var held: Set<UUID> = []
+    private var failsUndo = false
+
+    init(base: JSONSnipLibrary) { self.base = base }
+
+    func snapshot(sortedBy sortMode: SnipSortMode) async -> SnipLibrarySnapshot {
+        await base.snapshot(sortedBy: sortMode)
+    }
+
+    func checkedSnapshot(sortedBy sortMode: SnipSortMode) async throws -> SnipLibrarySnapshot {
+        try await base.checkedSnapshot(sortedBy: sortMode)
+    }
+
+    func perform(_ command: SnipLibraryCommand, sortedBy sortMode: SnipSortMode) async throws -> SnipLibraryUpdate {
+        if failsUndo, case .undoDelete = command { throw SnipLibraryError.storeUnavailable }
+        return try await base.perform(command, sortedBy: sortMode)
+    }
+
+    func failUndo() { failsUndo = true }
+
+    func holdDeletes(of snipIDs: Set<UUID>, for undo: UUID) { held.insert(undo) }
+
+    func releaseDeletes(for undo: UUID) -> Bool { held.remove(undo) != nil }
 }

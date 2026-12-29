@@ -54,7 +54,9 @@ enum SyncTable: String, CaseIterable {
 
   private func newRow(namespaceKey: String, snipID: UUID) throws -> any PersistentModel {
     let snip = CloudEntityReference(kind: .snip, domainID: snipID)
-    let identity = CloudTextStorageIdentity(zoneName: "data", ownerName: "owner", recordName: "damaged")
+    let identity = CloudTextStorageIdentity(
+      zoneName: CloudAttachmentTransferTests.dataZone.name,
+      ownerName: CloudAttachmentTransferTests.dataZone.ownerName, recordName: "damaged")
     let batchID = UUID()
     return switch self {
     case .text: StoredCloudTextRecord(namespaceKey: namespaceKey, identity: identity, snipID: snipID)
@@ -519,8 +521,8 @@ extension CloudAttachmentTransferTests {
       ("fetch", { try await client.sync.fetchRemote() }),
       ("records", { _ = try await library.cloudFullStorageSnapshot(namespaceKey: key) }),
       ("reconcile files", { _ = try await library.reconcileCloudAttachments(
-        namespaceKey: key, metadataZoneName: "data", metadataOwnerName: "owner",
-        payloadZoneName: "payload", payloadOwnerName: "owner") }),
+        namespaceKey: key, metadataZoneName: Self.dataZone.name, metadataOwnerName: Self.dataZone.ownerName,
+        payloadZoneName: Self.payloadZone.name, payloadOwnerName: Self.payloadZone.ownerName) }),
       ("file changes", { try await library.commitCloudAttachmentTransitions(namespaceKey: key, transitions: []) }),
       ("sweep downloads", { try await library.sweepCloudAttachmentCache(namespaceKey: key, maximumBytes: 0) }),
       ("clear downloads", { try await library.clearCloudAttachmentCache(namespaceKey: key) }),
