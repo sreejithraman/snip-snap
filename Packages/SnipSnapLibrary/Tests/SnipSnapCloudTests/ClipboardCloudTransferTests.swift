@@ -800,6 +800,21 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.texts() == ["first", "second"])
     }
 
+    /// Such a manifest stops sync on every other device, so the one that has the payload puts it back.
+    @Test func anUploadRestoresAPayloadThatTheManifestListsButICloudLost() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["first"])
+        try await device.run()
+        try database.removeLargestPayload()
+        try await device.insert(["second"])
+        try await device.run()
+        try database.expectOnlyWhatTheManifestLists()
+        try await other.run()
+        #expect(try await other.texts() == ["first", "second"])
+    }
+
     @Test func aZoneMadeAgainBeforeADeletionIsSentLosesNoOtherClip() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
@@ -880,7 +895,7 @@ private final class RetryWaitHook: Sendable {
         #expect(try await reader.fetch().tombstones.keys.contains(clip.id))
     }
 
-    @Test func aLaterManifestKeepsItsOwnErrorWhenADeleteIsRefused() async throws {
+    @Test func aClipWhosePayloadIsMissingCanStillBeDeleted() async throws {
         let database = try ClipboardRecordDatabase()
         defer { database.removeFiles() }
         let transport = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
@@ -889,10 +904,8 @@ private final class RetryWaitHook: Sendable {
         var emptied = try await transport.fetch()
         emptied.entries = [:]
         try database.removeLargestPayload()
-        do {
-            try await transport.save(emptied, cancellation: cancellation)
-            Issue.record("The delete was refused")
-        } catch { #expect((error as? CKError)?.code == .batchRequestFailed) }
+        try await transport.save(emptied, cancellation: cancellation)
+        #expect(try database.expectOnlyWhatTheManifestLists().isEmpty)
     }
 
     @Test func twoDevicesPublishingFirstAtOnceLeaveOneWholeManifest() async throws {

@@ -128,6 +128,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             DatabaseCall(name: "record", kind: .transfer),
             DatabaseCall(name: "record", kind: .transfer),
             DatabaseCall(name: "saveZone", kind: .small),
+            DatabaseCall(name: "recordMetadata", kind: .small),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
         ])
@@ -161,7 +162,8 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
 
         XCTAssertEqual(log.recordWrites, [
             RecordWrite(recordTypes: ["SnipSnapClipboardPayload"], policy: .allKeys, atomically: true),
-            RecordWrite(recordTypes: ["SnipSnapClipboardManifest"], policy: .ifServerRecordUnchanged, atomically: true)
+            RecordWrite(recordTypes: ["SnipSnapClipboardManifest", "SnipSnapClipboardPayload"],
+                        policy: .ifServerRecordUnchanged, atomically: true)
         ])
     }
 

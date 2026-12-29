@@ -94,6 +94,9 @@ public enum CloudDevelopmentTransportContract {
         try await exerciseFirstClipboardUploadDuringReset(
           generation: clipboardGeneration, zone: clipboardZone, database: database, validateAccount: validateAccount
         )
+        try await exerciseLaterClipboardUploadDuringReset(
+          generation: clipboardGeneration, zone: clipboardZone, database: database, validateAccount: validateAccount
+        )
       },
       cleanup: {
         try await step("CloudKit: cleanup \(clipboardZone.zoneName)") {
@@ -190,40 +193,16 @@ public enum CloudDevelopmentTransportContract {
     generation: String, zone: CKRecordZone.ID, database: CKDatabase,
     validateAccount: () async throws -> Void
   ) async throws {
-    let live = CloudKitDatabaseCalls.live(database: database, bound: .standard)
-    let resets = Mutex(true)
-    let sentManifest = Mutex(false)
-    let calls = CloudKitDatabaseCalls(
-      record: live.record, recordMetadata: live.recordMetadata,
-      modifyRecords: { saving, deleting, policy, atomically, kind in
-        if saving.contains(where: { $0.recordID.recordName == "manifest" }) { sentManifest.withLock { $0 = true } }
-        let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
-        let resetsNow = resets.withLock { resets in
-          defer { resets = false }
-          return resets
-        }
-        if resetsNow {
-          try await database.deleteRecordZone(withID: zone)
-          _ = try await database.save(CKRecordZone(zoneID: zone))
-        }
-        return results
-      },
-      modifyRecordZones: live.modifyRecordZones, saveZone: live.saveZone
-    )
-    let transport = CloudKitClipboardTransport(generation: generation, bound: .standard, calls: calls)
+    let upload = InterruptedClipboardUpload(generation: generation, database: database) {
+      try await remakeZone(zone, in: database)
+    }
+    let transport = upload.transport
     let snapshot = ClipboardCloudSnapshot(entries: [
       UUID(): Data("Snip Snap Cloud Dev first clip".utf8), UUID(): Data("Snip Snap Cloud Dev second clip".utf8),
     ])
     try await step("CloudKit clipboard: a zone emptied during the first upload conflicts") {
       try await validateAccount()
-      do {
-        try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
-      } catch ClipboardCloudError.conflict {
-        // A payload refused by a zone still being made again would conflict too, and prove nothing.
-        guard sentManifest.withLock({ $0 }) else { throw ContractError.clipboardManifestWasNotSent }
-        return
-      }
-      throw ContractError.clipboardUploadSurvivedReset
+      try await upload.requireConflict(saving: snapshot)
     }
     try await step("CloudKit clipboard: the next upload reaches a new reader whole") {
       try await validateAccount()
@@ -233,6 +212,90 @@ public enum CloudDevelopmentTransportContract {
       guard try await reader.fetch().entries == snapshot.entries else {
         throw ContractError.clipboardEntryWasNotFetched
       }
+    }
+  }
+
+  /// The zone is made again during a later upload, and another device publishes there with as many saves
+  /// as the old zone had. Its manifest can then have the version the upload read in the old zone.
+  private static func exerciseLaterClipboardUploadDuringReset(
+    generation: String, zone: CKRecordZone.ID, database: CKDatabase,
+    validateAccount: () async throws -> Void
+  ) async throws {
+    let cancellation = ClipboardCloudCancellation()
+    let manifestID = CKRecord.ID(recordName: "manifest", zoneID: zone)
+    let first = ClipboardCloudSnapshot(entries: [UUID(): Data("Snip Snap Cloud Dev old zone clip".utf8)])
+    let theirs = ClipboardCloudSnapshot(entries: [UUID(): Data("Snip Snap Cloud Dev new zone clip".utf8)])
+    let added = [UUID(): Data("Snip Snap Cloud Dev later clip".utf8)]
+    try await step("CloudKit clipboard: a zone made again during a later upload conflicts") {
+      try await validateAccount()
+      try await remakeZone(zone, in: database)
+      try await CloudKitClipboardTransport(database: database, generation: generation).save(first, cancellation: cancellation)
+      let oldVersion = try await database.record(for: manifestID).recordChangeTag
+      let upload = InterruptedClipboardUpload(generation: generation, database: database) {
+        try await remakeZone(zone, in: database)
+        try await CloudKitClipboardTransport(database: database, generation: generation).save(theirs, cancellation: cancellation)
+        let newVersion = try await database.record(for: manifestID).recordChangeTag
+        print("The new zone's manifest has the old version: \(oldVersion == newVersion)")
+      }
+      let transport = upload.transport
+      var later = try await transport.fetch()
+      later.entries.merge(added) { $1 }
+      try await upload.requireConflict(saving: later)
+
+      var merged = try await transport.fetch()
+      guard merged.entries == theirs.entries else { throw ContractError.clipboardEntryWasNotFetched }
+      merged.entries.merge(later.entries) { $1 }
+      try await transport.save(merged, cancellation: cancellation)
+      let reader = CloudKitClipboardTransport(database: database, generation: generation)
+      guard try await reader.fetch().entries == merged.entries else { throw ContractError.clipboardEntryWasNotFetched }
+    }
+  }
+
+  private static func remakeZone(_ zone: CKRecordZone.ID, in database: CKDatabase) async throws {
+    try await database.deleteRecordZone(withID: zone)
+    _ = try await database.save(CKRecordZone(zoneID: zone))
+  }
+
+  /// A transport that runs an action once its first write is stored.
+  private final class InterruptedClipboardUpload: Sendable {
+    let transport: CloudKitClipboardTransport
+    private let progress: Progress
+
+    private final class Progress: Sendable {
+      let state = Mutex((interrupts: true, sentManifest: false))
+    }
+
+    init(generation: String, database: CKDatabase, afterFirstWrite: @escaping @Sendable () async throws -> Void) {
+      let live = CloudKitDatabaseCalls.live(database: database, bound: .standard)
+      let progress = Progress()
+      self.progress = progress
+      transport = CloudKitClipboardTransport(generation: generation, bound: .standard, calls: CloudKitDatabaseCalls(
+        record: live.record, recordMetadata: live.recordMetadata,
+        modifyRecords: { saving, deleting, policy, atomically, kind in
+          if saving.contains(where: { $0.recordID.recordName == "manifest" }) {
+            progress.state.withLock { $0.sentManifest = true }
+          }
+          let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
+          let interrupts = progress.state.withLock { state in
+            defer { state.interrupts = false }
+            return state.interrupts
+          }
+          if interrupts { try await afterFirstWrite() }
+          return results
+        },
+        modifyRecordZones: live.modifyRecordZones, saveZone: live.saveZone
+      ))
+    }
+
+    func requireConflict(saving snapshot: ClipboardCloudSnapshot) async throws {
+      do {
+        try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+      } catch ClipboardCloudError.conflict {
+        // A payload refused by a zone still being made again would conflict too, and prove nothing.
+        guard progress.state.withLock({ $0.sentManifest }) else { throw ContractError.clipboardManifestWasNotSent }
+        return
+      }
+      throw ContractError.clipboardUploadSurvivedReset
     }
   }
 
