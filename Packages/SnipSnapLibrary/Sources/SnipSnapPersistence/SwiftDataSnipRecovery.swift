@@ -324,11 +324,11 @@ extension SwiftDataSnipLibrary {
       }
 
       if choice == .keepBoth, var second = promotedReview?.recovered,
-        !loaded.state.snips.contains(where: { $0.id == second.id }),
         let index = state.snips.firstIndex(where: { $0.id == second.id })
       {
         second.attachments = try ownFiles(
-          for: second, sharedWith: loaded.state.snips, namespaceKey: scope.rawValue, context: context,
+          for: second, sharedWith: loaded.state.snips.filter { $0.id != second.id },
+          namespaceKey: scope.rawValue, context: context,
           createdFolders: &createdFolders)
         state.snips[index] = second
         promotedReview = promotedReview?.promoted(recovered: second)
