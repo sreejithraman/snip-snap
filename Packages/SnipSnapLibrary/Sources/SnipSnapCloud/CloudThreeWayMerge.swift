@@ -276,6 +276,29 @@ package enum CloudThreeWayMerge {
     )
   }
 
+  /// What a review must show when no base says which side changed. Order, pins and completion
+  /// times take the server's value, as they do when both sides changed.
+  package static func differingFields(
+    local: CloudSnipMergeFields, server: CloudSnipMergeFields
+  ) -> Set<CloudSnipConflictField> {
+    var fields: Set<CloudSnipConflictField> = []
+    if local.text != server.text { fields.insert(.text) }
+    if local.source != server.source { fields.insert(.source) }
+    if local.isDone != server.isDone { fields.insert(.isDone) }
+    if local.placement.listID != server.placement.listID { fields.insert(.placement) }
+    return fields
+  }
+
+  package static func differingFields(
+    local: CloudListMergeFields, server: CloudListMergeFields
+  ) -> Set<CloudListConflictField> {
+    var fields: Set<CloudListConflictField> = []
+    if local.desiredName != server.desiredName { fields.insert(.desiredName) }
+    if local.systemImage != server.systemImage { fields.insert(.systemImage) }
+    if local.color != server.color { fields.insert(.color) }
+    return fields
+  }
+
   private static func metadata(
     _ value: CloudSnipMergeFields
   ) -> (UUID, UUID, Date, String) {
