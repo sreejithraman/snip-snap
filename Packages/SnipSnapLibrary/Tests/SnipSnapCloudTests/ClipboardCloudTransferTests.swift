@@ -35,6 +35,7 @@ private final class ClipboardRecordDatabase: Sendable {
         var remakesZoneAfter: ClipboardSyncStep?
         var emptiesZoneAfterNextStore = false
         var emptiesZoneAfterNextCheck = false
+        var dropsNextCheck = false
 
         /// Versions start over in a zone made again, so one from the old zone can match a new record.
         /// The live CloudKit check saw CloudKit accept such a version.
@@ -92,6 +93,10 @@ private final class ClipboardRecordDatabase: Sendable {
     func emptyZoneAfterNextStore() { state.withLock { $0.emptiesZoneAfterNextStore = true } }
     /// The same, once the next check of stored payloads is answered.
     func emptyZoneAfterNextCheck() { state.withLock { $0.emptiesZoneAfterNextCheck = true } }
+    /// The next check of stored payloads loses its connection at one that is there.
+    func dropConnectionDuringNextCheck() { state.withLock { $0.dropsNextCheck = true } }
+    /// Whether another device still has to make the zone again.
+    var isZoneRemakePending: Bool { state.withLock { $0.remakesZoneAfter != nil } }
     func removeLargestPayload() throws {
         let sizes = try state.withLock { $0.assets.filter { $0.key != "manifest" } }
             .mapValues { try Data(contentsOf: $0).count }
@@ -161,6 +166,13 @@ private final class ClipboardRecordDatabase: Sendable {
                 for id in ids {
                     results[id] = assets[id.recordName] == nil ? .failure(CKError(.unknownItem))
                         : .success(ClipboardCloudRecordCodec.payloadRecord(id: id))
+                }
+                let drops = state.withLock { state in
+                    defer { state.dropsNextCheck = false }
+                    return state.dropsNextCheck
+                }
+                if drops, let stored = ids.first(where: { assets[$0.recordName] != nil }) {
+                    results[stored] = .failure(CKError(.networkFailure))
                 }
                 return results
             },
@@ -795,6 +807,7 @@ private final class RetryWaitHook: Sendable {
         try await device.insert(["second"])
         database.remakeZone(after: step)
         try await device.run()
+        #expect(!database.isZoneRemakePending)
         try database.expectOnlyWhatTheManifestLists()
         try await other.run()
         #expect(try await other.texts() == ["first", "second"])
@@ -871,6 +884,26 @@ private final class RetryWaitHook: Sendable {
         try await other.save(theirs, cancellation: cancellation)
         await #expect(throws: ClipboardCloudError.conflict) { try await device.save(mine, cancellation: cancellation) }
         #expect(database.payloadRecordCount == 0)
+    }
+
+    /// The retry uses the same snapshot, so it still has to notice that the manifest was replaced.
+    @Test func clipsAnotherDeviceDeletedAreNotStoredAgainAfterADroppedCheck() async throws {
+        let database = try ClipboardRecordDatabase()
+        defer { database.removeFiles() }
+        let device = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let other = CloudKitClipboardTransport(generation: "delete-test", bound: .standard, calls: database.calls)
+        let cancellation = ClipboardCloudCancellation()
+        // Many are missing, so in any order some are checked before the one that fails.
+        let clips = Dictionary(uniqueKeysWithValues: texts.map { (UUID(), Data($0.utf8)) })
+        try await device.save(ClipboardCloudSnapshot(entries: clips), cancellation: cancellation)
+        let mine = try await device.fetch()
+        var theirs = try await other.fetch()
+        theirs.entries = Dictionary(uniqueKeysWithValues: theirs.entries.prefix(1).map { ($0.key, $0.value) })
+        try await other.save(theirs, cancellation: cancellation)
+        database.dropConnectionDuringNextCheck()
+        await #expect(throws: CKError.self) { try await device.save(mine, cancellation: cancellation) }
+        await #expect(throws: ClipboardCloudError.conflict) { try await device.save(mine, cancellation: cancellation) }
+        #expect(database.payloadRecordCount == 1)
     }
 
     @Test func aZoneMadeAgainBeforeADeletionIsSentLosesNoOtherClip() async throws {
