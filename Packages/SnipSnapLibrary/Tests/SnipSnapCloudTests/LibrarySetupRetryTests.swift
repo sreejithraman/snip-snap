@@ -38,6 +38,8 @@ final class LibrarySetupRetryTests: XCTestCase {
   func testAnUnchangedActivationFileThatCannotBeSavedStillOpensTheLibrary() async throws {
     let root = temporaryRoot()
     let fixture = try await ManagedLibraryFixture(modeRootURL: root, synced: true)
+    // The first open removes the store the fixture replaced, so the next has nothing to change.
+    _ = try SwiftDataSyncModePersistence(rootURL: fixture.modeRootURL)
 
     let persistence = try SwiftDataSyncModePersistence(
       rootURL: fixture.modeRootURL, manifestWriter: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
