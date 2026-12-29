@@ -103,6 +103,7 @@ final class MacLibrarySelection: ObservableObject {
                 await library.reload()
             }
         }
+        account.onDownload = { [weak library] in await library?.reload() }
         additional[account.id] = library
         return library
     }
