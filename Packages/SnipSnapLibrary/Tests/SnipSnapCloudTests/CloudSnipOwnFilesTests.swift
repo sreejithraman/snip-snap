@@ -231,12 +231,20 @@ extension CloudAttachmentTransferTests {
 
   /// The file changed while the choice was open, and the new version hasn't uploaded.
   func testKeepBothCopiesAVersionThatHasNotUploadedYet() async throws {
+    try await assertKeepBothCopiesNewVersion(planned: true)
+  }
+
+  func testKeepBothCopiesAVersionThatSyncHasNotSeenYet() async throws {
+    try await assertKeepBothCopiesNewVersion(planned: false)
+  }
+
+  private func assertKeepBothCopiesNewVersion(planned: Bool) async throws {
     let (creator, peer) = try await makeKeptBoth(onCreator: true, keeps: false)
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let stored = try await snapshot(creator.library, creator.namespace)
     let source = try XCTUnwrap(stored.publications.first?.localSourceURL)
     try Data("a longer changed payload".utf8).write(to: source)
-    _ = try await creator.store.pendingChanges()
+    if planned { _ = try await creator.store.pendingChanges() }
     let scope = SnipRecoveryScope(rawValue: creator.namespace.namespaceKey.rawValue)
     let reviews = try await creator.library.recoverySnapshot(in: scope).pendingSnips
     _ = try await creator.library.resolveRecovery(XCTUnwrap(reviews.first).id, in: scope, choice: .keepBoth)
@@ -307,6 +315,28 @@ extension CloudAttachmentTransferTests {
     try await syncAll([creator])
     try await merge([creator.snipID, other], on: peer)
     try await withoutRoomForFiles(on: peer) { _ = try? await peer.sync.fetchRemote() }
+    try await syncAll([peer, creator, peer, creator])
+    for client in [creator, peer] {
+      let files = try await openFiles(on: reopened(client))
+      XCTAssertEqual(Array(files.values), [["original payload"]], client.storeURL.path)
+    }
+  }
+
+  /// The download is here, but this device can't read it now, as when it's locked.
+  func testAMergedDownloadIsNotLostWhenItCannotBeRead() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    _ = try await openFiles(on: peer)
+    let other = try await addTextSnip(to: peer, content: "other")
+    try await syncAll([peer, creator])
+    _ = try await creator.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
+    try await syncAll([creator])
+    try await merge([creator.snipID, other], on: peer)
+    let stored = try await snapshot(peer.library, peer.namespace)
+    let download = try XCTUnwrap(stored.cacheEntries.first).fileURL
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: download.path)
+    _ = try? await peer.sync.fetchRemote()
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: download.path)
     try await syncAll([peer, creator, peer, creator])
     for client in [creator, peer] {
       let files = try await openFiles(on: reopened(client))
@@ -402,6 +432,12 @@ extension CloudAttachmentTransferTests {
 
   func testAFileRemovedElsewhereBeforeTheDeleteStaysOutOfTheMergedSnip() async throws {
     try await assertRemovedFileStaysRemoved(removesOnCreator: false)
+  }
+
+  /// The file's record arrives in one fetch, and the merged snip in the next.
+  func testARemovedFileStaysOutOfAMergedSnipThatArrivesLater() async throws {
+    try await assertRemovedFileStaysRemoved(removesOnCreator: true, mergeArrivesLate: true)
+    try await assertRemovedFileStaysRemoved(removesOnCreator: false, mergeArrivesLate: true)
   }
 
   /// Sync marks a file removed on purpose in a field that otherwise holds a path.
@@ -698,7 +734,7 @@ extension CloudAttachmentTransferTests {
 
   /// One device removes a file and then deletes the snip before it hears of the merge.
   private func assertRemovedFileStaysRemoved(
-    removesOnCreator: Bool, line: UInt = #line
+    removesOnCreator: Bool, mergeArrivesLate: Bool = false, line: UInt = #line
   ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients(fileNames: ["first", "second"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
@@ -713,6 +749,15 @@ extension CloudAttachmentTransferTests {
     _ = try await removing.store.pendingChanges()
     _ = try await removing.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
     try await merge([creator.snipID, other], on: merging)
+    if mergeArrivesLate {
+      try await syncAll([merging], line: line)
+      let merged = try await onlySnip(withFilesOn: merging)
+      await removing.transport.failNextFetchedItem(.snip(merged, in: Self.dataZone), failure: .networkUnavailable)
+      _ = try await removing.sync.fetchRemote()
+      _ = try await removing.sync.fetchRemote()
+      let arrived = try await removing.library.checkedSnapshot(sortedBy: .manual).snips.map(\.id)
+      XCTAssertTrue(arrived.contains(merged), line: line)
+    }
     try await syncAll([merging, removing, merging, removing], line: line)
     for client in [creator, peer] {
       let files = try await openFiles(on: reopened(client))

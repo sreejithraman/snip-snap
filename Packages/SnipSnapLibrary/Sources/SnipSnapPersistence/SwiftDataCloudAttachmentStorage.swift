@@ -196,6 +196,7 @@ extension SwiftDataSnipLibrary {
       let awaitingRestore = try Self.cloudSnipsAwaitingRestore(namespaceKey: namespaceKey, context: context)
       for row in existing where local[row.attachmentID] == nil && awaitingRestore.contains(row.snipID)
         && !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
+        && !row.lifecycle.wasRemovedFromKeptSnip
       {
         if row.lifecycle.restoreLocalPresence() { changed = true }
       }

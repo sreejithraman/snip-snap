@@ -340,7 +340,7 @@ extension SwiftDataSnipLibrary {
         if row.lifecycle.localSourceRelativePath == nil,
           let path = storedAttachments[attachmentID]?.first?.relativePath,
           let source = try? attachmentURL(relativePath: path),
-          (try? AttachmentFileIO.digest(at: source)) == row.sha256
+          try AttachmentFileIO.isIntact(source, sha256: row.sha256)
         {
           let copy = try copyCloudAttachmentToDurableStorage(
             attachmentID: replacementAttachmentID, fileName: row.fileName, source: source,

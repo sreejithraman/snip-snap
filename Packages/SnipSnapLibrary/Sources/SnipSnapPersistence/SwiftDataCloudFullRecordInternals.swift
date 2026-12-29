@@ -99,7 +99,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
           try deletedHere.contains(snipID) && row.lifecycle.localSourceRelativePath != nil
             && rows.attachments.records.first(row.attachmentID) == nil
         } else {
-          row.lifecycle.hasPublishedMetadata
+          row.lifecycle.hasPublishedMetadata && !row.lifecycle.wasRemovedFromKeptSnip
         }
         if returns { attachmentIDs.insert(row.attachmentID) }
       }
@@ -151,7 +151,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
       if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile != true {
         guard let upload = row.lifecycle.queuedUploadRelativePath,
           let staged = try? Self.validatedChild(relativePath: upload, root: uploadRoot),
-          (try? AttachmentFileIO.digest(at: staged)) == row.sha256
+          try AttachmentFileIO.isIntact(staged, sha256: row.sha256)
         else {
           row.lifecycle.forgetLocalSource()
           continue

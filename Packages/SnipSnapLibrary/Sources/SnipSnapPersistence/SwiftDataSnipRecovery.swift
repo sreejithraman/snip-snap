@@ -380,9 +380,12 @@ extension SwiftDataSnipLibrary {
       }
       let row = rows[original.id]
       let id = UUID()
-      let copy = try localBytes(of: live, livePath: nil, digest: row?.sha256).map {
-        try cloneFile(at: $0.url, for: id, named: original.fileName, createdFolders: &createdFolders)
+      let source = localBytes(of: live, livePath: nil, digest: row?.sha256)?.url
+      let copy = try source.map {
+        try cloneFile(at: $0, for: id, named: original.fileName, createdFolders: &createdFolders)
       }
+      // The file can have changed since sync or the library last recorded its size.
+      let size = try source?.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
       let shared = row?.lifecycle.sharingPayload(localSource: copy)
       guard copy != nil || shared != nil else {
         files.append(original)
@@ -392,7 +395,7 @@ extension SwiftDataSnipLibrary {
         id: id, fileName: original.fileName,
         relativePath: copy ?? CloudAttachmentCacheFiles.cacheRelativePath(
           namespaceKey: namespaceKey, attachmentID: id, fileName: original.fileName),
-        contentType: original.contentType, byteCount: row?.byteCount ?? live.byteCount)
+        contentType: original.contentType, byteCount: size ?? row?.byteCount ?? live.byteCount)
       files.append(file)
       // Without a finished upload to share, sync publishes the copy like any added file.
       guard let row, let shared else { continue }
