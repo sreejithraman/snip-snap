@@ -174,7 +174,7 @@ public actor SnipCLIRequestStore {
         guard existing.fingerprint == request.fingerprint else {
           throw SnipCLIRequestError.conflictingRequestID
         }
-        if existing.expiresAt > now(), clientIsAlive(existing.clientPID) { return .pending }
+        if existing.expiresAt > now(), Self.processIsAlive(existing.clientPID) { return .pending }
         try FileManager.default.removeItem(at: pendingURL)
       case .missing:
         break
@@ -210,7 +210,7 @@ public actor SnipCLIRequestStore {
         return processingState(processing, at: processingURL)
       case .pending(let pending, let pendingURL):
         guard pending.scopeToken == scopeToken else { return .missing }
-        if pending.expiresAt > now(), clientIsAlive(pending.clientPID) { return .pending }
+        if pending.expiresAt > now(), Self.processIsAlive(pending.clientPID) { return .pending }
         try FileManager.default.removeItem(at: pendingURL)
         try DurableFile.syncDirectory(paths.pendingRootURL)
         return .missing
@@ -255,6 +255,22 @@ public actor SnipCLIRequestStore {
       case .missing:
         return .missing
       }
+    }
+  }
+
+  /// Returns true once the request can't run, or false if an app has started on it. Unlike
+  /// `cancelPending`, this also counts work in a library that isn't active,
+  /// and it throws when it can't tell.
+  package func withdraw(_ requestID: UUID) throws -> Bool {
+    try withLock {
+      guard try Self.fileStatus(at: paths.receiptURL(requestID)) == nil,
+        try Self.fileStatus(at: paths.processingURL(requestID)) == nil else { return false }
+      let pendingURL = paths.pendingURL(requestID)
+      if try Self.fileStatus(at: pendingURL) != nil {
+        try FileManager.default.removeItem(at: pendingURL)
+        try DurableFile.syncDirectory(paths.pendingRootURL)
+      }
+      return true
     }
   }
 
@@ -325,7 +341,7 @@ public actor SnipCLIRequestStore {
       guard let request = try readRequest(at: pending) else { return nil }
       guard request.scopeToken == (try readScopeToken()) else { return nil }
       guard request.requestID == id, request.expiresAt > now(),
-        clientIsAlive(request.clientPID) else {
+        Self.processIsAlive(request.clientPID) else {
         try FileManager.default.removeItem(at: pending)
         try DurableFile.syncDirectory(paths.pendingRootURL)
         return nil
@@ -419,7 +435,7 @@ public actor SnipCLIRequestStore {
   }
 
   private func processingState(_ marker: ProcessingMarker, at url: URL) -> SnipCLIRequestState {
-    guard clientIsAlive(marker.handlerPID) else { return .uncertain }
+    guard Self.processIsAlive(marker.handlerPID) else { return .uncertain }
     let descriptor = Darwin.open(url.path, O_RDONLY)
     guard descriptor >= 0 else { return .uncertain }
     defer { Darwin.close(descriptor) }
@@ -521,7 +537,7 @@ public actor SnipCLIRequestStore {
     return try operation()
   }
 
-  private func clientIsAlive(_ pid: Int32) -> Bool {
+  package static func processIsAlive(_ pid: Int32) -> Bool {
     pid > 0 && (kill(pid, 0) == 0 || errno == EPERM)
   }
 
@@ -614,7 +630,7 @@ public actor SnipCLIRequestStore {
       guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey]),
         values.isRegularFile == true else { continue }
       let request = try? readRequest(at: file)
-      if let request, request.expiresAt > now(), clientIsAlive(request.clientPID) { continue }
+      if let request, request.expiresAt > now(), Self.processIsAlive(request.clientPID) { continue }
       if (try? FileManager.default.removeItem(at: file)) != nil { removed = true }
     }
     if removed { try? DurableFile.syncDirectory(paths.pendingRootURL) }
@@ -623,7 +639,7 @@ public actor SnipCLIRequestStore {
   /// A running app expires receipts itself, so its CLI clients never scan the folder.
   private func isAppRunning() -> Bool {
     guard let instance = try? readAppInstance() else { return false }
-    return clientIsAlive(instance.pid)
+    return Self.processIsAlive(instance.pid)
   }
 
   /// Reads without the request lock: receipts are replaced atomically, and expiring one

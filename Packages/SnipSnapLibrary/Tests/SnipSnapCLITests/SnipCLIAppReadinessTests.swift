@@ -173,6 +173,69 @@ final class SnipCLIAppReadinessTests: XCTestCase {
     func wait() { waits += 1 }
   }
 
+  func testAFailedLaunchIsTriedAgain() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let app = URL(fileURLWithPath: "/tmp/Example.app")
+    let current = SnipCLIAppInstance(pid: 456, launchDate: Date(timeIntervalSince1970: 20), applicationURL: app)
+    let system = SlowLaunch()
+    let newApp = SnipCLIRequestStore(rootURL: root)
+    let runtime = SnipCLIApplicationRuntime(
+      applications: { _ in await system.applications },
+      launch: { _, _ in
+        await system.launch()
+        guard await system.launches == 3 else { throw SnipSnapCLIError.appUnavailable }
+        try await newApp.beginAppSession(current)
+        try await newApp.publishActiveScopeToken("local")
+        await system.register(
+          SnipCLIAppProcess(pid: current.pid, launchDate: current.launchDate, applicationURL: app))
+      },
+      wait: {}
+    )
+    let location = try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
+
+    let ready = try await location.launchIfNeeded(store: SnipCLIRequestStore(rootURL: root), runtime: runtime)
+
+    XCTAssertEqual(ready?.instance, current)
+    let launches = await system.launches
+    XCTAssertEqual(launches, 3)
+  }
+
+  func testAnAppThatNeverOpensIsReportedAtTheDeadline() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let system = SlowLaunch()
+    let runtime = SnipCLIApplicationRuntime(
+      applications: { _ in [] },
+      launch: { _, _ in
+        await system.launch()
+        throw SnipSnapCLIError.appUnavailable
+      },
+      wait: { try await Task.sleep(for: .milliseconds(1)) }
+    )
+    let location = try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
+    let store = SnipCLIRequestStore(rootURL: root)
+    do {
+      _ = try await location.launchIfNeeded(store: store, runtime: runtime, timeout: .milliseconds(500))
+      XCTFail("An app that never opens must be reported.")
+    } catch SnipSnapCLIError.appUnavailable {}
+    let launches = await system.launches
+    XCTAssertGreaterThan(launches, 1)
+    let claim = try await store.claimLaunch()
+    XCTAssertNotNil(claim, "Giving up must let the next command open the app.")
+  }
+
+  func testAKilledProcessIsNotAlive() throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/cat")
+    process.standardInput = Pipe()
+    try process.run()
+    XCTAssertTrue(SnipCLIRequestStore.processIsAlive(process.processIdentifier))
+    kill(process.processIdentifier, SIGKILL)
+    process.waitUntilExit()
+    XCTAssertFalse(SnipCLIRequestStore.processIsAlive(process.processIdentifier))
+  }
+
   func testCommandsStartedTogetherLaunchTheAppOnce() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
