@@ -696,7 +696,7 @@ extension ICloudSyncModeCoordinatorTests {
             }
             try await fixture.sync(fixture.peer)
             let status = try await fixture.mode(for: fixture.first).enableOrRetry()
-            XCTAssertEqual(status.state, .on)
+            XCTAssertEqual(status.state, .needsAttention, "Two versions wait for a choice")
             if syncsBeforeChoice {
                 try await fixture.sync(fixture.first)
                 try await fixture.sync(fixture.peer)
@@ -708,9 +708,15 @@ extension ICloudSyncModeCoordinatorTests {
             let review = try XCTUnwrap(pending.first)
             let before = try await fixture.snip(review.id, on: fixture.first)
             XCTAssertEqual(before.attachments.map(\.id), snip.attachments.map(\.id))
+            // The server can already name the second snip, and Keep Both then moves the file back.
+            let fileID = try XCTUnwrap(snip.attachments.first?.id)
+            let owner = try await fixture.serverOwner(of: fileID)
+            XCTAssertEqual(owner, syncsBeforeChoice ? review.id : snip.id)
             _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
             for client in [fixture.first, fixture.peer, fixture.first] { try await fixture.sync(client) }
 
+            let ownerAfterChoice = try await fixture.serverOwner(of: fileID)
+            XCTAssertEqual(ownerAfterChoice, snip.id)
             for client in [fixture.first, fixture.peer] {
                 let first = try await fixture.snip(snip.id, on: client)
                 let second = try await fixture.snip(review.id, on: client)
@@ -730,8 +736,9 @@ extension ICloudSyncModeCoordinatorTests {
             try await fixture.sync(fixture.first)
             try await fixture.sync(fixture.peer)
             for client in [fixture.first, fixture.peer] {
-                let second = try await fixture.snip(review.id, on: client)
-                let file = try XCTUnwrap(second.attachments.first)
+                let remaining = try await client.activeLibrary().checkedSnapshot(sortedBy: .manual).snips
+                XCTAssertEqual(remaining.map(\.id), [review.id])
+                let file = try XCTUnwrap(remaining.first?.attachments.first)
                 let opened = try await fixture.openAttachment(file.id, on: client)
                 XCTAssertEqual(opened, bytes)
             }
@@ -1100,6 +1107,14 @@ private struct AttachmentReenableFixture {
             snipID: snipID, content: snip.content, edits: [],
             expectedUpdatedAt: snip.updatedAt, now: Date()
         ), sortedBy: .manual)
+    }
+
+    func serverOwner(of attachmentID: UUID) async throws -> UUID {
+        let stored = await server.fullSnapshot(for: metadataRecordID(attachmentID))
+        let record = try XCTUnwrap(stored)
+        return try CloudAttachmentRecordCodec.metadata(
+            from: record, metadataZone: metadataZone, payloadZone: payloadZone
+        ).snipID
     }
 
     func metadataRecordID(_ attachmentID: UUID) -> CloudRecordID {

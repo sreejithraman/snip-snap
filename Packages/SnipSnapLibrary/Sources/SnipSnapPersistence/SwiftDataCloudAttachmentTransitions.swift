@@ -208,10 +208,12 @@ extension SwiftDataSnipLibrary {
             if row.metadata != metadata { row.lifecycle.editMetadataLocally() }
             continue
           }
+          let changedParent = row.snipID != metadata.snipID
+          // This device already had that version when it moved the file, so the move is newer.
+          if changedParent, row.metadataShadowData == shadow { continue }
           if row.payloadIdentity != metadata.payloadIdentity {
             removeCache(for: metadata.attachmentID)
           }
-          let changedParent = row.snipID != metadata.snipID
           if changedParent {
             removeMaterialized(
               attachmentID: row.attachmentID, snipID: row.snipID,
