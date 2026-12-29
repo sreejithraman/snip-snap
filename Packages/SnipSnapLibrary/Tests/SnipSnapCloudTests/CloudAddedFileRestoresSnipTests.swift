@@ -88,27 +88,46 @@ extension CloudAttachmentTransferTests {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await assertFileOpens(on: peer, "downloaded")
-    let created = try await creator.library.perform(
-      .createList(name: "Later", systemImage: "folder"), sortedBy: .manual)
-    guard case .listCreated(let list) = created.outcome else { return XCTFail("Expected a list") }
-    _ = try await creator.library.perform(
-      .place(ids: [creator.snipID], in: list.id, before: nil, basedOn: .manual), sortedBy: .manual)
-    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
-    try await peer.sync.fetchRemote()
-    _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
-
-    try await editFile(.added, on: creator)
-    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
-    try await peer.sync.fetchRemote()
-    let waiting = try await peer.library.cloudFullStorageSnapshot(namespaceKey: peer.namespace.namespaceKey)
-    XCTAssertTrue(waiting.deferredEntities.contains { $0.reference.domainID == peer.snipID })
+    let listID = try await restoreBeforeItsListArrives(from: creator, on: peer) {
+      _ = try await peer.library.perform(.delete(ids: [peer.snipID]), sortedBy: .manual)
+    }
 
     try await settle(creator)
     try await assertWhole([Self.original, Self.new], on: peer, creator)
     for client in [peer, creator] {
       let current = try await client.library.checkedSnapshot(sortedBy: .manual)
-      XCTAssertEqual(current.snips.first?.listID, list.id)
+      XCTAssertEqual(current.snips.first?.listID, listID)
     }
+  }
+
+  func testAFileAddedElsewhereSurvivesUndoBeforeTheSnipsNewListArrives() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    var deletion: Deletion?
+    try await restoreBeforeItsListArrives(from: creator, on: peer) {
+      deletion = try await startDelete(on: peer)
+    }
+    try await XCTUnwrap(deletion).undo()
+
+    let back = try await reopened(peer).library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(back.snips.first?.attachments.count, 2, "Undo includes the new file")
+    try await settle(creator)
+    try await assertWhole([Self.original, Self.new], on: peer, creator)
+  }
+
+  /// The new file was planned while its snip was still here.
+  func testAFileAddedElsewhereSurvivesADeleteBeforeItIsApplied() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await changeFile(.added, on: creator)
+    let fetched = try await peer.transport.fetch(scope: .all)
+    try await peer.store.stage(.fetched(fetched), outbound: nil)
+    let deletion = try await startDelete(on: peer)
+    try await peer.store.applyStaged(fetched.id)
+    try await peer.transport.confirmApplied(fetched.id)
+
+    await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    try await assertWhole([Self.original, Self.new], on: peer, creator)
   }
 
   // MARK: Changes that leave the delete as it is
@@ -206,6 +225,29 @@ extension CloudAttachmentTransferTests {
   private func changeFile(_ change: FileChange, on client: AttachmentClient) async throws {
     try await editFile(change, on: client)
     try await settle(client)
+  }
+
+  /// The other device moves the snip to a new list and, after `deleting` it here, adds a file. All
+  /// of it arrives except the list.
+  @discardableResult
+  private func restoreBeforeItsListArrives(
+    from creator: AttachmentClient, on peer: AttachmentClient, deleting: () async throws -> Void
+  ) async throws -> UUID {
+    let created = try await creator.library.perform(
+      .createList(name: "Later", systemImage: "folder"), sortedBy: .manual)
+    guard case .listCreated(let list) = created.outcome else { throw SnipLibraryError.snipNotFound }
+    _ = try await creator.library.perform(
+      .place(ids: [creator.snipID], in: list.id, before: nil, basedOn: .manual), sortedBy: .manual)
+    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
+    try await peer.sync.fetchRemote()
+    try await deleting()
+
+    try await editFile(.added, on: creator)
+    try await sendEverything(from: creator, except: .list(list.id, in: Self.dataZone))
+    try await peer.sync.fetchRemote()
+    let waiting = try await peer.library.cloudFullStorageSnapshot(namespaceKey: peer.namespace.namespaceKey)
+    XCTAssertTrue(waiting.deferredEntities.contains { $0.reference.domainID == peer.snipID })
+    return list.id
   }
 
   /// A file's payload goes first and its metadata in the next batch.

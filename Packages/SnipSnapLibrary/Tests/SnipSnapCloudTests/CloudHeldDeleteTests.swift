@@ -413,7 +413,7 @@ extension CloudAttachmentTransferTests {
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let (lifecycle, transport, library, file) = try await syncModeMissingItsFile(creator)
     let deletion = try await startDelete(on: creator, library: library)
-    await transport.failNextFetch()
+    await transport.base.failNextFetch()
     do {
       try await lifecycle.disableICloudSync(.refreshThenCopy)
       XCTFail("Sync can't turn off this way without iCloud")
@@ -433,9 +433,42 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(restored.snips.first?.attachments.count, 1)
   }
 
+  /// The sync engine keeps work it couldn't send, so the delete has to be taken back from it.
+  func testFailingToSendTheDeleteWhileTurningSyncOffTakesItBack() async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["original"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let (lifecycle, transport, library, _) = try await syncModeMissingItsFile(creator)
+    _ = try await startDelete(on: creator, library: library)
+    await transport.base.failNextSend()
+    do {
+      try await lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("Sync can't turn off this way when the delete can't be sent")
+    } catch CloudTransportError.sendFailed {}
+
+    let queued = await transport.queued
+    XCTAssertEqual(queued.map(\.id), [], "The engine has no delete left to send")
+    await assertNothingDeleted(creator)
+  }
+
+  /// Turning sync off fails whenever something couldn't be fetched, so the delete mustn't go first.
+  func testAFailedFetchOfAnotherRecordKeepsTheDeleteWaiting() async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["original"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let (lifecycle, transport, library, _) = try await syncModeMissingItsFile(creator)
+    _ = try await startDelete(on: creator, library: library)
+    await transport.base.failNextFetchedItem(
+      CloudRecordID(zone: Self.dataZone, name: "another record"), failure: .attachmentUnavailable)
+    do {
+      try await lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("Sync can't turn off this way after a failed fetch")
+    } catch is CloudSyncIssueError {}
+
+    await assertNothingDeleted(creator)
+  }
+
   /// Turns sync on for a device that has the creator's snip, then leaves its file only in iCloud.
   private func syncModeMissingItsFile(_ creator: AttachmentClient) async throws -> (
-    lifecycle: SnipSnapICloudSyncLifecycle, transport: FakeCloudRecordTransport, library: any SnipLibrary,
+    lifecycle: SnipSnapICloudSyncLifecycle, transport: QueueingTransport, library: any SnipLibrary,
     file: URL
   ) {
     try await settle(creator)
@@ -444,8 +477,8 @@ extension CloudAttachmentTransferTests {
     let collection = CloudCollectionDescriptor(
       generation: namespace.generation, metadataZone: Self.dataZone, payloadZone: Self.payloadZone)
     await server.seedControl(collection)
-    let transport = FakeCloudRecordTransport(
-      server: server, namespace: namespace, automaticallyFetchedZones: [Self.dataZone])
+    let transport = QueueingTransport(base: FakeCloudRecordTransport(
+      server: server, namespace: namespace, automaticallyFetchedZones: [Self.dataZone]))
     let lifecycle = SnipSnapICloudSyncLifecycle(
       rootURL: creator.root.appendingPathComponent("mode"),
       attachmentCacheRootURL: creator.root.appendingPathComponent("mode-cache"),
@@ -512,5 +545,38 @@ extension CloudAttachmentTransferTests {
       let contents = try await openedFiles(on: client)
       XCTAssertEqual(contents, [Data("original payload".utf8)])
     }
+  }
+}
+
+/// Keeps the last work it was given, as the real sync engine does until it's sent or replaced.
+actor QueueingTransport: CloudRecordTransport, CloudAutomaticSyncScheduling {
+  let base: FakeCloudRecordTransport
+  private(set) var queued: [CloudOutboundOperation] = []
+
+  init(base: FakeCloudRecordTransport) { self.base = base }
+
+  func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { queued = batch.operations }
+  func requestFetch() {}
+
+  func send(_ batch: CloudOutboundBatch) async throws -> CloudSentBatch {
+    queued = batch.operations
+    let sent = try await base.send(batch)
+    queued = []
+    return sent
+  }
+
+  func start(state: CloudEngineStateEnvelope?) async throws { try await base.start(state: state) }
+  func reset() async { await base.reset() }
+  func fetch(scope: CloudFetchScope) async throws -> CloudFetchedBatch { try await base.fetch(scope: scope) }
+  func confirmApplied(_ batchID: UUID) async throws { try await base.confirmApplied(batchID) }
+
+  func fetchRecord(_ id: CloudRecordID, fields: Set<String>) async throws -> CloudRecordSnapshot? {
+    try await base.fetchRecord(id, fields: fields)
+  }
+
+  func fetchAsset(
+    _ id: CloudRecordID, field: String, destination: CloudAssetDestination
+  ) async throws -> CloudAssetReceipt? {
+    try await base.fetchAsset(id, field: field, destination: destination)
   }
 }
