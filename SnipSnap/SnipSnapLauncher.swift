@@ -9,26 +9,6 @@ enum SnipSnapLauncher {
         case open(OpenLibraryLock?)
         case shownByOpenCopy
         case noAnswer
-        /// The lock is free, but an older version that doesn't take it has the library.
-        case openInOlderVersion(SnipCLIAppInstance, OpenLibraryLock)
-    }
-
-    /// Every copy seen open during this launch. One that withdrew its record still writes until it ends,
-    /// so every decision to open the library reads the record here.
-    @MainActor
-    final class SeenCopies {
-        private var instances: [SnipCLIAppInstance] = []
-        var isEmpty: Bool { instances.isEmpty }
-
-        func recordedCopy(
-            at rootURL: URL, isOpen: @MainActor (SnipCLIAppInstance) -> Bool
-        ) -> SnipCLIAppInstance? {
-            guard let copy = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL), isOpen(copy) else { return nil }
-            if !instances.contains(copy) { instances.append(copy) }
-            return copy
-        }
-
-        func allEnded(isOpen: @MainActor (SnipCLIAppInstance) -> Bool) -> Bool { !instances.contains { isOpen($0) } }
     }
 
     private static let showRequest = Notification.Name("world.sree.snipsnap.show-open-copy")
@@ -46,31 +26,16 @@ enum SnipSnapLauncher {
     }
 
     private static func takeLibrary() -> Bool {
-        let seenCopies = SeenCopies()
-        while true {
-            switch openLibrary(at: rootURL, seenCopies: seenCopies) {
-            case .open(let lock):
-                libraryLock = lock
-                return true
-            case .shownByOpenCopy:
-                if let instance = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) { activate(instance) }
-                return false
-            case .noAnswer:
-                explainNoAnswer()
-                return false
-            case .openInOlderVersion(let instance, let lock):
-                // Held meanwhile, so no other copy asks too.
-                switch withExtendedLifetime(lock, { showOlderVersion(instance, at: rootURL, seenCopies: seenCopies) }) {
-                case .shown:
-                    activate(instance)
-                    return false
-                case .noAnswer:
-                    explainNoAnswer()
-                    return false
-                case .noLongerRecorded: continue
-                }
-            }
+        switch openLibrary(at: rootURL) {
+        case .open(let lock):
+            libraryLock = lock
+            return true
+        case .shownByOpenCopy:
+            if let instance = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL) { activate(instance) }
+        case .noAnswer:
+            explainNoAnswer()
         }
+        return false
     }
 
     /// Takes the library, or has the copy that holds it show its panel. That copy can quit at any point
@@ -79,8 +44,7 @@ enum SnipSnapLauncher {
     /// `answerLimit` is how long a healthy copy can be too busy to answer. `launchOrQuitLimit` applies
     /// while no copy is recorded as open, because one that is starting or quitting answers later or never.
     static func openLibrary(
-        at rootURL: URL, seenCopies: SeenCopies = SeenCopies(),
-        answerLimit: Duration = .seconds(10), launchOrQuitLimit: Duration = .seconds(30),
+        at rootURL: URL, answerLimit: Duration = .seconds(10), launchOrQuitLimit: Duration = .seconds(30),
         isOpen: @MainActor (SnipCLIAppInstance) -> Bool = SnipSnapLauncher.isOpen
     ) -> Outcome {
         @MainActor final class Answer { var hasArrived = false }
@@ -91,7 +55,13 @@ enum SnipSnapLauncher {
             MainActor.assumeIsolated { answer.hasArrived = true }
         }
         defer { DistributedNotificationCenter.default().removeObserver(observer) }
-        func openCopy() -> SnipCLIAppInstance? { seenCopies.recordedCopy(at: rootURL, isOpen: isOpen) }
+        // Kept after a copy withdraws its record, because it still writes until it ends.
+        var seenCopies: [SnipCLIAppInstance] = []
+        func openCopy() -> SnipCLIAppInstance? {
+            guard let copy = SnipCLIRequestStore.lastAppInstance(rootURL: rootURL), isOpen(copy) else { return nil }
+            if !seenCopies.contains(copy) { seenCopies.append(copy) }
+            return copy
+        }
         let requestID = UUID().uuidString
         var openedCopy: SnipCLIAppInstance?
         var waitingSince = ContinuousClock.now
@@ -100,19 +70,24 @@ enum SnipSnapLauncher {
             switch OpenLibraryLock.attempt(rootURL: rootURL) {
             case .unavailable: return .open(nil)
             case .locked(let lock):
-                // A copy that just ended can still be listed for a moment. An older version stays,
-                // unless it's quitting: then it withdraws its record before its last writes.
-                if let copy = openCopy(), !wait(atMost: .seconds(1), until: { openCopy() != copy }) {
-                    return .openInOlderVersion(copy, lock)
+                // Kept until this copy opens or gives up: another new copy doesn't know which copies this one saw.
+                while true {
+                    // A copy that just ended can still be listed for a moment. An older version stays,
+                    // unless it's quitting: then it withdraws its record before its last writes.
+                    if let copy = openCopy(), !wait(atMost: .seconds(1), until: { openCopy() != copy }) {
+                        if showOlderVersion(copy, atMost: answerLimit, isRecorded: { openCopy() == copy }) {
+                            return .shownByOpenCopy
+                        }
+                        if openCopy() == copy { return .noAnswer }
+                    }
+                    var replacement: SnipCLIAppInstance?
+                    let isDecided = wait(atMost: launchOrQuitLimit) {
+                        replacement = openCopy()
+                        return replacement != nil || !seenCopies.contains { isOpen($0) }
+                    }
+                    guard isDecided else { return .noAnswer }
+                    if replacement == nil { return .open(lock) }
                 }
-                var replacement: SnipCLIAppInstance?
-                let isDecided = wait(atMost: launchOrQuitLimit) {
-                    replacement = openCopy()
-                    return replacement != nil || seenCopies.allEnded(isOpen: isOpen)
-                }
-                guard isDecided else { return .noAnswer }
-                if replacement == nil { return .open(lock) }
-                continue
             case .heldByAnotherCopy: break
             }
             let now = ContinuousClock.now
@@ -185,16 +160,11 @@ enum SnipSnapLauncher {
         NSRunningApplication(processIdentifier: instance.pid)?.activate()
     }
 
-    enum OlderVersionOutcome { case shown, noLongerRecorded, noAnswer }
-
-    /// An older version doesn't answer requests, but its own command can show its panel.
-    static func showOlderVersion(
-        _ instance: SnipCLIAppInstance, at rootURL: URL, seenCopies: SeenCopies,
-        answerLimit: Duration = .seconds(10),
-        isOpen: @MainActor (SnipCLIAppInstance) -> Bool = SnipSnapLauncher.isOpen
-    ) -> OlderVersionOutcome {
-        func isRecorded() -> Bool { seenCopies.recordedCopy(at: rootURL, isOpen: isOpen) == instance }
-        let deadline = ContinuousClock.now + answerLimit
+    /// An older version doesn't take the lock or answer requests, but its own command can show its panel.
+    private static func showOlderVersion(
+        _ instance: SnipCLIAppInstance, atMost limit: Duration, isRecorded: () -> Bool
+    ) -> Bool {
+        let deadline = ContinuousClock.now + limit
         while isRecorded() {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: instance.applicationPath)
@@ -204,17 +174,18 @@ enum SnipSnapLauncher {
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             if (try? process.run()) != nil {
-                guard wait(atMost: deadline - ContinuousClock.now, until: { !process.isRunning }) else {
+                _ = wait(atMost: deadline - ContinuousClock.now) { !isRecorded() || !process.isRunning }
+                if process.isRunning {
                     process.terminate()
-                    break
+                    return false
                 }
-                if process.terminationStatus == 0, isRecorded() { return .shown }
+                if process.terminationStatus == 0, isRecorded() { return true }
             }
             // It may not be ready for commands yet.
-            guard ContinuousClock.now < deadline else { break }
+            guard ContinuousClock.now < deadline else { return false }
             _ = wait(atMost: .milliseconds(500)) { !isRecorded() }
         }
-        return isRecorded() ? .noAnswer : .noLongerRecorded
+        return false
     }
 
     private static func explainNoAnswer() {

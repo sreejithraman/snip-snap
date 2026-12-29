@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SnipSnapPersistence
 import XCTest
 @testable import SnipSnap
@@ -27,6 +28,32 @@ final class SnipSnapLauncherTests: XCTestCase {
     private final class Listing {
         var includesTheCopy: Bool
         init(includesTheCopy: Bool) { self.includesTheCopy = includesTheCopy }
+    }
+
+    /// Tries to take the library from another thread, so that even a brief release of the lock is noticed.
+    private final class Contender: Sendable {
+        private let rootURL: URL
+        private let state = OSAllocatedUnfairLock(initialState: (isStopped: false, tookLibrary: false))
+
+        init(rootURL: URL) { self.rootURL = rootURL }
+
+        func start() {
+            Thread.detachNewThread { [self] in
+                while !state.withLock({ $0.isStopped || $0.tookLibrary }) {
+                    if case .locked = OpenLibraryLock.attempt(rootURL: rootURL) {
+                        state.withLock { if !$0.isStopped { $0.tookLibrary = true } }
+                    }
+                }
+            }
+        }
+
+        /// Whether it ever took the library.
+        func stop() -> Bool {
+            state.withLock {
+                $0.isStopped = true
+                return $0.tookLibrary
+            }
+        }
     }
 
     @MainActor
@@ -148,13 +175,23 @@ final class SnipSnapLauncherTests: XCTestCase {
     }
 
     @MainActor
-    func testAnOlderVersionIsNoticedWithoutTheLock() {
-        recordOpenCopy()
+    func testAnOlderVersionIsShownByItsOwnCommand() throws {
+        recordOpenCopy(try olderVersion(command: "exit 0"))
 
-        guard case .openInOlderVersion(let instance, _) = SnipSnapLauncher.openLibrary(
-            at: rootURL, isOpen: { _ in true }
-        ) else { return XCTFail("The older version has the library") }
-        XCTAssertEqual(instance.pid, 123)
+        guard case .shownByOpenCopy = SnipSnapLauncher.openLibrary(at: rootURL, isOpen: { _ in true }) else {
+            return XCTFail("The older version has the library")
+        }
+    }
+
+    @MainActor
+    func testAnOlderVersionWhoseCommandIsMissingFailsOrHangsIsReported() throws {
+        for command in [nil, "exit 1", "exec sleep 60"] {
+            recordOpenCopy(try olderVersion(command: command))
+
+            guard case .noAnswer = SnipSnapLauncher.openLibrary(
+                at: rootURL, answerLimit: .milliseconds(300), isOpen: { _ in true }
+            ) else { return XCTFail(command ?? "missing") }
+        }
     }
 
     /// macOS can list a killed app for a moment.
@@ -219,34 +256,42 @@ final class SnipSnapLauncherTests: XCTestCase {
         }
     }
 
-    /// The first withdrew its record to quit before the second opened.
+    /// The first one withdraws its record while its command is tried, and a second one opens and quits before the
+    /// first ends. Another new copy, which saw neither, tries to take the library all the while.
     @MainActor
-    func testBothOfTwoOlderVersionsMustEndBeforeTheLibraryOpens() throws {
-        let first = instance(pid: 123), second = instance(pid: 456)
+    func testTheLibraryStaysClosedUntilEveryOlderVersionEnds() throws {
+        let first = try olderVersion(command: nil), second = instance(pid: 456)
         let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
         recordOpenCopy(second)
         let secondRecord = try Data(contentsOf: record)
-        recordOpenCopy(first)
-        let waitingCopy = OpenCopy(rootURL: rootURL)
-        let seenCopies = SnipSnapLauncher.SeenCopies()
-        after(0.3) { try? secondRecord.write(to: record, options: .atomic) }
-        after(0.6) { waitingCopy.lock = nil }
+        for ends in [false, true] {
+            recordOpenCopy(first)
+            let firstListing = Listing(includesTheCopy: true), secondListing = Listing(includesTheCopy: true)
+            let contender = Contender(rootURL: rootURL)
+            after(0.3) { contender.start() }
+            after(1.5) { try? secondRecord.write(to: record, options: .atomic) }
+            after(1.9) { try? FileManager.default.removeItem(at: record) }
+            after(2.3) { firstListing.includesTheCopy = false }
+            if ends { after(2.7) { secondListing.includesTheCopy = false } }
 
-        guard case .openInOlderVersion(second, _) = SnipSnapLauncher.openLibrary(
-            at: rootURL, seenCopies: seenCopies, isOpen: { _ in true }
-        ) else { return XCTFail("The second one has the library") }
-        try FileManager.default.removeItem(at: record)
-        guard case .noAnswer = SnipSnapLauncher.openLibrary(
-            at: rootURL, seenCopies: seenCopies, launchOrQuitLimit: .milliseconds(300), isOpen: { $0 == first }
-        ) else { return XCTFail("The first one can still write") }
-        guard case .open(.some) = SnipSnapLauncher.openLibrary(
-            at: rootURL, seenCopies: seenCopies, isOpen: { _ in false }
-        ) else { return XCTFail("Both ended") }
+            let outcome = SnipSnapLauncher.openLibrary(
+                at: rootURL, launchOrQuitLimit: ends ? .seconds(30) : .seconds(2),
+                isOpen: { ($0 == first ? firstListing : secondListing).includesTheCopy })
+
+            switch outcome {
+            case .open(let lock?) where ends:
+                XCTAssertFalse(secondListing.includesTheCopy)
+                XCTAssertFalse(contender.stop(), "Another copy took the library first")
+                withExtendedLifetime(lock) {}
+            case .noAnswer where !ends: _ = contender.stop()
+            default: XCTFail("\(outcome)")
+            }
+        }
     }
 
     @MainActor
-    func testAnOlderVersionThatReplacesAnotherIsNoticed() throws {
-        let first = instance(pid: 123), second = instance(pid: 456)
+    func testAnOlderVersionThatReplacesAnotherIsShown() throws {
+        let first = instance(pid: 123), second = try olderVersion(command: "exit 0", pid: 456)
         let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
         recordOpenCopy(second)
         let secondRecord = try Data(contentsOf: record)
@@ -257,57 +302,10 @@ final class SnipSnapLauncherTests: XCTestCase {
             try? secondRecord.write(to: record, options: .atomic)
         }
 
-        guard case .openInOlderVersion(second, _) = SnipSnapLauncher.openLibrary(
+        guard case .shownByOpenCopy = SnipSnapLauncher.openLibrary(
             at: rootURL, launchOrQuitLimit: .milliseconds(300),
             isOpen: { $0 == second || listing.includesTheCopy }
         ) else { return XCTFail("The second one can show its panel") }
-    }
-
-    @MainActor
-    func testAnOlderVersionIsShownByItsOwnCommand() throws {
-        let app = try olderVersion(command: "exit 0")
-        recordOpenCopy(app)
-        XCTAssertEqual(
-            SnipSnapLauncher.showOlderVersion(app, at: rootURL, seenCopies: .init(), isOpen: { _ in true }), .shown)
-    }
-
-    @MainActor
-    func testAnOlderVersionWhoseCommandIsMissingFailsOrHangsIsReported() throws {
-        for command in [nil, "exit 1", "exec sleep 60"] {
-            let app = try olderVersion(command: command)
-            recordOpenCopy(app)
-            XCTAssertEqual(
-                SnipSnapLauncher.showOlderVersion(
-                    app, at: rootURL, seenCopies: .init(), answerLimit: .milliseconds(300),
-                    isOpen: { _ in true }),
-                .noAnswer, command ?? "missing")
-        }
-    }
-
-    /// The first one quits while its command is tried. A second opens and quits before the first ends.
-    @MainActor
-    func testOlderVersionsThatQuitWhileOneIsAskedMustEndBeforeTheLibraryOpens() throws {
-        let first = try olderVersion(command: nil), second = instance(pid: 456)
-        let record = rootURL.appendingPathComponent("Agent/Commands/app-instance.json")
-        recordOpenCopy(second)
-        let secondRecord = try Data(contentsOf: record)
-        recordOpenCopy(first)
-        let seenCopies = SnipSnapLauncher.SeenCopies()
-        after(0.3) { try? secondRecord.write(to: record, options: .atomic) }
-
-        XCTAssertEqual(
-            SnipSnapLauncher.showOlderVersion(first, at: rootURL, seenCopies: seenCopies, isOpen: { _ in true }),
-            .noLongerRecorded)
-        try FileManager.default.removeItem(at: record)
-        for remaining in [first, second] {
-            guard case .noAnswer = SnipSnapLauncher.openLibrary(
-                at: rootURL, seenCopies: seenCopies, launchOrQuitLimit: .milliseconds(300),
-                isOpen: { $0 == remaining }
-            ) else { return XCTFail("\(remaining.pid) can still write") }
-        }
-        guard case .open(.some) = SnipSnapLauncher.openLibrary(
-            at: rootURL, seenCopies: seenCopies, isOpen: { _ in false }
-        ) else { return XCTFail("Both ended") }
     }
 
     @MainActor
@@ -334,7 +332,7 @@ final class SnipSnapLauncherTests: XCTestCase {
     }
 
     /// An app whose bundled command is a script.
-    private func olderVersion(command: String?) throws -> SnipCLIAppInstance {
+    private func olderVersion(command: String?, pid: Int32 = 123) throws -> SnipCLIAppInstance {
         let app = rootURL.appendingPathComponent("\(UUID().uuidString).app", isDirectory: true)
         let tool = app.appendingPathComponent("Contents/MacOS/snipsnap")
         try FileManager.default.createDirectory(
@@ -343,7 +341,7 @@ final class SnipSnapLauncherTests: XCTestCase {
             try Data("#!/bin/sh\n\(command)\n".utf8).write(to: tool)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
         }
-        return SnipCLIAppInstance(pid: 123, launchDate: Date(timeIntervalSince1970: 10), applicationURL: app)
+        return SnipCLIAppInstance(pid: pid, launchDate: Date(timeIntervalSince1970: 10), applicationURL: app)
     }
 
     private func instance(pid: Int32) -> SnipCLIAppInstance {
