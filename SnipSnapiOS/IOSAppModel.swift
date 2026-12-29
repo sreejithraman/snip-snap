@@ -704,11 +704,13 @@ final class IOSAppModel {
     }
 
     /// Only the review shows a recovery choice's failure, so closing it dismisses that failure and
-    /// lets a library that still can't be read show its own.
+    /// lets a library that still can't be read show its own. It waits for a choice still being saved.
     func endRecoveryReview() async {
-        guard let failure, failure.operation == "\(Self.recoveryChoice)" else { return }
-        clearFailure(id: failure.id)
-        if !showsReadLibrary { await load() }
+        await session.withExclusiveAccess { _ in
+            guard let failure, failure.operation == "\(Self.recoveryChoice)" else { return }
+            clearFailure(id: failure.id)
+            if !showsReadLibrary { await loadUnlocked() }
+        }
     }
 
 #if DEBUG

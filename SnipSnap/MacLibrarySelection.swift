@@ -133,8 +133,8 @@ final class MacLibrarySelection: ObservableObject {
     func presentReadinessFailure(_ error: any Error) {
         let readFailure = error as? DeviceLibraryReadFailure
         if readFailure != nil, device.showsLibraryFailure { return }
-        // A model shows one error at a time, so an error the device library already shows stays.
-        guard readFailure == nil, model !== device || !device.showsLibraryFailure else {
+        // A model shows one error at a time, so its own library or recovery error stays.
+        guard readFailure == nil, !model.showsRecoveryFailure, model !== device || !device.showsLibraryFailure else {
             device.diagnostics.record(.failure(
                 operation: "cli.readiness", error: readFailure?.underlying ?? error, visibility: .background))
             return

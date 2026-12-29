@@ -733,8 +733,7 @@ final class AppModel: ObservableObject {
     func presentLibraryFailure(_ error: any Error) {
         // A recovery choice's failure is the only sign that the choice wasn't saved, so it stays until
         // a retry works or it is dismissed.
-        guard !Task.isCancelled, !showsLibraryFailure,
-              snackbarAndErrors.presentedFailure?.operation != "\(Self.recoveryChoice)" else { return }
+        guard !Task.isCancelled, !showsLibraryFailure, !showsRecoveryFailure else { return }
         presentError(
             AppFailure.unreadableLibraryMessage(for: error),
             operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
@@ -749,6 +748,10 @@ final class AppModel: ObservableObject {
     var showsLibraryFailure: Bool {
         let shown = snackbarAndErrors.presentedFailure?.operation
         return shown == "app.startup" || shown == "\(Self.libraryLoad)"
+    }
+
+    var showsRecoveryFailure: Bool {
+        snackbarAndErrors.presentedFailure?.operation == "\(Self.recoveryChoice)"
     }
 
     var needsAttentionCount: Int {
