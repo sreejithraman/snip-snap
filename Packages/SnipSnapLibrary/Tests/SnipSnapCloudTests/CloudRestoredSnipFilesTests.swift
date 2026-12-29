@@ -152,17 +152,33 @@ extension CloudAttachmentTransferTests {
 
   /// A full fetch leaves a deleted file out instead of reporting it.
   func testAFileTheOtherDeviceRemovedStaysRemovedAfterAFullFetch() async throws {
-    let (creator, peer) = try await makePairWithTwoFiles()
+    try await assertRemovedElsewhereStaysRemovedAfterAFullFetch(keepsAnotherFile: true)
+  }
+
+  func testTheOnlyFileTheOtherDeviceRemovedStaysRemovedAfterAFullFetch() async throws {
+    try await assertRemovedElsewhereStaysRemovedAfterAFullFetch(keepsAnotherFile: false)
+  }
+
+  private func assertRemovedElsewhereStaysRemovedAfterAFullFetch(
+    keepsAnotherFile: Bool, line: UInt = #line
+  ) async throws {
+    let creator = try await makeAttachmentClient(fileNames: keepsAnotherFile ? ["first", "second"] : ["first"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await settleFiles(creator, line: line)
+    let peer = try await makePeer(of: creator)
     try await deleteSnip(on: creator)
     let local = try await peer.library.checkedSnapshot(sortedBy: .manual)
-    let kept = try XCTUnwrap(local.snips.first?.attachments.first { $0.fileName == "second.txt" })
-    try await keepAttachments([kept.id], ofSnip: peer.snipID, in: peer.library)
+    let kept = try XCTUnwrap(local.snips.first).attachments.filter { $0.fileName == "second.txt" }
+    try await keepAttachments(kept.map(\.id), ofSnip: peer.snipID, in: peer.library)
     try await editElsewhere(on: peer)
     let relaunched = try await refetchEverything(on: creator)
-    for client in [relaunched, peer, relaunched, peer] { try await settleFiles(client) }
+    let back = try await relaunched.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(back.snips.map(\.content), ["typed elsewhere"], line: line)
+    XCTAssertEqual(back.snips.flatMap(\.attachments).map(\.id), kept.map(\.id), line: line)
+    for client in [relaunched, peer, relaunched, peer] { try await settleFiles(client, line: line) }
 
-    try await assertFiles(["second.txt": "second payload"], on: [relaunched, peer])
+    try await assertFiles(
+      keepsAnotherFile ? ["second.txt": "second payload"] : [:], on: [relaunched, peer], line: line)
   }
 
   func testAFileAddedHereSurvivesWhenItsSnipRecordCannotBeRead() async throws {
