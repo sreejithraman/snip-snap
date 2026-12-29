@@ -395,7 +395,7 @@ extension CloudAttachmentTransferTests {
   func testTurningSyncOffSendsTheDelete() async throws {
     let creator = try await makeAttachmentClient(fileNames: ["original"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    let (lifecycle, _, library) = try await syncModeMissingItsFile(creator)
+    let (lifecycle, _, library, _) = try await syncModeMissingItsFile(creator)
     _ = try await startDelete(on: creator, library: library)
     _ = try await lifecycle.retrySynchronization()
     await assertNothingDeleted(creator)
@@ -411,7 +411,7 @@ extension CloudAttachmentTransferTests {
   func testFailingToTurnSyncOffKeepsTheDeleteWaiting() async throws {
     let creator = try await makeAttachmentClient(fileNames: ["original"])
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    let (lifecycle, transport, library) = try await syncModeMissingItsFile(creator)
+    let (lifecycle, transport, library, file) = try await syncModeMissingItsFile(creator)
     let deletion = try await startDelete(on: creator, library: library)
     await transport.failNextFetch()
     do {
@@ -422,6 +422,10 @@ extension CloudAttachmentTransferTests {
     _ = try await lifecycle.retrySynchronization()
     await assertNothingDeleted(creator)
     try await deletion.undo()
+    // Sync can't read a local file that's missing, so put it back.
+    try FileManager.default.createDirectory(
+      at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("original payload".utf8).write(to: file)
     _ = try await lifecycle.retrySynchronization()
     await assertNothingDeleted(creator)
     let restored = try await library.checkedSnapshot(sortedBy: .manual)
@@ -431,7 +435,8 @@ extension CloudAttachmentTransferTests {
 
   /// Turns sync on for a device that has the creator's snip, then leaves its file only in iCloud.
   private func syncModeMissingItsFile(_ creator: AttachmentClient) async throws -> (
-    lifecycle: SnipSnapICloudSyncLifecycle, transport: FakeCloudRecordTransport, library: any SnipLibrary
+    lifecycle: SnipSnapICloudSyncLifecycle, transport: FakeCloudRecordTransport, library: any SnipLibrary,
+    file: URL
   ) {
     try await settle(creator)
     let namespace = creator.namespace
@@ -454,8 +459,9 @@ extension CloudAttachmentTransferTests {
     let received = try await library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(received.snips.map(\.id), [creator.snipID])
     // Turning sync on downloads the file.
-    for file in received.attachmentURLs.values { try FileManager.default.removeItem(at: file) }
-    return (lifecycle, transport, library)
+    let file = try XCTUnwrap(received.attachmentURLs.values.first)
+    try FileManager.default.removeItem(at: file)
+    return (lifecycle, transport, library, file)
   }
 
   /// A plan made as soon as the delete is saved must already leave it out.

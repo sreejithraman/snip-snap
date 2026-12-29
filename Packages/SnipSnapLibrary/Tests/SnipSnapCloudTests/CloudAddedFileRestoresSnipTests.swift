@@ -215,7 +215,7 @@ extension CloudAttachmentTransferTests {
       let batch = CloudOutboundBatch(
         operations: plan.operations.filter { $0.id != held }, zonesToSave: plan.zonesToSave)
       if batch.operations.isEmpty { return }
-      let sent = try await client.server.send(batch)
+      let sent = try await client.server.send(batch, failures: [:])
       try await client.store.stage(.sent(sent), outbound: batch)
       try await client.store.applyStaged(sent.id)
     }
