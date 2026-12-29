@@ -421,6 +421,12 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
                 do {
                     let snapshot = try CloudKitRecordMapper.snapshot(record)
                     running.sentBatch.results[snapshot.id] = .saved(snapshot)
+                    if running.cycles.isRunning(.fetch), let draft = outboundQueue.cycle?.draft(snapshot.id),
+                       draft.base == nil {
+                        // iCloud held no such record before this save, so a deletion the fetch
+                        // already read is older. One it reads later is another device's.
+                        running.fetchedBatch.items.removeAll { $0 == .deleted(snapshot.id) }
+                    }
                 } catch {
                     let id = CloudKitRecordMapper.id(for: record.recordID)
                     running.sentBatch.results[id] = .failed(id, .invalidRecord)

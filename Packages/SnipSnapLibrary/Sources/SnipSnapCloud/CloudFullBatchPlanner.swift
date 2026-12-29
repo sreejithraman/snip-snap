@@ -103,6 +103,13 @@ struct CloudFullBatchPlanner {
         }
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
+      },
+      snipWasRemovedHere: { snipID in
+        guard let accepted = byReference[CloudEntityReference(kind: .snip, domainID: snipID)],
+          !local.snips.contains(where: { $0.id == snipID })
+        else { return false }
+        // A snip that waits for its list hasn't been here yet.
+        return !accepted.isDeferred || accepted.wasMaterializedBeforeDeferral
       }
     )
     var recoveryInputs = normalized.recoveryInputs
@@ -234,6 +241,18 @@ struct CloudFullBatchPlanner {
           incomingParents: incomingParents
         )
         items.append(plan.item)
+        if cleanInitialFetch, case .removeSnip(let snipID) = plan.item.localMutation {
+          // A complete inventory omits deleted files too, and nothing later will report them.
+          let files = local.snips.first { $0.id == snipID }?.attachments ?? []
+          attachmentTransitions += files.compactMap { file in
+            guard let publication = publications[file.id], publication.metadataAccepted,
+              publication.metadata.snipID == snipID
+            else { return nil }
+            let fileID = CloudAttachmentRecordCodec.recordID(publication.metadataIdentity)
+            guard !observedIDs.contains(fileID), !blockedReplayIDs.contains(fileID) else { return nil }
+            return .remoteMetadataDeleted(metadataIdentity: publication.metadataIdentity)
+          }
+        }
         if pendingDeletes[accepted.reference]?.identity == accepted.identity {
           settledDeleteIdentities.append(accepted.identity)
         }
@@ -245,6 +264,7 @@ struct CloudFullBatchPlanner {
         continue
       }
     }
+    let withdrawnDeleteIdentities = withdrawnDeletes(sentItemResults: normalized.sentItemResults)
     if !movedByDeletedList.isEmpty {
       // One event per batch: the commit keys recovery events by batch.
       recoveryInputs.append(try CloudFullSyncPersistence.deletedListPlacementInput(
@@ -398,9 +418,26 @@ struct CloudFullBatchPlanner {
       recoveryReviews: recoveryReviews,
       graphRepairs: graphRepairs,
       settledDeleteIdentities: settledDeleteIdentities,
+      withdrawnDeleteIdentities: withdrawnDeleteIdentities,
       attachmentTransitions: attachmentTransitions,
       items: items
     )
+  }
+
+  /// Queued deletions of snips Undo restored (ADR 0023) that can no longer arrive, because a send
+  /// found the snip still in iCloud. A fetch can't show that: the deletion may be on its way.
+  private func withdrawnDeletes(
+    sentItemResults: [CloudRecordID: CloudSendItemResult]
+  ) -> [CloudTextStorageIdentity] {
+    stored.pendingDeletes.filter { pending in
+      guard pending.reference.kind == .snip,
+        local.snips.contains(where: { $0.id == pending.reference.domainID })
+      else { return false }
+      return switch sentItemResults[CloudFullSyncPersistence.recordID(pending.identity)] {
+      case .saved, .conflict: true
+      default: false
+      }
+    }.map(\.identity)
   }
 
   private static func savedItem(
@@ -460,12 +497,12 @@ struct CloudFullBatchPlanner {
           CloudFullSyncPersistence.snipFields(CloudFullSyncPersistence.snipRecord($0)), serverFields
         )
       } == true
-      if pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
+      if current == nil, pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
         return CloudFullBatchItem(
           accepted: input,
           expectedLocalRevision: base?.localRevision,
           expectedSystemFields: base?.systemFields,
-          localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) } ?? .none,
+          localPrecondition: .none,
           localMutation: .none,
           conflict: nil,
           quarantine: nil
@@ -772,7 +809,9 @@ struct CloudFullBatchPlanner {
         expectedSystemFields: accepted.systemFields,
         localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) } ?? .requireMissing,
         localMutation: {
-          guard let current else { return .none }
+          // Undo restored the snip after its deletion was queued. Only the server copy is gone,
+          // so the snip keeps its ID and uploads again as new.
+          guard let current, !hasPendingDelete else { return .none }
           guard let recovered else { return .removeSnip(accepted.reference.domainID) }
           return .recoverDeletedSnip(
             original: CloudLocalSnipMutation(current),

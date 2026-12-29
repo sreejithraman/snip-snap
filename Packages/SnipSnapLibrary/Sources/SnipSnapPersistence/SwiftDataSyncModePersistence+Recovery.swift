@@ -14,14 +14,20 @@ extension SwiftDataSyncModePersistence {
         let candidateIndex = value.stores.firstIndex(where: { $0.id == transition.candidateStoreID })
       {
         value.stores[candidateIndex].lifecycle = .deleting
-      } else if let root = storeRoots[transition.candidateStoreID],
-        FileManager.default.fileExists(atPath: root.appendingPathComponent("snips.store").path),
-        let sourceIndex = value.stores.firstIndex(where: { $0.id == transition.sourceStoreID }),
-        value.stores[sourceIndex].lifecycle == .retired
-      {
-        value.stores[sourceIndex].lifecycle = .deleting
+        value.transition = nil
+      } else if value.stores.contains(where: {
+        $0.id == transition.sourceStoreID && $0.lifecycle == .retired
+      }) {
+        do {
+          try value.endSwap(rootURL: rootURL)
+          if value.attentionReason == .storageFailure { value.attentionReason = nil }
+        } catch {
+          // Keep the old store and the change, so a later launch or Try Again can finish it.
+          if value.attentionReason != .namespaceChanged { value.attentionReason = .storageFailure }
+        }
+      } else {
+        value.transition = nil
       }
-      value.transition = nil
     }
     try recoverInterruptedReset(&value, rootURL: rootURL, storeRoots: storeRoots)
     try recoverLegacyAccountCopy(&value, storeRoots: storeRoots)
