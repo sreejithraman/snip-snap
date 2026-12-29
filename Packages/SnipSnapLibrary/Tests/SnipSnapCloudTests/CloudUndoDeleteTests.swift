@@ -636,6 +636,10 @@ extension CloudAttachmentTransferTests {
         .createList(name: "Later", systemImage: "folder", color: nil), sortedBy: .manual)
       try await undo()
 
+      let restored = try await device.library.checkedSnapshot(sortedBy: .manual)
+      let files = restored.snips.flatMap(\.attachments).map { restored.attachmentURLs[$0.id] }
+      XCTAssertEqual(
+        files.map { $0.flatMap { try? Data(contentsOf: $0) } }, [Data("original payload".utf8)], label)
       for client in [device, onCreator ? peer : creator, device] { try await settle(client, label) }
       try await assertOneFileEverywhere([creator, peer], label)
     }

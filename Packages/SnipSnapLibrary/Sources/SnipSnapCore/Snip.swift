@@ -125,7 +125,7 @@ public struct SnipAttachment: Identifiable, Codable, Equatable, Sendable, Hashab
 
     /// The attachment that named this file's folder. Sync can give an attachment a new ID and
     /// leave its file where it is.
-    var folderID: UUID? {
+    package var folderID: UUID? {
         relativePath.split(separator: "/").first.flatMap { UUID(uuidString: String($0)) }
     }
 }
