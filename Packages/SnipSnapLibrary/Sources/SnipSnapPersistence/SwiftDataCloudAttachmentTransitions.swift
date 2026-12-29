@@ -154,7 +154,6 @@ extension SwiftDataSnipLibrary {
       context.delete(row)
       byAttachment.removeValue(forKey: row.attachmentID)
     }
-    var deletedPayloads: Set<CloudTextStorageIdentity> = []
     for transition in transitions {
       switch transition {
       case .remoteMetadataAccepted(
@@ -208,15 +207,6 @@ extension SwiftDataSnipLibrary {
             )
             if row.metadata != metadata { row.lifecycle.editMetadataLocally() }
             continue
-          }
-          // iCloud still names the upload that this device is replacing with the same bytes.
-          if row.lifecycle.replacedPayload?.identity == metadata.payloadIdentity, row.sha256 == metadata.sha256 {
-            guard row.snipID != metadata.snipID else {
-              try row.lifecycle.recordMetadataConflict(metadataRecord, expectedRevision: row.lifecycle.revision)
-              continue
-            }
-            // The device that moved the file knew of this record, so it kept the upload.
-            if let cleanup = row.lifecycle.undoReplacement() { cleanupQueue.queue(cleanup) }
           }
           if row.payloadIdentity != metadata.payloadIdentity {
             removeCache(for: metadata.attachmentID)
@@ -333,7 +323,6 @@ extension SwiftDataSnipLibrary {
         else {
           throw CloudAttachmentStorageError.staleTransition
         }
-        deletedPayloads.formUnion(row.lifecycle.payloadCleanupsAfterMetadataDeletion.map(\.identity))
         // A verified download can stand in for a file added here. If it can't be copied, as on a full
         // disk, the batch fails and runs again later, since this can be the last copy.
         var download: String?
@@ -473,7 +462,6 @@ extension SwiftDataSnipLibrary {
             }
           }
         }
-        deletedPayloads.formUnion(row.lifecycle.payloadCleanupsAfterMetadataDeletion.map(\.identity))
         cleanupQueue.queue(row.lifecycle.payloadCleanup)
         for cleanup in row.lifecycle.payloadCleanupsAfterMetadataDeletion {
           cleanupQueue.queue(cleanup)
@@ -490,26 +478,6 @@ extension SwiftDataSnipLibrary {
       case .cleanupFailed(let identity, let expected, let failure):
         try cleanupQueue.recordFailure(failure, for: identity, expectedRevision: expected)
       }
-    }
-    // The device that deleted a record also erases its payload unless it knows that a second snip's
-    // record shares it, and it may not have fetched that record yet. This device has the bytes, so
-    // it uploads them under a new name, and the old payload goes once nothing names it. This comes
-    // last because the same fetch can hold iCloud's copy of the second record, with the old name.
-    // A file whose snip isn't here waits as it is, or it would look removed.
-    let sharing = byAttachment.values.filter {
-      deletedPayloads.contains($0.payloadIdentity)
-        && $0.lifecycle.isPayloadAccepted && $0.lifecycle.localSourceRelativePath != nil
-    }
-    let linkedIDs = sharing.isEmpty ? []
-      : Set(try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>()).map(\.attachmentID))
-    for row in sharing where linkedIDs.contains(row.attachmentID) {
-      let replacement = CloudTextStorageIdentity(
-        zoneName: row.payloadZoneName, ownerName: row.payloadOwnerName,
-        recordName: UUID().uuidString.lowercased())
-      if let cleanup = row.lifecycle.replacePayload(with: replacement, queuedUpload: nil) {
-        cleanupQueue.queue(cleanup, blockedBy: row.attachmentID)
-      }
-      row.lifecycle.editMetadataLocally()
     }
     return refreshedAttachmentIDs
   }

@@ -229,13 +229,14 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
     }
   }
 
-  /// Another snip here can have the same upload, so this one opens without a download.
+  /// Another snip here can have the same bytes, so this one opens without a download.
   private static func copyFromAnotherSnip(
     _ file: CloudAttachmentMetadataValue, in snapshot: CloudAttachmentStorageSnapshot, stagingRoot: URL
   ) -> CloudAttachmentCacheDownload? {
-    let urls = snapshot.publications
-      .filter { $0.metadata.payloadIdentity == file.payloadIdentity }.compactMap(\.localSourceURL)
-      + snapshot.cacheEntries.filter { $0.payloadIdentity == file.payloadIdentity }.map(\.fileURL)
+    let same = snapshot.publications.filter { $0.metadata.sha256 == file.sha256 }
+    let uploads = Set(same.map(\.metadata.payloadIdentity))
+    let urls = same.compactMap(\.localSourceURL)
+      + snapshot.cacheEntries.filter { uploads.contains($0.payloadIdentity) }.map(\.fileURL)
     for url in urls {
       let staged = stagingRoot.appendingPathComponent(UUID().uuidString.lowercased())
       guard let copied = try? AttachmentFileIO.copyRegularFile(

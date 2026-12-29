@@ -111,12 +111,8 @@ struct CloudFullBatchPlanner {
           let acceptedFields = try? CloudFullSyncPersistence.snipFields(record)
         else { return true }
         let hasUnsentFile = snip.attachments.contains { attachment in
-          guard let file = publications[attachment.id], let shadow = file.metadataShadowData else { return true }
-          guard !file.payloadAccepted || file.priorPayloadIdentity != nil else { return false }
-          // Sync can upload the same bytes again under a new name, which isn't an edit.
-          return CloudFullAttachmentBatchPlanner.metadata(
-            of: try? CloudRecordShadow(data: shadow), dataZone: dataZone, payloadZone: payloadZone
-          )?.sha256 != file.metadata.sha256
+          guard let file = publications[attachment.id] else { return true }
+          return !file.payloadAccepted || file.metadataShadowData == nil || file.priorPayloadIdentity != nil
         }
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))

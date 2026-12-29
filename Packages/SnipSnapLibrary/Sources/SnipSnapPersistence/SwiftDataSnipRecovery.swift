@@ -361,9 +361,9 @@ extension SwiftDataSnipLibrary {
     return snapshot(sortedBy: .chronological)
   }
 
-  /// A file's iCloud record names one snip, so the second snip gets records of its own for the
-  /// uploads it shares with another. It also gets its own copy of each file that is here, and a
-  /// failed copy stops the choice.
+  /// A file's iCloud record names one snip, so the second snip gets files of its own. Sync uploads a
+  /// copy like any added file, so nothing that happens to one snip's file affects the other's. A
+  /// failed copy stops the choice. A file that isn't here to copy shares its upload.
   private func ownFiles(
     for snip: Snip, sharedWith snips: [Snip], namespaceKey: String, context: ModelContext, createdFolders: inout [URL]
   ) throws -> [SnipAttachment] {
@@ -386,7 +386,7 @@ extension SwiftDataSnipLibrary {
       }
       // The file can have changed since sync or the library last recorded its size.
       let size = try source?.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
-      let shared = row?.lifecycle.sharingPayload(localSource: copy)
+      let shared = copy == nil ? row?.lifecycle.sharingPayload() : nil
       guard copy != nil || shared != nil else {
         files.append(original)
         continue
@@ -397,12 +397,11 @@ extension SwiftDataSnipLibrary {
           namespaceKey: namespaceKey, attachmentID: id, fileName: original.fileName),
         contentType: original.contentType, byteCount: size ?? row?.byteCount ?? live.byteCount)
       files.append(file)
-      // Without a finished upload to share, sync publishes the copy like any added file.
       guard let row, let shared else { continue }
       let publication = StoredCloudAttachmentPublication(
         namespaceKey: namespaceKey, attachmentID: id, snipID: snip.id, position: position,
         fileName: file.fileName, contentType: file.contentType, byteCount: row.byteCount, sha256: row.sha256,
-        sourceRelativePath: copy,
+        sourceRelativePath: nil,
         metadataIdentity: CloudTextStorageIdentity(
           zoneName: row.metadataZoneName, ownerName: row.metadataOwnerName,
           recordName: "a-\(id.uuidString.lowercased())"),

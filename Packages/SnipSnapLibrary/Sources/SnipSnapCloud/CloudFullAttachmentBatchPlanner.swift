@@ -267,12 +267,6 @@ struct CloudFullAttachmentBatchPlanner {
   }
 
   private func metadata(of shadow: CloudRecordShadow?) -> CloudAttachmentMetadataValue? {
-    Self.metadata(of: shadow, dataZone: dataZone, payloadZone: payloadZone)
-  }
-
-  static func metadata(
-    of shadow: CloudRecordShadow?, dataZone: CloudZoneID, payloadZone: CloudZoneID?
-  ) -> CloudAttachmentMetadataValue? {
     guard let payloadZone,
       let record = try? shadow.map({ try CloudKitRecordMapper.snapshot($0.record()) })
     else { return nil }
@@ -287,11 +281,10 @@ struct CloudFullAttachmentBatchPlanner {
     }
   }
 
-  /// Removing a sibling shifts positions, and sync can upload the same bytes again under a new name.
-  /// Neither is an edit to keep over a peer's removal.
+  /// Removing a sibling shifts positions, which isn't an edit to keep over a peer's removal.
   private func hasNoFileEdit(_ local: CloudAttachmentPublication, since shadow: CloudRecordShadow?) -> Bool {
     guard let base = metadata(of: shadow),
-      local.metadata.snipID == base.snipID, local.metadata.sha256 == base.sha256,
+      local.metadata.namesSamePayload(as: base),
       local.metadata.fileName == base.fileName, local.metadata.contentType == base.contentType
     else { return false }
     // The file can change before sync next reads it into the stored metadata.

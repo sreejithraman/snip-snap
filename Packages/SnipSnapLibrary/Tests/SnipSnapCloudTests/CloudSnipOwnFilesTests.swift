@@ -67,54 +67,50 @@ extension CloudAttachmentTransferTests {
   }
 
   /// As above, but the second snip was already in iCloud and the other device hadn't fetched it.
-  /// One fetch then reports the first file's delete and the second file, in the order of their IDs.
-  func testKeepBothOnTheDeviceThatAddedTheFileKeepsItWhenItHearsTheDeleteFirst() async throws {
-    try await assertKeptWhenErasedWithoutFetching(onCreator: true, deleteSortsFirst: true)
+  func testKeepBothOnTheDeviceThatAddedTheFileKeepsItWhenItIsDeletedUnseen() async throws {
+    try await assertKeptWhenDeletedWithoutFetching(onCreator: true)
   }
 
-  func testKeepBothOnTheDeviceThatAddedTheFileKeepsItWhenItHearsTheDeleteLast() async throws {
-    try await assertKeptWhenErasedWithoutFetching(onCreator: true, deleteSortsFirst: false)
+  func testKeepBothOnADeviceThatDownloadedTheFileKeepsItWhenItIsDeletedUnseen() async throws {
+    try await assertKeptWhenDeletedWithoutFetching(onCreator: false)
   }
 
-  func testKeepBothOnADeviceThatDownloadedTheFileKeepsItWhenItHearsTheDeleteFirst() async throws {
-    try await assertKeptWhenErasedWithoutFetching(onCreator: false, deleteSortsFirst: true)
+  func testKeepBothUploadsACopyOnceOnTheDeviceThatAddedTheFile() async throws {
+    try await assertKeepBothUploadsOneCopy(onCreator: true)
   }
 
-  func testKeepBothOnADeviceThatDownloadedTheFileKeepsItWhenItHearsTheDeleteLast() async throws {
-    try await assertKeptWhenErasedWithoutFetching(onCreator: false, deleteSortsFirst: false)
+  func testKeepBothUploadsACopyOnceOnADeviceThatDownloadedTheFile() async throws {
+    try await assertKeepBothUploadsOneCopy(onCreator: false)
   }
 
-  func testOneDeleteUploadsTheFileOnceMoreOnTheDeviceThatAddedIt() async throws {
-    try await assertOneDeleteUploadsOnceMore(onCreator: true)
+  func testASecondFileThatCannotUploadStaysHereAndHoldsUpNothingElse() async throws {
+    for failure in [CloudOperationFailure.quotaExceeded, .networkUnavailable] {
+      let (creator, peer) = try await makeKeptBoth(onCreator: true, syncs: false)
+      defer { try? FileManager.default.removeItem(at: creator.root) }
+      _ = try await addTextSnip(to: creator, content: "other")
+      let plan = try await creator.store.pendingChanges()
+      let uploads = plan.operations.map(\.id).filter { $0.zone == Self.payloadZone }
+      XCTAssertEqual(uploads.count, 1)
+      await creator.transport.failNextSentItem(try XCTUnwrap(uploads.first), failure: failure)
+      _ = try await creator.sync.sendPendingUntilSettled()
+      if failure == .quotaExceeded { await assertPayloads(1, on: creator) }
+      try await peer.sync.fetchRemote()
+      let arrived = try await peer.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+      XCTAssertEqual(Set(arrived), ["typed elsewhere", "typed here", "other"], "\(failure)")
+      let here = try await openOffline(on: creator)
+      XCTAssertEqual(here["typed here"], ["original payload"], "\(failure)")
+
+      try await creator.store.prepareManualRetry()
+      try await syncAll([creator, peer, creator, peer])
+      let files = try await openFiles(on: peer)
+      XCTAssertEqual(files, Self.bothKept.merging(["other": []]) { first, _ in first }, "\(failure)")
+    }
   }
 
-  func testOneDeleteUploadsTheFileOnceMoreOnADeviceThatDownloadedIt() async throws {
-    try await assertOneDeleteUploadsOnceMore(onCreator: false)
-  }
-
-  func testAnUploadThatFailsAfterKeepBothDoesNotHoldUpOtherSnips() async throws {
-    let (creator, peer) = try await makeKeptBoth(onCreator: true)
-    defer { try? FileManager.default.removeItem(at: creator.root) }
-    _ = try await peer.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
-    try await syncAll([peer])
-    try await creator.sync.fetchRemote()
-    _ = try await addTextSnip(to: creator, content: "other")
-    let plan = try await creator.store.pendingChanges()
-    let upload = try XCTUnwrap(plan.operations.map(\.id).first { $0.zone == Self.payloadZone })
-    await creator.transport.failNextSentItem(upload, failure: .networkUnavailable)
-    _ = try await creator.sync.sendPendingUntilSettled()
-    try await peer.sync.fetchRemote()
-    let arrived = try await peer.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
-    XCTAssertEqual(Set(arrived), ["typed here", "other"])
-
-    try await syncAll([creator, peer, creator, peer])
-    let files = try await openFiles(on: peer)
-    XCTAssertEqual(files, ["typed here": ["original payload"], "other": []])
-  }
-
-  /// The other device deletes the second snip after the new upload arrives, but before its record does.
-  func testAKeptSnipStaysDeletedWhenItIsDeletedHalfwayThroughTheNewUpload() async throws {
-    let (creator, peer) = try await makeHalfUploaded()
+  /// The other device deletes the second snip while this one still has work to send after the first
+  /// snip's delete.
+  func testAKeptSnipStaysDeletedWhenBothAreDeletedOneAfterTheOther() async throws {
+    let (creator, peer) = try await makeFirstDeleted()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await deleteEverything(on: peer)
     try await syncAll([peer])
@@ -123,10 +119,24 @@ extension CloudAttachmentTransferTests {
     try await assertNothingComesBack(on: [creator, peer])
   }
 
-  /// The other device merges the second snip at the same moment.
-  func testAMergeHalfwayThroughTheNewUploadKeepsTheFileAndLeavesNoUploadBehind() async throws {
-    let (creator, peer) = try await makeHalfUploaded()
+  func testMergingTheKeptSnipAfterTheFirstIsDeletedKeepsItsFile() async throws {
+    try await assertMergeAfterDeleteKeepsTheFile(sendsFirst: false)
+  }
+
+  /// This device sends before it hears of the merge.
+  func testMergingTheKeptSnipIsNotUndoneByADeviceThatSendsFirst() async throws {
+    try await assertMergeAfterDeleteKeepsTheFile(sendsFirst: true)
+  }
+
+  /// The other device deletes the first snip before it hears of the second, and then merges the second.
+  func testMergingAKeptSnipAfterDeletingTheFirstUnseenKeepsItsFile() async throws {
+    let (creator, peer) = try await makeKeptBoth(onCreator: true, syncs: false)
     defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await syncAll([creator])
+    _ = try await peer.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
+    _ = try await peer.sync.sendPendingUntilSettled()
+    try await creator.sync.fetchThenSendOneBatch()
+    try await peer.sync.fetchRemote()
     let other = try await addTextSnip(to: peer, content: "other")
     let kept = try await onlySnip(withFilesOn: peer)
     try await merge([kept, other], on: peer)
@@ -136,9 +146,24 @@ extension CloudAttachmentTransferTests {
       XCTAssertEqual(Array(files.values), [["original payload"]], client.storeURL.path)
     }
     await assertPayloads(1, on: creator)
-    try await deleteEverything(on: peer)
-    try await syncAll([peer, creator, peer, creator])
-    try await assertNothingComesBack(on: [creator, peer])
+  }
+
+  /// The other device changes the first snip's file before it hears of the second snip.
+  func testAKeptFileSurvivesWhenTheFirstSnipsFileIsEditedUnseen() async throws {
+    let (creator, peer) = try await makeKeptBoth(onCreator: false, downloadsFirst: true, syncs: false)
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await syncAll([peer])
+    let stored = try await snapshot(creator.library, creator.namespace)
+    let source = try XCTUnwrap(stored.publications.first?.localSourceURL)
+    try Data("a longer changed payload".utf8).write(to: source)
+    _ = try await creator.sync.sendPendingUntilSettled()
+    try await syncAll([creator, peer, creator, peer])
+    for client in [creator, peer] {
+      let files = try await openFiles(on: client)
+      XCTAssertEqual(files["typed here"], ["original payload"], client.storeURL.path)
+      XCTAssertEqual(files["typed elsewhere"], ["a longer changed payload"], client.storeURL.path)
+    }
+    await assertPayloads(2, on: creator)
   }
 
   /// The merged snip fails to arrive in the fetch that says its file moved there.
@@ -166,29 +191,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  /// The fetch that reports the delete can miss iCloud's copy of the second file, which still names
-  /// the erased upload when it arrives later.
-  func testAKeptFileUploadsAgainWhenItsOldRecordArrivesLater() async throws {
-    let (creator, peer) = try await makeKeptBoth(onCreator: true, syncs: false)
-    defer { try? FileManager.default.removeItem(at: creator.root) }
-    _ = try await creator.sync.sendPendingUntilSettled()
-    _ = try await peer.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
-    _ = try await peer.sync.sendPendingUntilSettled()
-    await assertPayloads(0, on: creator)
-    let rows = try await snapshot(creator.library, creator.namespace).publications
-    let second = try XCTUnwrap(rows.first { $0.metadata.snipID != creator.snipID })
-    await creator.transport.failNextFetchedItem(
-      CloudAttachmentRecordCodec.recordID(second.metadataIdentity), failure: .networkUnavailable)
-    _ = try await creator.sync.fetchRemote()
-    try await syncAll([creator, peer, creator, peer])
-    for client in [creator, peer] {
-      let files = try await openFiles(on: client)
-      XCTAssertEqual(files["typed here"], ["original payload"], client.storeURL.path)
-    }
-    await assertPayloads(1, on: creator)
-  }
-
-  /// An edit gives the first snip's file a new upload, but the second snip still uses the old one.
+  /// The first snip's file changes here after Keep Both, and the other device deletes that snip.
   func testAKeptFileSurvivesWhenTheOtherSnipsFileWasEditedAndThenDeleted() async throws {
     let (creator, peer) = try await makeKeptBoth(onCreator: true, syncs: false)
     defer { try? FileManager.default.removeItem(at: creator.root) }
@@ -400,7 +403,7 @@ extension CloudAttachmentTransferTests {
     }
   }
 
-  func testAKeptSnipStaysDeletedWhenItsFileUploadsAgain() async throws {
+  func testAKeptSnipStaysDeletedAfterTheFirstIsDeletedUnseen() async throws {
     let (creator, peer) = try await makeKeptBoth(onCreator: true, syncs: false)
     defer { try? FileManager.default.removeItem(at: creator.root) }
     _ = try await peer.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
@@ -571,19 +574,35 @@ extension CloudAttachmentTransferTests {
     return (creator, peer)
   }
 
-  /// The other device deleted the first snip. This one has sent the second file's new upload, but not
-  /// the record that names it.
-  private func makeHalfUploaded() async throws -> (creator: AttachmentClient, peer: AttachmentClient) {
+  /// The other device deleted the first snip. This one has heard, and sent its next batch if it had one.
+  private func makeFirstDeleted() async throws -> (creator: AttachmentClient, peer: AttachmentClient) {
     let (creator, peer) = try await makeKeptBoth(onCreator: true)
     _ = try await peer.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
     try await syncAll([peer])
     try await creator.sync.fetchThenSendOneBatch()
-    let rows = try await snapshot(creator.library, creator.namespace).publications
-    let row = try XCTUnwrap(rows.first)
-    XCTAssertEqual(rows.count, 1)
-    XCTAssertTrue(row.payloadAccepted)
-    XCTAssertFalse(row.metadataAccepted)
     return (creator, peer)
+  }
+
+  private func assertMergeAfterDeleteKeepsTheFile(sendsFirst: Bool, line: UInt = #line) async throws {
+    let (creator, peer) = try await makeFirstDeleted()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let other = try await addTextSnip(to: peer, content: "other")
+    let kept = try await onlySnip(withFilesOn: peer)
+    try await merge([kept, other], on: peer)
+    let merged = try await onlySnip(withFilesOn: peer)
+    try await syncAll([peer], line: line)
+    if sendsFirst { _ = try await creator.sync.sendPendingUntilSettled() }
+    try await syncAll([creator, peer, creator, peer], line: line)
+    for client in [creator, peer] {
+      let snips = try await client.library.checkedSnapshot(sortedBy: .manual).snips
+      XCTAssertEqual(snips.map(\.id), [merged], client.storeURL.path, line: line)
+      let files = try await openFiles(on: client)
+      XCTAssertEqual(Array(files.values), [["original payload"]], client.storeURL.path, line: line)
+    }
+    await assertPayloads(1, on: creator, line: line)
+    try await deleteEverything(on: peer)
+    try await syncAll([peer, creator, peer, creator], line: line)
+    try await assertNothingComesBack(on: [creator, peer], line: line)
   }
 
   private func onlySnip(withFilesOn client: AttachmentClient) async throws -> UUID {
@@ -620,32 +639,13 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(payloads.count, count, "uploads in iCloud", line: line)
   }
 
-  /// File IDs are random, so this keeps both again until they sort the way the test needs.
-  private func makeKeptBoth(
-    onCreator: Bool, firstFileSortsFirst: Bool
-  ) async throws -> (creator: AttachmentClient, peer: AttachmentClient) {
-    for _ in 1...40 {
-      let pair = try await makeKeptBoth(onCreator: onCreator, downloadsFirst: true, syncs: false)
-      let snips = try await (onCreator ? pair.creator : pair.peer).library.checkedSnapshot(sortedBy: .manual).snips
-      let first = try XCTUnwrap(snips.first { $0.id == pair.creator.snipID }?.attachments.first).id
-      let second = try XCTUnwrap(snips.first { $0.id != pair.creator.snipID }?.attachments.first).id
-      XCTAssertNotEqual(first, second)
-      if (first.uuidString < second.uuidString) == firstFileSortsFirst { return pair }
-      try? FileManager.default.removeItem(at: pair.creator.root)
-    }
-    throw CocoaError(.featureUnsupported)
-  }
-
-  private func assertKeptWhenErasedWithoutFetching(
-    onCreator: Bool, deleteSortsFirst: Bool, line: UInt = #line
-  ) async throws {
-    let (creator, peer) = try await makeKeptBoth(onCreator: onCreator, firstFileSortsFirst: deleteSortsFirst)
+  private func assertKeptWhenDeletedWithoutFetching(onCreator: Bool, line: UInt = #line) async throws {
+    let (creator, peer) = try await makeKeptBoth(onCreator: onCreator, downloadsFirst: true, syncs: false)
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let (device, other) = onCreator ? (creator, peer) : (peer, creator)
     try await syncAll([device], line: line)
     _ = try await other.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
     _ = try await other.sync.sendPendingUntilSettled()
-    await assertPayloads(0, on: creator, line: line)
     try await syncAll([device, other, device, other], line: line)
     for client in [device, other] {
       let files = try await openFiles(on: client)
@@ -654,23 +654,23 @@ extension CloudAttachmentTransferTests {
     await assertPayloads(1, on: creator, line: line)
   }
 
-  /// The other device knows of both snips, so it keeps the upload. The device that kept both
-  /// replaces it once, and the old one goes.
-  private func assertOneDeleteUploadsOnceMore(onCreator: Bool, line: UInt = #line) async throws {
+  /// Each snip has its own upload. Deleting the first snip erases its upload and sends no other.
+  private func assertKeepBothUploadsOneCopy(onCreator: Bool, line: UInt = #line) async throws {
     let (creator, peer) = try await makeKeptBoth(onCreator: onCreator, downloadsFirst: true)
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let (device, other) = onCreator ? (creator, peer) : (peer, creator)
-    let shared = try await uploadNames(on: device)
+    let both = try await uploadNames(on: device)
+    XCTAssertEqual(both.count, 2, line: line)
+    await assertPayloads(2, on: creator, line: line)
     _ = try await other.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
     try await syncAll([other, device, other, device], line: line)
-    let replaced = try await uploadNames(on: device)
-    XCTAssertEqual(shared.count, 1, line: line)
-    XCTAssertEqual(replaced.count, 1, line: line)
-    XCTAssertTrue(shared.isDisjoint(with: replaced), line: line)
+    let left = try await uploadNames(on: device)
+    XCTAssertEqual(left.count, 1, line: line)
+    XCTAssertTrue(left.isSubset(of: both), line: line)
     for _ in 1...3 { try await syncAll([device, other], line: line) }
     for client in [device, other] {
       let names = try await uploadNames(on: client)
-      XCTAssertEqual(names, replaced, client.storeURL.path, line: line)
+      XCTAssertEqual(names, left, client.storeURL.path, line: line)
       let plan = try await client.store.pendingChanges()
       XCTAssertEqual(plan.operations.map(\.id), [], client.storeURL.path, line: line)
     }
@@ -688,7 +688,8 @@ extension CloudAttachmentTransferTests {
       let files = try await openFiles(on: reopened(client))
       XCTAssertEqual(files, Self.bothKept, client.storeURL.path, line: line)
     }
-    await assertPayloads(1, on: creator, line: line)
+    // The other device never opened the file here, so it has no copy to upload.
+    await assertPayloads(onCreator ? 2 : 1, on: creator, line: line)
   }
 
   private func assertDeletingOneLeavesTheOther(

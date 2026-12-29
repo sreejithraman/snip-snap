@@ -117,12 +117,12 @@ struct CloudAttachmentPublicationLifecycle {
     )
   }
 
-  /// A second snip's own record for the same uploaded payload.
-  func sharingPayload(localSource: String?) -> Self? {
+  /// A second snip's own record for the same uploaded payload, when its bytes aren't here to copy.
+  func sharingPayload() -> Self? {
     guard isLocallyPresent, let acceptedPayload else { return nil }
     return Self(
       upload: .metadataPending(payload: acceptedPayload),
-      presence: .present(localSource: localSource),
+      presence: .present(localSource: nil),
       payloadIdentity: payloadIdentity,
       metadataRecord: .unrecorded,
       replacedPayload: nil,
@@ -244,7 +244,7 @@ struct CloudAttachmentPublicationLifecycle {
   /// publication and return any additional accepted payload for blocked cleanup.
   mutating func replacePayload(
     with identity: CloudTextStorageIdentity,
-    queuedUpload: String?
+    queuedUpload: String
   ) -> CloudAttachmentOwedCleanup? {
     var owedCleanup: CloudAttachmentOwedCleanup?
     switch upload {
@@ -259,16 +259,6 @@ struct CloudAttachmentPublicationLifecycle {
     }
     payloadIdentity = identity
     upload = .payloadPending(queuedUpload: queuedUpload)
-    return owedCleanup
-  }
-
-  /// Goes back to the payload this one replaced. Returns the cleanup owed by the replacement.
-  mutating func undoReplacement() -> CloudAttachmentOwedCleanup? {
-    guard let original = replacedPayload else { return nil }
-    let owedCleanup = payloadCleanup
-    payloadIdentity = original.identity
-    upload = .published(payload: CloudAttachmentAcceptedRecord(shadowData: original.shadowData, systemFields: nil))
-    replacedPayload = nil
     return owedCleanup
   }
 
