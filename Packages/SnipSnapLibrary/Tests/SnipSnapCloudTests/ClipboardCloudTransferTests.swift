@@ -815,6 +815,31 @@ private final class RetryWaitHook: Sendable {
         #expect(try await other.texts() == ["first", "second"])
     }
 
+    /// The other device puts its payload back in the new zone, so that payload can't show it's a new one.
+    @Test func aPayloadRestoredInANewZoneHidesNoMissingClip() async throws {
+        let database = try ClipboardRecordDatabase()
+        let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
+        defer { database.removeFiles(); device.removeFiles(); other.removeFiles() }
+        try await device.insert(["first"])
+        try await device.run()
+        let restorer = CloudKitClipboardTransport(generation: "transfer-test", bound: .standard, calls: database.calls)
+        let old = try await restorer.fetch()
+        try await device.insert(["second"])
+        database.loseNextResponse(to: .manifest)
+        device.retryWait.set {
+            let cancellation = ClipboardCloudCancellation()
+            database.removeAllRecords()
+            await #expect(throws: ClipboardCloudError.self) { try await restorer.save(old, cancellation: cancellation) }
+            var new = try await restorer.fetch()
+            new.entries = old.entries
+            try await restorer.save(new, cancellation: cancellation)
+        }
+        try await device.run()
+        try database.expectOnlyWhatTheManifestLists()
+        try await other.run()
+        #expect(try await other.texts() == ["first", "second"])
+    }
+
     @Test func aZoneMadeAgainBeforeADeletionIsSentLosesNoOtherClip() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
