@@ -432,6 +432,45 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testAModeChangeWhileAnAdditionalAccountReloadsNeverPairsItsSnipsWithTheOldScope() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let accounts = LibraryAccounts(testRootURL: root.appending(path: "Accounts"))
+        let libraries = MacLibrarySelection(
+            device: AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults()))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let account = try XCTUnwrap(accounts.selected)
+        let suite = LibraryAccount.defaultsSuite(account.id)
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let work = libraries.model
+        await work.waitForInitialLoad()
+        let persistence = try SwiftDataSyncModePersistence(rootURL: root.appending(path: "SyncMode"))
+        let library = try await persistence.activeLibrary()
+        func replaceStore(content: String) async throws -> SnipRecoveryScope? {
+            let namespace = CloudCollectionDescriptor.fresh(ownerName: "owner")
+                .namespace(cloudScope: "private", accountLineage: "account").binding
+            try await persistence.seedEmptyActiveStore(namespace: namespace)
+            _ = try await persistence.activeLibrary().perform(.add(
+                content: content, origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                attachmentURLs: [], requestID: UUID(), now: Date()
+            ), sortedBy: .manual)
+            return SnipRecoveryScopeFactory.scope(forActiveCloudNamespace: namespace)
+        }
+
+        let scope = try await replaceStore(content: "New library")
+        await account.onReload?(SnipSnapCloudActiveLibrary(library: library, recoveryScope: nil))
+        XCTAssertEqual(work.snips.map(\.content), ["New library"])
+        XCTAssertNotNil(scope)
+        XCTAssertEqual(work.recoveryScope, scope)
+
+        let nextScope = try await replaceStore(content: "Next library")
+        await work.reload()
+        XCTAssertEqual(work.snips.map(\.content), ["Next library"])
+        let read = await work.session.recoveryScope
+        XCTAssertEqual(read, nextScope)
+    }
+
+    @MainActor
     func testPanelSyncUsesDeviceSettingsAndHandlerOnClipboardEvenInAnotherLibrary() async throws {
         let accounts = LibraryAccounts(testRootURL: try storeURL().deletingLastPathComponent())
         let device = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())

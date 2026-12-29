@@ -609,8 +609,11 @@ final class AppModel: ObservableObject {
         recoveryScope: SnipRecoveryScope?
     ) async {
         await withCommandLock {
-            let snapshot = try? await library.checkedSnapshot(sortedBy: sortMode)
-            await replaceLibraryUnlocked(library, reading: snapshot, recoveryScope: recoveryScope)
+            let read = try? await library.scopedSnapshot(sortedBy: sortMode, assuming: recoveryScope)
+            await replaceLibraryUnlocked(
+                library, reading: read?.snapshot,
+                recoveryScope: read == nil ? recoveryScope : read?.recoveryScope
+            )
         }
     }
 
@@ -718,15 +721,16 @@ final class AppModel: ObservableObject {
 
     /// Keeps what is shown when the library can't be read.
     private func readLibraryUnlocked() async -> Result<Void, Error> {
-        var failure: (any Error)?
         do {
-            apply(try await session.checkedSnapshot(sortedBy: sortMode))
+            let state = try await session.state(sortedBy: sortMode)
+            apply(state.library)
             clearLibraryFailure()
+            recoverySnapshot = state.recovery
+            return .success(())
         } catch {
-            failure = error
+            recoverySnapshot = await session.refreshRecovery()
+            return .failure(error)
         }
-        recoverySnapshot = await session.refreshRecovery()
-        return failure.map(Result.failure) ?? .success(())
     }
 
     /// Startup, reloads and command-line readiness can all find the same unreadable library.

@@ -459,9 +459,13 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// default, which reads the library again for each step.
   public func performWithResult(
     sortedBy sortMode: SnipSortMode,
+    onlyIn expectedStore: SnipLibraryStore?,
     retainingAttachments: SnipAttachmentRetention?,
     decide: @escaping SnipLibraryDecision
   ) async throws -> SnipLibraryCommandResult {
+    // The files, not sync mode's store ID, which the original library shares with its first copy.
+    let store = SnipLibraryStore(url: lockURL)
+    guard expectedStore == nil || expectedStore == store else { throw SnipLibraryStoreReplaced() }
     var result: SnipLibraryCommandResult?
     var before: SnipLibrarySnapshot?
     let update = try change(
@@ -473,13 +477,13 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       },
       afterSave: { update, prune in
         guard let before else { return }
-        let change = SnipLibraryCommandResult(before: before, update: update)
+        let change = SnipLibraryCommandResult(before: before, update: update, store: store)
         result = change
         guard change.didChange, let retainingAttachments else { return }
         prune(retainingAttachments(before))
       }
     )
-    return result ?? SnipLibraryCommandResult(before: update.snapshot)
+    return result ?? SnipLibraryCommandResult(before: update.snapshot, store: store)
   }
 
   /// Reads the store, applies the command `decide` picks, and saves, all under one store lock.
