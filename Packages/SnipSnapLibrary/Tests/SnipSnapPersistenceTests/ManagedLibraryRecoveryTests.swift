@@ -67,6 +67,14 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
   }
 
   func testTurningSyncBackOnAfterAResetKeepsAFileOnlyAPendingReviewUses() async throws {
+    try await turnSyncBackOnAfterAReset(sourceKeepsFiles: true)
+  }
+
+  func testTurningSyncBackOnAfterAResetFinishesWhenAPendingReviewsFileIsGone() async throws {
+    try await turnSyncBackOnAfterAReset(sourceKeepsFiles: false)
+  }
+
+  private func turnSyncBackOnAfterAReset(sourceKeepsFiles: Bool) async throws {
     let root = temporaryRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
@@ -92,6 +100,11 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
       .editAttachments(
         snipID: current.id, content: "Current", edits: [], expectedUpdatedAt: nil, now: Date()),
       sortedBy: .manual)
+    let attachment = try XCTUnwrap(current.attachments.first)
+    if !sourceKeepsFiles {
+      let path = try await source.attachmentURL(relativePath: attachment.relativePath)
+      try FileManager.default.removeItem(at: path.deletingLastPathComponent().deletingLastPathComponent())
+    }
     try await persistence.keepCloudCacheLocally(
       storeID: sourceID, namespace: old, reason: .namespaceChanged)
 
@@ -106,9 +119,9 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
 
     let oldStore = await persistence.store(id: sourceID)
     XCTAssertNil(oldStore)
+    guard sourceKeepsFiles else { return }
     let resolved = try await persistence.activeLibrary().resolveRecovery(
       recovered.id, in: SnipRecoveryScope(new.namespaceKey.rawValue), choice: .keepBoth)
-    let attachment = try XCTUnwrap(current.attachments.first)
     let kept = try XCTUnwrap(resolved.attachmentURLs[attachment.id])
     XCTAssertEqual(try Data(contentsOf: kept), Data("note".utf8))
   }

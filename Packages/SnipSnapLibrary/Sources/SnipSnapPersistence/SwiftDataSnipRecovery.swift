@@ -121,16 +121,18 @@ extension SwiftDataSnipLibrary {
 
   /// A pending review can hold the only use of a file, which the library transfer then leaves behind.
   private func copyFiles(ofPending reviews: [StoredSnipRecoveryReview], from sourceRoot: URL) throws {
+    // Without the folder there is nothing to copy, and the path checks below would throw.
+    guard FileManager.default.fileExists(atPath: sourceRoot.path) else { return }
     for review in reviews {
       guard case .snip(let item) = review.recovery, item.state == .pending else { continue }
       for attachment in item.recovered.attachments
       where !attachment.relativePath.hasPrefix("CloudDownloads/") {
         let source = try CloudAttachmentCacheFiles.validatedChild(
           relativePath: attachment.relativePath, root: sourceRoot)
+        guard FileManager.default.fileExists(atPath: source.path) else { continue }
+        try DurableFile.createDirectory(attachmentRootURL)
         let destination = try attachmentURL(relativePath: attachment.relativePath)
-        guard FileManager.default.fileExists(atPath: source.path),
-          !FileManager.default.fileExists(atPath: destination.path)
-        else { continue }
+        guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
         let directory = destination.deletingLastPathComponent()
         try DurableFile.createDirectory(directory)
         _ = try AttachmentFileIO.copyRegularFile(
