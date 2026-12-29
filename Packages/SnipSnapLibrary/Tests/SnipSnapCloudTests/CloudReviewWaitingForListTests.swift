@@ -1,9 +1,10 @@
 import Foundation
 import SnipSnapCore
-import SnipSnapPersistence
+import SwiftData
 import XCTest
 
 @testable import SnipSnapCloud
+@testable import SnipSnapPersistence
 
 /// Another device edits a snip and moves it to a new list that this device can't read yet. The
 /// change waits for the list, but its review can be settled before the list arrives.
@@ -220,6 +221,31 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     try await syncAll(waiting)
     try await assertTexts([mine], in: waiting)
     try await assertList(SnipList.inbox.id, in: waiting)
+  }
+
+  func testADamagedWaitingChangeKeepsItsReviewListedAndUnsettled() async throws {
+    let waiting = try await makeWaitingReview()
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
+    let context = ModelContext(try ModelContainer(
+      for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
+      configurations: [ModelConfiguration(
+        "SnipSnapLocal", schema: schema, url: waiting.second.url, cloudKitDatabase: .none)]))
+    let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
+      predicate: #Predicate { $0.isDeferred }))
+    XCTAssertEqual(rows.count, 1)
+    rows.first?.deferredMutationData = Data("damaged".utf8)
+    try context.save()
+
+    let library = try makeDevice(waiting.second.url, server: waiting.server).library
+    let listed = try await library.recoverySnapshot(in: scope)
+    XCTAssertEqual(listed.pendingSnips, [waiting.review])
+    XCTAssertEqual(listed.waitingSnips, [])
+    do {
+      _ = try await library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+      XCTFail("A damaged change can't take the choice")
+    } catch SnipLibraryError.invalidStore {}
+    let kept = try await library.recoverySnapshot(in: scope)
+    XCTAssertEqual(kept.pendingSnips, [waiting.review])
   }
 
   private func assertList(
