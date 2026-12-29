@@ -200,6 +200,7 @@ extension SwiftDataSyncModePersistence {
 
   fileprivate func recordStoreReadFailure(at attempt: UInt64) {
     guard completeManagedReadAttempt(attempt) else { return }
+    activeReadFailed = true
     guard manifest.attentionReason == nil || manifest.attentionReason == .storeReadFailed else {
       return
     }
@@ -208,6 +209,7 @@ extension SwiftDataSyncModePersistence {
 
   fileprivate func clearRecoveredStoreReadFailure(at attempt: UInt64) throws {
     guard completeManagedReadAttempt(attempt) else { return }
+    activeReadFailed = false
     guard manifest.attentionReason == .storeReadFailed else { return }
     var next = manifest
     next.attentionReason = nil
