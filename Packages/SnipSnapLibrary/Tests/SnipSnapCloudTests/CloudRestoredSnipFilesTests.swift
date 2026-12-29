@@ -258,6 +258,16 @@ extension CloudAttachmentTransferTests {
 
   /// The refused deletes return the snip and a new version of its file.
   func testANewVersionOfAFileOpensWhenICloudRefusesEveryDelete() async throws {
+    try await assertNewVersionOpensAfterRefusedDeletes(plannedByAnOlderBuild: false)
+  }
+
+  func testANewVersionOfAFileOpensWhenAnOlderBuildPlannedTheRefusedDeletes() async throws {
+    try await assertNewVersionOpensAfterRefusedDeletes(plannedByAnOlderBuild: true)
+  }
+
+  private func assertNewVersionOpensAfterRefusedDeletes(
+    plannedByAnOlderBuild: Bool, line: UInt = #line
+  ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await deleteSnip(on: peer)
@@ -266,10 +276,36 @@ extension CloudAttachmentTransferTests {
     let source = try XCTUnwrap(published.publications.first?.localSourceURL)
     try Data("a longer changed payload".utf8).write(to: source)
     try await editElsewhere(on: creator)
-    try await sendDeletion(deletion, from: peer)
-    for client in [peer, creator, peer, creator] { try await settleFiles(client) }
+    let sent = try await peer.transport.send(deletion)
+    try await peer.store.stage(.sent(sent), outbound: deletion)
+    if plannedByAnOlderBuild { try await storeOlderRefusedDelete(on: peer) }
+    let relaunched = try reopened(peer)
+    try await relaunched.store.applyStaged(sent.id)
+    let staged = try await relaunched.store.stagedBatches()
+    XCTAssertEqual(staged, [], line: line)
+    let opened = try await fileContents(on: relaunched)
+    XCTAssertEqual(opened, ["original.txt": "a longer changed payload"], "before another fetch", line: line)
+    for client in [relaunched, creator, relaunched, creator] { try await settleFiles(client, line: line) }
 
-    try await assertFiles(["original.txt": "a longer changed payload"], on: [peer, creator])
+    try await assertFiles(
+      ["original.txt": "a longer changed payload"], on: [relaunched, creator], line: line)
+  }
+
+  /// Earlier versions kept only the server's record and payload name from a refused file delete.
+  private func storeOlderRefusedDelete(on client: AttachmentClient) async throws {
+    let staged = try await client.store.stagedBatches()
+    let batch = try XCTUnwrap(staged.first)
+    let stored = try await snapshot(client.library, client.namespace)
+    let file = try XCTUnwrap(stored.publications.first)
+    guard case .remoteMetadataAccepted(let metadata, _, let shadow, let systemFields)?
+      = batch.attachmentTransitions.first, batch.attachmentTransitions.count == 1
+    else { return XCTFail("Expected one refused file delete") }
+    XCTAssertNotEqual(metadata.payloadIdentity, file.metadata.payloadIdentity)
+    try await client.library.replaceStagedCloudFullBatch(stagedByAnOlderBuild(
+      batch,
+      attachmentTransitions: [.metadataDeleteConflict(
+        attachmentID: metadata.attachmentID, expectedRevision: file.revision,
+        shadowData: shadow, systemFields: systemFields, payloadIdentity: metadata.payloadIdentity)]))
   }
 
   /// A merge here moved the file before the other device removed it, and a full fetch omits it.

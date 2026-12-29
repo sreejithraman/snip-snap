@@ -460,6 +460,34 @@ extension CloudAttachmentLifecycleTests {
     XCTAssertTrue(recovered.publications.isEmpty)
   }
 
+  func testDurableCopyHasItsNameOnlyWhenComplete() async throws {
+    let root = try temporaryDirectory()
+    let storeURL = root.appendingPathComponent("store")
+    let library = try SwiftDataSnipLibrary(storeURL: storeURL)
+    let bytes = Data("bytes that must arrive whole".utf8)
+    let source = root.appendingPathComponent("upload")
+    try bytes.write(to: source)
+    let id = UUID()
+    let attachments = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: storeURL)
+    let directory = attachments.appendingPathComponent(id.uuidString)
+    let destination = directory.appendingPathComponent("original.txt")
+    // An earlier copy was killed midway.
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try bytes.prefix(5).write(to: directory.appendingPathComponent(".partial-copy"))
+
+    let copy = try await library.copyCloudAttachmentToDurableStorage(
+      attachmentID: id, fileName: "original.txt", source: source,
+      expectedByteCount: Int64(bytes.count), expectedSHA256: Data(SHA256.hash(data: bytes)),
+      storedAttachments: [],
+      beforeMove: {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+      })
+
+    XCTAssertEqual(copy.relativePath, "\(id.uuidString)/original.txt")
+    XCTAssertEqual(try Data(contentsOf: destination), bytes)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["original.txt"])
+  }
+
   // Guard for the DC1 fix: an invalid file that a stored attachment references holds that
   // attachment's bytes, so the durable copy must still refuse and leave it alone.
   func testDurableCopyRefusesAnInvalidDestinationThatAnotherAttachmentReferences() async throws {
