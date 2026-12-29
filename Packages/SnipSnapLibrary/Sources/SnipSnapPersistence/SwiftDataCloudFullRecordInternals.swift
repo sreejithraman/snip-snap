@@ -486,11 +486,13 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         rows.attachments.linksBySnip.delete(reference)
       }
       // Attachment metadata can arrive in a later fetch than its parent tombstone.
-      // Keep detached durable records available for a later remote reparent.
+      // Keep detached durable records available for a later remote reparent. A publication still
+      // under this snip was gone from a complete fetch, so nothing will claim it.
+      let unclaimed = Set(try rows.attachments.publicationsBySnip.all(id).map(\.attachmentID))
       for attachmentID in Set(removed.map(\.attachmentID)) {
         guard try rows.attachments.linksByAttachment.first(attachmentID) == nil else { continue }
         for attachment in try rows.attachments.records.all(attachmentID)
-          where attachment.relativePath.hasPrefix("CloudDownloads/")
+          where attachment.relativePath.hasPrefix("CloudDownloads/") || unclaimed.contains(attachmentID)
         {
           rows.attachments.records.delete(attachment)
         }

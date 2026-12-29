@@ -68,8 +68,9 @@ final class CloudFullBatchRows {
     let linksBySnip: CloudBatchTable<UUID, StoredSnipAttachmentReference>
     let linksByAttachment: CloudBatchTable<UUID, StoredSnipAttachmentReference>
     let records: CloudBatchTable<UUID, StoredAttachmentRecord>
+    let publicationsBySnip: CloudBatchTable<UUID, StoredCloudAttachmentPublication>
 
-    init(_ context: ModelContext) {
+    init(_ context: ModelContext, namespaceKey: String) {
       linksBySnip = CloudBatchTable(context, key: { $0.snipID }) { ids in
         FetchDescriptor(predicate: #Predicate<StoredSnipAttachmentReference> { ids.contains($0.snipID) })
       }
@@ -78,6 +79,11 @@ final class CloudFullBatchRows {
       }
       records = CloudBatchTable(context, key: { $0.id }) { ids in
         FetchDescriptor(predicate: #Predicate<StoredAttachmentRecord> { ids.contains($0.id) })
+      }
+      publicationsBySnip = CloudBatchTable(context, key: { $0.snipID }) { ids in
+        FetchDescriptor(predicate: #Predicate<StoredCloudAttachmentPublication> {
+          $0.namespaceKey == namespaceKey && ids.contains($0.snipID)
+        })
       }
     }
   }
@@ -135,7 +141,7 @@ final class CloudFullBatchRows {
         $0.namespaceKey == namespaceKey && ids.contains($0.snipID)
       })
     }
-    attachments = Attachments(context)
+    attachments = Attachments(context, namespaceKey: namespaceKey)
   }
 
   /// Reads the rows that checking and applying these items will ask for.
@@ -185,7 +191,8 @@ final class CloudFullBatchRows {
 
   /// Attachment transitions change these tables directly, so rows read before them are dropped.
   func reloadAttachments(ofSnips snipIDs: [UUID]) throws {
-    attachments = Attachments(context)
+    attachments = Attachments(context, namespaceKey: namespaceKey)
+    try attachments.publicationsBySnip.load(snipIDs)
     try attachments.linksBySnip.load(snipIDs)
     let attachmentIDs = try snipIDs.flatMap { try attachments.linksBySnip.all($0).map(\.attachmentID) }
     try attachments.linksByAttachment.load(attachmentIDs)

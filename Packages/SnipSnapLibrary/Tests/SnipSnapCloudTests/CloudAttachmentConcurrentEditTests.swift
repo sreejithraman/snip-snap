@@ -498,6 +498,8 @@ extension CloudAttachmentTransferTests {
   func testSnipDeletionStaysDeletedAfterTheOwnerRefetchesEverything() async throws {
     let (owner, peer, _, _) = try await makeSyncedPairWithTwoAttachments()
     defer { try? FileManager.default.removeItem(at: owner.root) }
+    let backup = owner.root.appendingPathComponent("Backup", isDirectory: true)
+    try JSONSnipArchiveTransfer.write(try await owner.library.archive(), to: backup)
     _ = try await peer.library.perform(.delete(ids: [owner.snipID]), sortedBy: .manual)
     try await peer.sync.sendPendingUntilSettled()
     let relaunched = try reopened(owner)
@@ -520,6 +522,13 @@ extension CloudAttachmentTransferTests {
       let settled = try await client.library.checkedSnapshot(sortedBy: .manual)
       XCTAssertTrue(settled.snips.isEmpty)
     }
+
+    // Restoring the snip from a backup uploads its files again.
+    let preview = try await SnipLibraryImport.preview(backupURL: backup, target: relaunched.library)
+    _ = try await relaunched.library.applyImport(preview)
+    try await relaunched.sync.sendPendingUntilSettled()
+    try await peer.sync.fetchRemote()
+    try await assertAttachments(["a.txt", "b.txt"], on: [relaunched, peer])
   }
 
   /// The file changes on disk after its position save leaves, before sync next reads the file.
