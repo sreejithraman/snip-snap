@@ -1069,6 +1069,28 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testReviewShowsTheVersionThatWaitsForItsList() async throws {
+        let current = Snip(content: "Typed here", origin: .quickEntry)
+        var waiting = current
+        waiting.content = "Typed on another device"
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Typed here", origin: .quickEntry),
+            conflictingFields: [.text]
+        )
+        let model = AppModel(
+            library: InMemorySnipLibrary(
+                snips: [current],
+                recovery: SnipRecoverySnapshot(pendingSnips: [recovered], waitingSnips: [waiting])),
+            defaults: defaults(),
+            recoveryScope: SnipRecoveryScope("waiting-review")
+        )
+        await model.reload()
+        XCTAssertEqual(model.currentSnip(for: recovered)?.content, "Typed on another device")
+        XCTAssertEqual(model.snips.map(\.content), ["Typed here"])
+    }
+
+    @MainActor
     func testRecoveryReviewLoadsScopedAttentionRefreshesAndResolves() async throws {
         let namespace = ICloudSyncNamespaceBinding(
             scope: "private",
