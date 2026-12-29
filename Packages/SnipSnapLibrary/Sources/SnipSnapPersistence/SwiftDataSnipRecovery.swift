@@ -518,28 +518,28 @@ extension SwiftDataSnipLibrary {
     })
     let rowIDs = Array(snipIDsByRow.keys)
     let rows = try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
-      predicate: #Predicate { rowIDs.contains($0.id) && $0.isDeferred }
+      predicate: #Predicate { rowIDs.contains($0.id) }
     ))
     return try Dictionary(grouping: rows, by: \.id).reduce(into: [:]) { result, group in
-      guard let snipID = snipIDsByRow[group.key], let row = group.value.first,
-        let data = row.deferredMutationData
-      else { return }
-      guard group.value.count == 1,
-        let stored = try? JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
-      else {
-        if skipsDamage { return }
-        throw SnipLibraryError.invalidStore
-      }
-      guard case .exactSnip(let before) = stored.precondition,
-        case .upsertSnip(let incoming) = stored.mutation
-      else { return }
-      guard before.snipID == snipID, incoming.snipID == snipID else {
-        if skipsDamage { return }
-        throw SnipLibraryError.invalidStore
-      }
-      result[snipID] = WaitingSnipChange(
-        row: row, stored: stored, before: before, incoming: incoming)
+      guard let snipID = snipIDsByRow[group.key] else { return }
+      do {
+        result[snipID] = try waitingChange(of: snipID, in: group.value)
+      } catch where skipsDamage {}
     }
+  }
+
+  private static func waitingChange(
+    of snipID: UUID, in rows: [StoredCloudEntityRecord]
+  ) throws -> WaitingSnipChange? {
+    guard rows.count == 1, let row = rows.first else { throw SnipLibraryError.invalidStore }
+    guard row.isDeferred, let data = row.deferredMutationData else { return nil }
+    guard let stored = try? JSONDecoder().decode(CloudDeferredLocalMutation.self, from: data)
+    else { throw SnipLibraryError.invalidStore }
+    guard case .exactSnip(let before) = stored.precondition,
+      case .upsertSnip(let incoming) = stored.mutation
+    else { return nil }
+    guard before.snipID == snipID, incoming.snipID == snipID else { throw SnipLibraryError.invalidStore }
+    return WaitingSnipChange(row: row, stored: stored, before: before, incoming: incoming)
   }
 }
 
