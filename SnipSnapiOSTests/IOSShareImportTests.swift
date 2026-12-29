@@ -338,6 +338,32 @@ final class IOSShareImportTests: IOSModelTestCase {
         }
     }
 
+    func testReturningToTheFrontClearsAReadErrorBeforeSyncAndImport() async {
+        let snip = Snip(content: "Kept", origin: .quickEntry)
+        let library = ModelTestLibrary(snips: [snip])
+        // The import comes after clipboard sync, so holding it stands in for a slow network.
+        let (starts, start) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        let session = IOSAppSession(library: library, shareImportOperation: {
+            start.yield()
+            for await _ in releases { break }
+            return ShareImportSummary(imported: 0, failed: 0)
+        })
+        await session.model.load()
+        await library.setUnreadable(true)
+        await session.reloadLibraryContents(duringSync: true)
+        XCTAssertNotNil(session.model.errorMessage)
+
+        await library.setUnreadable(false)
+        let foreground = Task { await session.foreground() }
+        for await _ in starts { break }
+        XCTAssertNil(session.model.errorMessage)
+        XCTAssertEqual(session.model.snips, [snip])
+
+        release.finish()
+        await foreground.value
+    }
+
     func testPendingShareLibraryFailureKeepsRequestAndRecordsItsCause() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
