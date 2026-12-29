@@ -240,6 +240,9 @@ extension CloudAttachmentTransferTests {
     let scope = SnipRecoveryScope(rawValue: creator.namespace.namespaceKey.rawValue)
     let reviews = try await creator.library.recoverySnapshot(in: scope).pendingSnips
     _ = try await creator.library.resolveRecovery(XCTUnwrap(reviews.first).id, in: scope, choice: .keepBoth)
+    let here = try await creator.library.checkedSnapshot(sortedBy: .manual).snips
+    let second = try XCTUnwrap(here.first { $0.id != creator.snipID }?.attachments.first)
+    XCTAssertEqual(second.byteCount, 24, "The second file has the size of the version it copied.")
     try await syncAll([creator, peer, creator, peer])
     for client in [creator, peer] {
       let files = try await openFiles(on: client)
