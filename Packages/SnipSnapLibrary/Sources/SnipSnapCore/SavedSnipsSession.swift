@@ -335,9 +335,9 @@ public actor SavedSnipsSession {
     }
 
     public func discardDeletion(token: UUID, sortedBy sortMode: SnipSortMode) async {
-        guard pendingDeletion?.token == token else { return }
-        pendingDeletion = nil
-        await pruneAttachments(sortedBy: sortMode)
+        guard let pendingDeletion, pendingDeletion.token == token else { return }
+        self.pendingDeletion = nil
+        await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode)
     }
 
     public func refreshRecovery() async -> SnipRecoverySnapshot {
@@ -418,14 +418,18 @@ public actor SavedSnipsSession {
     }
 
     private func endUndoWindow(sortedBy sortMode: SnipSortMode) async {
+        let store = pendingDeletion?.store
         pendingDoneUndo = nil
         pendingDeletion = nil
-        await pruneAttachments(sortedBy: sortMode)
+        await pruneAttachments(onlyIn: store, sortedBy: sortMode)
     }
 
-    private func pruneAttachments(sortedBy sortMode: SnipSortMode) async {
+    private func pruneAttachments(onlyIn store: SnipLibraryStore?, sortedBy sortMode: SnipSortMode) async {
         guard let inUse = await attachmentsInUse() else { return }
-        _ = try? await library.perform(.pruneAttachments(retaining: inUse), sortedBy: sortMode)
+        _ = try? await library.performWithResult(
+            sortedBy: sortMode, onlyIn: store, retainingAttachments: nil,
+            decide: { _ in .pruneAttachments(retaining: inUse) }
+        )
     }
 
     /// The library removes unused files in the same step as a change, so what's in use is asked first.

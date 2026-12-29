@@ -69,6 +69,26 @@ final class UndoLibraryReplacementTests: XCTestCase {
     XCTAssertEqual(current.snips, [])
   }
 
+  func testDismissingUndoDeleteAfterTheStoreIsReplacedRemovesNoFilesFromTheNewLibrary() async throws {
+    let world = try await World()
+    defer { world.remove() }
+    let token = UUID()
+    _ = try await world.session.delete(ids: [world.snip.id], token: token, sortedBy: .manual)
+    try await world.persistence.seedEmptyActiveStore(namespace: namespace())
+    let store = try await world.persistence.storeFileURL(world.persistence.snapshot().activeStore)
+    let unused = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: store)
+      .appendingPathComponent("\(UUID().uuidString)/unused.txt")
+    try FileManager.default.createDirectory(
+      at: unused.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("Unused".utf8).write(to: unused)
+    let before = try await world.activeContents()
+
+    await world.session.discardDeletion(token: token, sortedBy: .manual)
+
+    let after = try await world.activeContents()
+    XCTAssertEqual(after, before)
+  }
+
   /// Turning sync on first copies the original library into sync mode's folder under the same store ID.
   func testUndoDeleteAfterTheOriginalLibraryIsCopiedLeavesTheCopyUnchanged() async throws {
     let world = try await World(startsInOriginalLibrary: true)
