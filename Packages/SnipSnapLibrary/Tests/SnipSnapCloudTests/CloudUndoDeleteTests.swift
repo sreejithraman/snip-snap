@@ -67,7 +67,7 @@ final class CloudUndoDeleteTests: XCTestCase {
   }
 
   private func undoDelete(of snip: Snip, on device: Device) async throws {
-    _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+    _ = try await device.library.perform(.undoDelete(snips: [snip]), sortedBy: .manual)
   }
 
   private func edit(_ snip: Snip, to text: String, on device: Device) async throws {
@@ -646,8 +646,9 @@ extension CloudAttachmentTransferTests {
         case .anotherChange: _ = try await session.perform(addsList, sortedBy: .manual)
         case .undone: _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
         case .alreadyBack:
-          _ = try await device.library.perform(
-            .restore(snips: [Snip(id: snip.id, content: "Back", origin: .quickEntry)]), sortedBy: .manual)
+          // An added file would be in use again, not kept for Undo.
+          if onCreator { continue }
+          _ = try await device.library.perform(.restore(snips: [snip]), sortedBy: .manual)
           _ = try await session.restoreDeletion(token: token, sortedBy: .manual)
         case .relaunched:
           let relaunched = SavedSnipsSession(library: try reopened(device).library)
@@ -668,6 +669,7 @@ extension CloudAttachmentTransferTests {
         let device = onCreator ? creator : peer
         let other = onCreator ? peer : creator
         let root = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: device.storeURL)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let allowCopies = { (allowed: Bool) in
           try FileManager.default.setAttributes(
             [.posixPermissions: allowed ? 0o755 : 0o555], ofItemAtPath: root.path)
@@ -701,6 +703,101 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  /// The app can be killed while it copies a download, and the next delete finds what it left.
+  func testUndoReplacesAPartialCopyLeftByAnEarlierDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await assertFileOpens(on: peer, "downloaded")
+    let before = try await peer.library.checkedSnapshot(sortedBy: .manual)
+    let file = try XCTUnwrap(before.snips.flatMap(\.attachments).first)
+    let partial = SwiftDataSnipLibrary.attachmentRootURL(forStoreURL: peer.storeURL)
+      .appendingPathComponent("\(file.id.uuidString)/\(file.fileName)")
+    try FileManager.default.createDirectory(
+      at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("orig".utf8).write(to: partial)
+
+    let undo = try await deleteSnip(on: peer)
+    try await settle(peer)
+    try await undo()
+    for client in [peer, creator, peer] { try await settle(client) }
+
+    try await assertOneFileEverywhere([peer, creator], "partial copy")
+  }
+
+  /// iCloud can delete the file while another device's edit keeps the snip.
+  func testUndoReturnsTheFileToASnipThatAnotherDevicesEditBroughtBack() async throws {
+    for onCreator in [true, false] {
+      let label = "onCreator=\(onCreator)"
+      let (creator, peer) = try await makeSyncedAttachmentClients()
+      defer { try? FileManager.default.removeItem(at: creator.root) }
+      let device = onCreator ? creator : peer
+      let other = onCreator ? peer : creator
+      if !onCreator { try await assertFileOpens(on: device, label) }
+      let undo = try await deleteSnip(on: device)
+      try await editText(ofSnip: other.snipID, to: "typed elsewhere", in: other.library)
+      try await settle(other, label)
+      let deletion = try await device.store.pendingChanges()
+      let sent = try await device.server.send(deletion, failures: [
+        .snip(device.snipID, in: Self.dataZone): .networkUnavailable,
+      ])
+      try await device.store.stage(.sent(sent), outbound: deletion)
+      try await device.store.applyStaged(sent.id)
+      try await device.sync.fetchRemote()
+      let back = try await device.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(back.snips.map(\.content), ["typed elsewhere"], label)
+      XCTAssertEqual(back.snips.flatMap(\.attachments), [], label)
+
+      try await undo()
+      for client in [device, other, device] { try await settle(client, label) }
+
+      try await assertOneFileEverywhere([device, other], label)
+      let kept = try await other.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(kept.snips.map(\.content), ["typed elsewhere"], label)
+    }
+  }
+
+  func testUndoGivesASnipItsOwnFileWhenAnotherSnipUsesTheOriginal() async throws {
+    let (device, other) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: device.root) }
+    let before = try await device.library.checkedSnapshot(sortedBy: .manual)
+    let original = try XCTUnwrap(before.attachmentURLs.values.first)
+    _ = try await device.library.perform(.add(
+      content: "Shares the file", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: [original], requestID: UUID(), now: Date()
+    ), sortedBy: .manual)
+    let shared = try await device.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(Set(shared.snips.flatMap(\.attachments).map(\.id)).count, 1)
+
+    let undo = try await deleteSnip(on: device)
+    try await settle(device)
+    try await undo()
+    for client in [device, other, device] { try await settle(client) }
+
+    for client in [device, other] {
+      let kept = try await client.library.checkedSnapshot(sortedBy: .manual)
+      XCTAssertEqual(kept.snips.map(\.attachments.count), [1, 1])
+      XCTAssertEqual(Set(kept.snips.flatMap(\.attachments).map(\.id)).count, 2)
+      let plan = try await client.store.pendingChanges()
+      XCTAssertEqual(plan.operations.map(\.id), [], "Nothing left to send")
+    }
+  }
+
+  /// A guarded command must bring the file back as a plain one does.
+  func testAGuardedUndoBringsTheFileBack() async throws {
+    let (device, other) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: device.root) }
+    let before = try await device.library.checkedSnapshot(sortedBy: .manual)
+    _ = try await device.library.perform(.delete(ids: [device.snipID]), sortedBy: .manual)
+    try await settle(device)
+    _ = try await device.library.perform(.guarded(
+      expectation: SnipLibraryExpectation(expectedSnips: []), command: .undoDelete(snips: before.snips)
+    ), sortedBy: .manual)
+    let restored = try await device.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertNotEqual(restored.snips.flatMap(\.attachments).map(\.id), before.snips.flatMap(\.attachments).map(\.id))
+    for client in [device, other, device] { try await settle(client) }
+    try await assertOneFileEverywhere([device, other], "guarded")
+  }
+
   /// Keeping both versions adds a snip that still names the deleted file.
   func testAnOpenVersionChoiceKeepsItsFileAfterUndo() async throws {
     for onCreator in [true, false] {
@@ -727,6 +824,7 @@ extension CloudAttachmentTransferTests {
         let resolved = try await relaunched.library.resolveRecovery(choice.id, in: scope, choice: .keepBoth)
 
         XCTAssertEqual(Set(resolved.snips.map(\.content)), ["typed elsewhere", "typed here"], label)
+        XCTAssertEqual(resolved.snips.map(\.attachments.count), [1, 1], "\(label): each keeps its file")
         for file in resolved.snips.flatMap(\.attachments) {
           let url = try XCTUnwrap(resolved.attachmentURLs[file.id], "\(label): the file is here")
           XCTAssertEqual(try Data(contentsOf: url), Data("original payload".utf8), label)
@@ -734,6 +832,12 @@ extension CloudAttachmentTransferTests {
         let archive = try await relaunched.library.archive()
         let paths = archive.attachmentURLs.values.map(\.path)
         XCTAssertEqual(Set(paths).count, paths.count, "\(label): no two files share a path")
+        guard sendsDeletion else { continue }
+        for client in [relaunched, onCreator ? peer : creator, relaunched] { try await settle(client, label) }
+        for client in [relaunched, onCreator ? peer : creator] {
+          let kept = try await self.reopened(client).library.checkedSnapshot(sortedBy: .manual)
+          XCTAssertEqual(kept.snips.map(\.attachments.count), [1, 1], "\(label): on every device")
+        }
       }
     }
   }
@@ -842,6 +946,7 @@ extension CloudAttachmentTransferTests {
     case .planned:
       _ = try await device.store.pendingChanges()
       try await undo()
+      device = try reopened(device)
     case .resultLost, .resultLostThenSent, .resultLostThenFullFetch:
       _ = try await device.server.send(device.store.pendingChanges(), failures: failures)
       try await undo()
@@ -861,6 +966,7 @@ extension CloudAttachmentTransferTests {
     case .confirmed:
       try await settle(device, label, file: file, line: line)
       try await undo()
+      device = try reopened(device)
     }
 
     for (name, client) in [("device", device), ("other", other), ("device again", device), ("other again", other)] {

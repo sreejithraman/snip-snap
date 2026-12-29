@@ -27,7 +27,8 @@ package struct SnipLibraryState: Sendable {
   package mutating func perform(
     _ command: SnipLibraryCommand,
     prepareAttachments: ([URL], [Snip]) throws -> [SnipAttachment],
-    pruneAttachments: (Set<UUID>, [Snip]) -> Void
+    pruneAttachments: (Set<UUID>, [Snip]) -> Void,
+    prepareUndo: ([Snip], [Snip]) throws -> [Snip] = { deleted, _ in deleted }
   ) throws -> SnipLibraryOutcome {
     switch command {
     case .add(
@@ -229,7 +230,18 @@ package struct SnipLibraryState: Sendable {
       snips.removeAll { ids.contains($0.id) }
       return .none
 
-    case .restore(let restored), .undoDelete(let restored):
+    case .undoDelete(let deleted):
+      let restored = try prepareUndo(deleted, snips)
+      // Another device's edit can bring a snip back without its files.
+      for snip in restored {
+        guard let index = snips.firstIndex(where: { $0.id == snip.id }) else { continue }
+        let present = Set(snips[index].attachments.map(\.id))
+        snips[index].attachments += snip.attachments.filter { !present.contains($0.id) }
+      }
+      return try perform(
+        .restore(snips: restored), prepareAttachments: prepareAttachments, pruneAttachments: pruneAttachments)
+
+    case .restore(let restored):
       guard !restored.isEmpty else { return .none }
       try validateImportedSnips(restored)
       let existingIDs = Set(snips.map(\.id))
@@ -358,7 +370,8 @@ package struct SnipLibraryState: Sendable {
         let nextOutcome = try perform(
           command,
           prepareAttachments: prepareAttachments,
-          pruneAttachments: pruneAttachments
+          pruneAttachments: pruneAttachments,
+          prepareUndo: prepareUndo
         )
         if nextOutcome != .none { outcome = nextOutcome }
       }
@@ -369,7 +382,8 @@ package struct SnipLibraryState: Sendable {
       return try perform(
         command,
         prepareAttachments: prepareAttachments,
-        pruneAttachments: pruneAttachments
+        pruneAttachments: pruneAttachments,
+        prepareUndo: prepareUndo
       )
     }
   }
