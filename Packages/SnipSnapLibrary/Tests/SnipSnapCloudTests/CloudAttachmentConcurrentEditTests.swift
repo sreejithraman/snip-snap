@@ -377,10 +377,11 @@ extension CloudAttachmentTransferTests {
       try await keepAttachments(
         [second.metadata.attachmentID, first.metadata.attachmentID],
         ofSnip: XCTUnwrap(merged.snips.first).id, in: merger.library)
-      try await merger.sync.sendPendingUntilSettled()
-      for client in [other, merger] { try await client.sync.fetchThenSend() }
+      let relaunched = try reopened(merger)
+      try await relaunched.sync.sendPendingUntilSettled()
+      for client in [other, relaunched] { try await client.sync.fetchThenSend() }
 
-      try await assertAttachments(["b.txt", "a.txt"], on: [owner, peer], "ownerMerges=\(ownerMerges)")
+      try await assertAttachments(["b.txt", "a.txt"], on: [relaunched, other], "ownerMerges=\(ownerMerges)")
     }
   }
 
