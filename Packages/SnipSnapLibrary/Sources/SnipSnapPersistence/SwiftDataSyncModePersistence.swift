@@ -225,7 +225,8 @@ package actor SwiftDataSyncModePersistence {
     self.diagnostics = diagnostics
     if FileManager.default.fileExists(atPath: manifestURL.path) {
       do {
-        var loaded = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
+        let saved = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
+        var loaded = saved
         try Self.recover(
           &loaded,
           rootURL: rootURL,
@@ -233,7 +234,11 @@ package actor SwiftDataSyncModePersistence {
         )
         try Self.validate(loaded)
         manifest = loaded
-        try Self.write(loaded, to: manifestURL, using: manifestWriter)
+        do {
+          try Self.write(loaded, to: manifestURL, using: manifestWriter)
+        } catch where loaded == saved {
+          // The file already says this, so a full disk doesn't stop the library from opening.
+        }
       } catch {
         throw SyncModePersistenceError.invalidManifest
       }

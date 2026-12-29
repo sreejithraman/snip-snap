@@ -509,8 +509,8 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   package func activeLibrary() async throws -> SnipSnapCloudActiveLibrary {
-    guard let persistence else {
-      return SnipSnapCloudActiveLibrary(library: try libraryBeforeSyncMode(), recoveryScope: nil)
+    guard let persistence = try persistenceRetryingSetup() else {
+      return SnipSnapCloudActiveLibrary(library: sourceLibrary, recoveryScope: nil)
     }
     let recoveryScope = try await activeRecoveryScope()
     return SnipSnapCloudActiveLibrary(
@@ -520,17 +520,22 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
 
   /// The active library before anything has read it. See `SnipSnapCloudSyncSession`.
   package func unreadActiveLibrary() async throws -> UnreadSnipLibrary {
-    try persistence?.unreadActiveLibrary()
-      ?? UnreadSnipLibrary(library: libraryBeforeSyncMode(), recoveryScope: nil)
+    try persistenceRetryingSetup()?.unreadActiveLibrary()
+      ?? UnreadSnipLibrary(library: sourceLibrary, recoveryScope: nil)
   }
 
-  /// Sync mode took over the library once a manifest exists. If its store didn't open, the source is
-  /// an older copy that nothing may show or change.
-  private func libraryBeforeSyncMode() throws -> any SnipLibrary {
-    guard !SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
-      throw SnipLibraryError.storeUnavailable
+  /// Nil before sync mode takes over the library. Once a manifest exists, the source is an older copy
+  /// that nothing may show or change, so setup that failed at launch runs again or this throws.
+  private func persistenceRetryingSetup() throws -> SwiftDataSyncModePersistence? {
+    if let persistence { return persistence }
+    guard SyncModeActivationManifestReader.hasActivationManifest(atSyncModeRootURL: rootURL) else {
+      return nil
     }
-    return sourceLibrary
+    guard let opened = try? SwiftDataSyncModePersistence(
+      rootURL: rootURL, attachmentCacheRootURL: attachmentCacheRootURL
+    ) else { throw SnipLibraryError.storeUnavailable }
+    persistence = opened
+    return opened
   }
 
   /// The recovery scope of the active store's library, read without opening that library.

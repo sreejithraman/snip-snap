@@ -37,6 +37,8 @@ final class IOSAppSession {
     private let cloudLifecycleHooks: SnipSnapCloudLifecycleHooks
     /// Only this device's library has one. Additional accounts sync through `model.librarySync`.
     private let deviceSync: DeviceLibrarySync?
+    /// `model` still holds the unavailable library from launch, which no reload can open.
+    private var needsActiveLibrary: Bool
 
     init(
         library: any SnipLibrary,
@@ -75,6 +77,7 @@ final class IOSAppSession {
             DeviceLibrarySync(session: $0, settings: syncedContentSettings)
         }
         self.deviceSync = deviceSync
+        needsActiveLibrary = startupError != nil && cloudSyncSession != nil
         let librarySync = librarySync ?? deviceSync
         let model = IOSAppModel(
             library: library,
@@ -165,6 +168,8 @@ final class IOSAppSession {
     func foreground() async {
         if model.showsReadLibrary {
             shareDestinationPublisher?.enqueue(model.lists, force: true)
+        } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
+            // Setup worked this time, and adopting the library also read it.
         } else if shareImporter == nil {
             // With a share importer, the import below reads the library again.
             await model.load()
@@ -194,6 +199,7 @@ extension IOSAppSession: DeviceLibrarySyncHost {
     func adoptActiveLibrary() async throws {
         guard let active = try await cloudSyncSession?.activeLibrary() else { return }
         await model.replaceLibrary(active.library, recoveryScope: active.recoveryScope)
+        needsActiveLibrary = false
     }
 
     func prepareForSyncStop() async {

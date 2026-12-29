@@ -664,7 +664,7 @@ final class AppModel: ObservableObject {
         // Only a checked read may move drafts out of lists that are gone.
         if let snapshot {
             apply(snapshot)
-            clearFailure(for: Self.libraryLoad)
+            clearLibraryFailure()
         } else {
             await reloadUnlocked()
         }
@@ -718,7 +718,7 @@ final class AppModel: ObservableObject {
         var failure: (any Error)?
         do {
             apply(try await session.checkedSnapshot(sortedBy: sortMode))
-            clearFailure(for: Self.libraryLoad)
+            clearLibraryFailure()
         } catch {
             failure = error
         }
@@ -733,6 +733,11 @@ final class AppModel: ObservableObject {
             AppFailure.unreadableLibraryMessage(for: error),
             operation: Self.libraryLoad, diagnosticCode: diagnosticErrorCode(error)
         )
+    }
+
+    private func clearLibraryFailure() {
+        clearFailure(for: "app.startup")
+        clearFailure(for: Self.libraryLoad)
     }
 
     var showsLibraryFailure: Bool {
