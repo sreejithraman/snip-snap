@@ -4,6 +4,7 @@ import SnipSnapCore
 @testable import SnipSnapCloud
 import SnipSnapPersistence
 import SwiftUI
+import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -341,12 +342,9 @@ final class IOSShareImportTests: IOSModelTestCase {
     func testReturningToTheFrontClearsAReadErrorBeforeSyncAndImport() async {
         let snip = Snip(content: "Kept", origin: .quickEntry)
         let library = ModelTestLibrary(snips: [snip])
-        // The import comes after clipboard sync, so holding it stands in for a slow network.
-        let (starts, start) = AsyncStream<Void>.makeStream()
-        let (releases, release) = AsyncStream<Void>.makeStream()
+        let imports = Mutex(0)
         let session = IOSAppSession(library: library, shareImportOperation: {
-            start.yield()
-            for await _ in releases { break }
+            imports.withLock { $0 += 1 }
             return ShareImportSummary(imported: 0, failed: 0)
         })
         await session.model.load()
@@ -355,13 +353,19 @@ final class IOSShareImportTests: IOSModelTestCase {
         XCTAssertNotNil(session.model.errorMessage)
 
         await library.setUnreadable(false)
+        await library.suspendNextSnapshot()
+        let clipboardReads = session.clipboard.filePreviewRevision
         let foreground = Task { await session.foreground() }
-        for await _ in starts { break }
+        await library.waitUntilSnapshotStarts()
+        XCTAssertEqual(session.clipboard.filePreviewRevision, clipboardReads, "The read must not wait for clipboard sync")
+        XCTAssertEqual(imports.withLock { $0 }, 0)
+        await library.resumeSnapshot()
+        await foreground.value
+
         XCTAssertNil(session.model.errorMessage)
         XCTAssertEqual(session.model.snips, [snip])
-
-        release.finish()
-        await foreground.value
+        XCTAssertGreaterThan(session.clipboard.filePreviewRevision, clipboardReads)
+        XCTAssertEqual(imports.withLock { $0 }, 1)
     }
 
     func testPendingShareLibraryFailureKeepsRequestAndRecordsItsCause() async throws {
