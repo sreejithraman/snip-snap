@@ -288,10 +288,10 @@ enum SnipCLIService {
     _ request: SnipCLIRequest, store: SnipCLIRequestStore, readiness: SnipCLIAppReadiness?,
     isAlive: @escaping @Sendable (Int32) -> Bool, timeout: Duration, clock: WaitClock
   ) async throws -> SnipCLIReceipt {
+    let (sent, initial) = try await reportingBusyLock(as: .busyBeforeSending) {
+      try await send(request, store: store, readiness: readiness)
+    }
     do {
-      let (sent, initial) = try await reportingBusyLock(as: .busyBeforeSending) {
-        try await send(request, store: store, readiness: readiness)
-      }
       return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
         try await waitForReceipt(
           sent, initial: initial, store: store, timeout: timeout, clock: clock,
@@ -316,6 +316,13 @@ enum SnipCLIService {
     guard request.scopeToken != nil else { throw SnipSnapCLIError.appUnavailable }
     do { return (request, try await store.enqueue(request, readiness: readiness)) }
     catch SnipCLIAppReadinessError.unavailable { throw AppWentAway(request: request) }
+    catch SnipCLIRequestError.scopeChanged {
+      // An earlier attempt with this ID may have run, or may still run, in another library.
+      guard (try? await store.hasRecord(of: request.requestID)) == false else {
+        throw SnipSnapCLIError.outcomeUnknown(request.requestID)
+      }
+      throw SnipCLIRequestError.scopeChanged
+    }
   }
 
   private static func waitForReceipt<WaitClock: Clock<Duration>>(
@@ -351,7 +358,10 @@ enum SnipCLIService {
     }
     // Checked again because the app may have ended during the last wait.
     let appWentAway = !isAppRunning()
-    if appWentAway, try await store.withdraw(request.requestID) { throw AppWentAway(request: request) }
+    if try await store.withdraw(request.requestID) {
+      if appWentAway { throw AppWentAway(request: request) }
+      throw SnipSnapCLIError.appUnavailable
+    }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
       // A transition's result stays hidden until the app shows the library it belongs to.
@@ -366,11 +376,8 @@ enum SnipCLIService {
     if case .processing = final {
       throw SnipSnapCLIError.commandInProgress(request.requestID)
     }
-    // The app may have started on it, but the library that would show the result isn't active.
-    guard !appWentAway, try await store.withdraw(request.requestID) else {
-      throw SnipSnapCLIError.outcomeUnknown(request.requestID)
-    }
-    throw SnipSnapCLIError.appUnavailable
+    // It left the queue, so the app may have run it. The result is hidden, or was already cleared.
+    throw SnipSnapCLIError.outcomeUnknown(request.requestID)
   }
 
   static func status(_ id: UUID, store: SnipCLIRequestStore) async throws -> SnipCLIRequestState {
