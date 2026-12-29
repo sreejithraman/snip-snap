@@ -86,6 +86,7 @@ public enum CloudDevelopmentTransportContract {
         try await exerciseClipboard(
           transport: clipboard, name: "CloudKit",
           zoneExists: { try await zoneExists(clipboardZone, in: database) },
+          createZone: { _ = try await database.save(CKRecordZone(zoneID: clipboardZone)) },
           deleteZone: { try await database.deleteRecordZone(withID: clipboardZone) },
           requireMissingZone: { try await requireManifestReadReportsZoneNotFound(clipboardZone, in: database) },
           validateAccount: validateAccount
@@ -139,6 +140,7 @@ public enum CloudDevelopmentTransportContract {
     transport: any ClipboardCloudTransport,
     name: String,
     zoneExists: () async throws -> Bool,
+    createZone: () async throws -> Void,
     deleteZone: () async throws -> Void,
     requireMissingZone: () async throws -> Void,
     validateAccount: () async throws -> Void = {}
@@ -170,6 +172,24 @@ public enum CloudDevelopmentTransportContract {
         throw ContractError.clipboardEntryWasNotFetched
       }
     }
+    let old = try await transport.fetch()
+    try await step("\(name) clipboard: a version from the old zone conflicts in an empty one") {
+      try await validateAccount()
+      try await deleteZone()
+      try await createZone()
+      try await requireConflict(saving: old, to: transport)
+    }
+    try await step("\(name) clipboard: a version from the old zone conflicts with a new manifest") {
+      try await validateAccount()
+      guard try await transport.fetch().version == nil else { throw ContractError.clipboardFetchWasNotEmpty }
+      try await transport.save(
+        ClipboardCloudSnapshot(entries: old.entries), cancellation: ClipboardCloudCancellation()
+      )
+      try await requireConflict(saving: old, to: transport)
+      guard try await transport.fetch().entries == old.entries else {
+        throw ContractError.clipboardEntryWasNotFetched
+      }
+    }
     try await step("\(name) clipboard: delete zone") {
       try await validateAccount()
       try await deleteZone()
@@ -178,6 +198,17 @@ public enum CloudDevelopmentTransportContract {
     try await step("\(name) clipboard: a deleted zone reads as missing") {
       try await requireMissingZone()
     }
+  }
+
+  private static func requireConflict(
+    saving snapshot: ClipboardCloudSnapshot, to transport: any ClipboardCloudTransport
+  ) async throws {
+    do {
+      try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+    } catch ClipboardCloudError.conflict {
+      return
+    }
+    throw ContractError.clipboardStaleVersionWasAccepted
   }
 
   static func runWithCleanup(
@@ -373,6 +404,7 @@ public enum CloudDevelopmentTransportContract {
     case clipboardZoneWasNotCreated
     case clipboardEntryWasNotFetched
     case clipboardZoneStillExists
+    case clipboardStaleVersionWasAccepted
     /// A read of a missing zone returned this `CKError.Code` raw value, or nil when it found a record.
     case missingZoneReadReturned(code: Int?)
   }
