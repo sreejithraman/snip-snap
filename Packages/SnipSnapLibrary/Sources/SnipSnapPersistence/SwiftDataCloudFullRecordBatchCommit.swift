@@ -154,7 +154,19 @@ extension SwiftDataSnipLibrary {
         return nil
       }
     })
-    guard settledDeleteKeys.isSubset(of: removedIdentityKeys.union(restoredIdentityKeys)) else {
+    // An accepted save proves iCloud still holds a snip that Undo restored.
+    let submittedSaveIdentities = Set(batch.outboundBindings
+      .filter { $0.action == .save }.map(\.identity))
+    let savedIdentityKeys = Set(batch.items.compactMap { item in
+      item.acceptedAction == .upsert && submittedSaveIdentities.contains(item.accepted.identity)
+        ? StoredCloudPendingDelete.identityKey(
+          namespaceKey: batch.namespaceKey,
+          identity: item.accepted.identity
+        ) : nil
+    })
+    guard settledDeleteKeys.isSubset(
+      of: removedIdentityKeys.union(restoredIdentityKeys).union(savedIdentityKeys)
+    ) else {
       throw CloudFullStorageError.invalidBatchReplay
     }
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
@@ -248,8 +260,6 @@ extension SwiftDataSnipLibrary {
         ? $0.accepted.reference.domainID : nil
     })
     knownLists.subtract(batch.graphRepairs.map(\.missingListID))
-    let submittedSaveIdentities = Set(batch.outboundBindings
-      .filter { $0.action == .save }.map(\.identity))
     var movedSnips: [UUID: CloudLocalSnipMutation] = [:]
     for item in acceptedItems where item.acceptedAction == .remove {
       guard case .removeListAndMoveSnips(_, let snips) = item.localMutation else { continue }

@@ -193,6 +193,14 @@ struct CloudFullBatchPlanner {
       if case .saved(let snapshot) = normalizedItem {
         if let item = try Self.savedItem(snapshot, accepted: byReference) {
           items.append(item)
+          // iCloud still holds a snip that Undo restored, so its queued deletion is withdrawn.
+          if item.acceptedAction == .upsert,
+            pendingDeletes[item.accepted.reference]?.identity == item.accepted.identity,
+            item.accepted.reference.kind == .snip,
+            local.snips.contains(where: { $0.id == item.accepted.reference.domainID })
+          {
+            settledDeleteIdentities.append(item.accepted.identity)
+          }
         }
         continue
       }
@@ -460,12 +468,12 @@ struct CloudFullBatchPlanner {
           CloudFullSyncPersistence.snipFields(CloudFullSyncPersistence.snipRecord($0)), serverFields
         )
       } == true
-      if pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
+      if current == nil, pendingDeleteReferences.contains(input.reference), !serverChangedSinceDeletion {
         return CloudFullBatchItem(
           accepted: input,
           expectedLocalRevision: base?.localRevision,
           expectedSystemFields: base?.systemFields,
-          localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) } ?? .none,
+          localPrecondition: .none,
           localMutation: .none,
           conflict: nil,
           quarantine: nil
@@ -772,7 +780,9 @@ struct CloudFullBatchPlanner {
         expectedSystemFields: accepted.systemFields,
         localPrecondition: current.map { .exactSnip(CloudLocalSnipMutation($0)) } ?? .requireMissing,
         localMutation: {
-          guard let current else { return .none }
+          // Undo restored the snip after its deletion was queued. Only the server copy is gone,
+          // so the snip keeps its ID and uploads again as new.
+          guard let current, !hasPendingDelete else { return .none }
           guard let recovered else { return .removeSnip(accepted.reference.domainID) }
           return .recoverDeletedSnip(
             original: CloudLocalSnipMutation(current),
