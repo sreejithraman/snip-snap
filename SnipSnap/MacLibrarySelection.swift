@@ -5,8 +5,9 @@ import SnipSnapCore
 import SnipSnapPersistence
 
 /// The device library couldn't be read. Its own error says so, unless a more specific one is shown.
-struct DeviceLibraryReadFailure: Error {
+struct DeviceLibraryReadFailure: AppDiagnosticErrorCodeProviding {
     let underlying: any Error
+    var appDiagnosticCode: String { diagnosticErrorCode(underlying) }
 }
 
 /// One panel and one set of app-wide commands follow the selected library.
