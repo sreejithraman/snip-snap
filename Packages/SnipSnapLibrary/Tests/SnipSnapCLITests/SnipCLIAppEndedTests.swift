@@ -102,6 +102,64 @@ final class SnipCLIAppEndedTests: XCTestCase {
     }
   }
 
+  func testWorkDoneDuringTheLastWaitIsNotReportedAsNeverQueued() async throws {
+    for appDies in [true, false] {
+      let folder = root.appendingPathComponent("\(appDies)")
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/bin/cat")
+      process.standardInput = Pipe()
+      try process.run()
+      defer { process.terminate() }
+      let system = System()
+      let app = SnipCLIRequestStore(rootURL: folder)
+      try await Self.open(process.processIdentifier, showing: "library", store: app, in: system)
+      let ready = try await app.appReadiness()
+      let request = SnipCLIRequest(action: .createList(name: "Once"))
+      let clock = ManualWaitClock()
+      let execution = Task {
+        try await SnipCLIService.execute(
+          request, store: SnipCLIRequestStore(rootURL: folder), readiness: ready, clock: clock)
+      }
+      try await clock.waitUntilSomeoneSleeps()
+      await app.processPending { request in
+        try await app.suspendActiveScope()
+        return system.run(request)
+      }
+      if appDies {
+        kill(process.processIdentifier, SIGKILL)
+        process.waitUntilExit()
+      }
+      clock.advance(by: .seconds(5))
+
+      do {
+        _ = try await execution.value
+        XCTFail("The result is hidden, so the command can't report success.")
+      } catch {
+        XCTAssertEqual(error as? SnipSnapCLIError, .outcomeUnknown(request.requestID))
+      }
+      XCTAssertEqual(system.requestsRun, 1)
+    }
+  }
+
+  func testWithdrawingFailsWhenEarlierWorkCannotBeChecked() async throws {
+    let system = System()
+    let store = SnipCLIRequestStore(rootURL: root)
+    try await Self.open(Self.oldPID, showing: "library", store: store, in: system)
+    let request = SnipCLIRequest(action: .createList(name: "Once"), scopeToken: "library")
+    _ = try await store.enqueue(request)
+    await store.processPending { system.run($0) }
+
+    // The folder can be listed, but nothing in it can be looked up.
+    let receipts = root.appendingPathComponent("Agent/Commands/Receipts").path
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receipts)
+    let unchecked = try? await store.withdraw(request.requestID)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: receipts)
+
+    XCTAssertNil(unchecked)
+    let withdrawn = try await store.withdraw(request.requestID)
+    XCTAssertFalse(withdrawn)
+  }
+
   private func location() throws -> SnipCLIApplicationLocation {
     try SnipCLIApplicationLocation(executableURL: root.appendingPathComponent("tool"), environment: [:])
   }

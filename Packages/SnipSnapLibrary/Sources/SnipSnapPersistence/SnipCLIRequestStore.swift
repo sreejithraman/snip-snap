@@ -259,13 +259,14 @@ public actor SnipCLIRequestStore {
   }
 
   /// Returns true once the request can't run, or false if an app has started on it. Unlike
-  /// `cancelPending`, this also counts work in a library that isn't active.
+  /// `cancelPending`, this also counts work in a library that isn't active,
+  /// and it throws when it can't tell.
   package func withdraw(_ requestID: UUID) throws -> Bool {
     try withLock {
-      let started = [paths.receiptURL(requestID), paths.processingURL(requestID)]
-      guard !started.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return false }
+      guard try Self.fileStatus(at: paths.receiptURL(requestID)) == nil,
+        try Self.fileStatus(at: paths.processingURL(requestID)) == nil else { return false }
       let pendingURL = paths.pendingURL(requestID)
-      if FileManager.default.fileExists(atPath: pendingURL.path) {
+      if try Self.fileStatus(at: pendingURL) != nil {
         try FileManager.default.removeItem(at: pendingURL)
         try DurableFile.syncDirectory(paths.pendingRootURL)
       }

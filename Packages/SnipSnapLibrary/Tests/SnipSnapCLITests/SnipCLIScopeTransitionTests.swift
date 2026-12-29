@@ -564,7 +564,7 @@ final class SnipCLIScopeTransitionTests: XCTestCase {
 }
 
 /// A wait clock that moves only when a test advances it, so CLI deadlines cannot race the scheduler.
-private final class ManualWaitClock: Clock, Sendable {
+final class ManualWaitClock: Clock, Sendable {
   struct Instant: InstantProtocol {
     var offset: Duration
     func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }

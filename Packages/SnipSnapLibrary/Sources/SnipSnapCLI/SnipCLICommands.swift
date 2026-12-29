@@ -311,12 +311,7 @@ enum SnipCLIService {
     if case .uncertain = initial { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
     let deadline = clock.now.advanced(by: timeout)
     var nextNotification = clock.now
-    var appWentAway = false
-    while clock.now < deadline {
-      guard isAppRunning() else {
-        appWentAway = true
-        break
-      }
+    while clock.now < deadline, isAppRunning() {
       if !request.action.allowsScopeTransition {
         try await requireActiveScope(request.scopeToken, store: store)
       }
@@ -337,6 +332,8 @@ enum SnipCLIService {
       case .missing, .pending, .processing: break
       }
     }
+    // Checked again because the app may have ended during the last wait.
+    let appWentAway = !isAppRunning()
     if appWentAway, try await store.withdraw(request.requestID) { throw AppWentAway(request: request) }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
@@ -352,8 +349,13 @@ enum SnipCLIService {
     if case .processing = final {
       throw SnipSnapCLIError.commandInProgress(request.requestID)
     }
-    // The app had started on it, but the library that would show the result isn't active.
-    if appWentAway { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
+    // The app may have started on it, but the library that would show the result isn't active. A
+    // transition moves between libraries, so its own checks above decide.
+    var mayHaveRun = appWentAway
+    if !mayHaveRun, !request.action.allowsScopeTransition {
+      mayHaveRun = try await !store.withdraw(request.requestID)
+    }
+    if mayHaveRun { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
     throw SnipSnapCLIError.appUnavailable
   }
 
