@@ -157,7 +157,20 @@ extension SwiftDataSnipLibrary {
     guard settledDeleteKeys.isSubset(of: removedIdentityKeys.union(restoredIdentityKeys)) else {
       throw CloudFullStorageError.invalidBatchReplay
     }
+    let withdrawnDeleteKeys = Set((batch.withdrawnDeleteIdentities ?? []).map {
+      StoredCloudPendingDelete.identityKey(namespaceKey: batch.namespaceKey, identity: $0)
+    })
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
+    // An earlier version planned a batch without withdrawn deletions. If Undo restored a snip whose
+    // deletion is queued, that plan can remove the snip or overwrite another device's edit, so it
+    // is made again.
+    if batch.withdrawnDeleteIdentities == nil, batch.rawBatchData != nil,
+      try Self.cloudPendingDeletes(namespaceKey: batch.namespaceKey, context: context).contains(where: {
+        try $0.kind == CloudEntityKind.snip.rawValue && rows.snips.first($0.domainID) != nil
+      })
+    {
+      throw CloudFullStorageError.staleLocalEntity
+    }
     try rows.load(for: batch)
     var acceptedItems: [CloudFullBatchItem] = []
     var quarantineItems: [CloudQuarantineInput] = []
@@ -286,6 +299,7 @@ extension SwiftDataSnipLibrary {
         namespaceKey: batch.namespaceKey,
         context: context
       ) where settledDeleteKeys.contains(record.identityID)
+        || withdrawnDeleteKeys.contains(record.identityID)
       {
         context.delete(record)
       }

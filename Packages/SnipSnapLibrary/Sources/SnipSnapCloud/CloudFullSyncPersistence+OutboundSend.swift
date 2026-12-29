@@ -147,6 +147,11 @@ extension CloudFullSyncPersistence {
     let acceptedValues = stored.readyEntities + stored.deferredEntities
     let snips = Dictionary(uniqueKeysWithValues: local.snips.map { ($0.id, $0) })
     let lists = Dictionary(uniqueKeysWithValues: local.lists.map { ($0.id, $0) })
+    // Undo brought these back after their deletion was queued. The deletion may already have
+    // reached iCloud, so it stays stored until a save proves the record is still there.
+    let restoredDeletes = Set(stored.pendingDeletes.map(\.reference).filter {
+      $0.kind == .snip && snips[$0.domainID] != nil
+    })
     let priorMatches = snipMatches
     var proofs: [UUID: CloudSnipMatchProof] = [:]
     var matches: [UUID: CloudSnipMatchProof] = [:]
@@ -161,7 +166,7 @@ extension CloudFullSyncPersistence {
           if let snip = snips[id] {
             let proof = CloudSnipMatchProof(
               accepted: value, local: Self.snipFields(snip, accepted: nil))
-            if priorMatches[id] == proof {
+            if priorMatches[id] == proof, !restoredDeletes.contains(value.reference) {
               matches[id] = proof
               continue
             }
@@ -185,6 +190,11 @@ extension CloudFullSyncPersistence {
       acceptedValues.map { ($0.reference, $0) }
     )
     let conflicted = Set(stored.conflicts.map(\.reference))
+    // Delete conflicts stored by earlier builds have no review, so they don't decode here.
+    let reviewedSnips = Set(stored.conflicts.filter {
+      $0.reference.kind == .snip && $0.format == .snipMergeV1
+        && (try? JSONDecoder().decode(CloudSnipConflictPayload.self, from: $0.payload)) != nil
+    }.map(\.reference))
     let archivedReferences = corruptShadowRecovery(in: stored).blockedReferences
     var eligible = stored.enrolledEntities
     if stored.namespaceState.phase == .active {
@@ -248,12 +258,15 @@ extension CloudFullSyncPersistence {
       }
       pendingDeletes[value.reference] = value
     }
+    for reference in restoredDeletes { pendingDeletes[reference] = nil }
     eligible.formUnion(pendingDeletes.keys)
     var operations: [CloudOutboundOperation] = []
     var hasEligiblePayloadSave = false
     for reference in eligible.sorted(by: Self.referenceOrder) {
       if archivedReferences.contains(reference) { continue }
       if pendingDeletes[reference] != nil {
+        // Undo can leave a deletion queued beside a review. It waits for the user (ADR 0014).
+        if reviewedSnips.contains(reference) { continue }
         guard let base = accepted[reference] else { throw CloudTransportError.invalidRecord }
         operations.append(.delete(Self.recordID(base.identity), base: try Self.shadow(base)))
         continue
@@ -265,7 +278,7 @@ extension CloudFullSyncPersistence {
         if let snip = snips[reference.domainID] {
           if matches[reference.domainID] != nil { continue }
           if let typed = acceptedSnips[reference.domainID] {
-            if try Self.sameSnipFields(
+            if !restoredDeletes.contains(reference), try Self.sameSnipFields(
               Self.snipFields(typed),
               Self.snipFields(snip, accepted: typed)
             ) {

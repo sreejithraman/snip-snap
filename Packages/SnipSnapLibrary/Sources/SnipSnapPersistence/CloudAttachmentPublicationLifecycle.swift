@@ -194,6 +194,8 @@ struct CloudAttachmentPublicationLifecycle {
   mutating func restoreLocalPresence() -> Bool {
     guard case .removed = presence else { return false }
     presence = .present(localSource: nil)
+    // Removal cleared earlier failures, so this one belongs to the deletion that no longer applies.
+    failure = nil
     return true
   }
 

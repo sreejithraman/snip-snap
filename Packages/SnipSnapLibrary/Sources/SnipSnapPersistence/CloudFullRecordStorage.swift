@@ -611,6 +611,9 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
   package let recoveryReviews: [CloudRecoveryReviewInput]
   package let graphRepairs: [CloudFullGraphRepair]
   package let settledDeleteIdentities: [CloudTextStorageIdentity]
+  /// Queued deletions Undo withdrew. Earlier versions ignore this and keep the deletion. It is
+  /// nil in their plans, which don't expect a snip to be here while its deletion is queued.
+  package let withdrawnDeleteIdentities: [CloudTextStorageIdentity]?
   package let attachmentTransitions: [CloudAttachmentTransition]
   package let items: [CloudFullBatchItem]
 
@@ -618,7 +621,7 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
     case storageVersion, hasPlannedDeferredReleases, namespaceKey, batchID, expectedEngineState, nextEngineState
     case nextEnrollment, expectedNamespaceRevision, nextNamespaceState, rawBatchData
     case outboundBindings, recoveryInputs, recoveryReviews, graphRepairs, settledDeleteIdentities
-    case recoveryChanges, attachmentTransitions, items
+    case recoveryChanges, attachmentTransitions, items, withdrawnDeleteIdentities
   }
 
   package init(
@@ -636,6 +639,7 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
     recoveryReviews: [CloudRecoveryReviewInput] = [],
     graphRepairs: [CloudFullGraphRepair] = [],
     settledDeleteIdentities: [CloudTextStorageIdentity] = [],
+    withdrawnDeleteIdentities: [CloudTextStorageIdentity]? = nil,
     attachmentTransitions: [CloudAttachmentTransition] = [],
     items: [CloudFullBatchItem]
   ) {
@@ -655,6 +659,7 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
     self.recoveryReviews = recoveryReviews
     self.graphRepairs = graphRepairs
     self.settledDeleteIdentities = settledDeleteIdentities
+    self.withdrawnDeleteIdentities = withdrawnDeleteIdentities
     self.attachmentTransitions = attachmentTransitions
     self.items = items
   }
@@ -692,6 +697,8 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
     ) ?? []
     settledDeleteIdentities = try container.decode(
       [CloudTextStorageIdentity].self, forKey: .settledDeleteIdentities)
+    withdrawnDeleteIdentities = try container.decodeIfPresent(
+      [CloudTextStorageIdentity].self, forKey: .withdrawnDeleteIdentities)
     attachmentTransitions = try container.decode(
       [CloudAttachmentTransition].self, forKey: .attachmentTransitions)
     items = try container.decode([CloudFullBatchItem].self, forKey: .items)
@@ -727,6 +734,7 @@ package struct CloudFullBatchCommit: Codable, Equatable, Sendable {
       try container.encode(graphRepairs, forKey: .graphRepairs)
     }
     try container.encode(settledDeleteIdentities, forKey: .settledDeleteIdentities)
+    try container.encodeIfPresent(withdrawnDeleteIdentities, forKey: .withdrawnDeleteIdentities)
     try container.encode(attachmentTransitions, forKey: .attachmentTransitions)
     try container.encode(items, forKey: .items)
   }
