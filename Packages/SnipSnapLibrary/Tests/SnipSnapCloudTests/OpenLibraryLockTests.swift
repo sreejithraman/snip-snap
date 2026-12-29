@@ -25,7 +25,7 @@ final class OpenLibraryLockTests: XCTestCase {
     XCTAssertEqual(instance?.pid, first.processIdentifier)
 
     kill(first.processIdentifier, SIGKILL)
-    first.waitUntilExit()
+    try await waitForExit(first)
     guard case .opened = take(waitingAtMost: .zero) else { return XCTFail("A killed app holds nothing") }
   }
 
@@ -202,6 +202,8 @@ final class OpenLibraryLockTests: XCTestCase {
     }
   }
 
+  private struct OtherProcessDidNotExit: Error {}
+
   private enum Role: String {
     case holdUntilKilled, quitAfterASecond, changeTheLibrary, deleteEverySnip, turnOnSync
   }
@@ -211,8 +213,20 @@ final class OpenLibraryLockTests: XCTestCase {
 
   private func runToTheEnd(_ role: Role) async throws {
     let process = try await otherProcess(role)
-    process.waitUntilExit()
+    try await waitForExit(process)
     XCTAssertEqual(process.terminationStatus, 0, "The other process did its part")
+  }
+
+  /// `waitUntilExit` needs the run loop of the thread that started the process, which an async test can leave.
+  private func waitForExit(_ process: Process) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while process.isRunning {
+      guard ContinuousClock.now < deadline else {
+        kill(process.processIdentifier, SIGKILL)
+        throw OtherProcessDidNotExit()
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
   }
 
   /// Returns once the other process has tried to open the library.
