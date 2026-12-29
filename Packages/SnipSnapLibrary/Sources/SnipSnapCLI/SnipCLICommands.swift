@@ -299,7 +299,7 @@ enum SnipCLIService {
       }
     } catch SnipCLIRequestError.scopeChanged {
       // This error suggests a new request ID, which is safe only if the request never ran.
-      guard (try? await store.withdraw(request.requestID)) == true else {
+      guard (try? await store.withdraw(sent)) == true else {
         throw SnipSnapCLIError.outcomeUnknown(request.requestID)
       }
       throw SnipCLIRequestError.scopeChanged
@@ -358,7 +358,7 @@ enum SnipCLIService {
     }
     // Checked again because the app may have ended during the last wait.
     let appWentAway = !isAppRunning()
-    if try await store.withdraw(request.requestID) {
+    if try await store.withdraw(request) {
       if appWentAway { throw AppWentAway(request: request) }
       throw SnipSnapCLIError.appUnavailable
     }

@@ -249,6 +249,8 @@ public actor SnipCLIRequestStore {
           || (request?.action.allowsScopeTransition == true
             && queued.requestID == request?.requestID
             && queued.fingerprint == request?.fingerprint) else { return .missing }
+        // Another caller can queue the same ID once this one's result is gone.
+        if let request, queued != request { return .pending }
         try FileManager.default.removeItem(at: pendingURL)
         try DurableFile.syncDirectory(paths.pendingRootURL)
         return .missing
@@ -261,12 +263,14 @@ public actor SnipCLIRequestStore {
   /// Takes a sent request off the queue. Returns true only if it was still there, so no app has
   /// started on it and it can't run. Unlike `cancelPending`, this also counts work in a library
   /// that isn't active, and it throws when it can't tell.
-  package func withdraw(_ requestID: UUID) throws -> Bool {
+  package func withdraw(_ request: SnipCLIRequest) throws -> Bool {
     try withLock {
+      let requestID = request.requestID
       guard try Self.fileStatus(at: paths.receiptURL(requestID)) == nil,
         try Self.fileStatus(at: paths.processingURL(requestID)) == nil else { return false }
       let pendingURL = paths.pendingURL(requestID)
-      guard try Self.fileStatus(at: pendingURL) != nil else { return false }
+      guard try Self.fileStatus(at: pendingURL) != nil, try readRequest(at: pendingURL) == request
+      else { return false }
       try FileManager.default.removeItem(at: pendingURL)
       try DurableFile.syncDirectory(paths.pendingRootURL)
       return true
