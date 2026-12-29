@@ -91,6 +91,7 @@ struct SnipSnapCLI {
     let arguments = Array(CommandLine.arguments.dropFirst())
     let wantsJSON = SnipCLIExtendedParser.requestsJSON(arguments)
     var requestID: UUID?
+    var store: SnipCLIRequestStore?
     do {
       let command = try SnipSnapCLIParser.parse(arguments)
       switch command {
@@ -118,41 +119,40 @@ struct SnipSnapCLI {
           try SnipCLIPrinter.printReceipt(receipt, json: options.json)
           return
         }
-        let store = SnipCLIService.store(rootURL: location.rootURL)
+        let requests = SnipCLIService.store(rootURL: location.rootURL)
+        store = requests
         do {
-          let receipt = try await SnipCLIService.run(request, at: location, store: store)
+          let receipt = try await SnipCLIService.run(request, at: location, store: requests)
           try SnipCLIPrinter.printReceipt(receipt, json: options.json)
         } catch {
-          if let cliError = error as? SnipSnapCLIError, case .importFailed = cliError {
-            try? await store.releaseReceipt(request.requestID)
-          }
           throw SnipCLIRequestFailure(
             requestID: request.requestID, mayHaveEarlierAttempt: options.requestID != nil, cause: error)
         }
-        try? await store.releaseReceipt(request.requestID)
+        try? await requests.releaseReceipt(request.requestID)
       case .status(let id, let json):
         requestID = id
-        let store = SnipCLIService.store(rootURL: try applicationLocation().rootURL)
-        let state = try await SnipCLIService.status(id, store: store)
-        try await SnipCLIService.deliver(state, requestID: id, json: json, store: store)
+        let requests = SnipCLIService.store(rootURL: try applicationLocation().rootURL)
+        store = requests
+        let state = try await SnipCLIService.status(id, store: requests)
+        try await SnipCLIService.deliver(state, requestID: id, json: json, store: requests)
       }
-    } catch let error as SnipSnapCLIError {
-      if wantsJSON, let data = try? SnipCLIErrorReport(error: error, requestID: requestID).data() {
-        FileHandle.standardError.write(data)
-      } else {
-        FileHandle.standardError.write(Data("snipsnap: \(error.description)\n".utf8))
-      }
-      if error.isUsageError && !wantsJSON {
-        FileHandle.standardError.write(Data("\(SnipSnapCLIParser.usage)\n".utf8))
-      }
-      exit(error.isUsageError ? 2 : 1)
     } catch {
+      let cliError = error as? SnipSnapCLIError
+      let isUsageError = cliError?.isUsageError == true
+      var output: Data
       if wantsJSON, let data = try? SnipCLIErrorReport(error: error, requestID: requestID).data() {
-        FileHandle.standardError.write(data)
+        output = data
       } else {
-        FileHandle.standardError.write(Data("snipsnap: \(error.localizedDescription)\n".utf8))
+        output = Data("snipsnap: \(cliError?.description ?? error.localizedDescription)\n".utf8)
       }
-      exit(1)
+      if isUsageError && !wantsJSON { output += Data("\(SnipSnapCLIParser.usage)\n".utf8) }
+      let wasShown = (try? FileHandle.standardError.write(contentsOf: output)) != nil
+      // A failed result is cleared only once its message has been written.
+      let cause = (error as? SnipCLIRequestFailure)?.cause ?? error
+      if wasShown, let store, let requestID, case SnipSnapCLIError.importFailed = cause {
+        try? await store.releaseReceipt(requestID)
+      }
+      exit(isUsageError ? 2 : 1)
     }
   }
 

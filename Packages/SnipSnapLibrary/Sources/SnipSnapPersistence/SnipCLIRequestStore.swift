@@ -348,7 +348,9 @@ public actor SnipCLIRequestStore {
       }
       try DurableFile.createDirectory(paths.processingRootURL)
       let processing = paths.processingURL(id)
-      if FileManager.default.fileExists(atPath: processing.path) {
+      // The request may have been queued while its earlier attempt couldn't be seen.
+      guard try Self.fileStatus(at: processing) == nil,
+        try Self.fileStatus(at: paths.receiptURL(id)) == nil else {
         try FileManager.default.removeItem(at: pending)
         try DurableFile.syncDirectory(paths.pendingRootURL)
         return nil
@@ -425,12 +427,12 @@ public actor SnipCLIRequestStore {
   }
 
   private func readRequest(at url: URL) throws -> SnipCLIRequest? {
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    guard try Self.fileStatus(at: url) != nil else { return nil }
     return try Self.decoder.decode(SnipCLIRequest.self, from: readFile(url))
   }
 
   private func readProcessing(at url: URL) throws -> ProcessingMarker? {
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    guard try Self.fileStatus(at: url) != nil else { return nil }
     return try Self.decoder.decode(ProcessingMarker.self, from: readFile(url))
   }
 
@@ -475,8 +477,17 @@ public actor SnipCLIRequestStore {
 
   private func readReceipt(_ id: UUID) throws -> SnipCLIReceipt? {
     let url = paths.receiptURL(id)
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return try Self.decoder.decode(SnipCLIReceipt.self, from: readFile(url))
+    guard let status = try Self.fileStatus(at: url) else { return nil }
+    guard status.isRegularFile else { throw Self.damagedReceipt("The receipt is not a regular file.") }
+    let receipt = try Self.decoder.decode(SnipCLIReceipt.self, from: readFile(url))
+    guard receipt.requestID == id else {
+      throw Self.damagedReceipt("The receipt belongs to another request.")
+    }
+    return receipt
+  }
+
+  private static func damagedReceipt(_ reason: String) -> DecodingError {
+    .dataCorrupted(.init(codingPath: [], debugDescription: reason))
   }
 
   private func readScopeToken() throws -> String? {
@@ -727,7 +738,9 @@ public actor SnipCLIRequestStore {
     let expiry = status.modified.addingTimeInterval(Self.recoveryWindow)
     guard expiry < now() else { return .waiting(until: expiry) }
     let data = try readFile(file)
-    guard let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: data) else { return .settled }
+    guard let receipt = try? Self.decoder.decode(SnipCLIReceipt.self, from: data),
+      receipt.requestID == UUID(uuidString: file.deletingPathExtension().lastPathComponent)
+    else { return .settled }
     if receipt.action.receiptPolicy == .transientRead {
       removeProcessingMarker(beside: receipt)
       try FileManager.default.removeItem(at: file)
