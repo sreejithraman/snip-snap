@@ -849,17 +849,20 @@ extension PanelTests {
         for entry in [large, older, newer] { XCTAssertTrue(history.restore(entry)) }
         fixture.model.showClipboard()
         let editor = try await clipboardEditor(in: fixture)
+        try await settle("the unfiltered rows to appear") { rowRegion(for: large.id, in: fixture) != nil }
         replaceText(in: editor, with: "mint")
         func searchFinished() -> Bool { !history.search("mint", options: fixture.model.clipboardViewOptions).isPending }
         try await settle("the large search to finish", searchFinished)
 
-        // The list selects the newest match a moment after the search finishes and ignores
-        // Command-Delete until then, so press until the entry goes. One never selected still fails.
-        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
-        try await settle("Command-Delete to delete the newest match") {
-            if history.entry(id: newer.id) != nil { _ = fixture.panel.performKeyEquivalent(with: delete) }
-            return history.entry(id: newer.id) == nil
+        // The list draws the matches and selects the newest a moment after the search finishes.
+        try await settle("the newest match to be selected") {
+            rowRegion(for: large.id, in: fixture) == nil && isSelectedRow("mint tea", in: fixture)
         }
+
+        let delete = try panelKeyEvent(.delete, keyCode: 51, modifiers: .command, in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(with: delete))
+        XCTAssertNil(history.entry(id: newer.id))
+        XCTAssertNotNil(history.entry(id: older.id))
         // The delete's save publishes the history again, before or after its search finishes.
         await history.flushPersistence()
         try await settle("the search after the delete to finish", searchFinished)
@@ -889,6 +892,18 @@ extension PanelTests {
         XCTAssertTrue(fixture.panel.performKeyEquivalent(with: copy), file: file, line: line)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.pasteboard.changeCount, before, message, file: file, line: line)
+    }
+
+    /// Whether a row showing this text is selected, as VoiceOver reads it.
+    @MainActor
+    private func isSelectedRow(_ text: String, in fixture: HostedPanelFixture) -> Bool {
+        func contains(_ element: Any) -> Bool {
+            guard let element = element as? NSAccessibilityProtocol else { return false }
+            if element.isAccessibilitySelected(),
+               element.accessibilityLabel() == text || element.accessibilityValue() as? String == text { return true }
+            return (element.accessibilityChildren() ?? []).contains(where: contains)
+        }
+        return contains(fixture.hostingView)
     }
 
     /// A row's context menu, as right-clicking it would build it.
