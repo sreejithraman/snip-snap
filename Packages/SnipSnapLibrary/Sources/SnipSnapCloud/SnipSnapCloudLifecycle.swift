@@ -418,6 +418,25 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
     }
   }
 
+  /// Undo doesn't carry over to the local library, so this is the last chance to send the deletes
+  /// that wait for it. If that fails, sync stays on and they go on waiting.
+  private func sendHeldDeletes(
+    with coordinator: CloudCollectionCoordinator, persistence: SwiftDataSyncModePersistence
+  ) async throws -> CloudCollectionStatus? {
+    guard persistence.hasHeldDeletes else { return nil }
+    persistence.pauseHeldDeletes(true)
+    do {
+      let status = try await coordinator.synchronize()
+      persistence.pauseHeldDeletes(false)
+      return status
+    } catch {
+      persistence.pauseHeldDeletes(false)
+      // The engine keeps what it couldn't send until a new plan replaces it.
+      try? await scheduleAutomaticSync(requestsFetch: false)
+      throw error
+    }
+  }
+
   private func disableICloudSync(
     _ choice: SyncedContentDisableChoice, persistence: SwiftDataSyncModePersistence
   ) async throws {
@@ -430,12 +449,13 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
       switch choice {
       case .refreshThenCopy:
         guard let coordinator = try await activeCollectionCoordinator() else { return }
-        // This is the last chance to send them, and Undo doesn't carry over to the local library.
-        // If the refresh fails, sync stays on and they go on waiting.
-        persistence.pauseHeldDeletes(true)
-        defer { persistence.pauseHeldDeletes(false) }
         let status = try await Self.$refreshingForLocalCopy.withValue(true) {
-          try await coordinator.synchronize()
+          let status = try await coordinator.synchronize()
+          switch status {
+          case .on, .settled:
+            return try await sendHeldDeletes(with: coordinator, persistence: persistence) ?? status
+          case .scheduled, .requiresEnable, .purged: return status
+          }
         }
         switch status {
         case .on(let refreshed), .settled(let refreshed):

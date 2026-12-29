@@ -36,6 +36,10 @@ package final class HeldCloudDeletes: Sendable {
     holds.withLock { $0.removeValue(forKey: undo) }?.saved?.snipIDs.isEmpty == false
   }
 
+  var isHolding: Bool {
+    holds.withLock { $0.values.contains { $0.saved?.snipIDs.isEmpty == false } }
+  }
+
   /// While paused, sync sends the deletes that were waiting.
   func setPaused(_ value: Bool) { paused.withLock { $0 = value } }
 

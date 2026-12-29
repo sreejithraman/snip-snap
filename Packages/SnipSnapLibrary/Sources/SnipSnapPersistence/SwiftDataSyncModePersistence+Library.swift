@@ -8,6 +8,8 @@ extension SwiftDataSyncModePersistence {
     return ModeManagedSnipLibrary(persistence: self, lastKnown: initial)
   }
 
+  nonisolated package var hasHeldDeletes: Bool { heldDeletes.isHolding }
+
   /// For the last sync before a change of library, which ends every Undo.
   nonisolated package func pauseHeldDeletes(_ paused: Bool) { heldDeletes.setPaused(paused) }
 

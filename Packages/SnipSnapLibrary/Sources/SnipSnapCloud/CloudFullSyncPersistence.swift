@@ -262,7 +262,12 @@ package actor CloudFullSyncCoordinator {
     var sendCount = 0
     while send, !state.blocksOutbound, !session.requiresInitialFetch {
       let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
-      guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else { break }
+      guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else {
+        // The engine can still hold work this plan leaves out, like the delete of a restored snip.
+        // An engine that has stopped holds nothing.
+        try? await (transport as? any CloudAutomaticSyncScheduling)?.scheduleAutomaticSync(outbound)
+        break
+      }
       guard sendCount < 16 else { break }
       try await beforeSend(outbound)
       let sent = try await transport.send(outbound)
@@ -678,6 +683,7 @@ extension CloudFullSyncPersistence {
     }
     do {
       if Self.keepsOldFileDetails(batch) { throw CloudAttachmentStorageError.staleTransition }
+      if try await addsAFileToAMissingSnip(batch) { throw CloudFullStorageError.staleLocalEntity }
       try await commitStagedBatch(batch)
       try await clearRecoveredFailure(in: batch)
       try await afterCommitHook()
@@ -716,6 +722,19 @@ extension CloudFullSyncPersistence {
       && batch.items.contains {
         if case .upsertSnip = $0.localMutation { $0.localPrecondition == .requireMissing } else { false }
       }
+  }
+
+  /// The snip can be deleted here after its new file was planned. A new plan brings it back.
+  private func addsAFileToAMissingSnip(_ batch: CloudFullBatchCommit) async throws -> Bool {
+    var parents = Set(batch.attachmentTransitions.compactMap { transition -> UUID? in
+      if case .remoteMetadataAccepted(let file, _, _, _) = transition { file.snipID } else { nil }
+    })
+    guard batch.rawBatchData != nil, !parents.isEmpty else { return false }
+    for item in batch.items where item.localPrecondition == .requireMissing {
+      if case .upsertSnip = item.localMutation { parents.remove(item.accepted.reference.domainID) }
+    }
+    let local = try await library.checkedSnapshot(sortedBy: .manual)
+    return !parents.isSubset(of: local.snips.map(\.id))
   }
 
   private func clearRecoveredFailure(in batch: CloudFullBatchCommit) async throws {

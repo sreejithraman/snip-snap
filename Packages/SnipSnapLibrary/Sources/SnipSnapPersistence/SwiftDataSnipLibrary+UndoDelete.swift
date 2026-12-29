@@ -70,6 +70,9 @@ extension SwiftDataSnipLibrary {
       predicate: #Predicate { $0.kind == snipKind && deletedIDs.contains($0.domainID) }
     )).map(\.domainID))
 
+    let arrivedFiles = try filesWaitingForAList(
+      of: deleted, publications: publications.values.flatMap(\.self), context: context)
+
     var replacements: [UUID: SnipAttachment] = [:]
     let restored = deleted.map { snip -> Snip in
       var restored = snip
@@ -112,6 +115,7 @@ extension SwiftDataSnipLibrary {
         file.relativePath = livePath ?? file.relativePath
         return file
       }
+      restored.attachments += arrivedFiles[snip.id] ?? []
       return restored
     }
     if !replacements.isEmpty {
@@ -120,6 +124,31 @@ extension SwiftDataSnipLibrary {
       ) { file in file = replacements[file.id] ?? file }
     }
     return restored
+  }
+
+  /// Files another device added to a deleted snip that is coming back but still waits for its list.
+  /// Undo brings the snip back first, so it has to include them.
+  private func filesWaitingForAList(
+    of deleted: [Snip], publications: [StoredCloudAttachmentPublication], context: ModelContext
+  ) throws -> [UUID: [SnipAttachment]] {
+    var waiting: [String: Set<UUID>] = [:]
+    for key in Set(publications.map(\.namespaceKey)) {
+      waiting[key] = try Self.cloudSnipsAwaitingRestore(namespaceKey: key, context: context)
+    }
+    let known = Set(deleted.flatMap(\.attachments).map(\.id))
+    let arrived = publications.filter {
+      waiting[$0.namespaceKey]?.contains($0.snipID) == true && $0.lifecycle.materializesFromCloud
+        && !known.contains($0.attachmentID)
+    }.sorted { $0.position < $1.position }
+    return Dictionary(grouping: arrived, by: \.snipID).mapValues { files in
+      files.map { file in
+        SnipAttachment(
+          id: file.attachmentID, fileName: file.fileName,
+          relativePath: CloudAttachmentCacheFiles.cacheRelativePath(
+            namespaceKey: file.namespaceKey, attachmentID: file.attachmentID, fileName: file.fileName),
+          contentType: file.contentType, byteCount: file.byteCount)
+      }
+    }
   }
 
   /// Keeps the same ID, where the bytes are now, when they can't be copied.

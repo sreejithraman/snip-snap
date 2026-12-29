@@ -393,14 +393,16 @@ public actor SavedSnipsSession {
         // Without a deletion to end, cleanup can wait for the next change.
         if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
         pendingDoneUndo = nil
-        let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
         return SavedSnipsSessionState(
-            library: SnipLibrarySnapshot(
-                snips: saved.lists.flatMap { Snip.sorted(snipsByList[$0.id] ?? [], by: sortMode) },
-                lists: saved.lists,
-                attachmentURLs: saved.attachmentURLs
-            ),
-            recovery: await refreshRecovery()
+            library: Self.sorted(saved, by: sortMode), recovery: await refreshRecovery())
+    }
+
+    private static func sorted(_ saved: SnipLibrarySnapshot, by sortMode: SnipSortMode) -> SnipLibrarySnapshot {
+        let snipsByList = Dictionary(grouping: saved.snips, by: \.listID)
+        return SnipLibrarySnapshot(
+            snips: saved.lists.flatMap { Snip.sorted(snipsByList[$0.id] ?? [], by: sortMode) },
+            lists: saved.lists,
+            attachmentURLs: saved.attachmentURLs
         )
     }
 
@@ -432,6 +434,7 @@ public actor SavedSnipsSession {
         return true
     }
 
+    /// Succeeds once the import is saved, even if the library can't be read again.
     public func applyPendingImport(
         id: UUID,
         sortedBy sortMode: SnipSortMode
@@ -441,7 +444,8 @@ public actor SavedSnipsSession {
         let applied = try await library.applyImport(preview.value)
         await endUndoWindow(sortedBy: sortMode)
         let result = SnipImportResult(
-            snapshot: try await library.checkedSnapshot(sortedBy: sortMode),
+            snapshot: (try? await library.checkedSnapshot(sortedBy: sortMode))
+                ?? Self.sorted(applied.snapshot, by: sortMode),
             addedSnipCount: applied.addedSnipCount,
             recoveredSnipCount: applied.recoveredSnipCount
         )
