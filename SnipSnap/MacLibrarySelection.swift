@@ -4,7 +4,7 @@ import SnipSnapCloud
 import SnipSnapCore
 import SnipSnapPersistence
 
-/// The device library couldn't be read, and its own error already says so.
+/// The device library couldn't be read. Its own error says so, unless a more specific one is shown.
 struct DeviceLibraryReadFailure: Error {
     let underlying: any Error
 }
@@ -131,10 +131,12 @@ final class MacLibrarySelection: ObservableObject {
     }
 
     func presentReadinessFailure(_ error: any Error) {
-        guard !(error is DeviceLibraryReadFailure) else { return }
-        // A model shows one error at a time, so the device library's own error stays.
-        guard model !== device || !device.showsLibraryFailure else {
-            device.diagnostics.record(.failure(operation: "cli.readiness", error: error, visibility: .background))
+        let readFailure = error as? DeviceLibraryReadFailure
+        if readFailure != nil, device.showsLibraryFailure { return }
+        // A model shows one error at a time, so an error the device library already shows stays.
+        guard readFailure == nil, model !== device || !device.showsLibraryFailure else {
+            device.diagnostics.record(.failure(
+                operation: "cli.readiness", error: readFailure?.underlying ?? error, visibility: .background))
             return
         }
         model.presentError(error, operation: "cli.readiness")

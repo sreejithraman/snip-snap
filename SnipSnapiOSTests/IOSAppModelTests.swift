@@ -236,6 +236,29 @@ final class IOSAppModelTests: IOSModelTestCase {
         XCTAssertEqual(model.failure?.operation, "library.load")
     }
 
+    func testClosingTheRecoveryReviewShowsThatTheLibraryCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.setUnreadable(true)
+        _ = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+
+        await model.endRecoveryReview()
+        XCTAssertEqual(model.failure?.operation, "library.load")
+
+        await library.setUnreadable(false)
+        await model.load()
+        XCTAssertNil(model.failure)
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)

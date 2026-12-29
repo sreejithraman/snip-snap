@@ -200,6 +200,7 @@ struct IOSAppRootView: View {
         .glassMenuHost(isBlocked: sheet != nil || model.newListMoveRequest != nil || model.isSearchPresented || copyShare.shareRequest != nil)
         .sheet(item: $sheet, onDismiss: {
             settingsBackupLifetime.end(library: model)
+            Task { await model.endRecoveryReview() }
         }) { destination in
             Group {
                 switch destination {

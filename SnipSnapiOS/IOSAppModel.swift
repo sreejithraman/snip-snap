@@ -63,6 +63,7 @@ final class IOSAppModel {
     private let publishShareDestinations: (([SnipList]) -> Void)?
     private static let libraryLoad: StaticString = "library.load"
     private static let recoveryChoice: StaticString = "recovery.resolve"
+    @ObservationIgnored private var unsavedRecoveryID: UUID?
     /// False until the library is read, and after a read fails. The lists may then not be its own.
     @ObservationIgnored private(set) var showsReadLibrary = false
 
@@ -673,6 +674,7 @@ final class IOSAppModel {
             if let snipEditorDraft, !sameAccount || !holdsSnipEdit { finishInlineSnipEdit(snipEditorDraft) }
             selectedSnipID = nil
             await session.replaceLibrary(library, recoveryScope: recoveryScope, sortedBy: sortMode)
+            if !keepsContent { clearFailure(for: Self.recoveryChoice) }
             let wasRead = await loadUnlocked()
             if !wasRead, !keepsContent { showNoSnips() }
             libraryRevision = UUID()
@@ -688,15 +690,25 @@ final class IOSAppModel {
         await withUserMutation { _ in
             do {
                 let resolved = try await resolveSavedSnipsRecovery(id, choice: choice)
-                if resolved { clearFailure(for: Self.recoveryChoice) }
+                // Saving another choice doesn't explain why the failed one is still pending.
+                if resolved, id == unsavedRecoveryID { clearFailure(for: Self.recoveryChoice) }
                 return resolved
             } catch {
+                unsavedRecoveryID = id
                 presentError(error, operation: Self.recoveryChoice)
                 await loadUnlocked()
                 scheduleAttachmentTransferStateRefresh()
                 return false
             }
         }
+    }
+
+    /// Only the review shows a recovery choice's failure, so closing it dismisses that failure and
+    /// lets a library that still can't be read show its own.
+    func endRecoveryReview() async {
+        guard let failure, failure.operation == "\(Self.recoveryChoice)" else { return }
+        clearFailure(id: failure.id)
+        if !showsReadLibrary { await load() }
     }
 
 #if DEBUG
