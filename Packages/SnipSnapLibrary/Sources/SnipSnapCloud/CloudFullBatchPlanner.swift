@@ -245,8 +245,7 @@ struct CloudFullBatchPlanner {
         continue
       }
     }
-    let withdrawnDeleteIdentities = withdrawnDeletes(
-      items: items, sentItemResults: normalized.sentItemResults)
+    let withdrawnDeleteIdentities = withdrawnDeletes(sentItemResults: normalized.sentItemResults)
     if !movedByDeletedList.isEmpty {
       // One event per batch: the commit keys recovery events by batch.
       recoveryInputs.append(try CloudFullSyncPersistence.deletedListPlacementInput(
@@ -406,20 +405,18 @@ struct CloudFullBatchPlanner {
     )
   }
 
-  /// Queued deletions of snips Undo restored (ADR 0023) that can no longer arrive, because iCloud
-  /// still holds the snip. A review can stay open for long, so it doesn't keep one queued.
+  /// Queued deletions of snips Undo restored (ADR 0023) that can no longer arrive, because a send
+  /// found the snip still in iCloud. A fetch can't show that: the deletion may be on its way.
   private func withdrawnDeletes(
-    items: [CloudFullBatchItem], sentItemResults: [CloudRecordID: CloudSendItemResult]
+    sentItemResults: [CloudRecordID: CloudSendItemResult]
   ) -> [CloudTextStorageIdentity] {
-    let reviewed = Set(items.filter { $0.conflict != nil }.map(\.accepted.reference))
-      .union(stored.conflicts.map(\.reference))
-    return stored.pendingDeletes.filter { pending in
+    stored.pendingDeletes.filter { pending in
       guard pending.reference.kind == .snip,
         local.snips.contains(where: { $0.id == pending.reference.domainID })
       else { return false }
       return switch sentItemResults[CloudFullSyncPersistence.recordID(pending.identity)] {
       case .saved, .conflict: true
-      default: reviewed.contains(pending.reference)
+      default: false
       }
     }.map(\.identity)
   }

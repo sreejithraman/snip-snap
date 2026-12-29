@@ -282,25 +282,74 @@ final class CloudUndoDeleteTests: XCTestCase {
     try await assertKept(pair, text: "typed after Undo")
   }
 
-  func testAReviewAfterUndoLeavesNoDeletionQueued() async throws {
+  /// Another device's edit of the same text needs a review. Any choice settles the queued deletion.
+  func testAReviewAfterUndoSettlesWithoutADeletion() async throws {
+    let choices: [(SnipRecoveryChoice, String)] = [
+      (.keepCurrent, "typed on the peer"), (.useRecovered, "typed after Undo"),
+    ]
     for fetchesFirst in [true, false] {
+      for (choice, text) in choices {
+        let pair = try await makeSyncedPair()
+        try await delete(pair.snip, on: pair.device)
+        _ = try await pair.device.store.pendingChanges()
+        try await undoDelete(of: pair.snip, on: pair.device)
+        try await edit(pair.snip, to: "typed after Undo", on: pair.device)
+        try await edit(pair.snip, to: "typed on the peer", on: pair.peer)
+        try await sync(pair.peer)
+
+        if fetchesFirst { try await pair.device.coordinator.fetchRemote() }
+        let waiting = try await pair.device.coordinator.sendPendingUntilSettled()
+        XCTAssertTrue(waiting.settled, "A review waits for the user, not for sync")
+        try await resolveReview(choice, on: pair.device)
+
+        try await assertKept(pair, text: text)
+        let deletions = await pair.server.acceptedDeletionCount()
+        XCTAssertEqual(deletions, 0)
+      }
+    }
+  }
+
+  /// iCloud deletes by ID, so a deletion on its way also removes another device's newer edit. A
+  /// fetch can report that edit first, and its review must still work once the snip is gone there.
+  func testAReviewFetchedBeforeTheDeleteResultCanStillBeResolved() async throws {
+    let choices: [(SnipRecoveryChoice, String)] = [
+      (.keepCurrent, "typed on the peer"), (.useRecovered, "typed after Undo"),
+    ]
+    for (choice, text) in choices {
       let pair = try await makeSyncedPair()
+      let id = CloudRecordID.snip(pair.snip.id, in: zone)
       try await delete(pair.snip, on: pair.device)
-      _ = try await pair.device.store.pendingChanges()
+      let submitted = try await pair.device.store.pendingChanges()
+      XCTAssertEqual(submitted.operations.map(\.id), [id])
       try await undoDelete(of: pair.snip, on: pair.device)
       try await edit(pair.snip, to: "typed after Undo", on: pair.device)
       try await edit(pair.snip, to: "typed on the peer", on: pair.peer)
       try await sync(pair.peer)
+      try await pair.device.coordinator.fetchRemote()
+      let queued = try await pendingDeletes(pair.device)
+      XCTAssertEqual(queued, [pair.snip.id], "The deletion can still arrive")
 
-      if fetchesFirst { try await pair.device.coordinator.fetchRemote() }
-      _ = try await pair.device.coordinator.sendPendingUntilSettled()
+      let held = await pair.server.fullSnapshot(for: id)
+      let removed = try await pair.server.send(
+        CloudOutboundBatch(operations: [.delete(id, base: held?.shadow)]), failures: [:])
+      XCTAssertEqual(removed.items, [.deleted(id)])
+      let answer = CloudSentBatch(
+        id: removed.id, items: removed.items, engineState: try await pair.device.store.loadEngineState())
+      try await pair.device.store.stage(.sent(answer), outbound: submitted)
+      try await pair.device.store.applyStaged(answer.id)
 
-      let stored = try await pair.device.library.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
-      XCTAssertEqual(stored.conflicts.map(\.reference.domainID), [pair.snip.id])
-      XCTAssertEqual(stored.pendingDeletes, [], "fetchesFirst=\(fetchesFirst)")
-      let deletions = await pair.server.acceptedDeletionCount()
-      XCTAssertEqual(deletions, 0)
+      let reopened = try makeDevice(pair.device.url, server: pair.server)
+      try await resolveReview(choice, on: reopened)
+      try await assertKept(pair, text: text, on: reopened)
     }
+  }
+
+  private func resolveReview(_ choice: SnipRecoveryChoice, on device: Device) async throws {
+    let scope = SnipRecoveryScope(rawValue: namespace.namespaceKey.rawValue)
+    let reviews = try await device.library.recoverySnapshot(in: scope).pendingSnips
+    XCTAssertEqual(reviews.map(\.recovered.content), ["typed after Undo"])
+    _ = try await device.library.resolveRecovery(
+      XCTUnwrap(reviews.first).id, in: scope, choice: choice)
   }
 
   /// A failed read holds the restored snip back. Its queued deletion must not cause more sends.
