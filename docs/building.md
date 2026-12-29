@@ -467,11 +467,11 @@ initial fetch, text and attachment delivery, exact attachment bytes, record
 deletion, and deletion delivery to the second client. Both the fake and real
 CloudKit transports run the same checks. Against CloudKit, the contract also
 checks that a clipboard fetch creates no zone: only a save creates it, and
-deleting clipboard history removes it. It also checks that a clipboard save over
-a version from a deleted zone conflicts once the zone is made again. The test
-verifies the account on account events and before cleanup, then deletes its
-temporary zone and checks that it is gone. Errors name the failed stage; cleanup
-errors retain the original failure too.
+deleting clipboard history removes it. It also remakes the zone during a first
+clipboard upload, and checks that the upload conflicts and the next one is whole.
+The test verifies the account on account events and before cleanup, then deletes
+its temporary zone and checks that it is gone. Errors name the failed stage;
+cleanup errors retain the original failure too.
 
 This tests real CloudKit requests from a Mac test host. It does not replace a
 Mac-to-iPhone app check for push delivery, background resume, or production

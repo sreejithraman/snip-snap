@@ -2,6 +2,7 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import Synchronization
 
 @_spi(Maintainer)
 public enum CloudDevelopmentTransportContract {
@@ -86,10 +87,12 @@ public enum CloudDevelopmentTransportContract {
         try await exerciseClipboard(
           transport: clipboard, name: "CloudKit",
           zoneExists: { try await zoneExists(clipboardZone, in: database) },
-          createZone: { _ = try await database.save(CKRecordZone(zoneID: clipboardZone)) },
           deleteZone: { try await database.deleteRecordZone(withID: clipboardZone) },
           requireMissingZone: { try await requireManifestReadReportsZoneNotFound(clipboardZone, in: database) },
           validateAccount: validateAccount
+        )
+        try await exerciseFirstClipboardUploadDuringReset(
+          generation: clipboardGeneration, zone: clipboardZone, database: database, validateAccount: validateAccount
         )
       },
       cleanup: {
@@ -140,7 +143,6 @@ public enum CloudDevelopmentTransportContract {
     transport: any ClipboardCloudTransport,
     name: String,
     zoneExists: () async throws -> Bool,
-    createZone: () async throws -> Void,
     deleteZone: () async throws -> Void,
     requireMissingZone: () async throws -> Void,
     validateAccount: () async throws -> Void = {}
@@ -172,24 +174,6 @@ public enum CloudDevelopmentTransportContract {
         throw ContractError.clipboardEntryWasNotFetched
       }
     }
-    let old = try await transport.fetch()
-    try await step("\(name) clipboard: a version from the old zone conflicts in an empty one") {
-      try await validateAccount()
-      try await deleteZone()
-      try await createZone()
-      try await requireConflict(saving: old, to: transport)
-    }
-    try await step("\(name) clipboard: a version from the old zone conflicts with a new manifest") {
-      try await validateAccount()
-      guard try await transport.fetch().version == nil else { throw ContractError.clipboardFetchWasNotEmpty }
-      try await transport.save(
-        ClipboardCloudSnapshot(entries: old.entries), cancellation: ClipboardCloudCancellation()
-      )
-      try await requireConflict(saving: old, to: transport)
-      guard try await transport.fetch().entries == old.entries else {
-        throw ContractError.clipboardEntryWasNotFetched
-      }
-    }
     try await step("\(name) clipboard: delete zone") {
       try await validateAccount()
       try await deleteZone()
@@ -200,15 +184,52 @@ public enum CloudDevelopmentTransportContract {
     }
   }
 
-  private static func requireConflict(
-    saving snapshot: ClipboardCloudSnapshot, to transport: any ClipboardCloudTransport
+  /// The zone is deleted and made again, still empty, once the first payload is stored. Only real CloudKit
+  /// shows that saving a record's bare version keeps its payload, and fails once that record is gone.
+  private static func exerciseFirstClipboardUploadDuringReset(
+    generation: String, zone: CKRecordZone.ID, database: CKDatabase,
+    validateAccount: () async throws -> Void
   ) async throws {
-    do {
-      try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
-    } catch ClipboardCloudError.conflict {
-      return
+    let live = CloudKitDatabaseCalls.live(database: database, bound: .standard)
+    let resets = Mutex(true)
+    let calls = CloudKitDatabaseCalls(
+      record: live.record, recordMetadata: live.recordMetadata,
+      modifyRecords: { saving, deleting, policy, atomically, kind in
+        let results = try await live.modifyRecords(saving, deleting, policy, atomically, kind)
+        let resetsNow = resets.withLock { resets in
+          defer { resets = false }
+          return resets
+        }
+        if resetsNow {
+          try await database.deleteRecordZone(withID: zone)
+          _ = try await database.save(CKRecordZone(zoneID: zone))
+        }
+        return results
+      },
+      modifyRecordZones: live.modifyRecordZones, saveZone: live.saveZone
+    )
+    let transport = CloudKitClipboardTransport(generation: generation, bound: .standard, calls: calls)
+    let snapshot = ClipboardCloudSnapshot(entries: [
+      UUID(): Data("Snip Snap Cloud Dev first clip".utf8), UUID(): Data("Snip Snap Cloud Dev second clip".utf8),
+    ])
+    try await step("CloudKit clipboard: a zone emptied during the first upload conflicts") {
+      try await validateAccount()
+      do {
+        try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+      } catch ClipboardCloudError.conflict {
+        return
+      }
+      throw ContractError.clipboardUploadSurvivedReset
     }
-    throw ContractError.clipboardStaleVersionWasAccepted
+    try await step("CloudKit clipboard: the next upload reaches a new reader whole") {
+      try await validateAccount()
+      guard try await transport.fetch().version == nil else { throw ContractError.clipboardFetchWasNotEmpty }
+      try await transport.save(snapshot, cancellation: ClipboardCloudCancellation())
+      let reader = CloudKitClipboardTransport(database: database, generation: generation)
+      guard try await reader.fetch().entries == snapshot.entries else {
+        throw ContractError.clipboardEntryWasNotFetched
+      }
+    }
   }
 
   static func runWithCleanup(
@@ -404,7 +425,7 @@ public enum CloudDevelopmentTransportContract {
     case clipboardZoneWasNotCreated
     case clipboardEntryWasNotFetched
     case clipboardZoneStillExists
-    case clipboardStaleVersionWasAccepted
+    case clipboardUploadSurvivedReset
     /// A read of a missing zone returned this `CKError.Code` raw value, or nil when it found a record.
     case missingZoneReadReturned(code: Int?)
   }

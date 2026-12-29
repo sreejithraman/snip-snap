@@ -137,7 +137,6 @@ final class CloudDevelopmentTransportContractTests: XCTestCase {
         do {
             try await CloudDevelopmentTransportContract.exerciseClipboard(
                 transport: transport, name: "fake", zoneExists: { await transport.zoneExists },
-                createZone: { await transport.createZone() },
                 deleteZone: { await transport.deleteZone() },
                 requireMissingZone: { missingZoneProbes += 1 }
             )
@@ -157,7 +156,6 @@ final class CloudDevelopmentTransportContractTests: XCTestCase {
 
         try await CloudDevelopmentTransportContract.exerciseClipboard(
             transport: transport, name: "fake", zoneExists: { await transport.zoneExists },
-            createZone: { await transport.createZone() },
             deleteZone: { await transport.deleteZone() },
             requireMissingZone: {
                 let exists = await transport.zoneExists
@@ -167,7 +165,7 @@ final class CloudDevelopmentTransportContractTests: XCTestCase {
 
         let saves = await transport.saves
         let zoneExists = await transport.zoneExists
-        XCTAssertEqual(saves, 2, "Once in each zone; saves over the old version conflict")
+        XCTAssertEqual(saves, 1)
         XCTAssertFalse(zoneExists)
         XCTAssertEqual(zoneExistedAtProbe, [false, false], "Probes run before the first fetch and after the delete")
     }
@@ -342,7 +340,6 @@ private struct ByteFlippingReader: CloudRecordTransport {
 private actor ZoneTrackingClipboardTransport: ClipboardCloudTransport {
     private let fetchCreatesZone: Bool
     private var entries: [UUID: Data] = [:]
-    private var version: Data?
     private(set) var zoneExists = false
     private(set) var saves = 0
 
@@ -352,22 +349,17 @@ private actor ZoneTrackingClipboardTransport: ClipboardCloudTransport {
 
     func fetch() -> ClipboardCloudSnapshot {
         if fetchCreatesZone { zoneExists = true }
-        return ClipboardCloudSnapshot(entries: entries, version: version)
+        return ClipboardCloudSnapshot(entries: entries)
     }
 
     func save(_ snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation) throws {
         try cancellation.check()
-        guard snapshot.version == version else { throw ClipboardCloudError.conflict }
         saves += 1
         zoneExists = true
         entries = snapshot.entries
-        version = Data(UUID().uuidString.utf8)
     }
 
-    func createZone() { zoneExists = true }
-
     func deleteZone() {
-        version = nil
         zoneExists = false
         entries = [:]
     }

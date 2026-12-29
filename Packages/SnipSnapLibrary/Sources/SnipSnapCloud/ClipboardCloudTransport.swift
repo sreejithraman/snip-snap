@@ -109,6 +109,9 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     private var fetchedReferences: Set<String> = []
     /// Whether iCloud may have taken a manifest this device got no answer for.
     private var manifestOutcomeUnknown = false
+    /// The first record the next first manifest relies on, by its version. A zone made again never has
+    /// it, since payload names are random, so saving it with the manifest fails once its zone is gone.
+    private var zoneWitness: CKRecord?
     /// CloudKit refuses a request for more than 400 records.
     private static let recordsPerRequest = 400
     package init(database: CKDatabase, generation: String, bound: CloudKitCallBound = .standard) {
@@ -182,12 +185,14 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         try cancellation.check()
         try await prepare()
         try cancellation.check()
-        let record: CKRecord
-        if let version = snapshot.version { record = try CloudRecordShadow(data: version).record() }
-        else { record = try await firstManifestRecord(for: snapshot, cancellation: cancellation) }
         // If iCloud took that manifest, another device may have deleted some of its payloads since.
         // Storing them again would leave them unused, and the save below conflicts anyway.
-        if !manifestOutcomeUnknown { try await checkUnpublishedPayloads() }
+        // The witness that manifest relied on still guards this one.
+        var stored: [CKRecord] = []
+        if !manifestOutcomeUnknown {
+            zoneWitness = nil
+            stored = try await forgetMissingUploads()
+        }
         // An entry that changed since an earlier try no longer needs its old payload's bytes here.
         let payloads = Set(snapshot.entries.values)
         cache = cache.filter { fetchedReferences.contains($0.key) || payloads.contains($0.value) }
@@ -203,24 +208,36 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
             references[id] = ClipboardCloudPayloadReference(data: data, recordName: recordName)
             guard !uploaded.contains(recordName) else { continue }
             let record = ClipboardCloudRecordCodec.payloadRecord(id: CKRecord.ID(recordName: recordName, zoneID: zone))
-            try await saveAsset(data, record: record, policy: .allKeys, cancellation: cancellation)
+            stored.append(try await saveAsset(data, record: record, policy: .allKeys, cancellation: cancellation))
             uploaded.insert(recordName)
         }
-        let data = try Self.encode(Manifest(
+        let record: CKRecord
+        if let version = snapshot.version { record = try CloudRecordShadow(data: version).record() }
+        else { record = ClipboardCloudRecordCodec.manifestRecord(id: CKRecord.ID(recordName: "manifest", zoneID: zone)) }
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let data = try encoder.encode(Manifest(
             entries: references, tombstones: snapshot.tombstones,
             retentionTombstones: snapshot.retentionTombstones, unpinnedThrough: snapshot.unpinnedThrough
         ))
         // Includes payloads an earlier try stored for entries that have changed since.
         let published = Set(references.values.map(\.recordName))
-        // Clips just deleted go first; leftovers of failed uploads can wait. The manifest takes one place.
+        // `stored` is in the order iCloud reported them, so if the first is still
+        // there at the save, the zone was never made again while the others were checked and stored.
+        if zoneWitness == nil, let first = stored.first(where: { published.contains($0.recordID.recordName) }) {
+            zoneWitness = try Self.versionOnly(first)
+        }
+        // A later manifest has its own version to replace.
+        let witness = snapshot.version == nil ? zoneWitness : nil
+        // Clips just deleted go first; leftovers of failed uploads can wait. The manifest and witness take a place each.
         let unpublished = uploaded.subtracting(fetchedReferences).subtracting(published)
         let obsolete = Array(fetchedReferences.subtracting(published)) + unpublished
-        let deleted = obsolete.prefix(Self.recordsPerRequest - 1)
+        let deleted = obsolete.prefix(Self.recordsPerRequest - (witness == nil ? 1 : 2))
         do {
-            try await saveAsset(data, record: record, policy: .ifServerRecordUnchanged,
+            try await saveAsset(data, record: record, with: witness, policy: .ifServerRecordUnchanged,
                                 deleting: deleted.map { CKRecord.ID(recordName: $0, zoneID: zone) }, cancellation: cancellation)
         } catch let error as CKError {
             if Self.isConflict(error, recordID: record.recordID) { throw ClipboardCloudError.conflict }
+            if let witness, Self.isGone(error, recordID: witness.recordID) { throw ClipboardCloudError.conflict }
             manifestOutcomeUnknown = CloudKitRetryPolicy.isTransient(error)
             throw error
         }
@@ -228,31 +245,6 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         // A later save deletes the rest.
         uploaded = published.union(obsolete.dropFirst(deleted.count))
         fetchedReferences = published
-    }
-
-    /// The record for the first manifest in the zone. Before any payload is checked or stored, it saves
-    /// an empty manifest, so the real one replaces a version. If the zone is made again meanwhile, that
-    /// version is gone and the save conflicts instead of listing payloads that went with the old zone.
-    /// Released versions read an empty manifest as no history.
-    private func firstManifestRecord(
-        for snapshot: ClipboardCloudSnapshot, cancellation: ClipboardCloudCancellation
-    ) async throws -> CKRecord {
-        let record = ClipboardCloudRecordCodec.manifestRecord(id: CKRecord.ID(recordName: "manifest", zoneID: zone))
-        guard !snapshot.entries.isEmpty else { return record }
-        let empty = try Self.encode(Manifest(entries: [:], tombstones: [:], retentionTombstones: [:], unpinnedThrough: [:]))
-        do {
-            let saved = try await saveAsset(empty, record: record, policy: .ifServerRecordUnchanged, cancellation: cancellation)
-            // iCloud had no manifest, so it holds none this device got no answer for.
-            manifestOutcomeUnknown = false
-            return saved
-        } catch let error as CKError where Self.isConflict(error, recordID: record.recordID) {
-            throw ClipboardCloudError.conflict
-        }
-    }
-
-    private static func encode(_ manifest: Manifest) throws -> Data {
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        return try encoder.encode(manifest)
     }
 
     /// Takes the names the current manifest lists. Payloads stored for a manifest that was never
@@ -265,25 +257,37 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         manifestOutcomeUnknown = false
     }
 
-    /// Finds which payloads of earlier tries iCloud holds, including those whose upload got no answer.
-    /// This try stores the missing ones again, and deletes the others it doesn't list. A manifest that
-    /// lists a missing payload breaks sync on every device. Each record is checked, since a zone made
-    /// again during an upload keeps only the later ones. That includes records about to be deleted:
-    /// deleting a missing one could fail the whole manifest save.
-    private func checkUnpublishedPayloads() async throws {
-        let unpublished = uploaded.union(cache.keys).subtracting(fetchedReferences)
-            .map { CKRecord.ID(recordName: $0, zoneID: zone) }
+    /// Forgets payloads an earlier try stored that iCloud no longer has, so this one stores them
+    /// again. A manifest that lists a missing payload breaks sync on every device. Each record is
+    /// checked, since a zone made again during an upload keeps only the later ones. That includes
+    /// records about to be deleted: deleting a missing one could fail the whole manifest save.
+    /// Returns the ones iCloud has, without their payloads.
+    private func forgetMissingUploads() async throws -> [CKRecord] {
+        var found: [CKRecord] = []
+        let unpublished = uploaded.subtracting(fetchedReferences).map { CKRecord.ID(recordName: $0, zoneID: zone) }
         for start in stride(from: 0, to: unpublished.count, by: Self.recordsPerRequest) {
             let ids = Array(unpublished[start..<min(start + Self.recordsPerRequest, unpublished.count)])
             let results = try await bound.read(.small) { [calls] in try await calls.recordMetadata(ids, .small) }
             for id in ids {
                 switch results[id] {
-                case .success?: uploaded.insert(id.recordName)
+                case .success(let record)?: found.append(record)
                 case .failure(let error)? where (error as? CKError)?.code != .unknownItem: throw error
                 case .failure?, nil: uploaded.remove(id.recordName)
                 }
             }
         }
+        return found
+    }
+
+    /// The record's identity and version with no fields, so saving it changes nothing it holds.
+    private static func versionOnly(_ record: CKRecord) throws -> CKRecord {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: archiver)
+        archiver.finishEncoding()
+        let unarchiver = try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+        defer { unarchiver.finishDecoding() }
+        guard let version = CKRecord(coder: unarchiver) else { throw CloudRecordError.invalidShadow }
+        return version
     }
 
     static func isMissingZone(_ error: CKError) -> Bool {
@@ -292,17 +296,26 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         return nested.contains { ($0 as? CKError).map(isMissingZone) == true }
     }
 
-    /// Whether iCloud no longer has the version being replaced: the record changed, or it's gone.
     package static func isConflict(_ error: CKError, recordID: CKRecord.ID) -> Bool {
-        if error.code == .serverRecordChanged || error.code == .unknownItem { return true }
+        if error.code == .serverRecordChanged { return true }
         guard error.code == .partialFailure,
               let nested = error.partialErrorsByItemID?[recordID] as? CKError else { return false }
-        return nested.code == .serverRecordChanged || nested.code == .unknownItem
+        return nested.code == .serverRecordChanged
     }
 
-    /// Returns the record as iCloud stored it, with its new version.
+    /// Whether a save failed because iCloud no longer has the record.
+    static func isGone(_ error: CKError, recordID: CKRecord.ID) -> Bool {
+        if error.code == .unknownItem { return true }
+        guard error.code == .partialFailure,
+              let nested = error.partialErrorsByItemID?[recordID] as? CKError else { return false }
+        return nested.code == .unknownItem
+    }
+
+    /// Saves the record with its asset, and in the same request `witness`, whose version must still be there.
+    /// Returns the record as iCloud stored it.
     @discardableResult
-    private func saveAsset(_ data: Data, record: CKRecord, policy: CKModifyRecordsOperation.RecordSavePolicy,
+    private func saveAsset(_ data: Data, record: CKRecord, with witness: CKRecord? = nil,
+                           policy: CKModifyRecordsOperation.RecordSavePolicy,
                            deleting: [CKRecord.ID] = [], cancellation: ClipboardCloudCancellation) async throws -> CKRecord {
         try cancellation.check()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -310,8 +323,11 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         defer { try? FileManager.default.removeItem(at: url) }
         ClipboardCloudRecordCodec.setPayload(url, on: record)
         try cancellation.check()
-        let results = try await calls.modifyRecords([record], deleting, policy, true, .transfer)
+        let results = try await calls.modifyRecords([record] + (witness.map { [$0] } ?? []), deleting, policy, true, .transfer)
         guard let result = results.saveResults[record.recordID] else { throw ClipboardCloudError.invalidPayload }
+        // One refused record fails the other with `batchRequestFailed`, which doesn't say why.
+        if let witness, case .failure(let error)? = results.saveResults[witness.recordID],
+           (error as? CKError)?.code != .batchRequestFailed { throw error }
         return try result.get()
     }
     /// The caller reads the record's asset after this returns, so a late read changes nothing.
