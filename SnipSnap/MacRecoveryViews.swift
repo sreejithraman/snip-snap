@@ -245,8 +245,9 @@ private struct MacRecoveredSnipReview: View {
 
     private func resolve(_ choice: SnipRecoveryChoice) {
         isResolving = true
+        let shown = model.recoveryExpectation(for: recoveryID)
         Task {
-            if await model.resolveRecovery(recoveryID, choice: choice) { route = nil }
+            if await model.resolveRecovery(recoveryID, choice: choice, shown: shown) { route = nil }
             isResolving = false
         }
     }
@@ -320,8 +321,9 @@ private struct MacRecoveredListReview: View {
 
     private func resolve(_ choice: SnipRecoveryChoice) {
         isResolving = true
+        let shown = model.recoveryExpectation(for: recoveryID)
         Task {
-            if await model.resolveRecovery(recoveryID, choice: choice) { route = nil }
+            if await model.resolveRecovery(recoveryID, choice: choice, shown: shown) { route = nil }
             isResolving = false
         }
     }

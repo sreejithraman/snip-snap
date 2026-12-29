@@ -283,10 +283,12 @@ extension SwiftDataSnipLibrary {
         // The review showed the waiting version as current, so settle from it, not from the text it
         // replaces. Its list isn't here yet, so the snip can't move there.
         if let waiting, let index {
+          let shown = waiting.applied(to: state.snips[index])
           Self.apply(
-            waiting.applied(to: state.snips[index]),
-            fields: recovery.conflictingFields.subtracting([.placement]),
+            shown, fields: recovery.conflictingFields.subtracting([.placement]),
             to: &state.snips[index], state: state)
+          // An edit based on the replaced text must not pass for one based on this text.
+          state.snips[index].updatedAt = shown.updatedAt
         }
         try Self.resolve(
           recovery,
@@ -422,6 +424,8 @@ extension SwiftDataSnipLibrary {
     if fields.contains(.text) { current.content = candidate.content }
     if fields.contains(.source) { current.source = candidate.source }
     if fields.contains(.done) {
+      // A pinned snip can't be Done, so choosing Done unpins it.
+      if candidate.isDone { current.pinnedAt = nil }
       current.isDone = candidate.isDone
       current.doneAt = candidate.doneAt
     }
@@ -529,6 +533,10 @@ extension SwiftDataSnipLibrary {
       guard case .exactSnip(let before) = stored.precondition,
         case .upsertSnip(let incoming) = stored.mutation
       else { return }
+      guard before.snipID == snipID, incoming.snipID == snipID else {
+        if skipsDamage { return }
+        throw SnipLibraryError.invalidStore
+      }
       result[snipID] = WaitingSnipChange(
         row: row, stored: stored, before: before, incoming: incoming)
     }
@@ -545,6 +553,7 @@ private struct WaitingSnipChange {
   /// The snip once the list arrives. An edit made since the fetch wins, as it does then.
   func applied(to snip: Snip) -> Snip {
     var result = snip
+    result.updatedAt = incoming.updatedAt
     if snip.content == before.content { result.content = incoming.content }
     if snip.source == before.source { result.source = incoming.source }
     if snip.pinnedAt == before.pinnedAt { result.pinnedAt = incoming.pinnedAt }
@@ -586,7 +595,6 @@ private extension CloudLocalSnipMutation {
       listID: takesPlacement ? snip.listID : listID,
       isDone: takesDone ? snip.isDone : isDone,
       doneAt: takesDone ? snip.doneAt : doneAt,
-      // A pinned snip can't be Done, so choosing Done also unpins it.
       pinnedAt: takesDone && snip.isDone ? nil : pinnedAt,
       orderKey: takesPlacement ? snip.manualSortKey : orderKey
     )

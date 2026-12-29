@@ -1112,6 +1112,12 @@ extension AppModelTests {
         XCTAssertEqual(model.currentSnip(for: recovered)?.content, "Arrived since")
         XCTAssertEqual(model.pendingRecoveredSnips, [recovered])
 
+        let shown = model.recoveryExpectation(for: recovered.id)
+        await library.replaceText("Loaded after the tap", for: current.id)
+        await model.reload()
+        let late = await model.resolveRecovery(recovered.id, choice: .useRecovered, shown: shown)
+        XCTAssertFalse(late)
+
         let resolved = await model.resolveRecovery(recovered.id, choice: .useRecovered)
         XCTAssertTrue(resolved)
     }

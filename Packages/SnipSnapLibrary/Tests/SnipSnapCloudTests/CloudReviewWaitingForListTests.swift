@@ -223,6 +223,50 @@ final class CloudReviewWaitingForListTests: XCTestCase {
     try await assertList(SnipList.inbox.id, in: waiting)
   }
 
+  func testOneFetchCanDeleteTheChosenListAndBringTheOther() async throws {
+    let waiting = try await makeWaitingReview(movesHereToo: true)
+    let sharedID = try XCTUnwrap(waiting.sharedListID)
+    _ = try await waiting.second.library.resolveRecovery(waiting.review.id, in: scope, choice: .useRecovered)
+    _ = try await waiting.first.library.perform(.deleteList(id: sharedID), sortedBy: .manual)
+    try await sync(waiting.first)
+
+    let batch = CloudFetchedBatch(
+      id: UUID(), items: [.deleted(.list(sharedID, in: zone)), .record(waiting.listRecord)],
+      engineState: try await waiting.second.store.loadEngineState())
+    try await waiting.second.store.stage(.fetched(batch))
+    try await waiting.second.store.applyStaged(batch.id)
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+    try await assertList(SnipList.inbox.id, in: waiting)
+  }
+
+  func testKeepCurrentRefusesAnEditBasedOnTheReplacedText() async throws {
+    let waiting = try await makeWaitingReview()
+    let before = try await waiting.second.library.checkedSnapshot(sortedBy: .manual)
+    let read = try XCTUnwrap(before.snips.first)
+    _ = try await waiting.second.library.resolveRecovery(waiting.review.id, in: scope, choice: .keepCurrent)
+    do {
+      _ = try await waiting.second.library.perform(.update(
+        id: read.id, content: "based on the replaced text", attachmentURLs: nil,
+        expectedUpdatedAt: read.updatedAt, now: Date()
+      ), sortedBy: .manual)
+      XCTFail("The edit was based on text that is gone")
+    } catch SnipLibraryError.snipChanged {}
+  }
+
+  func testAChoiceIsAcceptedWhenOnlyTheListArrivedSinceItWasShown() async throws {
+    let waiting = try await makeWaitingReview()
+    let library = try await waiting.second.library.checkedSnapshot(sortedBy: .manual)
+    let shown = try await waiting.second.library.recoverySnapshot(in: scope)
+      .currentSnip(for: waiting.review, in: library.snips)
+    try await waiting.second.store.applyStaged(try await stageList(waiting))
+    _ = try await waiting.second.library.resolveRecovery(
+      waiting.review.id, in: scope, choice: .useRecovered,
+      expectation: SnipRecoveryExpectation(record: .snip(waiting.review), currentSnip: shown))
+    try await syncAll(waiting)
+    try await assertTexts([mine], in: waiting)
+  }
+
   func testADamagedWaitingChangeKeepsItsReviewListedAndUnsettled() async throws {
     let waiting = try await makeWaitingReview()
     let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)

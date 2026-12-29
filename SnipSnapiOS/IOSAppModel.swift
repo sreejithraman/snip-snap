@@ -686,8 +686,10 @@ final class IOSAppModel {
     }
 
     @discardableResult
-    func resolveRecovery(_ id: UUID, choice: SnipRecoveryChoice) async -> Bool {
-        let expectation = recoveryExpectation(for: id)
+    func resolveRecovery(
+        _ id: UUID, choice: SnipRecoveryChoice, shown: SnipRecoveryExpectation? = nil
+    ) async -> Bool {
+        let expectation = shown ?? recoveryExpectation(for: id)
         return await withUserMutation { _ in
             do {
                 let resolved = try await resolveSavedSnipsRecovery(id, choice: choice, expectation: expectation)
