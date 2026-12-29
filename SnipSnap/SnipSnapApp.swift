@@ -43,7 +43,6 @@ private extension View {
     }
 }
 
-@main
 @MainActor
 struct SnipSnapApp: App {
     @NSApplicationDelegateAdaptor(SnipSnapApplicationDelegate.self) private var appDelegate
@@ -199,6 +198,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
     let deviceSync: DeviceLibrarySync?
     private var cloudAccountObserver: NSObjectProtocol?
     private var cliRequestObserver: NSObjectProtocol?
+    private var showRequestObserver: NSObjectProtocol?
     private var cliCleanupTask: Task<Void, Never>?
     private var mainPanel: SnipSnapPanel?
     private var isFlushingBeforeTermination = false
@@ -526,6 +526,12 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 await self?.processPendingCLIRequests()
             }
+        }
+        showRequestObserver = SnipSnapLauncher.answerRequestsToShow { [weak self] in
+            // While quitting, the other copy waits for this one to end and then opens.
+            guard let self, !isFlushingBeforeTermination else { return false }
+            coordinator.reopenPanel()
+            return true
         }
         cliCleanupTask = Task { [weak self] in
             while !Task.isCancelled {
