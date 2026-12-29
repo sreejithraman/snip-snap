@@ -710,6 +710,18 @@ private final class RetryWaitHook: Sendable {
         #expect(!CloudKitClipboardTransport.isMissingZone(partial(.quotaExceeded)))
     }
 
+    @Test func aManifestRefusedForAnotherRecordIsFoundInsideAPartialFailure() {
+        let manifest = CKRecord.ID(recordName: "manifest"), payload = CKRecord.ID(recordName: "payload")
+        func refused(_ codes: [CKRecord.ID: CKError.Code]) -> Bool {
+            CloudKitClipboardTransport.isRefusedForAnotherRecord(
+                CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: codes.mapValues { CKError($0) }]), recordID: manifest)
+        }
+        #expect(refused([manifest: .batchRequestFailed, payload: .unknownItem]))
+        #expect(refused([manifest: .batchRequestFailed, payload: .serverRecordChanged]))
+        #expect(refused([payload: .unknownItem]))
+        #expect(!refused([manifest: .quotaExceeded, payload: .batchRequestFailed]))
+    }
+
     @Test func aZoneMadeAgainDuringAnUploadLosesNoClip() async throws {
         let database = try ClipboardRecordDatabase()
         let device = ClipboardTransferDevice(database), other = ClipboardTransferDevice(database)
