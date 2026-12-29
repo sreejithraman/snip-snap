@@ -16,8 +16,11 @@ extension SwiftDataSnipLibrary {
       context: context
     )
       .filter {
-        $0.lifecycle.materializesFromCloud
-          && (refreshedAttachmentIDs.contains($0.attachmentID) || newSnipIDs.contains($0.snipID))
+        // A snip that comes back can have an attachment change that was never sent.
+        newSnipIDs.contains($0.snipID)
+          ? $0.lifecycle.isLocallyPresent && $0.lifecycle.isPayloadRecoverableFromCloudKit
+            && $0.lifecycle.localSourceRelativePath == nil
+          : $0.lifecycle.materializesFromCloud && refreshedAttachmentIDs.contains($0.attachmentID)
       }
     guard !publications.isEmpty else { return }
     let snipIDs = Array(Set(publications.map(\.snipID)))
@@ -41,6 +44,11 @@ extension SwiftDataSnipLibrary {
         predicate: #Predicate<StoredSnipAttachmentReference> { referenceIDs.contains($0.id) }
       )).map { ($0.id, $0) }
     )
+    // A merge here can have moved a file out of a snip that comes back.
+    let usedElsewhere = Dictionary(grouping:
+      try context.fetch(FetchDescriptor<StoredSnipAttachmentReference>(
+        predicate: #Predicate<StoredSnipAttachmentReference> { attachmentIDs.contains($0.attachmentID) }
+      )), by: \.attachmentID)
     let cacheEntries = Dictionary(uniqueKeysWithValues:
       try Self.cloudAttachmentCacheEntries(namespaceKey: namespaceKey, context: context)
         .map { ($0.attachmentID, $0) }
@@ -48,6 +56,9 @@ extension SwiftDataSnipLibrary {
     let namespaceDigest = CloudAttachmentCacheFiles.namespaceDigest(namespaceKey)
     for publication in publications {
       guard storedSnipIDs.contains(publication.snipID) else { continue }
+      if !refreshedAttachmentIDs.contains(publication.attachmentID),
+        usedElsewhere[publication.attachmentID]?.contains(where: { $0.snipID != publication.snipID }) == true
+      { continue }
       let relativePath: String
       if let cache = cacheEntries[publication.attachmentID],
         cache.payloadIdentity == publication.payloadIdentity

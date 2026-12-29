@@ -274,6 +274,10 @@ extension SwiftDataSnipLibrary {
     }
     do {
       var newSnipIDs: Set<UUID> = []
+      var returningSnipIDs: Set<UUID> = []
+      var deletedHereSnipIDs: Set<UUID> = []
+      let archivedReferences = Set(try Self.quarantines(namespaceKey: batch.namespaceKey, context: context)
+        .filter { $0.corruptShadowMarker != nil }.map(\.reference))
       var snipDeletions: [CloudFullLocalMutation] = []
       for changes in Dictionary(grouping: batch.recoveryChanges, by: \.expected.batchID).values {
         try lock.check()
@@ -336,6 +340,16 @@ extension SwiftDataSnipLibrary {
         let currentDeferredMutation = try current?.deferredMutationData.map {
           try JSONDecoder().decode(CloudDeferredLocalMutation.self, from: $0)
         }
+        if case .upsertSnip = item.localMutation, item.localPrecondition == .requireMissing {
+          returningSnipIDs.insert(value.reference.domainID)
+          // Recovery sets aside an accepted record it can't read, so its archive shows the snip was here.
+          let wasHere = if let current {
+            !current.isDeferred || currentDeferredMutation?.wasMaterializedBeforeDeferral == true
+          } else {
+            archivedReferences.contains(value.reference)
+          }
+          if wasHere { deletedHereSnipIDs.insert(value.reference.domainID) }
+        }
         let unresolvedAbsence = currentDeferredMutation?.hasUnresolvedLegacyAbsence == true
           && item.localMutation == .none && !submittedSaveIdentities.contains(value.identity)
         let deferred = value.reference.kind == .snip
@@ -397,7 +411,6 @@ extension SwiftDataSnipLibrary {
           try Self.applyLocalMutation(item.localMutation, rows: rows)
           if case .upsertSnip(let snip) = item.localMutation, item.localPrecondition == .requireMissing {
             newSnipIDs.insert(snip.snipID)
-            try Self.restoreRemovedCloudAttachments(ofSnip: snip.snipID, rows: rows)
           }
           switch item.localMutation {
           case .upsertSnip, .upsertList:
@@ -481,7 +494,10 @@ extension SwiftDataSnipLibrary {
           rows: rows
         )
         try Self.applyLocalMutation(.upsertSnip(repaired), rows: rows)
-        if repairPrecondition == .requireMissing { newSnipIDs.insert(snipID) }
+        if repairPrecondition == .requireMissing {
+          newSnipIDs.insert(snipID)
+          returningSnipIDs.insert(snipID)
+        }
         record.isDeferred = false
         record.deferredMutationData = try JSONEncoder().encode(CloudDeferredLocalMutation(
           precondition: .exactSnip(repaired),
@@ -493,6 +509,8 @@ extension SwiftDataSnipLibrary {
       // Dependency availability is not permission to replay cached intent.
       // Only explicit planner items or checked graph repairs release a snip.
       try lock.check()
+      let returningAttachmentIDs = try Self.attachmentsReturning(
+        withSnips: returningSnipIDs, deletedHere: deletedHereSnipIDs, rows: rows)
       let refreshedAttachmentIDs = try applyCloudAttachmentTransitions(
         namespaceKey: batch.namespaceKey,
         transitions: batch.attachmentTransitions,
@@ -508,6 +526,7 @@ extension SwiftDataSnipLibrary {
         try Self.applyLocalMutation(mutation, rows: rows)
       }
       try lock.check()
+      try restoreAttachments(returningAttachmentIDs, namespaceKey: batch.namespaceKey, context: context)
       try materializeFetchedAttachments(
         namespaceKey: batch.namespaceKey,
         refreshedAttachmentIDs: refreshedAttachmentIDs,
