@@ -283,6 +283,7 @@ extension SwiftDataSnipLibrary {
           let source = storedAttachments[attachmentID]?.first?.relativePath
           if let owedCleanup = try row.lifecycle.uploadAgain(
             localSource: source.flatMap { $0.hasPrefix("CloudDownloads/") ? nil : $0 },
+            deletedSystemFields: systemFields,
             expectedRevision: expected
           ) {
             cleanupQueue.queue(owedCleanup, blockedBy: attachmentID)

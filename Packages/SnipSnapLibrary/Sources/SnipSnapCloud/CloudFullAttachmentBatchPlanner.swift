@@ -17,7 +17,7 @@ struct CloudFullAttachmentBatchPlanner {
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
   private let publicationByAttachment: [UUID: CloudAttachmentPublication]
-  private var filesOnKeptSnips: Set<UUID> = []
+  private var filesOfRestoredSnips: Set<UUID> = []
   /// Files Undo kept on their snip (ADR 0023) that iCloud deleted, or may have. They upload
   /// again under the same record ID, so a record iCloud still holds is updated, not duplicated.
   private var uploadingAgain: Set<UUID> = []
@@ -70,10 +70,10 @@ struct CloudFullAttachmentBatchPlanner {
       }
     }
     for case .unknownItem(let id) in sentItemResults.values { deleted.insert(id) }
-    filesOnKeptSnips = Set(snips.filter { snip in
-      // Another device deleted a snip iCloud held, so its files go or are recovered with it.
-      restored.contains(snip.id) || !accepted.contains(snip.id)
-        || !deleted.contains(.snip(snip.id, in: dataZone))
+    filesOfRestoredSnips = Set(snips.filter { snip in
+      // Undo after a confirmed deletion leaves a snip that iCloud doesn't hold.
+      restored.contains(snip.id)
+        || !accepted.contains(snip.id) && !held.contains(.snip(snip.id, in: dataZone))
     }.flatMap { $0.attachments.map(\.id) })
     var transitions: [CloudAttachmentTransition] = []
     for snip in snips where restored.contains(snip.id) {
@@ -215,9 +215,10 @@ struct CloudFullAttachmentBatchPlanner {
     let identity = CloudFullSyncPersistence.storageIdentity(id)
     let operation = outboundOperations[id]
     if let local = publicationByMetadataIdentity[identity] {
-      // With no accepted record, this file waits to upload. The deletion is an older one, such as
-      // the one Undo answered.
-      if local.metadataShadowData == nil, filesOnKeptSnips.contains(local.metadata.attachmentID) {
+      // A file Undo restored waits to upload again, so this is the deletion Undo answered.
+      if local.metadataShadowData == nil,
+        local.uploadsAgain || filesOfRestoredSnips.contains(local.metadata.attachmentID)
+      {
         return .handled(nil)
       }
       if operation == nil {

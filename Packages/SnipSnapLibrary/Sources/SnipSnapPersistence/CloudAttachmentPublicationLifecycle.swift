@@ -132,7 +132,11 @@ struct CloudAttachmentPublicationLifecycle {
   var isPayloadAccepted: Bool { acceptedPayload != nil }
 
   /// CloudKit accepted metadata at least once and may still hold it after a local edit.
-  var hasPublishedMetadata: Bool { metadataRecord != .unrecorded }
+  var hasPublishedMetadata: Bool { metadataRecord != .unrecorded && !uploadsAgain }
+
+  /// Undo restored this file after CloudKit deleted its metadata, and its new upload isn't
+  /// accepted yet. Stored as system fields without a shadow, which no other state writes.
+  var uploadsAgain: Bool { metadataRecord.shadowData == nil && metadataRecord.systemFields != nil }
 
   var isMetadataAccepted: Bool {
     guard case .published = upload else { return false }
@@ -241,6 +245,7 @@ struct CloudAttachmentPublicationLifecycle {
 
   mutating func removeLocally() -> CloudAttachmentLocalRemoval {
     presence = .removed
+    if uploadsAgain { metadataRecord = .unrecorded }
     failure = nil
     revision += 1
     switch upload {
@@ -389,11 +394,12 @@ struct CloudAttachmentPublicationLifecycle {
   /// owed a blocked cleanup.
   mutating func uploadAgain(
     localSource: String?,
+    deletedSystemFields: Data,
     expectedRevision: UInt64
   ) throws -> CloudAttachmentOwedCleanup? {
     try requireRevision(expectedRevision)
     presence = .present(localSource: localSource)
-    metadataRecord = .unrecorded
+    metadataRecord = CloudAttachmentAcceptedRecord(shadowData: nil, systemFields: deletedSystemFields)
     failure = nil
     revision += 1
     guard let payload = acceptedPayload else { return nil }

@@ -289,6 +289,7 @@ extension SwiftDataSnipLibrary {
           payloadShadowData: lifecycle.payloadShadowData,
           metadataAccepted: lifecycle.isMetadataAccepted,
           metadataShadowData: lifecycle.metadataShadowData,
+          uploadsAgain: lifecycle.uploadsAgain,
           priorPayloadIdentity: lifecycle.replacedPayload?.identity,
           priorPayloadShadowData: lifecycle.replacedPayload?.shadowData,
           lastFailure: lifecycle.lastFailure,

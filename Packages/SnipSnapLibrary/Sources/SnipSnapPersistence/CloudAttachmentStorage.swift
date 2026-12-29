@@ -57,6 +57,8 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
   package let payloadShadowData: Data?
   package let metadataAccepted: Bool
   package let metadataShadowData: Data?
+  /// Undo restored this file, and iCloud hasn't accepted its new upload.
+  package let uploadsAgain: Bool
   package let priorPayloadIdentity: CloudTextStorageIdentity?
   package let priorPayloadShadowData: Data?
   package let lastFailure: CloudAttachmentFailure?
@@ -72,6 +74,7 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
     payloadShadowData: Data?,
     metadataAccepted: Bool,
     metadataShadowData: Data?,
+    uploadsAgain: Bool = false,
     priorPayloadIdentity: CloudTextStorageIdentity? = nil,
     priorPayloadShadowData: Data? = nil,
     lastFailure: CloudAttachmentFailure? = nil,
@@ -86,6 +89,7 @@ package struct CloudAttachmentPublication: Equatable, Sendable {
     self.payloadShadowData = payloadShadowData
     self.metadataAccepted = metadataAccepted
     self.metadataShadowData = metadataShadowData
+    self.uploadsAgain = uploadsAgain
     self.priorPayloadIdentity = priorPayloadIdentity
     self.priorPayloadShadowData = priorPayloadShadowData
     self.lastFailure = lastFailure
