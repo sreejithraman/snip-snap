@@ -108,6 +108,44 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testACommandLineErrorShowsInAnotherAccountWhileTheDeviceLibraryCannotBeRead() async throws {
+        let root = try storeURL().deletingLastPathComponent()
+        let fixture = try await ManagedLibraryFixture(modeRootURL: root.appendingPathComponent("SyncMode"))
+        let assembly = SnipLibraryAssembly(
+            library: try SwiftDataSnipLibrary(storeURL: root.appendingPathComponent("Local/snips.store")),
+            syncModeRootURL: fixture.modeRootURL
+        )
+        let device = AppModel(library: assembly.library, defaults: defaults())
+        await device.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: device)
+        let accounts = LibraryAccounts(testRootURL: root.appendingPathComponent("Accounts"))
+        libraries.connect(accounts, canSwitch: { true }, scopeChanged: {})
+        await accounts.add(name: "Work") { _ in throw CancellationError() }
+        let work = libraries.model
+        XCTAssertFalse(work === device)
+
+        try fixture.damage()
+        do {
+            _ = try await libraries.reconcileCLI { try await device.reloadIfReadable() }
+            XCTFail("The command line must not start while the device library can't be read")
+        } catch {
+            libraries.presentReadinessFailure(error)
+        }
+        XCTAssertTrue(device.showsLibraryFailure)
+        XCTAssertNil(work.presentedError, "The device library shows its own error")
+
+        libraries.presentReadinessFailure(CocoaError(.fileWriteOutOfSpace))
+        XCTAssertEqual(work.latestFailure?.operation, "cli.readiness")
+        XCTAssertNotNil(work.presentedError)
+        XCTAssertTrue(device.showsLibraryFailure)
+
+        try fixture.repair()
+        _ = try await libraries.reconcileCLI { try await device.reloadIfReadable() }
+        XCTAssertNil(device.presentedError)
+        XCTAssertNotNil(work.presentedError)
+    }
+
+    @MainActor
     func testReplacingWithAnUnreadableLibraryHidesOnlyAnotherAccountsSnips() async throws {
         let snip = Snip(content: "Kept", origin: .quickEntry)
         let cases: [(accountID: UUID?, scope: String, keeps: Bool)] = [

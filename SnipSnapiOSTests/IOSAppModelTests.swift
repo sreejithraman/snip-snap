@@ -162,6 +162,32 @@ final class IOSAppModelTests: IOSModelTestCase {
         await fulfillment(of: [syncRequested], timeout: TestReadiness.timeout)
     }
 
+    func testAnUnsavedRecoveryChoiceKeepsItsErrorWhenTheLibraryAlsoCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = ModelTestLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = IOSAppModel(library: library, recoveryScope: SnipRecoveryScope("cloud"))
+        await model.load()
+        await library.failNextRecoveryChoice()
+        await library.setUnreadable(true)
+
+        let failed = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertFalse(failed)
+        await library.setUnreadable(false)
+        await model.load()
+
+        XCTAssertEqual(model.failure?.operation, "recovery.resolve")
+        XCTAssertEqual(model.recoverySnapshot.pendingSnips, [recovered])
+
+        let retried = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.errorMessage)
+    }
+
     func testCreateFailureNamesAddWithoutRecordingDraftText() async {
         let diagnostics = IOSDiagnosticRecorderProbe()
         let model = IOSAppModel(library: JSONSnipLibrary.unavailable(), diagnostics: diagnostics.recorder)
