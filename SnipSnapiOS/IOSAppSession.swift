@@ -172,9 +172,9 @@ final class IOSAppSession {
             shareDestinationPublisher?.enqueue(model.lists, force: true)
         } else if needsActiveLibrary, (try? await adoptActiveLibrary()) != nil {
             // Setup worked this time, and adopting the library also read it.
-        } else if shareImporter == nil {
-            // With a share importer, the import below reads the library again.
-            await model.load()
+        } else {
+            // The import below reads the library too, but only after clipboard sync, which can be slow.
+            await model.loadDuringSync()
         }
         if deviceSession == nil {
             await cloudLifecycleHooks.run()
