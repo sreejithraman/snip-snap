@@ -134,6 +134,13 @@ extension SavedSnipsCommandModel {
         snackbarAndErrors.endUndoWindow()
     }
 
+    /// For an Undo that nothing offers anymore, so its delete can go to iCloud.
+    func stopHoldingDeletion(token: UUID) {
+        Task {
+            if await session.stopHoldingDeletion(token: token) { scheduleCloudSync() }
+        }
+    }
+
     // Mutations run inside the caller's session lock, including their presentation effects.
 
     func restoreUndo(

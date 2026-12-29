@@ -146,17 +146,20 @@ public actor SavedSnipsSession {
     }
 
     /// Reads nothing from `library`, which may not be readable.
+    /// Returns whether iCloud was still waiting for a delete, so the caller can start a sync.
+    @discardableResult
     public func replaceLibrary(
         _ library: any SnipLibrary,
         recoveryScope: SnipRecoveryScope?,
         sortedBy sortMode: SnipSortMode
-    ) async {
+    ) async -> Bool {
         // Discard against the old library: it owns the deleted attachments.
-        if pendingDeletion != nil { await endUndoWindow(sortedBy: sortMode) }
+        let deleteWasWaiting = pendingDeletion == nil ? false : await endUndoWindow(sortedBy: sortMode)
         pendingDoneUndo = nil
         self.library = library
         self.recoveryScope = recoveryScope
         importPreview = .none
+        return deleteWasWaiting
     }
 
     public func archive() async throws -> SnipLibraryArchive {
@@ -445,11 +448,13 @@ public actor SavedSnipsSession {
         return (result, await refreshRecovery())
     }
 
-    private func endUndoWindow(sortedBy sortMode: SnipSortMode) async {
+    @discardableResult
+    private func endUndoWindow(sortedBy sortMode: SnipSortMode) async -> Bool {
         let store = pendingDeletion?.store
         pendingDoneUndo = nil
-        await endDeletion()
+        let deleteWasWaiting = await endDeletion()
         await pruneAttachments(onlyIn: store, sortedBy: sortMode)
+        return deleteWasWaiting
     }
 
     private func pruneAttachments(onlyIn store: SnipLibraryStore?, sortedBy sortMode: SnipSortMode) async {

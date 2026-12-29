@@ -70,7 +70,9 @@ final class MacLibrarySelection: ObservableObject {
             model.closeSnackbar(toast)
             model.dismissToast(toast)
         }
+        let retryUndo = model.snackbarAndErrors.undoToken
         model.clearPendingUndoToast()
+        if let retryUndo { model.stopHoldingDeletion(token: retryUndo) }
         next.setAppearance(model.appearance)
         next.clipboardViewOptions = model.clipboardViewOptions
         model = next

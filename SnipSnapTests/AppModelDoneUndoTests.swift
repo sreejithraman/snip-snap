@@ -62,6 +62,31 @@ extension AppModelTests {
         XCTAssertEqual(remaining, [])
     }
 
+    /// The app can open the same library again, such as after a command-line request.
+    @MainActor
+    func testReloadingTheLibrarySyncsADeleteThatWaited() async throws {
+        let library = HoldingLibrary(base: try JSONSnipLibrary(fileURL: storeURL()))
+        let added = try await library.perform(
+            .add(content: "Synced", origin: .quickEntry, source: nil, listID: SnipList.inboxID,
+                 attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+        let snip = try XCTUnwrap(added.snapshot.snips.first)
+        let (syncs, continuation) = AsyncStream.makeStream(of: Void.self)
+        let model = AppModel(
+            library: library, defaults: defaults(),
+            librarySync: MacOptionalCloudSyncHandlerProbe(onSchedule: { continuation.yield() }))
+        await model.waitForInitialLoad()
+        _ = await model.deleteSavedSnips(ids: [snip.id])
+        var synced = syncs.makeAsyncIterator()
+        await synced.next()
+
+        await model.replaceLibrary(library, recoveryScope: nil)
+
+        await synced.next()
+        let remaining = await library.held
+        XCTAssertEqual(remaining, [])
+        XCTAssertNil(model.toast)
+    }
+
     @MainActor
     func testToggleDoneItemChangesOnlyThatItemAndKeepsSelection() async throws {
         let repository = try JSONSnipLibrary(fileURL: storeURL())
