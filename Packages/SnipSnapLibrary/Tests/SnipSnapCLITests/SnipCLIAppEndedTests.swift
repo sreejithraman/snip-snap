@@ -152,11 +152,11 @@ final class SnipCLIAppEndedTests: XCTestCase {
     // The folder can be listed, but nothing in it can be looked up.
     let receipts = root.appendingPathComponent("Agent/Commands/Receipts").path
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receipts)
-    let unchecked = try? await store.withdraw(request.requestID)
+    let unchecked = try? await store.withdraw(request)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: receipts)
 
     XCTAssertNil(unchecked)
-    let withdrawn = try await store.withdraw(request.requestID)
+    let withdrawn = try await store.withdraw(request)
     XCTAssertFalse(withdrawn)
   }
 
