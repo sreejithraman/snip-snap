@@ -897,11 +897,20 @@ extension PanelTests {
     /// Whether a row showing this text is selected, as VoiceOver reads it.
     @MainActor
     private func isSelectedRow(_ text: String, in fixture: HostedPanelFixture) -> Bool {
+        // SwiftUI builds its accessibility tree only after an accessibility client asks for it.
+        var windows: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+        // SwiftUI's nodes answer these selectors but don't conform to NSAccessibilityProtocol.
+        func read(_ key: String, getter: String? = nil, from element: NSObject) -> Any? {
+            element.responds(to: NSSelectorFromString(getter ?? key)) ? element.value(forKey: key) : nil
+        }
         func contains(_ element: Any) -> Bool {
-            guard let element = element as? NSAccessibilityProtocol else { return false }
-            if element.isAccessibilitySelected(),
-               element.accessibilityLabel() == text || element.accessibilityValue() as? String == text { return true }
-            return (element.accessibilityChildren() ?? []).contains(where: contains)
+            guard let element = element as? NSObject else { return false }
+            if read("accessibilityValue", from: element) as? String == text,
+               read("accessibilitySelected", getter: "isAccessibilitySelected", from: element) as? Bool == true {
+                return true
+            }
+            return (read("accessibilityChildren", from: element) as? [Any] ?? []).contains(where: contains)
         }
         return contains(fixture.hostingView)
     }
