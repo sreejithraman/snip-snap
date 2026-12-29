@@ -77,7 +77,7 @@ struct CloudCorruptShadowRecovery: Sendable {
     Dictionary(grouping: unresolvedArchives, by: \.reference).compactMapValues { archives in
       guard let base = accepted[archives[0].reference] else { return archives[0] }
       return missingWithQueuedDelete.contains(base.reference)
-        && !archives.contains { $0.payload == base.shadowData } ? archives[0] : nil
+        && !archives.contains { CloudFullSyncPersistence.holdsSameContent($0, as: base) } ? archives[0] : nil
     }
   }
 

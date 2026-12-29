@@ -496,9 +496,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     let archive = try await fixture.archiveUndecodable(reference)
     try await fixture.changeServer(archive)
 
-    try await fixture.coordinator.prepareManualRetry()
-    try await fixture.coordinator.fetchRemote()
-    try await fixture.coordinator.sendPendingUntilSettled()
+    try await fixture.recover()
 
     let remote = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(archive.identity))
     XCTAssertNotNil(remote, "the delete removed the other device's edit")
@@ -529,9 +527,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     let archive = try await fixture.archiveUndecodable(reference)
     try await fixture.changeServer(archive, delete: true)
 
-    try await fixture.coordinator.prepareManualRetry()
-    try await fixture.coordinator.fetchRemote()
-    try await fixture.coordinator.sendPendingUntilSettled()
+    try await fixture.recover()
 
     let remote = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(archive.identity))
     XCTAssertNil(remote, "the deleted snip was created again under its old ID")
@@ -574,9 +570,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     try await fixture.changeServer(reference, identity: identity)
     for _ in 0..<3 {
       do {
-        try await fixture.coordinator.prepareManualRetry()
-        try await fixture.coordinator.fetchRemote()
-        try await fixture.coordinator.sendPendingUntilSettled()
+        try await fixture.recover()
       } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .appDataIssue) }
     }
     let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
@@ -816,7 +810,7 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     }
   }
 
-  func testSettingARecordAsideDropsWorkTheRunningEngineStillHolds() async throws {
+  func testSettingARecordAsideReplacesWorkTheRunningEngineStillHolds() async throws {
     let fixture = try await Fixture()
     defer { fixture.remove() }
     let reference = try await fixture.reference(.snip)
@@ -824,14 +818,72 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     let coordinator = CloudFullSyncCoordinator(store: fixture.store, transport: transport)
     try await fixture.queueDelete(of: reference)
     try await coordinator.prepareAutomaticSync()
-    try await fixture.damageAcceptedRecord(reference)
+    let identity = try await fixture.damageAcceptedRecord(reference)
     await XCTAssertThrowsErrorAsync { try await coordinator.prepareAutomaticSync() }
+    let id = CloudFullSyncPersistence.recordID(identity)
+    let holdsDelete = await transport.scheduledBatches().map { $0.operations.contains { $0.id == id } }
+    XCTAssertEqual(holdsDelete, [true, false])
+    // A reset could drop the result of an upload that just finished.
     let resets = await transport.resetCount()
-    XCTAssertEqual(resets, 1)
-    try await coordinator.prepareAutomaticSync()
-    let states = await transport.startedEngineStates()
-    XCTAssertEqual(states.count, 2)
-    XCTAssertNil(states.last ?? nil, "recovery needs a fetch of everything")
+    XCTAssertEqual(resets, 0)
+  }
+
+  /// The first try accepts the unchanged record again, in new bytes, and stops before it resolves
+  /// the archive.
+  func testAQueuedDeleteStillStandsWhenRecoveryOfAReadableRecordRepeats() async throws {
+    for kind: CloudEntityKind in [.snip, .list] {
+      let fixture = try await Fixture()
+      defer { fixture.remove() }
+      let archive = try await fixture.removeLocalAndArchive(kind, explicitDelete: true)
+      try await prepareFreshEngine(fixture.store)
+      let id = CloudFullSyncPersistence.recordID(archive.identity)
+      let value = await fixture.server.fullSnapshot(for: id)
+      let record = try XCTUnwrap(value).shadow.record()
+      record["unknownField"] = "new bytes"
+      let snapshot = try CloudKitRecordMapper.snapshot(record)
+      XCTAssertNotEqual(snapshot.shadow.data, archive.payload)
+      let fetched = CloudFetchedBatch(id: UUID(), items: [.record(snapshot)],
+        engineState: CloudEngineStateEnvelope(namespace: fixture.namespace,
+          serialization: Data("partial".utf8), requiresInitialFetch: true), isInitialFetch: true)
+      try await fixture.store.stage(.fetched(fetched))
+      try await fixture.store.applyStaged(fetched.id)
+      try await fixture.recover()
+
+      let hasLocal = try await fixture.hasLocal(archive.reference)
+      XCTAssertFalse(hasLocal, "\(kind)")
+      let remote = await fixture.server.fullSnapshot(for: id)
+      XCTAssertNil(remote, "\(kind)")
+    }
+  }
+
+  func testAQueuedDeleteOutlivesOneOfTwoArchives() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let reference = try await fixture.reference(.snip)
+    let before = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    let snip = try XCTUnwrap(before.snips.first { $0.id == reference.domainID })
+    try await fixture.queueDelete(of: reference)
+    _ = try await fixture.library.perform(.restore(snips: [snip]), sortedBy: .manual)
+    let archive = try await fixture.archiveUndecodable(reference)
+    try await fixture.changeServer(archive, delete: true)
+    try await prepareFreshEngine(fixture.store)
+    let payload = Data("broken again".utf8)
+    let context = try fixture.context()
+    context.insert(StoredCloudMappingQuarantine(namespaceKey: fixture.namespace.namespaceKey.rawValue,
+      value: CloudQuarantineInput(
+        key: CloudStoredQuarantine.corruptShadowKey(reference: reference, payload: payload),
+        reference: reference, identity: archive.identity, payload: payload)))
+    try context.save()
+    try await fixture.applyCleanCompletion()
+    let held = try await fixture.stored()
+    XCTAssertEqual(held.pendingDeletes.map(\.reference), [reference])
+
+    try await prepareFreshEngine(fixture.store)
+    try await fixture.applyCleanCompletion()
+    let after = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(after.snips.map(\.id), [snip.id])
+    let settled = try await fixture.stored()
+    XCTAssertEqual(settled.pendingDeletes, [])
   }
 
   func testAnUndecodableSnipGoneHereAndInICloudSettlesWithoutACopy() async throws {
@@ -1588,18 +1640,7 @@ private struct Fixture {
   }
 
   func removeLocalAndArchive(_ kind: CloudEntityKind, explicitDelete: Bool = false) async throws -> CloudStoredQuarantine {
-    let reference: CloudEntityReference
-    if kind == .list {
-      let list = SnipList(id: UUID(), name: "Archive target", systemImage: "folder", position: 1)
-      _ = try await server.send(CloudOutboundBatch(operations: [
-        .save(try CloudFullRecordCodec.listDraft(list, updatedAt: .distantPast, in: zone)),
-      ]), failures: [:])
-      try await coordinator.fetchRemote()
-      reference = CloudEntityReference(kind: .list, domainID: list.id)
-    } else {
-      let snapshot = try await stored()
-      reference = try XCTUnwrap(snapshot.readyEntities.first { $0.reference.kind == .snip }).reference
-    }
+    let reference = try await self.reference(kind)
     let snapshot = try await stored()
     let accepted = try XCTUnwrap(snapshot.readyEntities.first { $0.reference == reference })
     let command: SnipLibraryCommand = kind == .snip ? .delete(ids: [reference.domainID]) : .deleteList(id: reference.domainID)
