@@ -231,6 +231,7 @@ extension SwiftDataSnipLibrary {
     expectation: SnipRecoveryExpectation?
   ) async throws -> SnipLibrarySnapshot {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
+    var createdFolders: [URL] = []
     do {
       let lock = try SnipStoreFileLock(url: lockURL)
       defer { withExtendedLifetime(lock) {} }
@@ -322,6 +323,16 @@ extension SwiftDataSnipLibrary {
         try Self.resolve(recovery, choice: choice, state: &state)
       }
 
+      if choice == .keepBoth, var second = promotedReview?.recovered,
+        !loaded.state.snips.contains(where: { $0.id == second.id }),
+        let index = state.snips.firstIndex(where: { $0.id == second.id })
+      {
+        second.attachments = try ownFiles(
+          for: second, sharedWith: loaded.state.snips, namespaceKey: scope.rawValue, context: context,
+          createdFolders: &createdFolders)
+        state.snips[index] = second
+        promotedReview = promotedReview?.promoted(recovered: second)
+      }
       try Self.validate(state)
       try Self.applyChanges(from: loaded, to: state, context: context)
       for conflict in conflicts { context.delete(conflict) }
@@ -343,10 +354,85 @@ extension SwiftDataSnipLibrary {
       lastKnownState = state
       rememberAttachments(in: state)
     } catch {
+      removeAttachmentDirectories(createdFolders)
       throw error
     }
     // The choice is saved, so a failed read must not report it as failed.
     return snapshot(sortedBy: .chronological)
+  }
+
+  /// A file's iCloud record names one snip, so the second snip gets records of its own for the
+  /// uploads it shares with another. It also gets its own copy of each file that is here. If a copy
+  /// fails, a file that iCloud has can still be downloaded, and any other file stops the choice.
+  private func ownFiles(
+    for snip: Snip, sharedWith snips: [Snip], namespaceKey: String, context: ModelContext, createdFolders: inout [URL]
+  ) throws -> [SnipAttachment] {
+    let rows = Dictionary(
+      try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
+        .map { ($0.attachmentID, $0) }, uniquingKeysWith: { first, _ in first })
+    let used = Dictionary(
+      snips.flatMap(\.attachments).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var files: [SnipAttachment] = []
+    for (position, original) in snip.attachments.enumerated() {
+      guard let live = used[original.id] else {
+        files.append(original)
+        continue
+      }
+      let row = rows[original.id]
+      let id = UUID()
+      var copy: String?
+      if let source = localBytes(of: live, livePath: nil, digest: row?.sha256) {
+        do {
+          copy = try cloneFile(at: source.url, for: id, named: original.fileName, createdFolders: &createdFolders)
+        } catch where row?.lifecycle.isPayloadAccepted == true {}
+      }
+      let shared = row?.lifecycle.sharingPayload(localSource: copy)
+      guard copy != nil || shared != nil else {
+        files.append(original)
+        continue
+      }
+      let file = SnipAttachment(
+        id: id, fileName: original.fileName,
+        relativePath: copy ?? CloudAttachmentCacheFiles.cacheRelativePath(
+          namespaceKey: namespaceKey, attachmentID: id, fileName: original.fileName),
+        contentType: original.contentType, byteCount: original.byteCount)
+      files.append(file)
+      // Without a finished upload to share, sync publishes the copy like any added file.
+      guard let row, let shared else { continue }
+      let publication = StoredCloudAttachmentPublication(
+        namespaceKey: namespaceKey, attachmentID: id, snipID: snip.id, position: position,
+        fileName: file.fileName, contentType: file.contentType, byteCount: row.byteCount, sha256: row.sha256,
+        sourceRelativePath: copy,
+        metadataIdentity: CloudTextStorageIdentity(
+          zoneName: row.metadataZoneName, ownerName: row.metadataOwnerName,
+          recordName: "a-\(id.uuidString.lowercased())"),
+        payloadIdentity: row.payloadIdentity)
+      publication.lifecycle = shared
+      context.insert(publication)
+    }
+    return files
+  }
+
+  /// On APFS the copy shares its storage with the original until one of them changes.
+  private func cloneFile(
+    at source: URL, for attachmentID: UUID, named fileName: String, createdFolders: inout [URL]
+  ) throws -> String {
+    let path = Self.durableCopyPath(attachmentID: attachmentID, fileName: fileName)
+    // A device that has only downloaded files has no attachment folder yet.
+    try DurableFile.createDirectory(attachmentRootURL)
+    var copy = try Self.validatedChild(relativePath: path, root: attachmentRootURL)
+    let folder = copy.deletingLastPathComponent()
+    try DurableFile.createDirectory(folder)
+    createdFolders.append(folder)
+    try FileManager.default.copyItem(at: source, to: copy)
+    // A download is kept out of backups, and the copy starts with the same setting.
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = false
+    try copy.setResourceValues(values)
+    try DurableFile.applyDataProtection(to: copy)
+    try DurableFile.syncFile(copy)
+    try DurableFile.syncDirectory(folder)
+    return path
   }
 
   private static func resolve(

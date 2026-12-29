@@ -219,7 +219,8 @@ extension SwiftDataSnipLibrary {
         try lock.check()
         changed = true
         let abandonedUpload: CloudAttachmentAbandonedUpload?
-        switch row.lifecycle.removeLocally() {
+        let snipIsKept = loaded.state.snips.contains { $0.id == row.snipID }
+        switch row.lifecycle.removeLocally(fromKeptSnip: snipIsKept) {
         case .awaitMetadataDeletion(let abandoned):
           abandonedUpload = abandoned
         case .discard(let abandoned):

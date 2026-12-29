@@ -154,6 +154,7 @@ extension SwiftDataSnipLibrary {
       context.delete(row)
       byAttachment.removeValue(forKey: row.attachmentID)
     }
+    var deletedPayloads: Set<CloudTextStorageIdentity> = []
     for transition in transitions {
       switch transition {
       case .remoteMetadataAccepted(
@@ -323,6 +324,12 @@ extension SwiftDataSnipLibrary {
         else {
           throw CloudAttachmentStorageError.staleTransition
         }
+        deletedPayloads.insert(row.payloadIdentity)
+        // A verified download can stand in for a file added here.
+        let download = row.lifecycle.localSourceRelativePath == nil
+          ? durableCopy(ofDownload: cacheByAttachment[attachmentID]?.first, for: row, as: replacementAttachmentID)
+          : nil
+        if let download { row.lifecycle.setLocalSource(download) }
         let originalLifecycle = row.lifecycle
         let (replacementLifecycle, cleanups) = try originalLifecycle.remappedReplacement(
           expectedRevision: expected
@@ -334,6 +341,9 @@ extension SwiftDataSnipLibrary {
         }
         guard originalLifecycle.republishesUnknownMetadata else {
           // The device that deleted it owns the payload's cleanup.
+          for reference in storedReferences[attachmentID] ?? [] where reference.snipID != row.snipID {
+            removeMaterialized(attachmentID: attachmentID, snipID: reference.snipID)
+          }
           removeRemotelyDeleted(row)
           continue
         }
@@ -346,7 +356,7 @@ extension SwiftDataSnipLibrary {
           let replacementAttachment = StoredAttachmentRecord(SnipAttachment(
             id: replacementAttachmentID,
             fileName: attachment.fileName,
-            relativePath: attachment.relativePath,
+            relativePath: download ?? attachment.relativePath,
             contentType: attachment.contentType,
             byteCount: attachment.byteCount
           ))
@@ -445,6 +455,7 @@ extension SwiftDataSnipLibrary {
             }
           }
         }
+        deletedPayloads.insert(row.payloadIdentity)
         cleanupQueue.queue(row.lifecycle.payloadCleanup)
         for cleanup in row.lifecycle.payloadCleanupsAfterMetadataDeletion {
           cleanupQueue.queue(cleanup)
@@ -462,7 +473,36 @@ extension SwiftDataSnipLibrary {
         try cleanupQueue.recordFailure(failure, for: identity, expectedRevision: expected)
       }
     }
+    // The device that deleted a record also erases its payload unless it knows that a second snip's
+    // record shares it, and it may not have fetched that record yet. This device has the bytes, so
+    // it uploads them under a new name, and the old payload goes once nothing names it. This comes
+    // last because the same fetch can hold iCloud's copy of the second record, with the old name.
+    for row in byAttachment.values where deletedPayloads.contains(row.payloadIdentity)
+      && row.lifecycle.isPayloadAccepted && row.lifecycle.localSourceRelativePath != nil
+    {
+      let replacement = CloudTextStorageIdentity(
+        zoneName: row.payloadZoneName, ownerName: row.payloadOwnerName,
+        recordName: UUID().uuidString.lowercased())
+      if let cleanup = row.lifecycle.replacePayload(with: replacement, queuedUpload: nil) {
+        cleanupQueue.queue(cleanup, blockedBy: row.attachmentID)
+      }
+      row.lifecycle.editMetadataLocally()
+    }
     return refreshedAttachmentIDs
+  }
+
+  private func durableCopy(
+    ofDownload cache: StoredCloudAttachmentCacheEntry?, for row: StoredCloudAttachmentPublication,
+    as attachmentID: UUID
+  ) -> String? {
+    guard let cache, cache.payloadIdentity == row.payloadIdentity,
+      let source = try? cloudAttachmentCacheFileURL(
+        relativePath: cache.relativePath, namespaceKey: row.namespaceKey)
+    else { return nil }
+    return try? copyCloudAttachmentToDurableStorage(
+      attachmentID: attachmentID, fileName: row.fileName, source: source,
+      expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: []
+    ).relativePath
   }
 
   func materializeFetchedAttachments(

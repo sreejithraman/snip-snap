@@ -107,6 +107,29 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
     return attachmentIDs
   }
 
+  /// Files of a snip deleted here that a merge on another device has moved to another snip. The
+  /// deletion doesn't cover them there. A file removed before its snip was deleted stays removed.
+  func attachmentsMovedFromDeletedSnips(
+    _ transitions: [CloudAttachmentTransition], namespaceKey: String, context: ModelContext
+  ) throws -> Set<UUID> {
+    let parents = Dictionary(transitions.compactMap { transition -> (UUID, UUID)? in
+      guard case .remoteMetadataAccepted(let file, _, _, _) = transition else { return nil }
+      return (file.attachmentID, file.snipID)
+    }, uniquingKeysWith: { _, last in last })
+    guard !parents.isEmpty else { return [] }
+    let moved = try Self.cloudAttachmentPublications(namespaceKey: namespaceKey, context: context)
+      .filter { row in parents[row.attachmentID].map { $0 != row.snipID } ?? false }
+    guard !moved.isEmpty else { return [] }
+    let snipIDs = Set(try context.fetch(FetchDescriptor<StoredSnipRecord>()).map(\.id))
+    let storedIDs = Set(try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map(\.id))
+    return Set(moved.filter { row in
+      guard !snipIDs.contains(row.snipID) else { return false }
+      return row.lifecycle.isLocallyPresent
+        ? row.lifecycle.localSourceRelativePath != nil && !storedIDs.contains(row.attachmentID)
+        : row.lifecycle.hasPublishedMetadata && !row.lifecycle.wasRemovedFromKeptSnip
+    }.map(\.attachmentID))
+  }
+
   /// Runs after the batch's attachment changes, which can settle a deletion or remove the
   /// attachment. Restoring one withdraws its queued metadata delete before any payload cleanup is
   /// owed. An attachment added here gets its record back, so it links to its snip once that is
@@ -140,6 +163,7 @@ static func entity(from record: StoredCloudEntityRecord) throws -> CloudAccepted
         source = copy.relativePath
         row.lifecycle.setLocalSource(source)
       }
+      guard !stored.contains(where: { $0.id == row.attachmentID }) else { continue }
       context.insert(StoredAttachmentRecord(SnipAttachment(
         id: row.attachmentID,
         fileName: row.fileName,

@@ -173,6 +173,12 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
       publication.metadata.payloadIdentity.ownerName == payloadZone.ownerName
     else { throw CloudAttachmentStorageError.invalidMetadata }
     let stagingRoot = try await library.cloudAttachmentStagingRoot(namespaceKey: namespaceKey)
+    if let copy = Self.copyFromAnotherSnip(publication.metadata, in: snapshot, stagingRoot: stagingRoot) {
+      return try await library.installCloudAttachmentDownload(
+        namespaceKey: namespaceKey, attachmentID: attachmentID,
+        expectedPayloadIdentity: copy.payloadIdentity, expectedField: copy.field, download: copy,
+        maximumBytes: maximumCacheBytes, now: now())
+    }
     let destination = try CloudAssetDestination(validating: stagingRoot)
     let recordID = CloudAttachmentRecordCodec.recordID(publication.metadata.payloadIdentity)
     CloudSyncDiagnostics.attachmentStarted(.remoteFetch)
@@ -221,6 +227,29 @@ package actor CloudAttachmentTransferCoordinator: CloudAttachmentTransferring {
       CloudSyncDiagnostics.attachmentFailed(.cacheInstall, error: error)
       throw error
     }
+  }
+
+  /// Another snip here can have the same upload, so this one opens without a download.
+  private static func copyFromAnotherSnip(
+    _ file: CloudAttachmentMetadataValue, in snapshot: CloudAttachmentStorageSnapshot, stagingRoot: URL
+  ) -> CloudAttachmentCacheDownload? {
+    let urls = snapshot.publications
+      .filter { $0.metadata.payloadIdentity == file.payloadIdentity }.compactMap(\.localSourceURL)
+      + snapshot.cacheEntries.filter { $0.payloadIdentity == file.payloadIdentity }.map(\.fileURL)
+    for url in urls {
+      let staged = stagingRoot.appendingPathComponent(UUID().uuidString.lowercased())
+      guard let copied = try? AttachmentFileIO.copyRegularFile(
+        from: url, to: staged, expectedByteCount: file.byteCount)
+      else { continue }
+      guard copied.digest == file.sha256 else {
+        try? FileManager.default.removeItem(at: staged)
+        continue
+      }
+      return CloudAttachmentCacheDownload(
+        payloadIdentity: file.payloadIdentity, field: CloudAttachmentRecordCodec.assetField,
+        fileURL: staged, byteCount: copied.byteCount, sha256: copied.digest)
+    }
+    return nil
   }
 
   /// All attachment actions use one verified local file, whether it was saved here or downloaded.

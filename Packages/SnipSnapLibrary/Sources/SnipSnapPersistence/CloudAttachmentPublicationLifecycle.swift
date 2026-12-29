@@ -46,8 +46,13 @@ struct CloudAttachmentPublicationLifecycle {
   /// accepts the delete of its metadata.
   private enum Presence {
     case present(localSource: String?)
-    case removed
+    /// `fromKeptSnip` when someone removed the file itself, not its whole snip.
+    case removed(fromKeptSnip: Bool)
   }
+
+  /// Stored as the source path of a removed file, which has none. Every build that reads these
+  /// fields ignores it there, and it can't be a path inside the attachment root.
+  private static let removedFromKeptSnip = "../removed-from-snip"
 
   private var upload: Upload
   private var presence: Presence
@@ -112,11 +117,30 @@ struct CloudAttachmentPublicationLifecycle {
     )
   }
 
+  /// A second snip's own record for the same uploaded payload.
+  func sharingPayload(localSource: String?) -> Self? {
+    guard isLocallyPresent, let acceptedPayload else { return nil }
+    return Self(
+      upload: .metadataPending(payload: acceptedPayload),
+      presence: .present(localSource: localSource),
+      payloadIdentity: payloadIdentity,
+      metadataRecord: .unrecorded,
+      replacedPayload: nil,
+      failure: nil,
+      revision: 1
+    )
+  }
+
   // MARK: Derived reads
 
   var isLocallyPresent: Bool {
     guard case .present = presence else { return false }
     return true
+  }
+
+  var wasRemovedFromKeptSnip: Bool {
+    guard case .removed(let fromKeptSnip) = presence else { return false }
+    return fromKeptSnip
   }
 
   var localSourceRelativePath: String? {
@@ -220,7 +244,7 @@ struct CloudAttachmentPublicationLifecycle {
   /// publication and return any additional accepted payload for blocked cleanup.
   mutating func replacePayload(
     with identity: CloudTextStorageIdentity,
-    queuedUpload: String
+    queuedUpload: String?
   ) -> CloudAttachmentOwedCleanup? {
     var owedCleanup: CloudAttachmentOwedCleanup?
     switch upload {
@@ -247,8 +271,8 @@ struct CloudAttachmentPublicationLifecycle {
     return true
   }
 
-  mutating func removeLocally() -> CloudAttachmentLocalRemoval {
-    presence = .removed
+  mutating func removeLocally(fromKeptSnip: Bool) -> CloudAttachmentLocalRemoval {
+    presence = .removed(fromKeptSnip: fromKeptSnip)
     failure = nil
     revision += 1
     switch upload {
@@ -472,7 +496,8 @@ struct CloudAttachmentPublicationLifecycle {
     }
     self.init(
       upload: upload,
-      presence: row.isLocallyPresent ? .present(localSource: row.sourceRelativePath) : .removed,
+      presence: row.isLocallyPresent ? .present(localSource: row.sourceRelativePath)
+        : .removed(fromKeptSnip: row.sourceRelativePath == Self.removedFromKeptSnip),
       payloadIdentity: row.payloadIdentity,
       metadataRecord: CloudAttachmentAcceptedRecord(
         shadowData: row.metadataShadowData,
@@ -494,7 +519,7 @@ struct CloudAttachmentPublicationLifecycle {
     }
     let payload = acceptedPayload
     write(\.isLocallyPresent, isLocallyPresent)
-    write(\.sourceRelativePath, localSourceRelativePath)
+    write(\.sourceRelativePath, wasRemovedFromKeptSnip ? Self.removedFromKeptSnip : localSourceRelativePath)
     write(\.uploadRelativePath, queuedUploadRelativePath)
     write(\.payloadZoneName, payloadIdentity.zoneName)
     write(\.payloadOwnerName, payloadIdentity.ownerName)
