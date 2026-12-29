@@ -202,6 +202,8 @@ package actor SwiftDataSyncModePersistence {
   // own read. The newest started read whose result we have seen owns health.
   var nextManagedReadAttempt: UInt64 = 0
   var latestCompletedManagedReadAttempt: UInt64 = 0
+  /// The newest read of the active store failed, even if another attention reason hides that.
+  var activeReadFailed = false
 
   package init(
     rootURL: URL,
@@ -387,6 +389,7 @@ package actor SwiftDataSyncModePersistence {
       throw SyncModePersistenceError.transitionInProgress
     }
     try retryCandidateRollback()
+    try finishPendingSwap()
     guard manifest.transition == nil else {
       throw SyncModePersistenceError.transitionInProgress
     }
@@ -420,6 +423,7 @@ package actor SwiftDataSyncModePersistence {
     declared.transition = transition
     if declared.attentionReason != .namespaceChanged { declared.attentionReason = nil }
     try commit(declared)
+    activeReadFailed = false
     do {
       try crashHook(.afterCandidateManifest)
       try crashHook(.beforeCandidateDurability)
@@ -451,10 +455,11 @@ package actor SwiftDataSyncModePersistence {
       manifest.activeStoreID == transition.sourceStoreID,
       store(id: transition.candidateStoreID)?.lifecycle == .ready
     else { throw SyncModePersistenceError.transitionInProgress }
+    guard !activeReadFailed else { throw SyncModePersistenceError.storageFailure }
     var next = manifest
     try next.updateTransition { try $0.swap() }
-    guard hasStoreFile(id: transition.candidateStoreID) else {
-      throw SyncModePersistenceError.missingStore
+    guard try manifest.candidateHoldsMerge(of: transition, rootURL: rootURL) else {
+      throw SnipLibraryError.invalidStore
     }
     try crashHook(.beforePointerSwap)
     try Task.checkCancellation()
@@ -469,15 +474,8 @@ package actor SwiftDataSyncModePersistence {
     guard manifest.transition?.phase == .swapped else {
       throw SyncModePersistenceError.transitionInProgress
     }
-    var next = manifest
-    next.transition = nil
-    next.attentionReason = nil
-    for index in next.stores.indices where next.stores[index].lifecycle == .retired {
-      next.stores[index].lifecycle = .deleting
-    }
-    // The durable swap already selects the candidate. Let retirement cleanup
-    // persist this bookkeeping as roots are removed.
-    manifest = next
+    try finishPendingSwap()
+    if manifest.attentionReason != .namespaceChanged { manifest.attentionReason = nil }
     try crashHook(.afterRetiredCleanupDeclared)
   }
 
@@ -496,14 +494,10 @@ package actor SwiftDataSyncModePersistence {
       manifest.accountIsolation?.replacementStoreID,
     ].compactMap { $0 })
     for value in manifest.stores
-      .filter({ [.retired, .deleting].contains($0.lifecycle) && !protected.contains($0.id) })
+      // A retired store that no change still names was never shown to be in its replacement.
+      .filter({ $0.lifecycle == .deleting && !protected.contains($0.id) })
       .prefix(limit)
     {
-      if value.lifecycle == .retired {
-        var deleting = manifest
-        deleting.stores[try storeIndex(id: value.id)].lifecycle = .deleting
-        try commit(deleting)
-      }
       do {
         try removeStoreFiles(value)
         var removed = manifest
@@ -575,7 +569,9 @@ package actor SwiftDataSyncModePersistence {
       next.stores[index].lifecycle = .deleting
     }
     next.transition = nil
-    if next.attentionReason != .namespaceChanged { next.attentionReason = reason }
+    if next.attentionReason != .namespaceChanged {
+      next.attentionReason = activeReadFailed ? .storeReadFailed : reason
+    }
     // Commit before removing any files. A candidate whose files are gone but whose manifest
     // entry survives a failed commit is reopened empty by the next enable.
     try commitRollback(next)
@@ -617,11 +613,6 @@ package actor SwiftDataSyncModePersistence {
 
   func storeFileURL(_ store: SyncModeStore) -> URL {
     storeURL(store).appendingPathComponent("snips.store", isDirectory: false)
-  }
-
-  private func hasStoreFile(id: UUID) -> Bool {
-    guard let listed = store(id: id) else { return false }
-    return FileManager.default.fileExists(atPath: storeFileURL(listed).path)
   }
 
   nonisolated static func cacheRootURL(base: URL?, storeID: UUID) -> URL? {

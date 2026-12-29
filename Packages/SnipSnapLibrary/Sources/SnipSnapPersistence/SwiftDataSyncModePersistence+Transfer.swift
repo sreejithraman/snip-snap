@@ -53,11 +53,16 @@ extension SwiftDataSyncModePersistence {
     return result
   }
 
-  package func markCandidateMerged(transitionID: UUID) throws {
-    guard manifest.transition?.id == transitionID else {
+  package func markCandidateMerged(transitionID: UUID) async throws {
+    guard let transition = manifest.transition, transition.id == transitionID else {
       throw SyncModePersistenceError.transitionInProgress
     }
     try crashHook(.afterCandidateMergeDurability)
+    try await libraryForOneOperation(storeID: transition.candidateStoreID)
+      .recordMerge(transitionID: transitionID)
+    guard manifest.transition == transition else {
+      throw SyncModePersistenceError.transitionInProgress
+    }
     var next = manifest
     try next.updateTransition { try $0.completeMerge() }
     try commit(next)

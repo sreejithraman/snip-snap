@@ -371,6 +371,49 @@ final class CloudPendingICloudEnableTests: XCTestCase {
     XCTAssertNil(reopened.transition)
   }
 
+  func testSyncFinishesASwappedChangeWithoutThePendingMarker() async throws {
+    let source = try await seededSource()
+    let server = FakeCloudServer()
+    let crash = CrashInjector(point: .afterPointerSwap)
+    let persistence = try SwiftDataSyncModePersistence(rootURL: syncRoot, crashHook: crash.hit)
+    let lifecycle = makeLifecycle(
+      source: source, server: server, syncModeStore: SnipSyncModeStore(persistence)
+    )
+    _ = try await lifecycle.enableICloudSync()
+    let swapped = try await persistence.snapshot()
+    XCTAssertEqual(swapped.transition?.phase, .swapped, "Expected the injected crash")
+    try FileManager.default.removeItem(at: marker)
+
+    _ = try await lifecycle.synchronize()
+
+    let finished = try await persistence.snapshot()
+    XCTAssertNil(finished.transition)
+  }
+
+  func testTryAgainFinishesASwappedChangeThatTurnedSyncOff() async throws {
+    let source = try await seededSource()
+    let server = FakeCloudServer()
+    _ = try await makeLifecycle(source: source, server: server).enableICloudSync()
+    let crash = CrashInjector(point: .afterPointerSwap)
+    let persistence = try SwiftDataSyncModePersistence(rootURL: syncRoot, crashHook: crash.hit)
+    let lifecycle = makeLifecycle(
+      source: source, server: server, syncModeStore: SnipSyncModeStore(persistence)
+    )
+    try? await lifecycle.disableICloudSync(.useCurrentCache)
+    let swapped = try await persistence.snapshot()
+    XCTAssertEqual(swapped.transition?.phase, .swapped, "Expected the injected crash")
+    XCTAssertEqual(swapped.activeStore.kind, .localOnly)
+    let oldID = try XCTUnwrap(swapped.transition?.sourceStoreID)
+
+    _ = try await lifecycle.retrySynchronization()
+
+    let finished = try await persistence.snapshot()
+    XCTAssertNil(finished.transition)
+    XCTAssertNil(finished.attentionReason)
+    let oldStore = await persistence.store(id: oldID)
+    XCTAssertNil(oldStore)
+  }
+
   func testCancelWhoseMarkerCannotBeRemovedKeepsTheEnablePending() async throws {
     let server = FakeCloudServer()
     let control = PendingOfflineThenOnlineControlTransport(server: server)

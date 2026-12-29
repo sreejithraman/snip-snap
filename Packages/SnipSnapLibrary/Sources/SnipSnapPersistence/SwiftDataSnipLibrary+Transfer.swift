@@ -84,6 +84,18 @@ extension SwiftDataSnipLibrary {
     _ = try applyTransferPlan(plan.transfer, reenable: plan)
   }
 
+  /// Saves a mode change's ID as a request ID, after everything the change writes here. SQLite
+  /// never keeps a later save without the earlier ones, so the ID shows that they all arrived.
+  func recordMerge(transitionID: UUID) throws {
+    guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
+    let lock = try SnipStoreFileLock(url: lockURL)
+    defer { withExtendedLifetime(lock) {} }
+    let context = Self.makeContext(container: container)
+    context.insert(StoredRequestRecord(id: transitionID))
+    try lock.check()
+    try context.save()
+  }
+
   package func acceptedAttachmentMetadataShadows(
     namespaceKey: CloudSyncNamespaceKey
   ) throws -> [UUID: Data] {
