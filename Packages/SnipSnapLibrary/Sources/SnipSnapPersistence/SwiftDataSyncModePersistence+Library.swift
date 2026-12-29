@@ -8,6 +8,9 @@ extension SwiftDataSyncModePersistence {
     return ModeManagedSnipLibrary(persistence: self, lastKnown: initial)
   }
 
+  /// For the last sync before a change of library, which ends every Undo.
+  nonisolated package func releaseHeldDeletes() { heldDeletes.releaseAll() }
+
   /// The active library, read on first use. A failed first read shows an empty
   /// library and records store-read attention; it never shows another store.
   nonisolated package func lazyActiveLibrary() -> any SnipLibrary {

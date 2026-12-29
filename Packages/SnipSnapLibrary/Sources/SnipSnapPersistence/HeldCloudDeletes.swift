@@ -35,6 +35,8 @@ package final class HeldCloudDeletes: Sendable {
     holds.withLock { $0.removeValue(forKey: undo) }?.saved?.snipIDs.isEmpty == false
   }
 
+  func releaseAll() { holds.withLock { $0 = [:] } }
+
   func snipIDs(in store: SnipLibraryStore) -> Set<UUID> {
     holds.withLock { holds in
       holds.values.reduce(into: []) { ids, hold in

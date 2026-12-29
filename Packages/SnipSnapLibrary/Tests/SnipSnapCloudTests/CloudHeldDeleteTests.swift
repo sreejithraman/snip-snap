@@ -327,6 +327,43 @@ extension CloudAttachmentTransferTests {
 
   // MARK: Sync mode
 
+  func testTurningSyncOffSendsTheDelete() async throws {
+    let creator = try await makeAttachmentClient(fileNames: ["original"])
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    try await settle(creator)
+    let namespace = creator.namespace
+    let server = creator.server
+    let collection = CloudCollectionDescriptor(
+      generation: namespace.generation, metadataZone: Self.dataZone, payloadZone: Self.payloadZone)
+    await server.seedControl(collection)
+    let lifecycle = SnipSnapICloudSyncLifecycle(
+      rootURL: creator.root.appendingPathComponent("mode"),
+      attachmentCacheRootURL: creator.root.appendingPathComponent("mode-cache"),
+      sourceLibrary: try JSONSnipLibrary(fileURL: creator.root.appendingPathComponent("source.json")),
+      syncModeStore: nil, cloudScope: namespace.cloudScope, accountLineage: namespace.accountLineage,
+      ownerName: Self.dataZone.ownerName, controlTransport: FakeCloudControlTransport(server: server),
+      makeRecordTransport: { _ in
+        FakeCloudRecordTransport(
+          server: server, namespace: namespace, automaticallyFetchedZones: [Self.dataZone])
+      },
+      makeDescriptor: { collection })
+    try await lifecycle.enableICloudSync()
+    _ = try await lifecycle.retrySynchronization()
+    let library = try await lifecycle.activeLibrary().library
+    let received = try await library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(received.snips.map(\.id), [creator.snipID])
+
+    _ = try await startDelete(on: creator, library: library)
+    _ = try await lifecycle.retrySynchronization()
+    await assertNothingDeleted(creator)
+    try await lifecycle.disableICloudSync(.refreshThenCopy)
+    try await settle(creator)
+
+    try await assertDeletedEverywhere([creator])
+    let local = try await lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips, [])
+  }
+
   /// A plan made as soon as the delete is saved must already leave it out.
   func testTheDeleteIsHeldBeforeItIsSaved() async throws {
     let (creator, original) = try await makeSyncedAttachmentClients()
