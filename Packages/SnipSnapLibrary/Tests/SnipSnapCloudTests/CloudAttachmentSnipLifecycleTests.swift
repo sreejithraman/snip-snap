@@ -318,6 +318,12 @@ extension CloudAttachmentTransferTests {
         XCTAssertEqual(recovered.snips.count, 1, label)
         XCTAssertFalse(recovered.snips.contains { $0.id == creator.snipID }, label)
         XCTAssertEqual(recovered.snips.flatMap(\.attachments).map(\.id), reportsDeletions ? [] : files, label)
+        if reportsDeletions {
+          try await peer.sync.fetchRemote()
+          let received = try await peer.library.checkedSnapshot(sortedBy: .manual)
+          XCTAssertEqual(received.snips.map(\.id), recovered.snips.map(\.id), label)
+          XCTAssertEqual(received.snips.map(\.content), recovered.snips.map(\.content), label)
+        }
       }
     }
   }
