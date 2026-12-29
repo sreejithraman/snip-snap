@@ -148,6 +148,34 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testAnUnsavedRecoveryChoiceKeepsItsErrorWhenTheLibraryAlsoCannotBeRead() async {
+        let current = Snip(content: "Current", origin: .quickEntry)
+        let recovered = RecoveredSnip(
+            id: UUID(), currentSnipID: current.id,
+            recovered: Snip(content: "Recovered", origin: .quickEntry), conflictingFields: [.text]
+        )
+        let library = InMemorySnipLibrary(
+            snips: [current], recovery: SnipRecoverySnapshot(pendingSnips: [recovered]))
+        let model = AppModel(
+            library: library, defaults: defaults(), recoveryScope: SnipRecoveryScope("cloud"))
+        await model.waitForInitialLoad()
+        await library.failNextRecoveryChoice()
+        await library.failNextCheckedRead()
+
+        let failed = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertFalse(failed)
+        await model.reload()
+
+        XCTAssertEqual(model.latestFailure?.operation, "recovery.resolve")
+        XCTAssertNotNil(model.presentedError)
+        XCTAssertEqual(model.pendingRecoveredSnips, [recovered])
+
+        let retried = await model.resolveRecovery(recovered.id, choice: .keepCurrent)
+        XCTAssertTrue(retried)
+        XCTAssertNil(model.presentedError)
+    }
+
+    @MainActor
     func testReplacingWithAnUnreadableLibraryHidesOnlyAnotherAccountsSnips() async throws {
         let snip = Snip(content: "Kept", origin: .quickEntry)
         let cases: [(accountID: UUID?, scope: String, keeps: Bool)] = [
