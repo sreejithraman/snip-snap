@@ -36,15 +36,22 @@ final class LibrarySetupRetryTests: XCTestCase {
   }
 
   func testARetryNeverReturnsTheOlderCopyWhenTheActivationFileIsMissing() async throws {
-    let failed = try await failedSetup()
-    try failed.fixture.allowActivationSave()
+    // The file goes missing before the lifecycle exists, so only assembly has seen it.
+    let failed = try await failedSetup(hidesActivationFile: true)
     let file = failed.fixture.modeRootURL.appendingPathComponent("activation.json")
     let aside = failed.fixture.modeRootURL.appendingPathComponent("aside.json")
-    try FileManager.default.moveItem(at: file, to: aside)
 
     do {
       _ = try await failed.lifecycle.activeLibrary()
       XCTFail("The older copy must not become the active library")
+    } catch SnipLibraryError.storeUnavailable {}
+    do {
+      _ = try await failed.lifecycle.unreadActiveLibrary()
+      XCTFail("The older copy must not become the active library")
+    } catch SnipLibraryError.storeUnavailable {}
+    do {
+      _ = try await failed.lifecycle.enableICloudSync()
+      XCTFail("Sync must not start from the older copy")
     } catch SnipLibraryError.storeUnavailable {}
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "A retry must not start an empty library")
 
@@ -74,7 +81,7 @@ final class LibrarySetupRetryTests: XCTestCase {
     XCTAssertEqual(shown.snips.map(\.content), [ManagedLibraryFixture.snip])
   }
 
-  private func failedSetup() async throws -> (
+  private func failedSetup(hidesActivationFile: Bool = false) async throws -> (
     fixture: ManagedLibraryFixture, lifecycle: SnipSnapICloudSyncLifecycle
   ) {
     let root = temporaryRoot()
@@ -85,9 +92,15 @@ final class LibrarySetupRetryTests: XCTestCase {
     addTeardownBlock { try? fixture.allowActivationSave() }
     let assembly = SnipLibraryAssembly(library: old, syncModeRootURL: modeRoot)
     XCTAssertTrue(assembly.libraryUnavailable)
+    if hidesActivationFile {
+      try fixture.allowActivationSave()
+      try FileManager.default.moveItem(
+        at: modeRoot.appendingPathComponent("activation.json"), to: modeRoot.appendingPathComponent("aside.json"))
+    }
     let server = FakeCloudServer()
     return (fixture, SnipSnapICloudSyncLifecycle(
       rootURL: modeRoot, sourceLibrary: old, syncModeStore: assembly.syncModeStore,
+      libraryUnavailable: assembly.libraryUnavailable,
       cloudScope: "private", accountLineage: "account", ownerName: "owner",
       controlTransport: FakeCloudControlTransport(server: server),
       makeRecordTransport: { FakeCloudRecordTransport(server: server, namespace: $0.namespace) },

@@ -313,6 +313,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
                 attachmentCacheRootURL: attachmentCacheRootURL,
                 sourceLibrary: library,
                 syncModeStore: assembly.syncModeStore,
+                libraryUnavailable: assembly.libraryUnavailable,
                 containerIdentifier: Bundle.main.object(
                     forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
                 ) as? String
@@ -324,6 +325,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
             attachmentCacheRootURL: attachmentCacheRootURL,
             sourceLibrary: library,
             syncModeStore: assembly.syncModeStore,
+            libraryUnavailable: assembly.libraryUnavailable,
             containerIdentifier: Bundle.main.object(
                 forInfoDictionaryKey: "SnipSnapCloudKitContainerIdentifier"
             ) as? String
