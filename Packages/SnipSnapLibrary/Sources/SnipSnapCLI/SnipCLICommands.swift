@@ -250,9 +250,18 @@ enum SnipCLIService {
   static func requireActiveLibrary(
     for receipt: SnipCLIReceipt, store: SnipCLIRequestStore
   ) async throws {
-    try await reportingBusyLock(as: .busyAfterSending(receipt.requestID)) {
+    try await reportingHiddenResult(of: receipt.requestID) {
       try await requireActiveScope(receipt.visibleScopeToken, store: store)
     }
+  }
+
+  /// Once a request is sent, a library switch hides whether it ran.
+  private static func reportingHiddenResult<Value>(
+    of requestID: UUID, _ operation: () async throws -> Value
+  ) async throws -> Value {
+    do {
+      return try await reportingBusyLock(as: .busyAfterSending(requestID), operation)
+    } catch SnipCLIRequestError.scopeChanged { throw SnipSnapCLIError.outcomeUnknown(requestID) }
   }
 
   private static func reportingBusyLock<Value>(
@@ -282,10 +291,18 @@ enum SnipCLIService {
     let (sent, initial) = try await reportingBusyLock(as: .busyBeforeSending) {
       try await send(request, store: store, readiness: readiness)
     }
-    return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
-      try await waitForReceipt(
-        sent, initial: initial, store: store, timeout: timeout, clock: clock,
-        isAppRunning: { readiness.map { isAlive($0.instance.pid) } ?? true })
+    do {
+      return try await reportingBusyLock(as: .busyAfterSending(sent.requestID)) {
+        try await waitForReceipt(
+          sent, initial: initial, store: store, timeout: timeout, clock: clock,
+          isAppRunning: { readiness.map { isAlive($0.instance.pid) } ?? true })
+      }
+    } catch SnipCLIRequestError.scopeChanged {
+      // This error suggests a new request ID, which is safe only if the request never ran.
+      guard (try? await store.withdraw(sent)) == true else {
+        throw SnipSnapCLIError.outcomeUnknown(request.requestID)
+      }
+      throw SnipCLIRequestError.scopeChanged
     }
   }
 
@@ -299,6 +316,13 @@ enum SnipCLIService {
     guard request.scopeToken != nil else { throw SnipSnapCLIError.appUnavailable }
     do { return (request, try await store.enqueue(request, readiness: readiness)) }
     catch SnipCLIAppReadinessError.unavailable { throw AppWentAway(request: request) }
+    catch SnipCLIRequestError.scopeChanged {
+      // An earlier attempt with this ID may have run, or may still run, in another library.
+      guard (try? await store.hasRecord(of: request.requestID)) == false else {
+        throw SnipSnapCLIError.outcomeUnknown(request.requestID)
+      }
+      throw SnipCLIRequestError.scopeChanged
+    }
   }
 
   private static func waitForReceipt<WaitClock: Clock<Duration>>(
@@ -334,7 +358,10 @@ enum SnipCLIService {
     }
     // Checked again because the app may have ended during the last wait.
     let appWentAway = !isAppRunning()
-    if appWentAway, try await store.withdraw(request.requestID) { throw AppWentAway(request: request) }
+    if try await store.withdraw(request) {
+      if appWentAway { throw AppWentAway(request: request) }
+      throw SnipSnapCLIError.appUnavailable
+    }
     let final = try await store.cancelPending(request.requestID, waitingFor: request)
     if case .completed(let receipt) = final {
       // A transition's result stays hidden until the app shows the library it belongs to.
@@ -349,18 +376,12 @@ enum SnipCLIService {
     if case .processing = final {
       throw SnipSnapCLIError.commandInProgress(request.requestID)
     }
-    // The app may have started on it, but the library that would show the result isn't active. A
-    // transition moves between libraries, so its own checks above decide.
-    var mayHaveRun = appWentAway
-    if !mayHaveRun, !request.action.allowsScopeTransition {
-      mayHaveRun = try await !store.withdraw(request.requestID)
-    }
-    if mayHaveRun { throw SnipSnapCLIError.outcomeUnknown(request.requestID) }
-    throw SnipSnapCLIError.appUnavailable
+    // It left the queue, so the app may have run it. The result is hidden, or was already cleared.
+    throw SnipSnapCLIError.outcomeUnknown(request.requestID)
   }
 
   static func status(_ id: UUID, store: SnipCLIRequestStore) async throws -> SnipCLIRequestState {
-    try await reportingBusyLock(as: .busyAfterSending(id)) {
+    try await reportingHiddenResult(of: id) {
       try await store.pruneAbandoned()
       let scope = try await store.activeScopeToken()
       let state = try await store.state(for: id)
