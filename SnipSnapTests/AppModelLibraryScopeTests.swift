@@ -248,6 +248,25 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testTurningSyncOnLogsWhyTheDeviceLibraryCannotBeRead() async {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let libraries = MacLibrarySelection(device: model)
+        let probe = MacDiagnosticRecorderProbe()
+        let settings = SyncedContentSettingsModel(
+            mode: .localOnly, enableAction: { .enabled }, diagnostics: probe.recorder)
+        settings.setEnableCompletionAction {
+            _ = try await libraries.reconcileCLI { throw SnipLibraryError.invalidStore }
+        }
+
+        await settings.enableICloudSync()
+
+        XCTAssertEqual(
+            probe.events.filter { $0.operation == "sync.enable" }.map(\.errorCode),
+            [diagnosticErrorCode(SnipLibraryError.invalidStore)])
+    }
+
+    @MainActor
     func testACommandLineErrorDoesNotReplaceARecoveryError() async {
         let probe = MacDiagnosticRecorderProbe()
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults(), diagnostics: probe.recorder)
