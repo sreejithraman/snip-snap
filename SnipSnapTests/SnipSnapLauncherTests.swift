@@ -28,11 +28,10 @@ final class SnipSnapLauncherTests: XCTestCase {
         var includesTheCopy = true
     }
 
-    override func tearDown() {
-        MainActor.assumeIsolated {
-            observers.forEach(DistributedNotificationCenter.default().removeObserver)
-            observers = []
-        }
+    @MainActor
+    override func tearDown() async throws {
+        observers.forEach(DistributedNotificationCenter.default().removeObserver)
+        observers = []
         try? FileManager.default.removeItem(at: rootURL)
     }
 
