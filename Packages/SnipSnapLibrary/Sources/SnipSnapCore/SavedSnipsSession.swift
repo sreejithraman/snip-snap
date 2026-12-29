@@ -314,11 +314,13 @@ public actor SavedSnipsSession {
     ) async throws -> SnipLibraryUpdate? {
         guard let pendingDeletion, pendingDeletion.token == token else { return nil }
         let result = try await undo(in: pendingDeletion.store, sortedBy: sortMode) { _ in
-            .restore(snips: pendingDeletion.snips)
+            .undoDelete(snips: pendingDeletion.snips)
         }
         // Sync may have brought the snips back already, which changes nothing but still ends Undo.
         self.pendingDeletion = nil
-        return result?.update
+        guard let result else { return nil }
+        if !result.didChange { await pruneAttachments(onlyIn: pendingDeletion.store, sortedBy: sortMode) }
+        return result.update
     }
 
     /// Nil when the library has moved to another store, where the original change was never made.

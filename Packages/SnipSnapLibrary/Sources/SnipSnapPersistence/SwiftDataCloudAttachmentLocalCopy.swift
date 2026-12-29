@@ -158,7 +158,11 @@ extension SwiftDataSnipLibrary {
     return (try? AttachmentFileIO.digest(at: url)) == expectedSHA256
   }
 
-  private func copyCloudAttachmentToDurableStorage(
+  static func durableCopyPath(attachmentID: UUID, fileName: String) -> String {
+    "\(attachmentID.uuidString)/\(URL(fileURLWithPath: fileName).lastPathComponent)"
+  }
+
+  func copyCloudAttachmentToDurableStorage(
     attachmentID: UUID,
     fileName: String,
     source: URL,
@@ -168,7 +172,7 @@ extension SwiftDataSnipLibrary {
   ) throws -> CloudAttachmentDurableCopy {
     let safeName = URL(fileURLWithPath: fileName).lastPathComponent
     guard !safeName.isEmpty else { throw SnipLibraryError.attachmentCopyFailed }
-    let relativePath = "\(attachmentID.uuidString)/\(safeName)"
+    let relativePath = Self.durableCopyPath(attachmentID: attachmentID, fileName: fileName)
     try DurableFile.createDirectory(attachmentRootURL)
     let destination = try Self.validatedChild(
       relativePath: relativePath,
@@ -221,7 +225,7 @@ extension SwiftDataSnipLibrary {
 
 /// A durable copy made for one save. Rolling back removes only what this copy created: the
 /// file, or the attachment directory when the copy created it.
-private enum CloudAttachmentDurableCopy {
+enum CloudAttachmentDurableCopy {
   /// The destination already held the verified bytes.
   case reused(relativePath: String)
   case created(relativePath: String, rollback: URL)

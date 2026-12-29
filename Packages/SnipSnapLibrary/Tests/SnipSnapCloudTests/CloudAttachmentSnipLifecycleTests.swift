@@ -176,7 +176,8 @@ extension CloudAttachmentTransferTests {
     let sent = try await creator.sync.sendPendingUntilSettled()
     XCTAssertTrue(sent.settled)
     let peer = try attachmentClient(
-      root: creator.root, storeURL: creator.root.appendingPathComponent("peer.store"),
+      root: creator.root, storeURL: creator.root.appendingPathComponent("peer/store"),
+      cacheRoot: creator.root.appendingPathComponent("peer-cache"),
       namespace: creator.namespace, server: creator.server, snipID: creator.snipID
     )
     try await peer.sync.fetchRemote()

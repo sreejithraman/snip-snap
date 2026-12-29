@@ -89,7 +89,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     }
   }
 
-  private struct PreparedAttachments {
+  struct PreparedAttachments {
     var attachments: [SnipAttachment]
     var createdDirectories: [URL]
   }
@@ -470,6 +470,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     var before: SnipLibrarySnapshot?
     let update = try change(
       sortedBy: sortMode,
+      keepsRemovedDownloads: true,
       decide: { state in
         let current = makeSnapshot(state: state, sortedBy: sortMode)
         before = current
@@ -489,8 +490,10 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// Reads the store, applies the command `decide` picks, and saves, all under one store lock.
   /// `afterSave` runs before the lock is released, and only when a command ran. The function it gets
   /// removes attachment files nothing uses, except those of the attachments it is given.
+  /// `keepsRemovedDownloads` keeps a removed snip's downloaded files here for Undo.
   private func change(
     sortedBy sortMode: SnipSortMode,
+    keepsRemovedDownloads: Bool = false,
     decide: (SnipLibraryState) throws -> SnipLibraryCommand?,
     afterSave: (SnipLibraryUpdate, (Set<UUID>) -> Void) -> Void = { _, _ in }
   ) throws -> SnipLibraryUpdate {
@@ -526,11 +529,18 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
         pruneAttachments: { retainedIDs, currentSnips in
           self.pruneAttachmentFiles(
             retaining: retainedIDs, snips: currentSnips, loaded: loaded, context: context)
+        },
+        prepareUndo: { deleted, currentSnips in
+          try self.renewingFiles(
+            of: deleted, in: currentSnips, context: context, createdFolders: &createdDirectories)
         }
       )
       for index in state.snips.indices where state.snips[index].origin == .agent {
         let snip = state.snips[index]
         state.snips[index].source = StoredSnipRecord.persistedSource(for: snip).decoded(origin: snip.origin)
+      }
+      if keepsRemovedDownloads {
+        createdDirectories += keepRemovedDownloads(from: loaded, to: state, context: context)
       }
       let hasNewRequestIDs = !state.seenRequestIDs.isSubset(of: loaded.rows.requestIDs)
       if state.snips != loaded.state.snips || state.lists != loaded.state.lists
@@ -626,7 +636,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     )
   }
 
-  private func prepareAttachments(
+  func prepareAttachments(
     _ sourceURLs: [URL],
     currentSnips: [Snip]
   ) throws -> PreparedAttachments {

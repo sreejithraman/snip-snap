@@ -220,6 +220,8 @@ public indirect enum SnipLibraryCommand: Sendable {
     )
     case delete(ids: Set<UUID>)
     case restore(snips: [Snip])
+    /// Restores deleted snips. Their files can come back with new IDs, since sync may be deleting the old ones.
+    case undoDelete(snips: [Snip])
     case merge(ids: Set<UUID>, now: Date)
     case setPinned(ids: Set<UUID>, pinned: Bool)
     case togglePinned(id: UUID)

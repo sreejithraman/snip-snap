@@ -47,6 +47,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
     try attachmentClient(
       root: client.root,
       storeURL: client.storeURL,
+      cacheRoot: client.cacheRoot,
       namespace: client.namespace,
       server: client.server,
       snipID: client.snipID
@@ -56,6 +57,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
   func attachmentClient(
     root: URL,
     storeURL: URL,
+    cacheRoot: URL? = nil,
     namespace: CloudSyncNamespace,
     server: FakeCloudServer,
     snipID: UUID
@@ -63,7 +65,8 @@ final class CloudAttachmentTransferTests: XCTestCase {
     attachmentClient(
       root: root,
       storeURL: storeURL,
-      library: try SwiftDataSnipLibrary(storeURL: storeURL),
+      cacheRoot: cacheRoot,
+      library: try SwiftDataSnipLibrary(storeURL: storeURL, attachmentCacheRootURL: cacheRoot),
       namespace: namespace,
       server: server,
       snipID: snipID
@@ -73,6 +76,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
   func attachmentClient(
     root: URL,
     storeURL: URL,
+    cacheRoot: URL? = nil,
     library: SwiftDataSnipLibrary,
     namespace: CloudSyncNamespace,
     server: FakeCloudServer,
@@ -87,6 +91,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
     return AttachmentClient(
       root: root,
       storeURL: storeURL,
+      cacheRoot: cacheRoot,
       namespace: namespace,
       server: server,
       snipID: snipID,
@@ -164,7 +169,7 @@ final class CloudAttachmentTransferTests: XCTestCase {
     )
   }
 
-  /// Puts the snip back as it was before its attachments changed: delete, then the undo's restore.
+  /// Puts the snip back as it was before its attachments changed: delete, then restore it.
   func restoreSnip(_ snip: Snip, in library: SwiftDataSnipLibrary) async throws {
     let current = try await library.checkedSnapshot(sortedBy: .manual)
     XCTAssertTrue(current.snips.contains { $0.id == snip.id }, "The snip must exist.")
@@ -311,6 +316,8 @@ final class CloudAttachmentTransferTests: XCTestCase {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let sources = try files.map { file in
       let url = root.appendingPathComponent(file.name)
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       try file.bytes.write(to: url)
       return url
     }
@@ -601,6 +608,8 @@ final class CloudAttachmentTransferTests: XCTestCase {
 struct AttachmentClient {
   let root: URL
   let storeURL: URL
+  /// Where downloads go. The apps keep them apart from the attachment root.
+  let cacheRoot: URL?
   let namespace: CloudSyncNamespace
   let server: FakeCloudServer
   let snipID: UUID
