@@ -285,7 +285,7 @@ extension SwiftDataSnipLibrary {
           recovery.batchID == batch.batchID,
           recovery.storageVersion == 1
         else { throw CloudFullStorageError.invalidBatchReplay }
-        try Self.insertFullRecoveryIfNeeded(recovery, rows: rows)
+        try Self.insertFullRecoveryIfNeeded(Self.storedFullRecovery(recovery), rows: rows)
       }
       for review in batch.recoveryReviews {
         try lock.check()
