@@ -90,6 +90,10 @@ A skip or a prior run against changed code is not proof of the current change.
   must resume the full fetch, while a new archive revision must start its own.
   Do not treat the broad `legacyBindingV1` label as proof: old builds also used
   it for corrupt canonical records.
+  When the bytes cannot be read, restore no accepted metadata and compare without
+  a base: a fetched record returns over a queued delete, a snip that is gone from
+  iCloud becomes a recovered snip, and content that differs goes to review. Hold
+  the record's saves, deletes, and file metadata until the archive is resolved.
 - **Cleanup:** the contract deletes only its unique test zone and checks that it
   is gone. A killed process cannot run cleanup, and an account change can block
   it. If cleanup fails, preserve the reported zone and account context. Confirm
