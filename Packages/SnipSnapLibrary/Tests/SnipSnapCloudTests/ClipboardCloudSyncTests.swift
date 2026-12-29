@@ -345,6 +345,9 @@ enum ClipboardSetAsideCrash: CaseIterable, Sendable {
         let id = CKRecord.ID(recordName: "manifest")
         let partial = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [id: CKError(.serverRecordChanged)]])
         #expect(CloudKitClipboardTransport.isConflict(partial, recordID: id))
+        let missing = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [id: CKError(.unknownItem)]])
+        #expect(CloudKitClipboardTransport.isConflict(missing, recordID: id), "The version's record is gone")
+        #expect(!CloudKitClipboardTransport.isConflict(missing, recordID: CKRecord.ID(recordName: "payload")))
         #expect(!CloudKitClipboardTransport.isConflict(CKError(.networkFailure), recordID: id))
     }
 

@@ -130,6 +130,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             DatabaseCall(name: "saveZone", kind: .small),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
             DatabaseCall(name: "modifyRecords", kind: .transfer),
+            DatabaseCall(name: "modifyRecords", kind: .transfer),
         ])
     }
 
@@ -208,7 +209,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
         }
 
         // The zone exists, so only the first save creates it.
-        XCTAssertEqual(log.calls, [read, saveZone, write, write, read, write, write])
+        XCTAssertEqual(log.calls, [read, saveZone] + firstPublication + [read] + firstPublication)
     }
 
     /// Every read fails with `code`. Each fetch reads as empty with no zone call, and the save after it
@@ -225,7 +226,7 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
             try await transport.save(oneEntry, cancellation: ClipboardCloudCancellation())
         }
 
-        let fetchThenSave = [read, saveZone, write, write]
+        let fetchThenSave = [read, saveZone] + firstPublication
         XCTAssertEqual(log.calls, fetchThenSave + fetchThenSave, file: file, line: line)
     }
 
@@ -235,6 +236,9 @@ final class CloudKitTransportCallBoundTests: XCTestCase {
     private var read: DatabaseCall { DatabaseCall(name: "record", kind: .transfer) }
     private var saveZone: DatabaseCall { DatabaseCall(name: "saveZone", kind: .small) }
     private var write: DatabaseCall { DatabaseCall(name: "modifyRecords", kind: .transfer) }
+
+    /// An empty manifest, the payload and the manifest that lists it.
+    private var firstPublication: [DatabaseCall] { [write, write, write] }
 
     private func assertEmpty(
         _ snapshot: ClipboardCloudSnapshot, file: StaticString = #filePath, line: UInt = #line
