@@ -52,6 +52,24 @@ final class SnipCLIDamagedReceiptTests: XCTestCase {
     await assertNothingRuns()
   }
 
+  func testRetryStopsWhileTheReceiptsFolderIsABrokenLink() async throws {
+    let request = try await finish(.createList(name: "Once"))
+    try replaceReceiptsWithBrokenLink()
+    do {
+      let state = try await store.enqueue(request)
+      XCTFail("An unreachable receipt must not read as missing, got \(state).")
+    } catch {}
+    await assertNothingRuns()
+  }
+
+  func testQueuedRequestDoesNotRunWhileTheReceiptsFolderIsABrokenLink() async throws {
+    let request = SnipCLIRequest(action: .createList(name: "Once"), scopeToken: "test")
+    _ = try await store.enqueue(request)
+    try write(SnipCLIReceipt(request: request, status: .success), for: request.requestID)
+    try replaceReceiptsWithBrokenLink()
+    await assertNothingRuns()
+  }
+
   func testUnreachableProcessingMarkerDoesNotReadAsMissing() async throws {
     let request = SnipCLIRequest(action: .createList(name: "Once"), scopeToken: "test")
     _ = try await store.enqueue(request)
@@ -74,6 +92,19 @@ final class SnipCLIDamagedReceiptTests: XCTestCase {
       XCTFail("Status must answer only for the requested ID, got \(state).")
     } catch is DecodingError {}
     XCTAssertTrue(FileManager.default.fileExists(atPath: url("Receipts", id).path))
+  }
+
+  func testStatusRefusesAnotherRequestsQueuedCommand() async throws {
+    let other = SnipCLIRequest(action: .createList(name: "Other"), scopeToken: "test")
+    _ = try await store.enqueue(other)
+    try await assertStatusRefuses(movingRecordOf: other, in: "Pending")
+  }
+
+  func testStatusRefusesAnotherRequestsStartedCommand() async throws {
+    let other = SnipCLIRequest(action: .createList(name: "Other"), scopeToken: "test")
+    _ = try await store.enqueue(other)
+    await store.processPending { _ in throw SnipCLIOutcomeUncertain() }
+    try await assertStatusRefuses(movingRecordOf: other, in: "Processing")
   }
 
   func testRequestDoesNotRunBesideAnotherRequestsReceipt() async throws {
@@ -159,6 +190,25 @@ final class SnipCLIDamagedReceiptTests: XCTestCase {
       ], message: Self.message)
     }
     return request
+  }
+
+  private func assertStatusRefuses(
+    movingRecordOf other: SnipCLIRequest, in folder: String
+  ) async throws {
+    let id = UUID()
+    try FileManager.default.moveItem(at: url(folder, other.requestID), to: url(folder, id))
+    do {
+      let state = try await SnipCLIService.status(id, store: store)
+      XCTFail("Status must answer only for the requested ID, got \(state).")
+    } catch is DecodingError {}
+  }
+
+  /// The folder's real contents move aside, as if its disk were gone.
+  private func replaceReceiptsWithBrokenLink() throws {
+    let receipts = root.appendingPathComponent("Agent/Commands/Receipts")
+    try FileManager.default.moveItem(at: receipts, to: root.appendingPathComponent("Receipts-aside"))
+    try FileManager.default.createSymbolicLink(
+      at: receipts, withDestinationURL: root.appendingPathComponent("Unavailable"))
   }
 
   private func assertNothingRuns() async {
