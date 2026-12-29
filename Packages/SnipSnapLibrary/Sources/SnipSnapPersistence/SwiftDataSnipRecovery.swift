@@ -105,8 +105,8 @@ extension SwiftDataSnipLibrary {
     guard let container, isAvailable else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
-    try copyFiles(ofPending: reviews, from: sourceRoot)
     let context = Self.makeContext(container: container)
+    try copyFiles(ofPending: reviews, from: sourceRoot, context: context)
     let rows = CloudFullBatchRows(context: context, namespaceKey: namespaceKey)
     for conflict in conflicts {
       try Self.insertConflictIfNeeded(conflict, rows: rows)
@@ -120,9 +120,16 @@ extension SwiftDataSnipLibrary {
   }
 
   /// A pending review can hold the only use of a file, which the library transfer then leaves behind.
-  private func copyFiles(ofPending reviews: [StoredSnipRecoveryReview], from sourceRoot: URL) throws {
+  /// Keeping both versions uses whatever file this library has for the same attachment, so a
+  /// different one stops the change.
+  private func copyFiles(
+    ofPending reviews: [StoredSnipRecoveryReview], from sourceRoot: URL, context: ModelContext
+  ) throws {
     // Without the folder there is nothing to copy, and the path checks below would throw.
     guard FileManager.default.fileExists(atPath: sourceRoot.path) else { return }
+    let storedPaths = Dictionary(
+      try context.fetch(FetchDescriptor<StoredAttachmentRecord>()).map { ($0.id, $0.relativePath) },
+      uniquingKeysWith: { first, _ in first })
     for review in reviews {
       guard case .snip(let item) = review.recovery, item.state == .pending else { continue }
       for attachment in item.recovered.attachments
@@ -132,12 +139,14 @@ extension SwiftDataSnipLibrary {
         guard FileManager.default.fileExists(atPath: source.path) else { continue }
         try DurableFile.createDirectory(attachmentRootURL)
         let destination = try attachmentURL(relativePath: attachment.relativePath)
-        if FileManager.default.fileExists(atPath: destination.path) {
-          guard try AttachmentFileIO.digest(at: destination) == AttachmentFileIO.digest(at: source) else {
+        let stored = try storedPaths[attachment.id].map { try attachmentURL(relativePath: $0) }
+        for existing in [destination, stored].compactMap({ $0 })
+        where FileManager.default.fileExists(atPath: existing.path) {
+          guard try AttachmentFileIO.digest(at: existing) == AttachmentFileIO.digest(at: source) else {
             throw SnipLibraryError.transferConflict(.attachmentIdentity(attachment.id))
           }
-          continue
         }
+        guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
         let directory = destination.deletingLastPathComponent()
         try DurableFile.createDirectory(directory)
         _ = try AttachmentFileIO.copyRegularFile(

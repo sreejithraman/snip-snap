@@ -68,7 +68,6 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
 
   func testTurningSyncBackOnAfterAResetKeepsAFileOnlyAPendingReviewUses() async throws {
     let change = try await syncOnAfterAReset()
-    defer { try? FileManager.default.removeItem(at: change.root) }
 
     try await change.swap()
     try await change.persistence.finishTransition()
@@ -82,7 +81,6 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
 
   func testTurningSyncBackOnAfterAResetFinishesWhenAPendingReviewsFileIsGone() async throws {
     let change = try await syncOnAfterAReset(sourceKeepsFiles: false)
-    defer { try? FileManager.default.removeItem(at: change.root) }
 
     try await change.swap()
     try await change.persistence.finishTransition()
@@ -93,7 +91,6 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
 
   func testRelaunchKeepsTheOldStoreWhileAPendingReviewsFileIsCutShort() async throws {
     let change = try await syncOnAfterAReset()
-    defer { try? FileManager.default.removeItem(at: change.root) }
     try await change.swap()
     try Data().write(to: change.newFile)
 
@@ -113,17 +110,20 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
   }
 
   func testTurningSyncBackOnAfterAResetReusesTheSameFileButRefusesAnother() async throws {
-    let same = try await syncOnAfterAReset(newStoreHas: Data("note".utf8))
-    defer { try? FileManager.default.removeItem(at: same.root) }
-    try await same.swap()
-    try await same.persistence.finishTransition()
+    // iCloud can already have the attachment, at the same path or at another.
+    for path in [nil, "restored/note.txt"] {
+      let same = try await syncOnAfterAReset(newStoreHas: Data("note".utf8), at: path)
+      try await same.swap()
+      try await same.persistence.finishTransition()
+      let kept = try await same.keepBoth(in: same.persistence)
+      XCTAssertEqual(kept, Data("note".utf8))
 
-    do {
-      let other = try await syncOnAfterAReset(newStoreHas: Data("else".utf8))
-      try? FileManager.default.removeItem(at: other.root)
-      XCTFail("The review must not end up with another file's contents.")
-    } catch let SnipLibraryError.transferConflict(conflict) {
-      guard case .attachmentIdentity = conflict else { return XCTFail("\(conflict)") }
+      do {
+        _ = try await syncOnAfterAReset(newStoreHas: Data("else".utf8), at: path)
+        XCTFail("The review must not end up with another file's contents.")
+      } catch let SnipLibraryError.transferConflict(conflict) {
+        guard case .attachmentIdentity = conflict else { return XCTFail("\(conflict)") }
+      }
     }
   }
 
@@ -151,9 +151,10 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
 
   /// Merges a library kept after a reset, whose pending review holds the only use of a file.
   private func syncOnAfterAReset(
-    sourceKeepsFiles: Bool = true, newStoreHas existing: Data? = nil
+    sourceKeepsFiles: Bool = true, newStoreHas existing: Data? = nil, at otherPath: String? = nil
   ) async throws -> ResetChange {
     let root = temporaryRoot()
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let persistence = try SwiftDataSyncModePersistence(rootURL: root)
     let old = namespace()
     try await persistence.seedEmptyActiveStore(namespace: old)
@@ -190,14 +191,20 @@ final class ManagedLibraryRecoveryTests: XCTestCase {
     let transition = try await persistence.beginTransition(to: .iCloudSync, namespace: new)
     let candidateStore = await persistence.store(id: transition.candidateStoreID)
     let candidate = try XCTUnwrap(candidateStore)
-    let newFile = SwiftDataSnipLibrary.attachmentRootURL(
+    let newFiles = SwiftDataSnipLibrary.attachmentRootURL(
       forStoreURL: root.appendingPathComponent(candidate.relativeRoot)
-        .appendingPathComponent("snips.store")
-    ).appendingPathComponent(attachment.relativePath)
+        .appendingPathComponent("snips.store"))
+    let newFile = newFiles.appendingPathComponent(attachment.relativePath)
     if let existing {
+      var stored = attachment
+      stored.relativePath = otherPath ?? attachment.relativePath
+      let file = newFiles.appendingPathComponent(stored.relativePath)
       try FileManager.default.createDirectory(
-        at: newFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try existing.write(to: newFile)
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try existing.write(to: file)
+      let snip = Snip(content: "From iCloud", origin: .quickEntry, attachments: [stored])
+      let library = try await persistence.libraryForTransition(storeID: candidate.id)
+      _ = try await library.perform(.restore(snips: [snip]), sortedBy: .manual)
     }
     let snapshot = try await persistence.sourceSnapshot(for: transition)
     _ = try await persistence.mergeCandidate(snapshot, for: transition)
