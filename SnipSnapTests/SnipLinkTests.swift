@@ -87,8 +87,14 @@ final class LinkPreviewStoreTests: XCTestCase {
         XCTAssertTrue(condition(), what)
     }
 
-    private func savedFiles() -> Int {
-        (try? FileManager.default.contentsOfDirectory(atPath: directory.path).count) ?? 0
+    private func savedFiles() -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    }
+
+    /// An atomic write first puts a temporary file in the same folder, which a new store can't read yet.
+    private func hasOneSavedPreview() -> Bool {
+        let files = savedFiles()
+        return files.count == 1 && files[0].hasSuffix(".json")
     }
 
     func testVisitsALinkOnceAndKeepsItsPreviewAcrossLaunches() async throws {
@@ -96,7 +102,7 @@ final class LinkPreviewStoreTests: XCTestCase {
         let first = store(site)
         first.request(link)
         first.request(link)
-        try await wait("the preview is saved") { first.previews[link] != nil && savedFiles() == 1 }
+        try await wait("the preview is saved") { first.previews[link] != nil && hasOneSavedPreview() }
 
         let second = store(site)
         second.request(link)
@@ -109,7 +115,7 @@ final class LinkPreviewStoreTests: XCTestCase {
         site.result = LinkPreview()
         let first = store(site)
         first.request(link)
-        try await wait("the result is saved") { savedFiles() == 1 }
+        try await wait("the result is saved") { hasOneSavedPreview() }
 
         let second = store(site)
         second.request(link)
@@ -133,18 +139,18 @@ final class LinkPreviewStoreTests: XCTestCase {
             return site.visits.count == 2
         }
         XCTAssertNil(store.previews[link])
-        XCTAssertEqual(savedFiles(), 0)
+        XCTAssertEqual(savedFiles(), [])
     }
 
     func testTurnedOffItVisitsNothingAndDeletesPreviews() async throws {
         let site = Site()
         let store = store(site)
         store.request(link)
-        try await wait("the preview is saved") { savedFiles() == 1 }
+        try await wait("the preview is saved") { hasOneSavedPreview() }
 
         store.isEnabled = false
         XCTAssertTrue(store.previews.isEmpty)
-        try await wait("the saved previews are deleted") { savedFiles() == 0 }
+        try await wait("the saved previews are deleted") { savedFiles().isEmpty }
         store.request(link)
         let relaunched = self.store(site)
         XCTAssertFalse(relaunched.isEnabled)
@@ -164,20 +170,20 @@ final class LinkPreviewStoreTests: XCTestCase {
         try await wait("the visit is told to stop") { site.cancelled == 1 }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(store.previews.isEmpty)
-        XCTAssertEqual(savedFiles(), 0)
+        XCTAssertEqual(savedFiles(), [])
     }
 
     func testTurningOffDeletesWithoutWaitingForASlowVisit() async throws {
         let site = Site()
         let store = store(site)
         store.request(link)
-        try await wait("the preview is saved") { savedFiles() == 1 }
+        try await wait("the preview is saved") { hasOneSavedPreview() }
         site.isSlow = true
         store.request(URL(string: "https://a.example/slow")!)
         try await wait("the slow visit starts") { site.holds.count == 1 }
 
         store.isEnabled = false
-        try await wait("the saved previews are deleted") { savedFiles() == 0 }
+        try await wait("the saved previews are deleted") { savedFiles().isEmpty }
         site.holds.removeFirst().resume()
     }
 
@@ -193,7 +199,7 @@ final class LinkPreviewStoreTests: XCTestCase {
         site.isSlow = false
         site.result = LinkPreview(title: "New")
         store.request(link)
-        try await wait("the new preview is saved") { store.previews[link]?.title == "New" && savedFiles() == 1 }
+        try await wait("the new preview is saved") { store.previews[link]?.title == "New" && hasOneSavedPreview() }
 
         site.result = LinkPreview(title: "Old")
         site.holds.removeFirst().resume()
@@ -207,11 +213,11 @@ final class LinkPreviewStoreTests: XCTestCase {
         let site = Site()
         let first = store(site)
         first.request(link)
-        try await wait("the preview is saved") { savedFiles() == 1 }
+        try await wait("the preview is saved") { hasOneSavedPreview() }
 
         defaults.set(false, forKey: "showsLinkPreviews")
         let second = store(site)
-        try await wait("the leftover preview is deleted") { savedFiles() == 0 }
+        try await wait("the leftover preview is deleted") { savedFiles().isEmpty }
         XCTAssertTrue(second.previews.isEmpty)
     }
 
