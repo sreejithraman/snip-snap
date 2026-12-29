@@ -107,6 +107,9 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
     private var uploaded: Set<String> = []
     private var zoneReady = false
     private var fetchedReferences: Set<String> = []
+    /// Names of payloads iCloud lost. Their clips are stored under new names, because a new zone holding
+    /// an old name would look like the old zone to a device that relies on that payload.
+    private var lostNames: Set<String> = []
     /// Whether iCloud may have taken a manifest this device got no answer for.
     private var manifestOutcomeUnknown = false
     /// The first record the next manifest relies on, by its version. A zone made again never has it,
@@ -143,7 +146,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
             return ClipboardCloudSnapshot()
         } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
             // The zone is gone, so the next save creates it again.
-            cache = [:]; uploaded = []; fetchedReferences = []; zoneReady = false; manifestOutcomeUnknown = false
+            cache = [:]; uploaded = []; fetchedReferences = []; lostNames = []; zoneReady = false; manifestOutcomeUnknown = false
             return ClipboardCloudSnapshot()
         }
         guard let asset = record["payload"] as? CKAsset, let url = asset.fileURL else { throw ClipboardCloudError.invalidPayload }
@@ -198,7 +201,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         let payloads = Set(snapshot.entries.values)
         cache = cache.filter { fetchedReferences.contains($0.key) || payloads.contains($0.value) }
         // The manifest's own name wins if an unpublished record holds the same bytes.
-        let recordNames = Dictionary(cache.map { ($0.value, $0.key) },
+        let recordNames = Dictionary(cache.filter { !lostNames.contains($0.key) }.map { ($0.value, $0.key) },
                                      uniquingKeysWith: { fetchedReferences.contains($0) ? $0 : $1 })
         var references: [UUID: ClipboardCloudPayloadReference] = [:]
         for (id, data) in snapshot.entries {
@@ -245,6 +248,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         // A later save deletes the rest.
         uploaded = published.union(obsolete.dropFirst(deleted.count))
         fetchedReferences = published
+        lostNames = []
     }
 
     /// Takes the names the current manifest lists. Payloads stored for a manifest that was never
@@ -254,6 +258,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
         cache = cache.filter { references.contains($0.key) || !fetchedReferences.contains($0.key) }
         uploaded.formUnion(references)
         fetchedReferences = references
+        lostNames.subtract(references)
         manifestOutcomeUnknown = false
     }
 
@@ -275,6 +280,7 @@ package actor CloudKitClipboardTransport: ClipboardCloudTransport {
                 case .failure?, nil:
                     uploaded.remove(id.recordName)
                     fetchedReferences.remove(id.recordName)
+                    lostNames.insert(id.recordName)
                 }
             }
         }
