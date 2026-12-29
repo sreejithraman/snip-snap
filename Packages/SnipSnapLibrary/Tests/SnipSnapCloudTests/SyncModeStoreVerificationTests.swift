@@ -323,7 +323,10 @@ final class SyncModeStoreVerificationTests: XCTestCase {
         let lifecycle = try await lifecycleAfterAFailedLaunch(change)
         try await assertOldStoreReads(change)
 
-        _ = try await lifecycle.activeLibrary()
+        do {
+            _ = try await lifecycle.activeLibrary()
+            XCTFail("The damaged library must not open.")
+        } catch SnipLibraryError.invalidStore {}
         try await assertOldStoreReads(change)
         _ = try? await lifecycle.retrySynchronization()
         try await assertOldStoreReads(change)
