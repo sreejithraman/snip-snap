@@ -659,6 +659,26 @@ final class CloudCorruptShadowRecoveryTests: XCTestCase {
     }
   }
 
+  /// An older build could also set the edit aside after accepting it, and accept it once more.
+  func testAQueuedDeleteLosesToAnEditThatOneOfTwoReadableArchivesHolds() async throws {
+    let fixture = try await Fixture()
+    defer { fixture.remove() }
+    let archive = try await fixture.removeLocalAndArchive(.snip, explicitDelete: true)
+    try await fixture.changeServer(archive)
+    try await fixture.acceptServerVersion(archive.identity)
+    let stored = try await fixture.stored()
+    let edit = try XCTUnwrap(stored.readyEntities.first { $0.reference == archive.reference })
+    try await fixture.library.quarantineCorruptCloudEntities(
+      namespaceKey: fixture.namespace.namespaceKey, values: [edit])
+    try await fixture.acceptServerVersion(archive.identity)
+    try await fixture.recover()
+
+    let local = try await fixture.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(local.snips.first { $0.id == archive.reference.domainID }?.content, "changed remotely")
+    let remote = await fixture.server.fullSnapshot(for: CloudFullSyncPersistence.recordID(archive.identity))
+    XCTAssertNotNil(remote)
+  }
+
   /// The bytes hold a record, but not one this item can use.
   func testARecordWithUnusableContentRecoversOnTheFirstTry() async throws {
     for kind: CloudEntityKind in [.snip, .list] {
