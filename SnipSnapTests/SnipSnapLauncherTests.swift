@@ -16,7 +16,8 @@ final class SnipSnapLauncherTests: XCTestCase {
 
         init(rootURL: URL) {
             guard case .locked(let lock) = OpenLibraryLock.attempt(rootURL: rootURL) else {
-                return XCTFail("The library is free")
+                XCTFail("The library is free")
+                return
             }
             self.lock = lock
         }
@@ -159,7 +160,7 @@ final class SnipSnapLauncherTests: XCTestCase {
         let store = SnipCLIRequestStore(rootURL: rootURL)
         let instance = instance(pid: 123)
         Task.detached {
-            try await store.beginAppSession(instance)
+            do { try await store.beginAppSession(instance) } catch { XCTFail("\(error)") }
             recorded.fulfill()
         }
         wait(for: [recorded], timeout: 10)
