@@ -139,6 +139,8 @@ enum SnipSnapLauncher {
     }
 
     private static func explainNoAnswer() {
+        // Without this, VoiceOver can't read the message and quitting doesn't close it.
+        NSApplication.shared.finishLaunching()
         NSApplication.shared.activate()
         let alert = NSAlert()
         alert.messageText = String(localized: "Snip Snap is already open but isn’t responding")
@@ -146,6 +148,8 @@ enum SnipSnapLauncher {
             localized: "Wait a moment and try again. If that doesn’t help, force quit it, then open Snip Snap again."
         )
         alert.addButton(withTitle: String(localized: "OK"))
+        // An app opened in the background would show it behind the front app's windows.
+        alert.window.level = .floating
         alert.runModal()
     }
 }
