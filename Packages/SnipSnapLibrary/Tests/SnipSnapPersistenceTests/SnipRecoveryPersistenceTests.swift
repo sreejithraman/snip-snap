@@ -1,5 +1,6 @@
 import Foundation
 import SnipSnapTestSupport
+import SwiftData
 import XCTest
 
 @testable import SnipSnapCore
@@ -203,6 +204,69 @@ final class SnipRecoveryPersistenceTests: XCTestCase {
     )
     XCTAssertTrue(recoveryAfterResolution.pendingSnips.isEmpty)
     XCTAssertTrue(cloudAfterResolution.conflicts.isEmpty)
+  }
+
+  /// A pinned snip can't be Done, so keeping the waiting Done version has to unpin it.
+  func testKeepCurrentKeepsAWaitingDoneVersionOfAPinnedSnip() async throws {
+    let location = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: location.root) }
+    let scope = SnipRecoveryScope("private|account-a|generation-a")
+    let recovered = Snip(content: "Shared", origin: .quickEntry)
+    do {
+      let store = try SwiftDataSnipLibrary(storeURL: location.store)
+      let seed = Snip(content: "Shared", origin: .quickEntry)
+      _ = try await store.perform(.restore(snips: [seed]), sortedBy: .manual)
+      let pinned = try await store.perform(.setPinned(ids: [seed.id], pinned: true), sortedBy: .manual)
+      let current = try XCTUnwrap(pinned.snapshot.snips.first)
+      XCTAssertTrue(current.isPinned)
+      let reference = CloudEntityReference(kind: .snip, domainID: current.id)
+      let review = RecoveredSnip(
+        id: recovered.id, currentSnipID: current.id, recovered: recovered, conflictingFields: [.done])
+      try await store.testStoreCloudConflict(
+        namespaceKey: CloudSyncNamespaceKey(rawValue: scope.rawValue), key: "waiting-done",
+        reference: reference, payload: Data("wire".utf8), recovery: .snip(review))
+
+      var incoming = current
+      incoming.pinnedAt = nil
+      incoming.isDone = true
+      incoming.doneAt = Date(timeIntervalSince1970: 30)
+      incoming.listID = UUID()
+      let context = try makeContext(location.store)
+      context.insert(StoredCloudEntityRecord(
+        namespaceKey: scope.rawValue,
+        value: CloudAcceptedEntityInput(
+          reference: reference,
+          identity: CloudTextStorageIdentity(
+            zoneName: "SnipSnap", ownerName: "owner", recordName: "waiting"),
+          schemaVersion: 1, acceptedData: Data(), presenceData: Data(), shadowData: Data(),
+          systemFields: Data(), dependencyListID: incoming.listID),
+        isDeferred: true,
+        deferredMutationData: try JSONEncoder().encode(CloudDeferredLocalMutation(
+          precondition: .exactSnip(CloudLocalSnipMutation(current)),
+          mutation: .upsertSnip(CloudLocalSnipMutation(incoming))))))
+      try context.save()
+    }
+
+    let reopened = try SwiftDataSnipLibrary(storeURL: location.store)
+    _ = try await reopened.resolveRecovery(recovered.id, in: scope, choice: .keepCurrent)
+    let resolved = try await reopened.checkedSnapshot(sortedBy: .manual)
+    let snip = try XCTUnwrap(resolved.snips.first)
+    XCTAssertTrue(snip.isDone)
+    XCTAssertFalse(snip.isPinned)
+    XCTAssertEqual(snip.doneAt, Date(timeIntervalSince1970: 30))
+    let row = try XCTUnwrap(makeContext(location.store).fetch(FetchDescriptor<StoredCloudEntityRecord>()).first)
+    let waiting = try JSONDecoder().decode(
+      CloudDeferredLocalMutation.self, from: XCTUnwrap(row.deferredMutationData))
+    guard case .upsertSnip(let change) = waiting.mutation else { return XCTFail("Expected the waiting change") }
+    XCTAssertTrue(change.isDone)
+  }
+
+  private func makeContext(_ storeURL: URL) throws -> ModelContext {
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
+    return ModelContext(try ModelContainer(
+      for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
+      configurations: [ModelConfiguration(
+        "SnipSnapLocal", schema: schema, url: storeURL, cloudKitDatabase: .none)]))
   }
 
   func testKeepBothPromotesOnceAndKeepsRecoveredBadgeLinkAndFieldProvenance() async throws {

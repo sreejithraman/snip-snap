@@ -149,15 +149,25 @@ public struct SnipRecoverySnapshot: Equatable, Sendable {
   public let pendingSnips: [RecoveredSnip]
   public let promotedSnips: [RecoveredSnip]
   public let pendingLists: [RecoveredListEdit]
+  /// The versions of reviewed snips that replace the ones in the library once their list arrives.
+  public let waitingSnips: [Snip]
 
   public init(
     pendingSnips: [RecoveredSnip] = [],
     promotedSnips: [RecoveredSnip] = [],
-    pendingLists: [RecoveredListEdit] = []
+    pendingLists: [RecoveredListEdit] = [],
+    waitingSnips: [Snip] = []
   ) {
     self.pendingSnips = pendingSnips
     self.promotedSnips = promotedSnips
     self.pendingLists = pendingLists
+    self.waitingSnips = waitingSnips
+  }
+
+  /// The version that Keep Current keeps.
+  public func currentSnip(for recovery: RecoveredSnip, in snips: [Snip]) -> Snip? {
+    waitingSnips.first { $0.id == recovery.currentSnipID }
+      ?? snips.first { $0.id == recovery.currentSnipID }
   }
 
   public var needsAttentionCount: Int {

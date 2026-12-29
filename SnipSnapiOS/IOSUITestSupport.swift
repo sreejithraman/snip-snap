@@ -271,6 +271,15 @@ actor RecoveryUITestSnipLibrary: SnipLibrary {
     func resolveRecovery(
         _ id: UUID,
         in scope: SnipRecoveryScope,
+        choice: SnipRecoveryChoice,
+        expectation: SnipRecoveryExpectation?
+    ) throws -> SnipLibrarySnapshot {
+        return try resolveRecovery(id, in: scope, choice: choice)
+    }
+
+    func resolveRecovery(
+        _ id: UUID,
+        in scope: SnipRecoveryScope,
         choice: SnipRecoveryChoice
     ) throws -> SnipLibrarySnapshot {
         if let pending = recovery.pendingSnips.first(where: { $0.id == id }) {
