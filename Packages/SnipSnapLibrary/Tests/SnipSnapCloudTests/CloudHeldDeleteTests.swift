@@ -353,6 +353,8 @@ extension CloudAttachmentTransferTests {
     let received = try await library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(received.snips.map(\.id), [creator.snipID])
 
+    // Turning sync on downloads the file, so remove it to leave the only copy in iCloud.
+    for file in received.attachmentURLs.values { try FileManager.default.removeItem(at: file) }
     _ = try await startDelete(on: creator, library: library)
     _ = try await lifecycle.retrySynchronization()
     await assertNothingDeleted(creator)
