@@ -326,6 +326,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
     retirementMarkers = StoreRetirementMarkers(storeURL: storeURL)
     container = nil
     reuse = nil
+    heldDeletes = HeldCloudDeletes()
     isAvailable = false
     checksCloudEnrollment = true
     afterMutationBeforeSave = {}
