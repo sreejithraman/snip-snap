@@ -128,6 +128,7 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
         recordSendGate: { [weak self] in
           guard let self else { throw CloudRecordWorkError.replaced }
           try await self.requireCurrent(context)
+          try await library.requireSyncableRows()
         }
       )
     }

@@ -101,7 +101,7 @@ extension CloudFullSyncPersistence {
   package func dormantAcceptedBaseTransferPayload() async throws -> Data {
     let stored = try await library.cloudFullStorageSnapshot(
       namespaceKey: namespaceKey, forTurningSyncOff: true)
-    let prior = try await library.dormantCloudBases()
+    let prior = try await library.dormantCloudBases(replacedNamespaceKey: namespaceKey)
     let attachmentsBySnip = try await sharedAttachmentsBySnip()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
@@ -198,7 +198,32 @@ extension CloudFullSyncPersistence {
     for index in adjustedLists.indices.reversed() {
       let local = adjustedLists[index]
       let reference = CloudEntityReference(kind: .list, domainID: local.id)
-      guard let base = bases[reference] else { continue }
+      guard let base = bases[reference] else {
+        guard let server = accepted[reference] else { continue }
+        let serverFields = try Self.listFields(Self.listRecord(server))
+        let localFields = Self.listFields(local, updatedAt: serverFields.updatedAt)
+        adjustedLists[index] = Self.localList(serverFields)
+        replacingLists.insert(local.id)
+        let differing = CloudThreeWayMerge.differingFields(local: localFields, server: serverFields)
+        if !differing.isEmpty {
+          let payload = CloudListConflictPayload(
+            fields: differing, local: localFields, server: serverFields)
+          let key = CloudConflictKey.make(
+            namespaceKey: namespaceKey,
+            recordID: Self.recordID(server.identity),
+            ancestorSystemFields: try encoder.encode(localFields),
+            serverSystemFields: server.systemFields
+          )
+          conflicts.append(CloudConflictInput(
+            key: key,
+            reference: reference,
+            format: .listMergeV1,
+            payload: try encoder.encode(payload),
+            recovery: .list(Self.recoveredList(payload, key: key))
+          ))
+        }
+        continue
+      }
       guard let server = accepted[reference], server.identity == base.identity else {
         let baseFields = try Self.listFields(Self.listRecord(base))
         let localFields = Self.listFields(local, updatedAt: baseFields.updatedAt)
@@ -260,7 +285,24 @@ extension CloudFullSyncPersistence {
           payload: ICloudSyncRecoveryPayload(sourceID: local.id, deletedListID: deletedListID)
         ))
       }
-      guard let base = bases[reference] else { continue }
+      guard let base = bases[reference] else {
+        // With no base, nothing says which side changed, so a snip that differs keeps both.
+        guard let server = accepted[reference] else { continue }
+        let serverRecord = try Self.snipRecord(server)
+        let serverFields = try Self.snipFields(serverRecord)
+        let localFields = Self.snipFields(local, accepted: serverRecord)
+        if !CloudThreeWayMerge.differingFields(local: localFields, server: serverFields).isEmpty {
+          adjustedSnips.append(Self.recovered(
+            local,
+            id: SnipLibraryTransferPlanner.derivedUUID(transitionID: transitionID, sourceID: local.id),
+            listID: adjustedLists.contains(where: { $0.id == local.listID })
+              ? local.listID : SnipList.inbox.id
+          ))
+        }
+        adjustedSnips[index] = Self.snip(serverFields, attachments: local.attachments)
+        replacingSnips.insert(local.id)
+        continue
+      }
       guard let server = accepted[reference], server.identity == base.identity else {
         let baseRecord = try Self.snipRecord(base)
         let baseFields = try Self.snipFields(baseRecord)

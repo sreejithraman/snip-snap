@@ -78,7 +78,6 @@ final class CloudAcceptedRowReadTests: XCTestCase {
       ("newer deferred change",
         "UPDATE \(Self.table) SET ZDEFERREDMUTATIONDATA = CAST('{\"storageVersion\":2}' AS BLOB) \(first)",
         false),
-      ("missing table", "DROP TABLE \(Self.table)", false),
     ]
     // An open library may answer from values it already holds. A fresh one has to read the row.
     for (damage, reopens) in cases.flatMap({ [($0, false), ($0, true)] }) {
@@ -176,6 +175,15 @@ final class CloudAcceptedRowReadTests: XCTestCase {
     XCTAssertEqual(next, fallback)
     XCTAssertEqual(nextUses, 0, "The next read must use a new reader")
     XCTAssertEqual(events.all.count, 1)
+  }
+
+  func testAStoreThatCannotBeCheckedIsRefused() async throws {
+    let events = EventLog()
+    let library = try await makeLibrary(seed: 5, diagnostics: events.recorder)
+    try StoreSQL.run(["DROP TABLE \(Self.table)"], on: storeURL)
+    let read = await result { try await library.cloudFullStorageSnapshot(namespaceKey: self.account) }
+    XCTAssertThrowsError(try read.get()) { XCTAssertEqual($0 as? SnipLibraryError, .storeUnavailable) }
+    XCTAssertEqual(events.all.map(\.operation), ["library.row_check"])
   }
 
   func testEveryReadGoesToTheStore() async throws {

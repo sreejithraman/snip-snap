@@ -305,7 +305,7 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
       reader = nil
       diagnostics.record(
         .failure(operation: "library.fast_read", error: error, visibility: .background))
-      if (try? StoredLibraryReader(container: container).rowDamage()) == .missingID {
+      if case .missingID? = try? StoredLibraryReader(container: container).rowDamage() {
         throw SnipLibraryError.invalidStore
       }
       return try load(context: makeContext(container: container), seenRequestIDs: seenRequestIDs)

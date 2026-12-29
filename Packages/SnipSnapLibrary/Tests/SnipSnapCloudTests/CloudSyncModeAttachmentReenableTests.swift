@@ -297,7 +297,9 @@ extension ICloudSyncModeCoordinatorTests {
         let storeURL = await fixture.peer.storeFileURL(source)
         try await table.addRowIfEmpty(
             to: library, at: storeURL, namespaceKey: fixture.namespace.namespaceKey, snipID: snip.id)
-        try StoreSQL.duplicateFirstRow(of: table.rawValue, on: storeURL)
+        let domainID = snip.id.uuidString.replacingOccurrences(of: "-", with: "")
+        try StoreSQL.duplicateFirstRow(
+            of: table.rawValue, where: table == .entity ? "ZDOMAINID = x'\(domainID)'" : "1", on: storeURL)
         if rowsDisagree {
             let column = table == .entity ? "ZACCEPTEDDATA" : "ZPAYLOAD"
             try StoreSQL.run([
@@ -350,6 +352,149 @@ extension ICloudSyncModeCoordinatorTests {
         try await fixture.sync(fixture.first)
         let synced = try await fixture.first.activeLibrary().checkedSnapshot(sortedBy: .manual)
         XCTAssertEqual(synced.snips.map(\.content).sorted(), expected)
+    }
+
+    /// The base kept from the first time sync was off is older than the change synced since.
+    func testARevertedEditSurvivesDamageTheSecondTimeSyncIsTurnedOff() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        let mode = fixture.mode(for: fixture.peer)
+        _ = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        _ = try await mode.enableOrRetry()
+        try await fixture.sync(fixture.peer)
+        try await edit(snip.id, to: "changed", on: fixture.peer)
+        try await fixture.sync(fixture.peer)
+
+        try await repeatRow(of: .entity, rowsDisagree: true, for: snip, fixture: fixture)
+        let off = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(off.state, .off)
+        try await edit(snip.id, to: snip.content, on: fixture.peer)
+        _ = try await mode.enableOrRetry()
+
+        let synced = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(synced.snips.map(\.content).sorted(), ["changed", snip.content])
+    }
+
+    func testAListRenamedWhileSyncIsOffSurvivesDamage() async throws {
+        let missing = { (table: SyncTable, column: String, condition: String) in
+            "UPDATE \(table.rawValue) SET \(column) = NULL WHERE \(condition)"
+        }
+        for damage in ["another record", "the list", "a value of the list", "another table"] {
+            let root = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = try AttachmentReenableFixture(root: root)
+            let snip = try await fixture.publishInitialSnip()
+            let created = try await fixture.first.activeLibrary().perform(
+                .createList(name: "Work", systemImage: "folder", color: nil), sortedBy: .manual)
+            guard case .listCreated(let list) = created.outcome else { return XCTFail("No list") }
+            try await fixture.sync(fixture.first)
+            try await fixture.sync(fixture.peer)
+            let listRow = "ZDOMAINID = x'\(list.id.uuidString.replacingOccurrences(of: "-", with: ""))'"
+            let storeURL = await fixture.peer.storeFileURL(try await fixture.peer.snapshot().activeStore)
+            let entity = SyncTable.entity.rawValue
+            switch damage {
+            case "another record":
+                try await repeatRow(of: .entity, rowsDisagree: true, for: snip, fixture: fixture)
+            case "the list":
+                try StoreSQL.duplicateFirstRow(of: entity, where: listRow, on: storeURL)
+                try StoreSQL.run([
+                    "UPDATE \(entity) SET ZACCEPTEDDATA = x'7B' WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(entity))"
+                ], on: storeURL)
+            case "a value of the list":
+                try StoreSQL.run([missing(.entity, "ZRECORDNAME", listRow)], on: storeURL)
+            default:
+                try StoreSQL.run([missing(.publication, "ZFILENAME", "1")], on: storeURL)
+            }
+
+            let mode = fixture.mode(for: fixture.peer)
+            let off = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+            XCTAssertEqual(off.state, .off, damage)
+            _ = try await fixture.peer.activeLibrary().perform(
+                .updateList(id: list.id, name: "Renamed", systemImage: "folder"), sortedBy: .manual)
+            _ = try await mode.enableOrRetry()
+
+            let library = try await fixture.peer.activeLibrary()
+            let lists = try await library.checkedSnapshot(sortedBy: .manual).lists
+            let store = try await fixture.peer.libraryForTransition(
+                storeID: try await fixture.peer.snapshot().activeStore.id)
+            let reviews = try await store.recoverySnapshot(
+                in: SnipRecoveryScope(fixture.namespace.namespaceKey.rawValue)).pendingLists
+            let shown = lists.first { $0.id == list.id }?.name
+            if damage.hasSuffix("the list") {
+                // Nothing says which name is newer, so the user chooses.
+                XCTAssertEqual(shown, "Work", damage)
+                XCTAssertEqual(reviews.map(\.recovered.name), ["Renamed"], damage)
+            } else {
+                XCTAssertEqual(shown, "Renamed", damage)
+                XCTAssertEqual(reviews, [], damage)
+            }
+            print("List rename checked: \(damage)")
+        }
+    }
+
+    /// A review can hold the only copy of an edit, so it must be settled before sync is turned off.
+    func testAPendingReviewSurvivesDamageAndCanStillBeSettled() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try AttachmentReenableFixture(root: root)
+        let snip = try await fixture.publishInitialSnip()
+        try await fixture.sync(fixture.peer)
+        try await edit(snip.id, to: "from the first device", on: fixture.first)
+        try await fixture.sync(fixture.first)
+        try await edit(snip.id, to: "from the peer", on: fixture.peer)
+        let fetch = CloudFullSyncCoordinator(
+            store: try await fixture.cloudStore(for: fixture.peer), transport: fixture.transport())
+        _ = try await fetch.fetchRemote()
+        let active = try await fixture.peer.snapshot().activeStore
+        let library = try await fixture.peer.libraryForTransition(storeID: active.id)
+        let storeURL = await fixture.peer.storeFileURL(active)
+        let scope = SnipRecoveryScope(fixture.namespace.namespaceKey.rawValue)
+        let pending = try await library.recoverySnapshot(in: scope).pendingSnips
+        XCTAssertEqual(pending.count, 1)
+        let review = try XCTUnwrap(pending.first)
+        let mode = fixture.mode(for: fixture.peer)
+
+        let table = SyncTable.recovery.rawValue
+        for column in ["ZID", "ZNAMESPACEKEY", "ZEVENTKEY"] {
+            let row = "Z_PK = (SELECT MIN(Z_PK) FROM \(table) WHERE ZEVENTKEY LIKE '%\(review.id.uuidString.lowercased())')"
+            let key = try XCTUnwrap(StoreDump.strings(storeURL, "SELECT Z_PK FROM \(table) WHERE \(row)").first)
+            let value = try XCTUnwrap(StoreDump.strings(
+                storeURL, "SELECT quote(\(column)) FROM \(table) WHERE Z_PK = \(key)").first)
+            try StoreSQL.run(["UPDATE \(table) SET \(column) = NULL WHERE Z_PK = \(key)"], on: storeURL)
+            let rows = try StoreDump.lines(storeURL)
+            do {
+                _ = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+                XCTFail("\(column): the review would be lost")
+            } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(column): \(error)") }
+            XCTAssertEqual(try StoreDump.lines(storeURL), rows, column)
+            try StoreSQL.run(["UPDATE \(table) SET \(column) = \(value) WHERE Z_PK = \(key)"], on: storeURL)
+            print("Hidden review kept: \(column)")
+        }
+
+        for damaged in [SyncTable.recovery, .conflict, .engine] {
+            try await repeatRow(of: damaged, rowsDisagree: false, for: snip, fixture: fixture)
+        }
+        let repeated = try await library.recoverySnapshot(in: scope)
+        XCTAssertEqual(repeated.pendingSnips, [review])
+        _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
+        let settled = try await library.recoverySnapshot(in: scope)
+        XCTAssertEqual(settled.needsAttentionCount, 0)
+        XCTAssertEqual(settled.promotedSnips.count, 1)
+        XCTAssertEqual(try StoreDump.strings(
+            storeURL, "SELECT COUNT(*) FROM \(SyncTable.conflict.rawValue)"), ["0"])
+
+        let off = try await mode.optOut(.useCurrentCacheAfterStaleDataWarning)
+        XCTAssertEqual(off.state, .off)
+        let kept = try await fixture.peer.activeLibrary().checkedSnapshot(sortedBy: .manual)
+        XCTAssertEqual(kept.snips.map(\.content).sorted(), ["from the first device", "from the peer"])
+    }
+
+    private func edit(_ id: UUID, to content: String, on client: SwiftDataSyncModePersistence) async throws {
+        _ = try await client.activeLibrary().perform(.update(
+            id: id, content: content, attachmentURLs: nil, expectedUpdatedAt: nil, now: Date()
+        ), sortedBy: .manual)
     }
 
     func testOptOutStopsWhenADamagedRowsFileCannotBeDownloaded() async throws {

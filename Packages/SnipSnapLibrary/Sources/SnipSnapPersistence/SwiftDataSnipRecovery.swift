@@ -226,21 +226,24 @@ extension SwiftDataSnipLibrary {
     do {
       let lock = try SnipStoreFileLock(url: lockURL)
       defer { withExtendedLifetime(lock) {} }
-      let context = try syncContext(container: container)
-      guard let event = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>())
-        .first(where: {
-          $0.namespaceKey == scope.rawValue && $0.eventKey == Self.recoveryEventKey(id)
-        })
-      else { throw SnipLibraryError.recoveryNotFound }
+      // Turning sync off waits for this choice, so damage elsewhere in the sync tables can't stop it.
+      let context = try libraryContext(container: container)
+      let events = try context.fetch(FetchDescriptor<StoredCloudRecoveryEvent>()).filter {
+        $0.namespaceKey == scope.rawValue && $0.eventKey == Self.recoveryEventKey(id)
+      }
+      guard let event = events.first else { throw SnipLibraryError.recoveryNotFound }
+      guard events.allSatisfy({ $0.payload == event.payload }) else { throw SnipLibraryError.invalidStore }
       let review = try Self.recoveryReview(from: event)
       guard review.recovery.id == id else { throw SnipLibraryError.recoveryChanged }
       let conflictID = StoredCloudFullConflict.key(
         namespaceKey: scope.rawValue,
         conflictKey: review.conflictKey
       )
-      guard let conflict = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
-        .first(where: { $0.id == conflictID })
-      else { throw SnipLibraryError.recoveryChanged }
+      let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
+        .filter { $0.id == conflictID }
+      guard let conflict = conflicts.first else { throw SnipLibraryError.recoveryChanged }
+      guard conflicts.allSatisfy({ $0.kind == conflict.kind && $0.domainID == conflict.domainID })
+      else { throw SnipLibraryError.invalidStore }
 
       let loaded = try Self.load(context: context, seenRequestIDs: seenRequestIDs)
       var state = loaded.state
@@ -279,16 +282,17 @@ extension SwiftDataSnipLibrary {
 
       try Self.validate(state)
       try Self.applyChanges(from: loaded, to: state, context: context)
-      context.delete(conflict)
+      for conflict in conflicts { context.delete(conflict) }
       if let promotedReview {
-        event.payload = try Self.recoveryReviewData(
+        let payload = try Self.recoveryReviewData(
           StoredSnipRecoveryReview(
             conflictKey: review.conflictKey,
             recovery: .snip(promotedReview)
           )
         )
+        for event in events { event.payload = payload }
       } else {
-        context.delete(event)
+        for event in events { context.delete(event) }
       }
       try afterMutationBeforeSave()
       try lock.check()
@@ -410,6 +414,7 @@ extension SwiftDataSnipLibrary {
         $0.namespaceKey == namespaceKey && $0.eventKey.hasPrefix(recoveryReviewPrefix)
       }
       .map(recoveryReview(from:))
+      .reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
   }
 
   /// Keeping both versions of a conflict adds the recovered snip, whose files the current snip

@@ -616,6 +616,7 @@ actor LifecycleAutomaticTransportProbe: CloudRecordTransport,
 
   func onNextWorkCompletion(_ action: @escaping @Sendable () -> Void) { workCompleted = action }
   func authorizeSend() async throws { try await sendGate?() }
+  func hasSendGate() -> Bool { sendGate != nil }
   func reset() { recorded.append("reset"); mailbox.reset() }
   private func didCompleteWork() { workCompleted?(); workCompleted = nil }
   func enqueue(_ batch: CloudSyncBatch) {

@@ -147,8 +147,8 @@ extension SwiftDataSnipLibrary {
     try save(context)
   }
 
-  /// Turning sync off also reads a store whose sync rows are damaged. If a value is missing there,
-  /// the accepted records are left out, because Core Data can crash while reading them.
+  /// Turning sync off also reads a store whose sync rows are damaged. Accepted records without a
+  /// required value are left out, because Core Data can crash while reading them.
   package func cloudFullStorageSnapshot(
     namespaceKey: CloudSyncNamespaceKey, forTurningSyncOff: Bool = false
   ) throws -> CloudFullStorageSnapshot {
@@ -160,8 +160,10 @@ extension SwiftDataSnipLibrary {
     let source: (context: ModelContext, damage: StoredRowDamage?) = try forTurningSyncOff
       ? copyContext(container: container) : (syncContext(container: container), nil)
     let context = source.context
-    let entities = source.damage == .missingValue
-      ? [] : try acceptedEntities(namespaceKey: namespaceKey, container: container)
+    let entities = try source.damage == .missingValue
+      ? StoredLibraryReader(container: container)
+        .acceptedEntities(namespaceKey: namespaceKey, skippingIncomplete: true)
+      : acceptedEntities(namespaceKey: namespaceKey, container: container)
     let conflicts = try context.fetch(FetchDescriptor<StoredCloudFullConflict>())
       .filter { $0.namespaceKey == namespaceKey }
       .map { record -> CloudStoredConflict in
@@ -467,13 +469,19 @@ extension SwiftDataSnipLibrary {
     try save(context)
   }
 
-  package func dormantCloudBases() throws -> [CloudDormantBase] {
+  /// Bases kept from earlier times sync was turned off. Those of `replacedNamespaceKey` are older
+  /// than its accepted records, so a damaged store leaves them out: used in place of a record that
+  /// can't be trusted, one would undo a later change.
+  package func dormantCloudBases(
+    replacedNamespaceKey: CloudSyncNamespaceKey? = nil
+  ) throws -> [CloudDormantBase] {
     guard let container else { throw SnipLibraryError.storeUnavailable }
     let lock = try SnipStoreFileLock(url: lockURL)
     defer { withExtendedLifetime(lock) {} }
     let (context, damage) = try copyContext(container: container)
-    guard damage != .missingValue else { return [] }
-    return try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).map { record in
+    return try context.fetch(FetchDescriptor<StoredCloudDormantBaseRecord>()).filter {
+      damage == nil || $0.namespaceKey != replacedNamespaceKey?.rawValue
+    }.map { record in
       guard let kind = CloudEntityKind(rawValue: record.kind) else {
         throw SnipLibraryError.invalidStore
       }

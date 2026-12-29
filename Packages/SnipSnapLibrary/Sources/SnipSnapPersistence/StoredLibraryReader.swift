@@ -52,9 +52,15 @@ final class StoredLibraryReader: Sendable {
   func rows() throws -> StoredLibraryRows { try read(Self.rows(in:)) }
 
   /// Reads one account's accepted records, in the order the store returns them. The caller holds
-  /// the store lock.
-  func acceptedEntities(namespaceKey: String) throws -> [CloudAcceptedEntity] {
-    try read { try Self.acceptedEntities(namespaceKey: namespaceKey, in: $0) }
+  /// the store lock. Core Data can crash while reading a row without a required value, so a store
+  /// that has one needs `skippingIncomplete`.
+  func acceptedEntities(
+    namespaceKey: String, skippingIncomplete: Bool = false
+  ) throws -> [CloudAcceptedEntity] {
+    try read {
+      try Self.acceptedEntities(
+        namespaceKey: namespaceKey, skippingIncomplete: skippingIncomplete, in: $0)
+    }
   }
 
   func read<Value>(_ body: (NSManagedObjectContext) throws -> Value) throws -> Value {
@@ -168,8 +174,15 @@ final class StoredLibraryReader: Sendable {
 
   private static func acceptedEntities(
     namespaceKey: String,
+    skippingIncomplete: Bool,
     in context: NSManagedObjectContext
   ) throws -> [CloudAcceptedEntity] {
+    var conditions = [NSPredicate(format: "namespaceKey == %@", namespaceKey)]
+    if skippingIncomplete {
+      let name = Schema.entityName(for: StoredCloudEntityRecord.self)
+      guard let entity = model?.entitiesByName[name] else { throw UnreadableRow() }
+      conditions += requiredValues(of: entity).sorted().map { NSPredicate(format: "%K != nil", $0) }
+    }
     let kind = "kind" as NSString, domainID = "domainID" as NSString
     let zoneName = "zoneName" as NSString, ownerName = "ownerName" as NSString
     let recordName = "recordName" as NSString, schemaVersion = "schemaVersion" as NSString
@@ -184,7 +197,7 @@ final class StoredLibraryReader: Sendable {
         kind, domainID, zoneName, ownerName, recordName, schemaVersion, acceptedData, presenceData,
         shadowData, systemFields, dependencyListID, isDeferred, localRevision, deferredMutationData,
       ],
-      matching: NSPredicate(format: "namespaceKey == %@", namespaceKey), in: context
+      matching: NSCompoundPredicate(andPredicateWithSubpredicates: conditions), in: context
     ).map { row in
       // Read first: any other damage falls back to SwiftData, which crashes on a missing ID.
       let id = try row.uuid(domainID)

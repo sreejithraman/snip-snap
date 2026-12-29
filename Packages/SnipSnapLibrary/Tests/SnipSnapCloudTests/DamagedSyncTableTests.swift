@@ -157,6 +157,97 @@ extension CloudAttachmentTransferTests {
     }
   }
 
+  func testSyncRefusesCopiesOfARecoveryEventThatDisagree() async throws {
+    let client = try await makeClientWithARow(in: .recovery)
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    let table = SyncTable.recovery.rawValue
+    try StoreSQL.duplicateFirstRow(of: table, on: client.storeURL)
+    try await client.library.requireSyncableRows()
+    try StoreSQL.run([
+      "UPDATE \(table) SET ZPAYLOAD = x'7B' WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
+    ], on: client.storeURL)
+    try await assertSyncRefused(client, "recovery copies disagree")
+  }
+
+  func testSyncRefusesASecondLinkBetweenASnipAndItsFile() async throws {
+    let (creator, client) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let table = "ZSTOREDSNIPATTACHMENTREFERENCE"
+    try StoreSQL.duplicateFirstRow(of: table, on: client.storeURL)
+    try StoreSQL.run([
+      "UPDATE \(table) SET ZID = 'other' WHERE Z_PK = (SELECT MAX(Z_PK) FROM \(table))"
+    ], on: client.storeURL)
+    try await assertSyncRefused(client, "second link")
+  }
+
+  /// A check that can't finish says nothing about the other tables, so nothing may be deleted.
+  func testSyncStopsWhenAStoreCannotBeChecked() async throws {
+    let client = try await makeClientWithARow(in: .cache)
+    defer { try? FileManager.default.removeItem(at: client.root) }
+    try StoreSQL.duplicateFirstRow(of: SyncTable.cache.rawValue, on: client.storeURL)
+    try StoreSQL.run(["DROP TABLE \(SyncTable.text.rawValue)"], on: client.storeURL)
+    let key = client.namespace.namespaceKey
+    try await assertRefused(client, "clear downloads", with: .storeUnavailable) {
+      try await client.library.clearCloudAttachmentCache(namespaceKey: key)
+    }
+    try await assertRefused(client, "clear checkpoint", with: .storeUnavailable) {
+      try await client.library.clearCloudEngineState(namespaceKey: key)
+    }
+    try await assertRefused(client, "copy", with: .storeUnavailable) {
+      _ = try await client.library.transferSnapshot(revision: 0)
+    }
+    let shown = try await client.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(shown.snips.map(\.id), [client.snipID])
+  }
+
+  /// Backups download files that aren't on this device yet.
+  func testAFileStillDownloadsWhenAnotherTableMissesAnID() async throws {
+    for table in [SyncTable.entity, .pendingDelete, .conflict] {
+      let (creator, client) = try await makeSyncedAttachmentClients()
+      defer { try? FileManager.default.removeItem(at: creator.root) }
+      try await table.addRowIfEmpty(to: client.library, at: client.storeURL,
+        namespaceKey: client.namespace.namespaceKey, snipID: client.snipID)
+      try StoreSQL.run(["UPDATE \(table.rawValue) SET ZDOMAINID = NULL"], on: client.storeURL)
+      let shown = try await client.library.checkedSnapshot(sortedBy: .manual)
+      let attachment = try XCTUnwrap(shown.snips.first?.attachments.first)
+      XCTAssertNil(shown.attachmentURLs[attachment.id], "\(table): the file must need downloading")
+      let opened = try await downloads(for: client).prepare(attachmentID: attachment.id, for: .open)
+      XCTAssertEqual(try Data(contentsOf: opened).count, Int(attachment.byteCount), "\(table)")
+      print("Download checked: \(table)")
+    }
+  }
+
+  func testQueuedChangesAreNotSentFromAStoreDamagedLater() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("QueuedSend-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let collection = CloudCollectionDescriptor.fresh(ownerName: "owner")
+    let namespace = collection.namespace(cloudScope: "private", accountLineage: "account")
+    let persistence = try SwiftDataSyncModePersistence(rootURL: root)
+    try await persistence.seedEmptyActiveStore(namespace: namespace.binding)
+    let transport = LifecycleAutomaticTransportProbe(namespace: namespace)
+    let driver = CloudFullRecordCollectionSyncDriver(
+      persistence: persistence, makeTransport: { _ in transport })
+    // The probe can't confirm its own fetch. Only the send gate it is given matters here.
+    _ = try? await driver.fetch(CloudCollectionSyncContext(
+      namespace: namespace, metadataZone: collection.metadataZone, payloadZone: collection.payloadZone))
+    _ = try await persistence.activeLibrary().perform(.add(
+      content: "Queued", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    let configured = await transport.hasSendGate()
+    XCTAssertTrue(configured)
+    try await transport.authorizeSend()
+
+    let storeURL = await persistence.storeFileURL(try await persistence.snapshot().activeStore)
+    try StoreSQL.duplicateFirstRow(of: "ZSTOREDSNIPRECORD", on: storeURL)
+    do {
+      try await transport.authorizeSend()
+      XCTFail("A damaged store must not send")
+    } catch { XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(error)") }
+
+    try StoreSQL.removeLastRow(of: "ZSTOREDSNIPRECORD", on: storeURL)
+    try await transport.authorizeSend()
+  }
+
   /// Damage that appears while sync runs. Removing it lets the same store sync again.
   func testAFetchedListDeletionRefusesALibraryDamagedAfterItWasStaged() async throws {
     let damages = [
@@ -357,7 +448,8 @@ extension CloudAttachmentTransferTests {
   }
 
   private func assertRefused(
-    _ client: AttachmentClient, _ name: String, _ operation: () async throws -> Void
+    _ client: AttachmentClient, _ name: String, with expected: SnipLibraryError = .invalidStore,
+    _ operation: () async throws -> Void
   ) async throws {
     let rows = try StoreDump.lines(client.storeURL)
     let files = try files(beside: client)
@@ -365,7 +457,7 @@ extension CloudAttachmentTransferTests {
       try await operation()
       XCTFail("\(name) must be refused")
     } catch {
-      XCTAssertEqual(error as? SnipLibraryError, .invalidStore, "\(name): \(error)")
+      XCTAssertEqual(error as? SnipLibraryError, expected, "\(name): \(error)")
     }
     XCTAssertEqual(try StoreDump.lines(client.storeURL), rows, "\(name) changed the store")
     XCTAssertEqual(try self.files(beside: client), files, "\(name) changed files")

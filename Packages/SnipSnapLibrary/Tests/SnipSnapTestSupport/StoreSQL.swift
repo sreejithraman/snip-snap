@@ -28,14 +28,16 @@ public enum StoreSQL {
   }
 
   /// SQLite enforces unique IDs, so a duplicate needs the table's indexes gone.
-  public static func duplicateFirstRow(of table: String, on storeURL: URL) throws {
+  public static func duplicateFirstRow(
+    of table: String, where condition: String = "1", on storeURL: URL
+  ) throws {
     try withDatabase(storeURL) { database in
       let indexes = try strings(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '\(table)' AND sql IS NOT NULL",
         in: database)
       try run(
         indexes.map { "DROP INDEX \"\($0)\"" } + [
-          "CREATE TEMP TABLE duplicate AS SELECT * FROM \(table) LIMIT 1",
+          "CREATE TEMP TABLE duplicate AS SELECT * FROM \(table) WHERE \(condition) LIMIT 1",
           "UPDATE duplicate SET Z_PK = (SELECT MAX(Z_PK) + 1 FROM \(table))",
           "INSERT INTO \(table) SELECT * FROM duplicate",
         ], in: database)
