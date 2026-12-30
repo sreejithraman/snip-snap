@@ -362,7 +362,7 @@ extension CloudFullSyncPersistence {
       }
     }
     // Includes what this plan is about to leave out.
-    let unsent = Set(operations.map(\.id))
+    let hasUnsentChanges = !operations.isEmpty
     // Undo needs iCloud's copy of a file that isn't here. The delete stays queued, so if Undo
     // ends or the app quits, a later plan sends it. Other work isn't affected.
     let heldSnips = await library.snipsWithHeldDeletes().filter { snips[$0] == nil }
@@ -388,11 +388,12 @@ extension CloudFullSyncPersistence {
         .sorted { Self.operationOrder($0) < Self.operationOrder($1) },
       zonesToSave: zonesToSave
     )
-    // These leave unsent changes out of `operations`, so they keep every full-storage error.
-    if stored.namespaceState.phase == .active, stored.deferredEntities.isEmpty, stored.conflicts.isEmpty,
-      archivedReferences.isEmpty, zonesToSave.isEmpty
+    // A refused send doesn't always name its records, and a refused edit can move to a recovered snip.
+    // So these errors stay until nothing is unsent, including what `operations` never holds.
+    if !hasUnsentChanges, zonesToSave.isEmpty, stored.namespaceState.phase == .active,
+      stored.deferredEntities.isEmpty, stored.conflicts.isEmpty, archivedReferences.isEmpty
     {
-      let finished = recovery.filter { Self.isFullStorageError($0, withNoneOf: unsent) }
+      let finished = recovery.filter(Self.isFullStorageError)
       if !finished.isEmpty {
         try await library.clearCloudFullRecoveryEvents(
           namespaceKey: namespaceKey, keys: Set(finished.map(Self.recoveryKey)))
@@ -413,19 +414,11 @@ extension CloudFullSyncPersistence {
     return (batch, stored, holdsDeletes)
   }
 
-  /// Whether iCloud refused a send only because storage was full, and none of its refused records
-  /// still need sending. A file that didn't fit keeps its own error.
-  private static func isFullStorageError(
-    _ event: CloudFullRecoveryInput, withNoneOf unsent: Set<CloudRecordID>
-  ) -> Bool {
-    guard event.kind == .terminalSend, let issues = storedSyncIssues(for: event),
-      issues.allSatisfy({ $0 == .iCloudStorageFull || $0.retriesAutomatically }),
-      let raw = try? JSONDecoder().decode(RawStagedBatch.self, from: event.resultData),
-      case .sent(let sent) = raw.batch
-    else { return false }
-    return sent.items.allSatisfy { item in
-      if case .failed(let id, _) = item { !unsent.contains(id) } else { true }
-    }
+  /// Whether iCloud refused a send because storage was full, with no other permanent failure. A file
+  /// that didn't fit keeps its own error.
+  private static func isFullStorageError(_ event: CloudFullRecoveryInput) -> Bool {
+    guard event.kind == .terminalSend, let issues = storedSyncIssues(for: event) else { return false }
+    return issues.allSatisfy { $0 == .iCloudStorageFull || $0.retriesAutomatically }
   }
 
   private struct AttachmentOperationPlan {
