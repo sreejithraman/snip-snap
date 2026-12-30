@@ -71,11 +71,18 @@ extension CloudAttachmentTransferTests {
     _ = try await creator.library.perform(
       .merge(ids: [creator.snipID, other], now: Date()), sortedBy: .manual)
     try await settle(creator)
+    // The merge deletes the snips it replaced.
+    let merged = await creator.server.acceptedDeletionCount()
     await letEngineGiveBackDelete(on: device)
 
     device.engine.isOnline.withLock { $0 = true }
     await device.engine.sendQueued()
-    await assertNoDeleteReachedICloud(creator)
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, merged, "The delete reached iCloud before the merge arrived")
+    let files = await creator.server.storedRecordTypes(in: Self.dataZone)
+      + creator.server.storedRecordTypes(in: Self.payloadZone)
+    XCTAssertTrue(files.contains(CloudAttachmentRecordCodec.metadataRecordType))
+    XCTAssertTrue(files.contains(CloudAttachmentRecordCodec.payloadRecordType))
     device.setOnline(true)
     try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
     device.clock.release()
@@ -149,9 +156,11 @@ extension CloudAttachmentTransferTests {
     try await settle(creator)
     _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
 
+    let check = device.engine.pauseNextFetch(beforeReturning: false)
     let sent = try await device.sync.sendPendingUntilSettled()
     await assertNoDeleteReachedICloud(creator)
-    XCTAssertFalse(sent.settled)
+    XCTAssertFalse(sent.settled, "The delete still waits")
+    check.resume()
     try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
     try await device.planAndSend()
     await assertNoDeleteReachedICloud(creator)
