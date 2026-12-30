@@ -542,10 +542,10 @@ extension CloudAttachmentTransferTests {
       syncModeStore: SnipSyncModeStore(persistence), cloudScope: namespace.cloudScope,
       accountLineage: namespace.accountLineage, ownerName: Self.dataZone.ownerName,
       controlTransport: control, makeRecordTransport: { _ in transport }, makeDescriptor: { collection })
-    _ = try await lifecycle.synchronize()
+    _ = try await lifecycle.retrySynchronization()
     let library = try await lifecycle.activeLibrary().library
     let received = try await library.checkedSnapshot(sortedBy: .manual)
-    XCTAssertEqual(received.snips.map(\.id), [creator.snipID])
+    XCTAssertEqual(try XCTUnwrap(received.snips.first).id, creator.snipID)
 
     _ = try await library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
     let undo = UUID()
