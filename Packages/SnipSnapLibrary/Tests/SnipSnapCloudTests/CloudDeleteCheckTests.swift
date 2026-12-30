@@ -757,8 +757,7 @@ extension CloudAttachmentTransferTests {
   func testStatusSettlesWhenASnipUploadsAfterFreeingSpace() async throws {
     let (device, _) = try await deviceThatUploadsAfterFreeingSpace()
     defer { try? FileManager.default.removeItem(at: device.creator.root) }
-    let status = try await device.records().syncStatus()
-    if case .settled = status {} else { XCTFail("Storage is no longer full: \(status)") }
+    try await assertStatus(isFull: false, on: device)
     await device.transport.reset()
   }
 
@@ -797,31 +796,137 @@ extension CloudAttachmentTransferTests {
   func testSyncStaysOnWhileStorageIsFull() async throws {
     let (device, snipID) = try await deviceWithFullStorage()
     defer { try? FileManager.default.removeItem(at: device.creator.root) }
-    for _ in 0..<2 {
-      do {
-        try await turnOffWhenNotBusy(device)
-        XCTFail("A snip still isn't in iCloud")
-      } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull) }
-    }
-    let isOn = try await device.isOn()
-    XCTAssertTrue(isOn)
+    for _ in 0..<2 { try await assertSyncStaysOnForFullStorage(on: device) }
     let kept = try await device.library.checkedSnapshot(sortedBy: .manual)
     XCTAssertTrue(kept.snips.contains { $0.id == snipID })
     await device.transport.reset()
+  }
+
+  /// The first version uploaded. The edit made later still doesn't fit.
+  func testSyncStaysOnWhenALaterEditDoesNotFit() async throws {
+    let (device, snipID) = try await deviceThatUploadsAfterFreeingSpace()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    try await edit(snipID, to: "Edited later", on: device)
+    try await assertSyncStaysOnForFullStorage(on: device)
+    let kept = try await device.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(kept.snips.first { $0.id == snipID }?.content, "Edited later")
+
+    device.engine.saveError.withLock { $0 = nil }
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+  }
+
+  /// One refused send held both snips. Only the first fits now.
+  func testAFullStorageErrorStaysUntilEverySnipInItUploads() async throws {
+    let (device, first) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    let second = try await add("Doesn't fit either", to: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    let secondRecord = CloudKitRecordMapper.recordID(for: .snip(second, in: Self.dataZone))
+    device.engine.saveError.withLock { $0 = { $0.recordID == secondRecord ? .quotaExceeded : nil } }
+    try await device.lifecycle.scheduleAutomaticSync()
+    await device.engine.sendQueued()
+    try await waitUntil("The upload is saved") { await device.transport.isApplied() }
+    try await assertUploaded(first, on: device)
+    try await assertStatus(isFull: true, on: device)
+    try await assertSyncStaysOnForFullStorage(on: device)
+
+    device.engine.saveError.withLock { $0 = nil }
+    try await assertSyncTurnsOff(keeping: second, on: device)
+  }
+
+  /// The error is for an edit to a synced snip. Its delete then waits for a check.
+  func testAFullStorageErrorStaysWhileTheSnipsDeleteWaits() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    let snipID = device.creator.snipID
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    try await edit(snipID, to: "Doesn't fit", on: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    await device.transport.checkBeforeDeletes()
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    _ = try await device.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await device.lifecycle.scheduleAutomaticSync()
+    await device.engine.sendQueued()
+    try await assertUploaded(snipID, on: device)
+    try await assertStatus(isFull: true, on: device)
+
+    device.engine.fetchError.withLock { $0 = nil }
+    try await turnOffWhenNotBusy(device)
+    let isOn = try await device.isOn()
+    XCTAssertFalse(isOn)
+    let record = await device.creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record, "The delete went out first")
+    await device.transport.reset()
+  }
+
+  /// The snip and its file were refused together. Now only the file doesn't fit.
+  func testStatusStillSaysFullWhenOnlyAFileDoesNotFit() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    let file = device.creator.root.appendingPathComponent("large.txt")
+    try Data("large".utf8).write(to: file)
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    let snipID = try await add("Has a file", file: file, to: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    device.engine.saveError.withLock {
+      $0 = { $0.recordType == CloudAttachmentRecordCodec.payloadRecordType ? .quotaExceeded : nil }
+    }
+    try await device.lifecycle.scheduleAutomaticSync()
+    await device.engine.sendQueued()
+    try await waitUntil("The upload is saved") { await device.transport.isApplied() }
+    try await assertUploaded(snipID, on: device)
+    try await assertStatus(isFull: true, on: device)
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+  }
+
+  private func assertStatus(isFull: Bool, on device: ModeDevice, line: UInt = #line) async throws {
+    _ = try await device.records().pendingChanges()
+    switch try await device.records().syncStatus() {
+    case .settled: XCTAssertFalse(isFull, "Settings should say storage is full", line: line)
+    case .issue(.iCloudStorageFull): XCTAssertTrue(isFull, "Storage is no longer full", line: line)
+    case let status: XCTFail("Unexpected status: \(status)", line: line)
+    }
+  }
+
+  private func assertSyncStaysOnForFullStorage(on device: ModeDevice, line: UInt = #line) async throws {
+    do {
+      try await turnOffWhenNotBusy(device)
+      XCTFail("A change still isn't in iCloud", line: line)
+    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull, line: line) }
+    let isOn = try await device.isOn()
+    XCTAssertTrue(isOn, line: line)
+  }
+
+  private func assertTryAgainReportsFullStorage(on device: ModeDevice, line: UInt = #line) async {
+    do {
+      _ = try await device.lifecycle.retrySynchronization()
+      XCTFail("Storage is full", line: line)
+    } catch {
+      XCTAssertEqual((error as? CloudSyncIssueError)?.issue, .iCloudStorageFull, line: line)
+    }
+  }
+
+  private func add(_ content: String, file: URL? = nil, to device: ModeDevice) async throws -> UUID {
+    let added = try await device.library.perform(.add(
+      content: content, origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: file.map { [$0] } ?? [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    guard case .add(.added(let id)) = added.outcome else { throw SnipLibraryError.snipNotFound }
+    return id
+  }
+
+  private func edit(_ snipID: UUID, to content: String, on device: ModeDevice) async throws {
+    let storeID = try await device.persistence.snapshot().activeStore.id
+    try await editText(
+      ofSnip: snipID, to: content, in: device.persistence.libraryForTransition(storeID: storeID))
   }
 
   /// A new snip that iCloud has refused for lack of space.
   private func deviceWithFullStorage() async throws -> (ModeDevice, UUID) {
     let device = try await modeDevice()
     device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
-    let added = try await device.library.perform(.add(
-      content: "Doesn't fit", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
-      attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
-    guard case .add(.added(let snipID)) = added.outcome else { throw SnipLibraryError.snipNotFound }
-    do {
-      _ = try await device.lifecycle.retrySynchronization()
-      XCTFail("Storage is full")
-    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull) }
+    let snipID = try await add("Doesn't fit", to: device)
+    await assertTryAgainReportsFullStorage(on: device)
     return (device, snipID)
   }
 
