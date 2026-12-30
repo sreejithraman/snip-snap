@@ -588,7 +588,3 @@ package protocol CloudAutomaticSyncScheduling: Sendable {
     /// Holds back deletes until a new fetch shows that no other device changed those records.
     func checkBeforeDeletes() async
 }
-
-package extension CloudAutomaticSyncScheduling {
-    func checkBeforeDeletes() async {}
-}

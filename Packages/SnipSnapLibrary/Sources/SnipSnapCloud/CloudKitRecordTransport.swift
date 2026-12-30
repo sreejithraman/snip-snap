@@ -794,7 +794,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     private func networkChanged(isOnline: Bool, for engine: any CloudKitRecordEngine) {
         guard let running = session(for: engine), running.isOnline != isOnline else { return }
         running.isOnline = isOnline
-        checkBeforeDeletes(after: Self.reconnectDelay)
+        checkBeforeDeletes(after: isOnline ? Self.reconnectDelay : .zero)
     }
 
     package func checkBeforeDeletes() { checkBeforeDeletes(after: .zero) }
@@ -802,10 +802,12 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     /// Takes back unsent deletes, including any the engine has. The next plan offers them again.
     private func checkBeforeDeletes(after delay: Duration) {
         guard let running = runningEngine, recordSendGate != nil else { return }
-        let waited = running.deletesWait
+        let unsent = outboundQueue.current
+        let waits = running.deletesWait || unsent.operations.contains(where: \.isDelete)
+        running.deletesWait = waits
         running.deleteCheck.require()
-        try? scheduleAutomaticSync(outboundQueue.current)
-        guard waited || running.deletesWait else { return }
+        try? scheduleAutomaticSync(unsent)
+        guard waits else { return }
         running.deletesWait = true
         repeatDeleteCheck(on: running, after: delay)
     }

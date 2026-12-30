@@ -641,6 +641,7 @@ actor LifecycleAutomaticTransportProbe: CloudRecordTransport,
   }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { recorded.append("scheduled") }
   func requestFetch() { recorded.append("requested") }
+  func checkBeforeDeletes() {}
   func fetch(scope: CloudFetchScope) throws -> CloudFetchedBatch {
     recorded.append("fetched")
     guard let namespace else { throw CloudTransportError.syncAlreadyRunning }

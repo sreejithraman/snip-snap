@@ -906,6 +906,7 @@ actor AutomaticSyncTransportProbe: CloudRecordTransport, CloudAutomaticSyncSched
   }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { scheduled.append(batch) }
   func requestFetch() {}
+  func checkBeforeDeletes() {}
   func fetch(scope: CloudFetchScope) throws -> CloudFetchedBatch {
     fetches += 1
     if let fetchCheckpoint { enqueue(.checkpoint(UUID(), fetchCheckpoint)) }

@@ -50,6 +50,8 @@ extension CloudAttachmentTransferTests {
     device.engine.isOnline.withLock { $0 = true }
     await device.engine.sendQueued()
     device.setOnline(true)
+    try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
+    device.clock.release()
     try await waitUntil("The edit comes back") { try await self.contents(of: peer).contains("typed elsewhere") }
     try await device.planAndSend()
 
@@ -661,7 +663,8 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   }
 
   func sendQueued() async {
-    guard isOnline.withLock({ $0 }), let transport = transport.withLock({ $0 }) else { return }
+    guard isOnline.withLock({ $0 }), !pendingRecordZoneChanges.isEmpty,
+      let transport = transport.withLock({ $0 }) else { return }
     await emit(.willSendChanges)
     var tried: Set<CKRecord.ID> = []
     while let batch = await transport.nextRecordZoneChangeBatch(scope: .all, from: self) {
