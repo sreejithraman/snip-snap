@@ -260,7 +260,7 @@ package actor CloudFullSyncCoordinator {
       }
     }
     var sendCount = 0
-    var fetchedForDeletes = false
+    var emptySends = 0
     while send, !state.blocksOutbound, !session.requiresInitialFetch {
       let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
       guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else {
@@ -270,6 +270,10 @@ package actor CloudFullSyncCoordinator {
         break
       }
       guard sendCount < 16 else { break }
+      guard emptySends < 2 else {
+        state.sendIssue = .someChangesPending
+        break
+      }
       try await beforeSend(outbound)
       let sent = try await transport.send(outbound)
       try await applyReturned(.sent(sent), outbound: outbound, state: &state, beforeApply: beforeApply)
@@ -277,15 +281,9 @@ package actor CloudFullSyncCoordinator {
       guard drainOutbound else { break }
       guard state.sendIssue == nil else { break }
       guard !sent.hasResults, outbound.operations.contains(where: \.isDelete) else { continue }
-      // A change arrived first, or deletes wait for a check. The engine mustn't keep the older plan.
-      let left = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
-      try? await (transport as? any CloudAutomaticSyncScheduling)?.scheduleAutomaticSync(left)
-      guard left.operations.contains(where: \.isDelete) else { continue }
-      guard !fetchedForDeletes else {
-        state.sendIssue = .someChangesPending
-        break
-      }
-      fetchedForDeletes = true
+      // The deletes wait for a check, or a change arrived first.
+      emptySends += 1
+      guard emptySends == 1 else { continue }
       let fetched = try await transport.fetch(scope: fetchScope)
       try await applyReturned(.fetched(fetched), outbound: nil, state: &state, beforeApply: beforeApply)
     }

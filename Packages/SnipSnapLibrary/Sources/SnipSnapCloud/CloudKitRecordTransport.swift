@@ -230,8 +230,12 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         if let durableAdmission {
             outboundQueue.confirmAdmission(batchID, durable: durableAdmission)
         }
-        if case .batch(let pending) = event, case .sent(let sent) = pending.batch {
-            outboundQueue.confirm(sent)
+        if case .batch(let pending) = event {
+            switch pending.batch {
+            case .sent(let sent): outboundQueue.confirm(sent)
+            // The changes can have cancelled a delete, so only the plan that follows them can send it.
+            case .fetched(let fetched): if !fetched.items.isEmpty { withdrawDeletes() }
+            }
         }
         runningEngine?.deleteCheck.saved(batchID)
         observePendingAdmission()
@@ -471,7 +475,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             running.cycles.begin(.fetch)
             running.requestedFetch.failure = nil
             // An Undo wait that ended before this fetch can use it as its check.
-            _ = holdsDeletes(on: running)
+            withdrawDeletesIfUndoWaitEnded()
             running.fetchCount += 1
             running.deleteCheck.fetchStarted()
             running.fetchedBatch.isInitialFetch = running.initialFetch == .required
@@ -533,12 +537,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             @unknown default: nil
             }
         })
+        withdrawDeletesIfUndoWaitEnded()
         guard let sendCycle = outboundQueue.cycle else { return nil }
-        // The engine can still have deletes from before the hold. The plan after this send replaces them.
-        let holdsBack = holdsDeletes(on: running)
         let pendingChanges: [CKSyncEngine.PendingRecordZoneChange] = sendCycle.operations(
             pendingIDs: pendingIDs
-        ).filter { !(holdsBack && $0.isDelete) }.map { operation in
+        ).map { operation in
             let id = CloudKitRecordMapper.recordID(for: operation.id)
             return switch operation {
             case .save: .saveRecord(id)
@@ -558,10 +561,10 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
                 }
             }
         )
+        withdrawDeletesIfUndoWaitEnded()
         guard let batch, isCurrent(running), outboundQueue.cycle?.id == sendCycle.id,
               running.unverifiedAccountEvent == nil, !outboundQueue.admission.blocksAll,
-              !mailbox.blocksRecordProvider,
-              batch.recordIDsToDelete.isEmpty || !holdsDeletes(on: running) else { return nil }
+              !mailbox.blocksRecordProvider else { return nil }
         let suppliedIDs = Set((batch.recordsToSave.map(\.recordID) + batch.recordIDsToDelete)
             .map(CloudKitRecordMapper.id(for:)))
         guard Set(outboundQueue.cycle?.operations(pendingIDs: suppliedIDs).map(\.id) ?? []) == suppliedIDs
@@ -716,8 +719,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         mailbox.append(.batch(CloudPendingBatch(batch: .sent(batch), outbound: sent)))
         running.explicitTransfer.recordFinished(batch)
         // A connection can fail without the network going away.
-        if !running.deleteCheck.holdsDeletes, batch.items.contains(where: { item in
-            [.networkUnavailable, .iCloudUnavailable].contains { item == .failed(item.id, $0) }
+        let offline: Set<CloudOperationFailure> = [.networkUnavailable, .iCloudUnavailable]
+        if !running.deleteCheck.holdsDeletes, batch.items.contains(where: {
+            if case .failed(_, let failure) = $0 { offline.contains(failure) } else { false }
+        }) || batch.databaseEvents.contains(where: {
+            if case .failed(_, let failure) = $0 { offline.contains(failure) } else { false }
         }) { checkBeforeDeletes() }
         recordDiagnosticSnapshot()
         return batch
@@ -810,35 +816,40 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         if isOnline { repeatDeleteCheck(on: running, after: Self.reconnectDelay) }
     }
 
-    /// Takes back unsent deletes, including any the engine has. The next plan offers them again.
     func checkBeforeDeletes() {
         guard let running = runningEngine, recordSendGate != nil else { return }
-        let unsent = outboundQueue.current
-        let waits = running.deletesWait || unsent.operations.contains(where: \.isDelete)
-        running.deletesWait = waits
         running.deleteCheck.require()
-        try? scheduleAutomaticSync(unsent)
-        guard waits else { return }
-        running.deletesWait = true
-        repeatDeleteCheck(on: running, after: .zero)
+        withdrawDeletes()
+        if running.deletesWait { repeatDeleteCheck(on: running, after: firstCheckDelay(on: running)) }
     }
 
     /// Asked at each step, so an Undo wait that ends in between can't slip its delete past the check.
-    private func holdsDeletes(on running: RunningEngine) -> Bool {
-        if takeEndedUndoWait() {
-            running.deleteCheck.require()
-            running.deletesWait = false
-        }
-        return running.deleteCheck.holdsDeletes
+    private func withdrawDeletesIfUndoWaitEnded() { if takeEndedUndoWait() { checkBeforeDeletes() } }
+
+    /// Takes back unsent deletes, including any the engine has. Only a new plan offers them again. If none
+    /// follows, because planning failed or the app was suspended, the repeated fetch leads to one.
+    private func withdrawDeletes() {
+        guard let running = runningEngine, recordSendGate != nil else { return }
+        let unsent = outboundQueue.current
+        let kept = unsent.operations.filter { !$0.isDelete }
+        guard kept.count < unsent.operations.count else { return }
+        try? scheduleAutomaticSync(CloudOutboundBatch(operations: kept, zonesToSave: unsent.zonesToSave))
+        running.deletesWait = true
+        repeatDeleteCheck(on: running, after: Self.deleteCheckInterval)
+    }
+
+    /// An explicit sync fetches for its own deletes. Another fetch could get in the way of what follows it.
+    private func firstCheckDelay(on running: RunningEngine) -> Duration {
+        running.explicitTransfer.isIdle ? .zero : Self.deleteCheckInterval
     }
 
     private func holdingBackDeletes(in batch: CloudOutboundBatch, on running: RunningEngine) -> CloudOutboundBatch {
-        let waits = holdsDeletes(on: running) && batch.operations.contains(where: \.isDelete)
+        withdrawDeletesIfUndoWaitEnded()
+        let waits = running.deleteCheck.holdsDeletes && batch.operations.contains(where: \.isDelete)
         if waits != running.deletesWait {
             running.deletesWait = waits
-            // An explicit send fetches for its own deletes. Another fetch could get in the way of what follows it.
-            let delay = running.explicitTransfer.isIdle ? .zero : Self.deleteCheckInterval
-            if waits { repeatDeleteCheck(on: running, after: delay) } else { running.deleteCheckTask?.cancel() }
+            running.deleteCheckTask?.cancel()
+            if waits { repeatDeleteCheck(on: running, after: firstCheckDelay(on: running)) }
         }
         guard waits else { return batch }
         return CloudOutboundBatch(
