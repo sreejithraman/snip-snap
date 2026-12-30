@@ -360,6 +360,100 @@ extension CloudAttachmentTransferTests {
     XCTAssertNotNil(record, "The old delete removed the edit from iCloud", line: line)
   }
 
+  /// The check had already read iCloud when another change failed to send.
+  func testASendThatFailsDuringACheckStartsItAgain() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let check = try await startCheck(deleting: snipID, on: device)
+    _ = try await addText("Fails to send", to: peer)
+    device.engine.saveError.withLock { $0 = { _ in .networkFailure } }
+    try await device.planAndSend()
+    device.engine.saveError.withLock { $0 = nil }
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    check.resume()
+    try await waitUntil("The edit comes back") {
+      await device.engine.sendQueued()
+      await self.assertNoDeleteReachedICloud(creator)
+      return try await self.contents(of: peer).contains("typed elsewhere")
+    }
+    try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
+  }
+
+  /// Fetches work and one upload never does, so each check meets another failed send.
+  func testAnUploadThatKeepsFailingDoesNotHoldADeleteForever() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let first = try await startCheck(deleting: snipID, on: device)
+    _ = try await addText("Never sends", to: peer)
+    device.engine.saveError.withLock { $0 = { _ in .networkFailure } }
+    try await device.planAndSend()
+    let fetches = device.engine.fetchCount
+    let second = device.engine.pauseNextFetch(beforeReturning: false)
+    first.resume()
+    try await waitUntil("The check starts again") { second.isPaused.withLock { $0 } }
+    await device.engine.sendQueued()
+    second.resume()
+
+    // Sends only once the delete is planned. Sending nonstop would outrun the saves that lead to the plan.
+    try await waitUntil("The delete is planned") {
+      device.engine.pendingRecordZoneChanges.contains { if case .deleteRecord = $0 { true } else { false } }
+    }
+    await device.engine.sendQueued()
+    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record, "The delete goes out")
+    for _ in 0..<5 { try await device.planAndSend() }
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(device.engine.fetchCount, fetches + 1, "Failed sends started one more check, not one each")
+  }
+
+  /// Deletes a snip while deletes wait. The check has read iCloud and is paused.
+  private func startCheck(deleting snipID: UUID, on device: CheckedDevice) async throws -> ServerRecordEngine.Pause {
+    let check = device.engine.pauseNextFetch(beforeReturning: false)
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntil("The check has read iCloud") { check.isPaused.withLock { $0 } }
+    return check
+  }
+
+  /// The saved position expires on the extra fetch that Try Again makes for waiting deletes.
+  func testTryAgainSurvivesAnExpiredPositionDuringItsExtraFetch() async throws {
+    try await tryAgain(expiredFetches: 1)
+  }
+
+  func testTryAgainStartsOverOnlyOnce() async throws {
+    try await tryAgain(expiredFetches: 10)
+  }
+
+  private func tryAgain(expiredFetches: Int) async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    try await device.sync.fetchRemote()
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    let fetches = device.engine.fetchCount
+    device.engine.expiredFetches.withLock { $0 = expiredFetches }
+
+    let sent = try await device.sync.sendPendingUntilSettled()
+    XCTAssertEqual(device.engine.fetchCount, fetches + 2, "The extra fetch and one that starts over")
+    if expiredFetches > 1 {
+      XCTAssertEqual(sent.issue, .someChangesPending)
+      device.engine.expiredFetches.withLock { $0 = 0 }
+      try await device.sync.fetchRemote()
+      try await device.sync.sendPendingUntilSettled()
+    } else { XCTAssertNil(sent.issue) }
+    let record = await creator.server.fullSnapshot(for: .snip(peer.snipID, in: Self.dataZone))
+    XCTAssertNil(record, "The delete goes out")
+  }
+
   /// A saved change takes the delete back, then planning fails or the app is suspended.
   func testADeleteTakenBackWithoutANewPlanStillGoesOut() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
@@ -686,9 +780,19 @@ extension CloudAttachmentTransferTests {
     _ = try await device.library.perform(.add(
       content: "Has a file", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
       attachmentURLs: [file], requestID: UUID(), now: Date()), sortedBy: .manual)
-    device.engine.sendError.withLock { $0 = .quotaExceeded }
-    _ = try? await device.lifecycle.retrySynchronization()
-    device.engine.sendError.withLock { $0 = nil }
+    device.engine.saveError.withLock {
+      $0 = { $0.recordType == CloudAttachmentRecordCodec.payloadRecordType ? .quotaExceeded : nil }
+    }
+    do {
+      _ = try await device.lifecycle.retrySynchronization()
+      XCTFail("The file can't be sent")
+    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull) }
+    let storeID = try await device.persistence.snapshot().activeStore.id
+    let stored = try await device.persistence.libraryForTransition(storeID: storeID)
+      .cloudAttachmentStorageSnapshot(namespaceKey: device.creator.namespace.namespaceKey)
+    XCTAssertEqual(stored.publications.map(\.lastFailure), [.quotaExceeded], "Sync gave up on the file")
+    let sent = await device.creator.server.storedRecordTypes(in: Self.dataZone)
+    XCTAssertEqual(sent.filter { $0 == "Snip" }.count, 2, "The snip itself was sent")
 
     try await turnOffWhenNotBusy(device)
     let isOn = try await device.isOn()
@@ -1216,6 +1320,9 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   let fetchError = Mutex<CKError.Code?>(nil)
   let zoneError = Mutex<CKError.Code?>(nil)
   let sendError = Mutex<CKError.Code?>(nil)
+  let saveError = Mutex<(@Sendable (CKRecord) -> CKError.Code?)?>(nil)
+  /// How many of the next fetches iCloud answers with an expired position.
+  let expiredFetches = Mutex(0)
   /// Fails an explicit send before the engine asks for records.
   let wholeSendError = Mutex<CKError.Code?>(nil)
   let namesFetchedZones = Mutex(true)
@@ -1293,7 +1400,15 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
     await emit(.willFetchChanges)
     let zone = CloudAttachmentTransferTests.dataZone
     let zoneID = CloudKitRecordMapper.zoneID(for: zone)
-    if let code = zoneError.withLock({ $0 }) {
+    let isExpired = expiredFetches.withLock { count in
+      defer { count = max(0, count - 1) }
+      return count > 0
+    }
+    if isExpired {
+      // The app then starts an engine that reads everything.
+      cursors.withLock { $0 = [:] }
+      await emit(.didFetchRecordZoneChanges(zoneID: zoneID, error: CKError(.changeTokenExpired)))
+    } else if let code = zoneError.withLock({ $0 }) {
       await emit(.didFetchRecordZoneChanges(zoneID: zoneID, error: CKError(code)))
     } else {
       let (batch, next) = await server.changes(
@@ -1347,8 +1462,13 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   }
 
   private func save(_ batch: CKSyncEngine.RecordZoneChangeBatch) async throws {
+    let refuses = saveError.withLock { $0 }
+    let failed = batch.recordsToSave.compactMap { record in
+      refuses?(record).map { (recordID: record.recordID, error: CKError($0)) }
+    }
+    let accepted = batch.recordsToSave.filter { record in !failed.contains { $0.recordID == record.recordID } }
     var operations: [CloudOutboundOperation] = []
-    for record in batch.recordsToSave {
+    for record in accepted {
       let snapshot = try CloudKitRecordMapper.snapshot(record)
       operations.append(.save(CloudRecordDraft(
         id: snapshot.id, recordType: snapshot.recordType, schemaVersion: snapshot.schemaVersion,
@@ -1359,11 +1479,11 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
     let sent = try await server.send(CloudOutboundBatch(operations: operations), failures: [:])
     var saved: [CKRecord] = []
     for case .saved(let snapshot) in sent.items { saved.append(try snapshot.shadow.record()) }
-    remove(pendingRecordZoneChanges: batch.recordsToSave.map { .saveRecord($0.recordID) }
+    remove(pendingRecordZoneChanges: accepted.map { .saveRecord($0.recordID) }
       + batch.recordIDsToDelete.map { .deleteRecord($0) })
     await emit(.sentRecordZoneChanges(
       savedRecords: saved, deletedRecordIDs: batch.recordIDsToDelete,
-      failedRecordSaves: [], failedRecordDeletes: []))
+      failedRecordSaves: failed, failedRecordDeletes: []))
   }
 
   private func emit(_ event: CloudKitRecordEngineEvent) async {
