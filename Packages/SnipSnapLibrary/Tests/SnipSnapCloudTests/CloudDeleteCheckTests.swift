@@ -742,6 +742,88 @@ extension CloudAttachmentTransferTests {
     await device.transport.reset()
   }
 
+  // MARK: Full iCloud storage
+
+  func testTryAgainAfterFreeingSpaceLetsSyncTurnOff() async throws {
+    let (device, snipID) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = nil }
+    _ = try await device.lifecycle.retrySynchronization()
+    try await assertUploaded(snipID, on: device)
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+  }
+
+  /// Nobody presses Try Again. The engine sends what the app planned.
+  func testASnipUploadsByItselfAfterFreeingSpace() async throws {
+    let (device, snipID) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = nil }
+    try await device.lifecycle.scheduleAutomaticSync()
+    await device.engine.sendQueued()
+    try await assertUploaded(snipID, on: device)
+    try await waitUntil("The upload is saved") { await device.transport.isApplied() }
+    let status = try await device.records().syncStatus()
+    XCTAssertEqual(status, .settled, "Storage is no longer full")
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+  }
+
+  func testSyncTurnsOffAfterFreeingSpace() async throws {
+    let (device, snipID) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = nil }
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+    try await assertUploaded(snipID, on: device)
+  }
+
+  func testSyncStaysOnWhileStorageIsFull() async throws {
+    let (device, snipID) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    for _ in 0..<2 {
+      do {
+        try await turnOffWhenNotBusy(device)
+        XCTFail("A snip still isn't in iCloud")
+      } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull) }
+    }
+    let isOn = try await device.isOn()
+    XCTAssertTrue(isOn)
+    let kept = try await device.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertTrue(kept.snips.contains { $0.id == snipID })
+    await device.transport.reset()
+  }
+
+  /// A new snip that iCloud has refused for lack of space.
+  private func deviceWithFullStorage() async throws -> (ModeDevice, UUID) {
+    let device = try await modeDevice()
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    let added = try await device.library.perform(.add(
+      content: "Doesn't fit", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: [], requestID: UUID(), now: Date()), sortedBy: .manual)
+    guard case .add(.added(let snipID)) = added.outcome else { throw SnipLibraryError.snipNotFound }
+    do {
+      _ = try await device.lifecycle.retrySynchronization()
+      XCTFail("Storage is full")
+    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .iCloudStorageFull) }
+    return (device, snipID)
+  }
+
+  private func assertUploaded(
+    _ snipID: UUID, on device: ModeDevice, line: UInt = #line
+  ) async throws {
+    let record = await device.creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNotNil(record, "The snip is in iCloud", line: line)
+  }
+
+  private func assertSyncTurnsOff(
+    keeping snipID: UUID, on device: ModeDevice, line: UInt = #line
+  ) async throws {
+    do { try await turnOffWhenNotBusy(device) } catch { XCTFail("Turning sync off failed: \(error)", line: line) }
+    let isOn = try await device.isOn()
+    XCTAssertFalse(isOn, line: line)
+    let kept = try await device.lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertTrue(kept.snips.contains { $0.id == snipID }, line: line)
+    await device.transport.reset()
+  }
+
   /// The app offers this device's copy after any refusal.
   func testSyncCanTurnOffFromThisDevicesCopyWhenICloudCannotBeRead() async throws {
     let device = try await modeDevice()
@@ -830,6 +912,13 @@ extension CloudAttachmentTransferTests {
     let library: any SnipLibrary
 
     func isOn() async throws -> Bool { try await persistence.snapshot().activeStore.kind == .iCloudSync }
+
+    func records() async throws -> CloudFullSyncPersistence {
+      let storeID = try await persistence.snapshot().activeStore.id
+      return CloudFullSyncPersistence(
+        library: try await persistence.libraryForTransition(storeID: storeID), namespace: creator.namespace,
+        dataZone: CloudDeleteCheckTests.dataZone, payloadZone: CloudDeleteCheckTests.payloadZone)
+    }
   }
 
   /// A device with sync turned on in the app's own sync mode, holding the creator's text snip.
