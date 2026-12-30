@@ -1,0 +1,718 @@
+import CloudKit
+import Foundation
+import SnipSnapCore
+import SnipSnapPersistence
+import Synchronization
+import XCTest
+
+@testable import SnipSnapCloud
+@testable import SnipSnapPersistence
+
+/// iCloud accepts a delete even if another device has changed the record (ADR 0014). So before a delete
+/// that could be out of date goes out, the app fetches. These run the app's real transport on an engine
+/// that talks to the fake server.
+extension CloudAttachmentTransferTests {
+  // MARK: The delete would otherwise go first
+
+  func testAnEditThatReachesICloudDuringTheUndoWaitBeatsTheDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    let wasWaiting = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    XCTAssertTrue(wasWaiting)
+    try await device.planAndSend()
+    try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
+    try await device.planAndSend()
+
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+    try await assertOneFileEverywhere([peer, creator], "edited during the wait")
+  }
+
+  func testAnEditThatReachesICloudWhileThisDeviceIsOfflineBeatsTheDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.setOnline(false)
+    try await delete(snipID, on: device)
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    try await waitUntil("The engine gives the delete back") { device.engine.pendingRecordZoneChanges.isEmpty }
+
+    // The engine can send as soon as the network is back, before the monitor says so.
+    device.engine.isOnline.withLock { $0 = true }
+    await device.engine.sendQueued()
+    device.setOnline(true)
+    try await waitUntil("The edit comes back") { try await self.contents(of: peer).contains("typed elsewhere") }
+    try await device.planAndSend()
+
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+  }
+
+  func testAnEditThatReachedICloudBeforeLaunchBeatsTheDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let first = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: first)
+    await first.transport.reset()
+    _ = try await peer.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    let device = try await relaunch(first)
+    try await device.planAndSend()
+    try await waitUntil("The edit comes back") {
+      try await self.contents(of: device.client).contains("typed elsewhere")
+    }
+    try await device.planAndSend()
+
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+  }
+
+  func testAnEditBeatsADeleteWhoseSendFailed() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.sendError.withLock { $0 = .networkFailure }
+    device.engine.fetchError.withLock { $0 = .networkFailure }
+    try await delete(snipID, on: device)
+    try await waitUntilCheckFails(on: device)
+    device.engine.sendError.withLock { $0 = nil }
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    await device.engine.sendQueued()
+    device.engine.fetchError.withLock { $0 = nil }
+    device.clock.release()
+    try await waitUntil("The edit comes back") { try await self.contents(of: peer).contains("typed elsewhere") }
+    try await device.planAndSend()
+
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+  }
+
+  // MARK: The delete still goes out
+
+  func testTheDeleteGoesOutWhenTheUndoWaitEndsAndNothingChanged() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    try await device.planAndSend()
+
+    try await waitUntilDeleted(deletion: peer.snipID, by: device)
+    try await waitUntil("The file goes too") {
+      await device.engine.sendQueued()
+      return await creator.server.storedRecordTypes(in: Self.payloadZone).isEmpty
+    }
+  }
+
+  func testAnOrdinaryDeleteDoesNotWaitForACheck() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let fetches = device.engine.fetchCount
+    try await delete(snipID, on: device)
+
+    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record)
+    XCTAssertEqual(device.engine.fetchCount, fetches)
+  }
+
+  func testADeleteWaitsThroughFailedChecksAndThenGoesOut() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    for failures in 1...6 {
+      try await waitUntil("Check \(failures) fails") {
+        device.engine.failedFetchCount == failures * 3 && device.clock.longWaits.count == failures
+      }
+      await device.engine.sendQueued()
+      if failures < 6 { device.clock.release() }
+    }
+    XCTAssertEqual(device.clock.longWaits, [60, 120, 240, 480, 900, 900].map { .seconds($0) })
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+
+    device.engine.fetchError.withLock { $0 = nil }
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+  }
+
+  func testTheEnginesOwnFetchReleasesADeleteAfterAFailedCheck() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntilCheckFails(on: device)
+
+    device.engine.fetchError.withLock { $0 = nil }
+    try await device.engine.fetchFromServer()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+    XCTAssertEqual(device.clock.longWaits.count, 1, "Nothing waited for the repeat")
+  }
+
+  func testAZoneThatFailsToFetchKeepsTheDeleteBack() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let fetches = device.engine.fetchCount
+    device.engine.zoneError.withLock { $0 = .serverRejectedRequest }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntil("The check ends") {
+      let isApplied = await device.transport.isApplied()
+      return device.engine.fetchCount == fetches + 1 && device.clock.longWaits.count == 1 && isApplied
+    }
+    try await device.planAndSend()
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+
+    device.engine.zoneError.withLock { $0 = nil }
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+  }
+
+  /// Admission already holds back the unreadable record's own delete.
+  func testARecordThatCannotBeReadDoesNotFailTheCheck() {
+    let batch = CloudFetchedBatch(
+      id: UUID(), items: [.failed(.random(in: Self.dataZone), .invalidRecord)],
+      zoneEvents: [.fetched(Self.dataZone)], engineState: nil)
+    XCTAssertFalse(CloudSyncIssueError.blocksOutbound(in: .fetched(batch)))
+  }
+
+  /// CKSyncEngine may not name a zone that had no changes.
+  func testACheckThatFindsNoChangesReleasesTheDeleteWithoutAZoneResult() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.namesFetchedZones.withLock { $0 = false }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+
+    try await waitUntil("The delete goes out") {
+      device.clock.release()
+      await device.engine.sendQueued()
+      return await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone)) == nil
+    }
+  }
+
+  func testAFetchThatStartedBeforeTheUndoWaitEndedDoesNotCount() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    let earlier = device.engine.pauseNextFetchAfterReading()
+    let fetch = Task { try await device.engine.fetchFromServer() }
+    try await waitUntil("The fetch has read iCloud") { earlier.isPaused.withLock { $0 } }
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    try await device.planAndSend()
+    earlier.resume()
+    try await fetch.value
+
+    try await waitUntil("The edit comes back") {
+      await device.engine.sendQueued()
+      return try await self.contents(of: peer) == ["typed elsewhere"]
+    }
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+  }
+
+  func testRelaunchingWhileADeleteWaitsStillSendsIt() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let first = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: first)
+    first.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await first.transport.checkBeforeDeletes()
+    try await delete(snipID, on: first)
+    try await waitUntilCheckFails(on: first)
+    await first.transport.reset()
+
+    let device = try await relaunch(first)
+    try await device.planAndSend()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+  }
+
+  func testAnAccountEventWhileADeleteWaitsStillSendsIt() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntilCheckFails(on: device)
+    device.engine.dropPendingChanges()
+    await device.transport.handle(.accountChange, from: device.engine)
+
+    device.engine.fetchError.withLock { $0 = nil }
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+  }
+
+  /// Try Again and turning sync off fetch first, then send.
+  func testAnExplicitSyncSendsAWaitingDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntilCheckFails(on: device)
+    device.engine.fetchError.withLock { $0 = nil }
+
+    try await device.sync.fetchRemote()
+    let sent = try await device.sync.sendPendingUntilSettled()
+    XCTAssertTrue(sent.settled)
+    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record)
+  }
+
+  // MARK: What happens meanwhile
+
+  func testUndoDuringTheCheckWins() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    try await assertFileOpens(on: peer, "downloaded")
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    try await waitUntilCheckFails(on: device)
+    try await deletion.undo()
+    try await device.planAndSend()
+
+    device.engine.fetchError.withLock { $0 = nil }
+    try await device.engine.fetchFromServer()
+    try await waitUntil("The fetch is saved") { await device.transport.isApplied() }
+    try await device.planAndSend()
+
+    let deletions = await creator.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0)
+    try await assertOneFileEverywhere([peer, creator], "undone during the check")
+  }
+
+  /// The snips move to Inbox in iCloud first. Their list goes later.
+  func testOtherWorkGoesOutAheadOfAWaitingListDelete() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let created = try await creator.library.perform(
+      .createList(name: "Work", systemImage: "folder"), sortedBy: .manual)
+    guard case .listCreated(let list) = created.outcome else { return XCTFail("Expected a list") }
+    let snipID = try await addText("In the list", listID: list.id, to: creator)
+    try await settle(creator)
+    try await device.receive()
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    _ = try await peer.library.perform(.deleteList(id: list.id), sortedBy: .manual)
+    try await editText(ofSnip: snipID, to: "Edited while waiting", in: peer.library)
+    let added = try await addText("Added while waiting", to: peer)
+    try await device.planAndSend()
+
+    try await settle(creator)
+    let meanwhile = try await creator.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertTrue(meanwhile.lists.contains { $0.id == list.id }, "The list's delete waits")
+    XCTAssertEqual(meanwhile.snips.first { $0.id == snipID }?.content, "Edited while waiting")
+    XCTAssertEqual(meanwhile.snips.first { $0.id == snipID }?.listID, SnipList.inbox.id)
+    XCTAssertTrue(meanwhile.snips.contains { $0.id == added })
+
+    device.engine.fetchError.withLock { $0 = nil }
+    device.clock.release()
+    try await waitUntil("The list's delete goes out") {
+      await device.engine.sendQueued()
+      return await creator.server.fullSnapshot(for: .list(list.id, in: Self.dataZone)) == nil
+    }
+    try await settle(creator)
+    let after = try await creator.library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertFalse(after.lists.contains { $0.id == list.id })
+    XCTAssertEqual(Set(after.snips.map(\.id)), Set(meanwhile.snips.map(\.id)))
+  }
+
+  func testANetworkThatComesAndGoesCausesOneCheck() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.setOnline(false)
+    try await delete(snipID, on: device)
+    let fetches = device.engine.fetchCount
+    for isOnline in [true, false, true, false, true] { device.setOnline(isOnline) }
+    try await waitUntil("The last reconnect waits") { device.clock.shortWaits >= 1 }
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(device.engine.fetchCount, fetches)
+
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+    XCTAssertEqual(device.engine.fetchCount, fetches + 1)
+  }
+
+  func testNothingRepeatsOffline() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.setOnline(false)
+    let fetches = device.engine.fetchCount
+    try await delete(snipID, on: device)
+    try await Task.sleep(for: .milliseconds(50))
+
+    XCTAssertEqual(device.engine.fetchCount, fetches)
+    XCTAssertEqual(device.clock.longWaits, [])
+  }
+
+  // MARK: Helpers
+
+  /// `client`'s library on the app's transport, after its first fetch.
+  private func connect(_ client: AttachmentClient) async throws -> CheckedDevice {
+    let device = try CheckedDevice(client, cursors: [:])
+    await device.configure()
+    try await device.sync.prepareAutomaticSync()
+    await device.transport.requestFetch()
+    try await waitUntil("The first fetch ends") {
+      let isApplied = await device.transport.isApplied()
+      return device.engine.fetchCount == 1 && isApplied
+    }
+    return device
+  }
+
+  private func relaunch(_ device: CheckedDevice) async throws -> CheckedDevice {
+    let relaunched = try CheckedDevice(reopened(device.client), cursors: device.engine.cursors.withLock { $0 })
+    await relaunched.configure()
+    return relaunched
+  }
+
+  private func addText(
+    _ content: String, listID: UUID = SnipList.inbox.id, to client: AttachmentClient
+  ) async throws -> UUID {
+    let result = try await client.library.perform(.add(
+      content: content, origin: .quickEntry, source: nil, listID: listID,
+      attachmentURLs: [], requestID: UUID(), now: Date()
+    ), sortedBy: .manual)
+    guard case .add(.added(let id)) = result.outcome else { throw SnipLibraryError.snipNotFound }
+    return id
+  }
+
+  private func addSyncedText(
+    _ content: String, to creator: AttachmentClient, and device: CheckedDevice
+  ) async throws -> UUID {
+    let id = try await addText(content, to: creator)
+    try await settle(creator)
+    try await device.receive()
+    let received = try await contents(of: device.client)
+    XCTAssertTrue(received.contains(content))
+    return id
+  }
+
+  private func delete(_ snipID: UUID, on device: CheckedDevice) async throws {
+    _ = try await device.client.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await device.planAndSend()
+  }
+
+  private func contents(of client: AttachmentClient) async throws -> [String] {
+    try await client.library.checkedSnapshot(sortedBy: .manual).snips.map(\.content)
+  }
+
+  private func waitUntilDeleted(
+    deletion snipID: UUID, by device: CheckedDevice, line: UInt = #line
+  ) async throws {
+    try await waitUntil("The delete goes out", line: line) {
+      await device.engine.sendQueued()
+      return await device.client.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone)) == nil
+    }
+  }
+
+  /// The three quick tries of one check.
+  private func waitUntilCheckFails(on device: CheckedDevice, line: UInt = #line) async throws {
+    try await waitUntil("The check fails", line: line) {
+      device.engine.failedFetchCount == 3 && device.clock.longWaits.count == 1
+    }
+  }
+
+  private func waitUntil(
+    _ what: String, line: UInt = #line, _ condition: () async throws -> Bool
+  ) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline {
+      if try await condition() { return }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTFail("Timed out: \(what)", line: line)
+    throw CancellationError()
+  }
+}
+
+/// A client's library, synced the way the app does it.
+private final class CheckedDevice: Sendable {
+  let client: AttachmentClient
+  let engine: ServerRecordEngine
+  let transport: CloudKitRecordTransport
+  let sync: CloudFullSyncCoordinator
+  let clock = CheckClock()
+  private let network: AsyncStream<Bool>.Continuation
+
+  init(_ client: AttachmentClient, cursors: [CloudZoneID: Int]) throws {
+    let engine = ServerRecordEngine(server: client.server, cursors: cursors)
+    let (updates, network) = AsyncStream.makeStream(of: Bool.self)
+    let transport = CloudKitRecordTransport(
+      namespace: client.namespace, automaticallyFetchedZones: [CloudAttachmentTransferTests.dataZone],
+      diagnostics: AppDiagnosticRecorder(record: { _ in }), sleep: { [clock] in try await clock.sleep($0) },
+      readRecords: { _, _ in [:] }, makeEngine: { _, _, _ in engine }, networkUpdates: { updates })
+    let sync = CloudFullSyncCoordinator(
+      store: client.store, transport: transport,
+      fetchScope: .zones([CloudAttachmentTransferTests.dataZone]))
+    engine.transport.withLock { $0 = transport }
+    self.client = client
+    self.engine = engine
+    self.transport = transport
+    self.sync = sync
+    self.network = network
+    network.yield(true)
+  }
+
+  deinit { network.finish() }
+
+  func setOnline(_ isOnline: Bool) {
+    engine.isOnline.withLock { $0 = isOnline }
+    network.yield(isOnline)
+  }
+
+  func configure() async {
+    await transport.configureAutomaticSync(
+      workAvailableHandler: { [sync] in _ = try? await sync.processAutomaticChanges() }, recordSendGate: {})
+  }
+
+  /// What the app does after a change, with an engine that sends at once.
+  func planAndSend() async throws {
+    try await sync.prepareAutomaticSync()
+    await engine.sendQueued()
+  }
+
+  func receive() async throws {
+    try await engine.fetchFromServer()
+    while await !transport.isApplied() { try await Task.sleep(for: .milliseconds(5)) }
+  }
+}
+
+/// Backoff ends at once. Longer waits last until the test releases them.
+private final class CheckClock: Sendable {
+  private struct State {
+    var releases = 0
+    var shortWaits = 0
+    var longWaits: [Duration] = []
+  }
+
+  private let state = Mutex(State())
+
+  var shortWaits: Int { state.withLock { $0.shortWaits } }
+  var longWaits: [Duration] { state.withLock { $0.longWaits } }
+
+  func release() { state.withLock { $0.releases += 1 } }
+
+  func sleep(_ duration: Duration) async throws {
+    let isReconnect = duration == CloudKitRecordTransport.reconnectDelay
+    let isRepeat = duration >= CloudKitRecordTransport.deleteCheckInterval
+    let start = state.withLock { state in
+      if isReconnect { state.shortWaits += 1 }
+      if isRepeat { state.longWaits.append(duration) }
+      return state.releases
+    }
+    guard isReconnect || isRepeat else { return }
+    while state.withLock({ $0.releases }) == start { try await Task.sleep(for: .milliseconds(2)) }
+  }
+}
+
+/// CKSyncEngine's events and queue, with the fake server as iCloud. It sends when the test says so.
+private final class ServerRecordEngine: CloudKitRecordEngine {
+  final class Pause: Sendable {
+    let isPaused = Mutex(false)
+    private let isResumed = Mutex(false)
+
+    func resume() { isResumed.withLock { $0 = true } }
+
+    func wait() async throws {
+      isPaused.withLock { $0 = true }
+      while !isResumed.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+    }
+  }
+
+  let transport = Mutex<CloudKitRecordTransport?>(nil)
+  let isOnline = Mutex(true)
+  let fetchError = Mutex<CKError.Code?>(nil)
+  let zoneError = Mutex<CKError.Code?>(nil)
+  let sendError = Mutex<CKError.Code?>(nil)
+  let namesFetchedZones = Mutex(true)
+  let cursors: Mutex<[CloudZoneID: Int]>
+  private let server: FakeCloudServer
+  private let fetches = Mutex(0)
+  private let failedFetches = Mutex(0)
+  private let fetchGate = AsyncOperationGate()
+  private let pause = Mutex<Pause?>(nil)
+  private let records = Mutex<[CKSyncEngine.PendingRecordZoneChange]>([])
+  private let zones = Mutex<[CKSyncEngine.PendingDatabaseChange]>([])
+
+  init(server: FakeCloudServer, cursors: [CloudZoneID: Int]) {
+    self.server = server
+    self.cursors = Mutex(cursors)
+  }
+
+  var fetchCount: Int { fetches.withLock { $0 } }
+  var failedFetchCount: Int { failedFetches.withLock { $0 } }
+  var pendingRecordZoneChanges: [CKSyncEngine.PendingRecordZoneChange] { records.withLock { $0 } }
+  var pendingDatabaseChanges: [CKSyncEngine.PendingDatabaseChange] { zones.withLock { $0 } }
+
+  func add(pendingRecordZoneChanges changes: [CKSyncEngine.PendingRecordZoneChange]) {
+    records.withLock { records in records += changes.filter { !records.contains($0) } }
+  }
+
+  func remove(pendingRecordZoneChanges changes: [CKSyncEngine.PendingRecordZoneChange]) {
+    records.withLock { $0.removeAll { changes.contains($0) } }
+  }
+
+  func add(pendingDatabaseChanges changes: [CKSyncEngine.PendingDatabaseChange]) {
+    zones.withLock { zones in zones += changes.filter { !zones.contains($0) } }
+  }
+
+  func remove(pendingDatabaseChanges changes: [CKSyncEngine.PendingDatabaseChange]) {
+    zones.withLock { $0.removeAll { changes.contains($0) } }
+  }
+
+  /// CKSyncEngine forgets its queue when the account changes.
+  func dropPendingChanges() { records.withLock { $0 = [] } }
+
+  func pauseNextFetchAfterReading() -> Pause {
+    let value = Pause()
+    pause.withLock { $0 = value }
+    return value
+  }
+
+  func fetchChanges(_ options: CKSyncEngine.FetchChangesOptions) async throws { try await fetchFromServer() }
+  func sendChanges(_ options: CKSyncEngine.SendChangesOptions) async throws { await sendQueued() }
+
+  func fetchFromServer() async throws { try await fetchGate.withLease { try await self.fetchNow() } }
+
+  private func fetchNow() async throws {
+    fetches.withLock { $0 += 1 }
+    if !isOnline.withLock({ $0 }) { throw CKError(.networkUnavailable) }
+    if let code = fetchError.withLock({ $0 }) {
+      failedFetches.withLock { $0 += 1 }
+      throw CKError(code)
+    }
+    await emit(.willFetchChanges)
+    let zone = CloudAttachmentTransferTests.dataZone
+    let zoneID = CloudKitRecordMapper.zoneID(for: zone)
+    if let code = zoneError.withLock({ $0 }) {
+      await emit(.didFetchRecordZoneChanges(zoneID: zoneID, error: CKError(code)))
+    } else {
+      let (batch, next) = await server.changes(
+        after: cursors.withLock { $0 }, scope: .zones([zone]), failures: [:])
+      let paused = pause.withLock { pause in
+        defer { pause = nil }
+        return pause
+      }
+      try await paused?.wait()
+      var saved: [CKRecord] = []
+      var deleted: [CKRecord.ID] = []
+      for item in batch.items {
+        switch item {
+        case .record(let snapshot): saved.append(try snapshot.shadow.record())
+        case .deleted(let id): deleted.append(CloudKitRecordMapper.recordID(for: id))
+        case .failed: break
+        }
+      }
+      cursors.withLock { $0 = next }
+      if !saved.isEmpty || !deleted.isEmpty {
+        await emit(.fetchedRecordZoneChanges(modifications: saved, deletions: deleted))
+      }
+      if namesFetchedZones.withLock({ $0 }) {
+        await emit(.didFetchRecordZoneChanges(zoneID: zoneID, error: nil))
+      }
+    }
+    await emit(.stateUpdate(Self.serialization))
+    await emit(.didFetchChanges)
+  }
+
+  func sendQueued() async {
+    guard isOnline.withLock({ $0 }), let transport = transport.withLock({ $0 }) else { return }
+    await emit(.willSendChanges)
+    var tried: Set<CKRecord.ID> = []
+    while let batch = await transport.nextRecordZoneChangeBatch(scope: .all, from: self) {
+      let ids = Set(batch.recordsToSave.map(\.recordID) + batch.recordIDsToDelete)
+      guard tried.isDisjoint(with: ids) else { break }
+      tried.formUnion(ids)
+      if let code = sendError.withLock({ $0 }) {
+        await emit(.sentRecordZoneChanges(
+          savedRecords: [], deletedRecordIDs: [],
+          failedRecordSaves: batch.recordsToSave.map { ($0.recordID, CKError(code)) },
+          failedRecordDeletes: batch.recordIDsToDelete.map { ($0, CKError(code)) }))
+        break
+      }
+      do {
+        try await save(batch)
+      } catch {
+        XCTFail("The fake server refused a batch: \(error)")
+      }
+    }
+    await emit(.didSendChanges)
+  }
+
+  private func save(_ batch: CKSyncEngine.RecordZoneChangeBatch) async throws {
+    var operations: [CloudOutboundOperation] = []
+    for record in batch.recordsToSave {
+      let snapshot = try CloudKitRecordMapper.snapshot(record)
+      operations.append(.save(CloudRecordDraft(
+        id: snapshot.id, recordType: snapshot.recordType, schemaVersion: snapshot.schemaVersion,
+        routingFields: snapshot.routingFields, encryptedFields: snapshot.encryptedFields,
+        base: await server.fullSnapshot(for: snapshot.id)?.shadow)))
+    }
+    operations += batch.recordIDsToDelete.map { .delete(CloudKitRecordMapper.id(for: $0), base: nil) }
+    let sent = try await server.send(CloudOutboundBatch(operations: operations), failures: [:])
+    var saved: [CKRecord] = []
+    for case .saved(let snapshot) in sent.items { saved.append(try snapshot.shadow.record()) }
+    remove(pendingRecordZoneChanges: batch.recordsToSave.map { .saveRecord($0.recordID) }
+      + batch.recordIDsToDelete.map { .deleteRecord($0) })
+    await emit(.sentRecordZoneChanges(
+      savedRecords: saved, deletedRecordIDs: batch.recordIDsToDelete,
+      failedRecordSaves: [], failedRecordDeletes: []))
+  }
+
+  private func emit(_ event: CloudKitRecordEngineEvent) async {
+    await transport.withLock { $0 }?.handle(event, from: self)
+  }
+
+  /// Decodes as a saved CKSyncEngine state, so a relaunch can start from it.
+  static let serialization = Data(#"{"data":""}"#.utf8)
+}
+
+private extension CloudKitRecordTransport {
+  /// Async callers otherwise bind to the protocol's default, which has no events.
+  func isApplied() -> Bool { pendingEvent() == nil }
+}

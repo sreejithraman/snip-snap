@@ -240,9 +240,12 @@ final class CloudDeleteEditConflictTests: XCTestCase {
   private enum QueuedDeleteOrder: CaseIterable {
     /// E's edit arrives first and D fetches it before sending.
     case editFetchedFirst
-    /// E's edit arrives first and D sends without fetching. The fake server rejects the stale
-    /// delete with the newer record; real CloudKit deletes do not check for newer edits.
+    /// E's edit arrives first and D sends without fetching, to iCloud's web service, which checks
+    /// the version and returns the newer record.
     case staleDeleteRejected
+    /// The same through CKSyncEngine, which doesn't check. The edit is lost, so the app fetches
+    /// before a delete that could be out of date (CloudDeleteCheckTests).
+    case staleDeleteAccepted
     /// CloudKit accepts D's deletion before E sends its edit.
     case deleteAcceptedFirst
   }
@@ -253,6 +256,7 @@ final class CloudDeleteEditConflictTests: XCTestCase {
     let label = "\(kind) \(order)"
     let root = temporaryRoot()
     let server = FakeCloudServer()
+    if order == .staleDeleteRejected { await server.refuseOutdatedDeletes() }
     let work = SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)
     let base = Snip(content: "base", origin: .quickEntry, listID: work.id)
     try await seed(server, lists: [work], snips: [base])
@@ -288,7 +292,7 @@ final class CloudDeleteEditConflictTests: XCTestCase {
       let restored = try await d.library.cloudFullStorageSnapshot(namespaceKey: namespace.namespaceKey)
       XCTAssertEqual(restored.pendingDeletes.map(\.reference), [], "\(label): the fetch withdraws the queued delete")
       try await d.coordinator.sendPendingUntilSettled()
-    case .staleDeleteRejected:
+    case .staleDeleteRejected, .staleDeleteAccepted:
       try await e.coordinator.sendPendingUntilSettled()
       try await d.coordinator.sendPendingUntilSettled()
     case .deleteAcceptedFirst:
@@ -303,6 +307,9 @@ final class CloudDeleteEditConflictTests: XCTestCase {
     for device in [d, e, try relaunch(d, server: server)] {
       let snapshot = await device.library.snapshot(sortedBy: .manual)
       switch (kind, order) {
+      case (.snip, .staleDeleteAccepted):
+        XCTAssertNil(serverRecord, label)
+        XCTAssertEqual(snapshot.snips.map(\.content), [], label)
       case (.snip, .deleteAcceptedFirst):
         XCTAssertNil(serverRecord, label)
         XCTAssertFalse(snapshot.snips.contains { $0.id == base.id }, label)
@@ -311,7 +318,7 @@ final class CloudDeleteEditConflictTests: XCTestCase {
         XCTAssertNotNil(serverRecord, label)
         XCTAssertEqual(snapshot.snips.map(\.id), [base.id], label)
         XCTAssertEqual(snapshot.snips.map(\.content), ["edited on E"], label)
-      case (.list, .deleteAcceptedFirst):
+      case (.list, .deleteAcceptedFirst), (.list, .staleDeleteAccepted):
         XCTAssertNil(serverRecord, label)
         XCTAssertFalse(snapshot.lists.contains { $0.id == work.id }, label)
         XCTAssertEqual(snapshot.snips.map(\.listID), [SnipList.inbox.id], label)
@@ -322,11 +329,11 @@ final class CloudDeleteEditConflictTests: XCTestCase {
     }
   }
 
-  func testQueuedOfflineSnipDeleteYieldsOnlyToAnEditICloudHeldFirst() async throws {
+  func testQueuedOfflineSnipDeleteYieldsOnlyToAnEditFetchedOrReturnedFirst() async throws {
     for order in QueuedDeleteOrder.allCases { try await runQueuedDelete(.snip, order: order) }
   }
 
-  func testQueuedOfflineListDeleteYieldsOnlyToARenameICloudHeldFirst() async throws {
+  func testQueuedOfflineListDeleteYieldsOnlyToARenameFetchedOrReturnedFirst() async throws {
     for order in QueuedDeleteOrder.allCases { try await runQueuedDelete(.list, order: order) }
   }
 

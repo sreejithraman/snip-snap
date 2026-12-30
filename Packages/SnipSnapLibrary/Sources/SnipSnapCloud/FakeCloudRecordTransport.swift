@@ -49,6 +49,7 @@ package actor FakeCloudServer {
     private var nextSequence = 1
     private var acceptedCounts: [CloudRecordID: Int] = [:]
     private var acceptedDeleteCount = 0
+    private var refusesOutdatedDeletes = false
     private var assets: [CloudRecordID: [String: URL]] = [:]
     private var zones: Set<CloudZoneID> = []
     private var control: CloudCollectionDescriptor?
@@ -89,9 +90,13 @@ package actor FakeCloudServer {
         return .saved(snapshot)
     }
 
+    /// CKSyncEngine deletes a record whatever its version. Additional accounts use CloudKit's web
+    /// service, which checks the version first.
+    package func refuseOutdatedDeletes() { refusesOutdatedDeletes = true }
+
     private func delete(_ id: CloudRecordID, base: CloudRecordShadow?) -> CloudSendItemResult {
         guard let current = records[id] else { return .unknownItem(id) }
-        guard base == current.shadow else {
+        if refusesOutdatedDeletes, base != current.shadow {
             return .conflict(id, server: current)
         }
         records[id] = nil

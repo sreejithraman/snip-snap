@@ -413,6 +413,8 @@ package enum CloudOutboundOperation: Codable, Equatable, Sendable {
         case .delete(let id, _): id
         }
     }
+
+    var isDelete: Bool { if case .delete = self { true } else { false } }
 }
 
 package struct CloudOutboundBatch: Codable, Equatable, Sendable {
@@ -583,4 +585,10 @@ package protocol CloudAutomaticSyncScheduling: Sendable {
     /// Asks the running engine to fetch once and returns without waiting. Results arrive as
     /// ordinary engine events. Requests close together share one fetch.
     func requestFetch() async
+    /// Holds back deletes until a new fetch shows that no other device changed those records.
+    func checkBeforeDeletes() async
+}
+
+package extension CloudAutomaticSyncScheduling {
+    func checkBeforeDeletes() async {}
 }

@@ -473,6 +473,8 @@ public actor SwiftDataSnipLibrary: SnipLibrary {
   /// Snips whose deletes sync must not send yet.
   package func snipsWithHeldDeletes() -> Set<UUID> { heldDeletes.snipIDs(in: store) }
 
+  package func takeEndedDeleteWait() -> Bool { heldDeletes.takeEndedWait() }
+
   /// Nothing here suspends. It is `async` because async callers would otherwise pick the protocol's
   /// default, which reads the library again for each step.
   public func performWithResult(
