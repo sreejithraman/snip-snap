@@ -419,17 +419,24 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   }
 
   /// Undo doesn't carry over to the local library, so this is the last chance to send the deletes
-  /// that wait for it. If that fails, sync stays on and they go on waiting.
+  /// that wait for it, or whose wait ended after the last plan. If that fails, sync stays on and they
+  /// go on waiting.
   private func sendHeldDeletes(
     with coordinator: CloudCollectionCoordinator, in namespace: CloudSyncNamespace,
     persistence: SwiftDataSyncModePersistence
   ) async throws -> CloudCollectionStatus? {
-    guard persistence.hasHeldDeletes,
+    // Asked in this order, so a wait that ends in between still counts.
+    let hasHeld = persistence.hasHeldDeletes
+    let hasUnsent = try await hasUnsentDelete(in: namespace, persistence: persistence)
+    guard hasHeld || hasUnsent,
       try await canCopyToLocalLibrary(namespace, persistence: persistence)
     else { return nil }
     persistence.pauseHeldDeletes(true)
     do {
       let status = try await coordinator.synchronize()
+      if try await hasUnsentDelete(in: namespace, persistence: persistence) {
+        throw CloudSyncRetryableError.itemFailure
+      }
       persistence.pauseHeldDeletes(false)
       return status
     } catch {
@@ -444,16 +451,31 @@ package actor SnipSnapICloudSyncLifecycle: ICloudAccountStateSource {
   private func canCopyToLocalLibrary(
     _ namespace: CloudSyncNamespace, persistence: SwiftDataSyncModePersistence
   ) async throws -> Bool {
-    let descriptor = try cachedDescriptor(for: namespace.binding)
-    let storeID = try await persistence.snapshot().activeStore.id
-    let library = try await persistence.libraryForTransition(storeID: storeID)
-    let evidence = try await CloudFullSyncPersistence(
-      library: library, namespace: namespace, dataZone: descriptor.metadataZone,
-      payloadZone: descriptor.payloadZone
-    ).enrollmentEvidence()
+    let (library, records) = try await activeRecords(namespace, persistence: persistence)
+    let evidence = try await records.enrollmentEvidence()
     let scope = SnipRecoveryScope(namespace.namespaceKey.rawValue)
     let recovery = try await library.recoverySnapshot(in: scope)
     return evidence.isActive && evidence.retryableEventKeys.isEmpty && recovery.needsAttentionCount == 0
+  }
+
+  /// A plan leaves out what can't be sent, and other unsent work, like a file, doesn't count.
+  private func hasUnsentDelete(
+    in namespace: CloudSyncNamespace, persistence: SwiftDataSyncModePersistence
+  ) async throws -> Bool {
+    try await activeRecords(namespace, persistence: persistence).records
+      .pendingChanges().operations.contains(where: \.isDelete)
+  }
+
+  private func activeRecords(
+    _ namespace: CloudSyncNamespace, persistence: SwiftDataSyncModePersistence
+  ) async throws -> (library: SwiftDataSnipLibrary, records: CloudFullSyncPersistence) {
+    let descriptor = try cachedDescriptor(for: namespace.binding)
+    let storeID = try await persistence.snapshot().activeStore.id
+    let library = try await persistence.libraryForTransition(storeID: storeID)
+    return (library, CloudFullSyncPersistence(
+      library: library, namespace: namespace, dataZone: descriptor.metadataZone,
+      payloadZone: descriptor.payloadZone,
+      activeMutation: try await persistence.activeCloudMutation(storeID: storeID)))
   }
 
   private func disableICloudSync(
