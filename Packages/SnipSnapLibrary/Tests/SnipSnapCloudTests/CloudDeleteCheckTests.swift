@@ -26,6 +26,7 @@ extension CloudAttachmentTransferTests {
     let wasWaiting = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
     XCTAssertTrue(wasWaiting)
     try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
     try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
     try await device.planAndSend()
 
@@ -44,11 +45,12 @@ extension CloudAttachmentTransferTests {
     try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
     try await settle(creator)
 
-    try await waitUntil("The engine gives the delete back") { device.engine.pendingRecordZoneChanges.isEmpty }
+    await letEngineGiveBackDelete(on: device)
 
     // The engine can send as soon as the network is back, before the monitor says so.
     device.engine.isOnline.withLock { $0 = true }
     await device.engine.sendQueued()
+    await assertNoDeleteReachedICloud(creator)
     device.setOnline(true)
     try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
     device.clock.release()
@@ -69,8 +71,11 @@ extension CloudAttachmentTransferTests {
     _ = try await creator.library.perform(
       .merge(ids: [creator.snipID, other], now: Date()), sortedBy: .manual)
     try await settle(creator)
-    try await waitUntil("The engine gives the delete back") { device.engine.pendingRecordZoneChanges.isEmpty }
+    await letEngineGiveBackDelete(on: device)
 
+    device.engine.isOnline.withLock { $0 = true }
+    await device.engine.sendQueued()
+    await assertNoDeleteReachedICloud(creator)
     device.setOnline(true)
     try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
     device.clock.release()
@@ -98,6 +103,7 @@ extension CloudAttachmentTransferTests {
 
     let device = try await relaunch(first)
     try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
     try await waitUntil("The edit comes back") {
       try await self.contents(of: device.client).contains("typed elsewhere")
     }
@@ -121,6 +127,7 @@ extension CloudAttachmentTransferTests {
     try await settle(creator)
 
     await device.engine.sendQueued()
+    await assertNoDeleteReachedICloud(creator)
     device.engine.fetchError.withLock { $0 = nil }
     device.clock.release()
     try await waitUntil("The edit comes back") { try await self.contents(of: peer).contains("typed elsewhere") }
@@ -467,6 +474,18 @@ extension CloudAttachmentTransferTests {
   private func delete(_ snipID: UUID, on device: CheckedDevice) async throws {
     _ = try await device.client.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
     try await device.planAndSend()
+  }
+
+  /// Waits for the offline notice to take the delete out of the queue. The caller checks what was sent.
+  private func letEngineGiveBackDelete(on device: CheckedDevice) async {
+    for _ in 0..<400 where !device.engine.pendingRecordZoneChanges.isEmpty {
+      try? await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  private func assertNoDeleteReachedICloud(_ client: AttachmentClient, line: UInt = #line) async {
+    let deletions = await client.server.acceptedDeletionCount()
+    XCTAssertEqual(deletions, 0, "The delete reached iCloud before the other device's change arrived", line: line)
   }
 
   private func contents(of client: AttachmentClient) async throws -> [String] {
