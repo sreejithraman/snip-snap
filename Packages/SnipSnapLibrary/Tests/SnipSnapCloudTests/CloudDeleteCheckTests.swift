@@ -566,8 +566,20 @@ extension CloudAttachmentTransferTests {
       engine.fetchError.withLock { $0 = .serviceUnavailable }
     }
     var issue: SyncedContentSyncIssue?
-    do { try await lifecycle.disableICloudSync(.refreshThenCopy) } catch let error as CloudSyncIssueError {
+    do {
+      try await lifecycle.disableICloudSync(.refreshThenCopy)
+    } catch let error as CloudSyncIssueError {
       issue = error.issue
+    } catch SyncModePersistenceError.transitionInProgress {
+      // Background sync can briefly keep the library busy. The delete must have gone out even then.
+      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
+      XCTAssertNil(record, "The delete was not sent before sync was refused")
+      try await waitUntil("Sync turns off") {
+        do {
+          try await lifecycle.disableICloudSync(.refreshThenCopy)
+          return true
+        } catch SyncModePersistenceError.transitionInProgress { return false }
+      }
     }
 
     XCTAssertFalse(held.isHolding, "The wait ended while sync was turning off")
