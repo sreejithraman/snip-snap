@@ -59,6 +59,33 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(deletions, 0)
   }
 
+  func testAMergeThatReachesICloudWhileThisDeviceIsOfflineKeepsTheFile() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let other = try await addSyncedText("other", to: creator, and: device)
+    device.setOnline(false)
+    try await delete(peer.snipID, on: device)
+    _ = try await creator.library.perform(
+      .merge(ids: [creator.snipID, other], now: Date()), sortedBy: .manual)
+    try await settle(creator)
+    try await waitUntil("The engine gives the delete back") { device.engine.pendingRecordZoneChanges.isEmpty }
+
+    device.setOnline(true)
+    try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
+    device.clock.release()
+    try await waitUntil("The merge arrives") {
+      try await self.contents(of: peer).contains { $0.contains("other") && $0 != "other" }
+    }
+    try await device.planAndSend()
+    try await settle(creator)
+
+    for client in [creator, peer] {
+      let files = try await openedFiles(on: client)
+      XCTAssertEqual(files, [Data("original payload".utf8)], client.storeURL.path)
+    }
+  }
+
   func testAnEditThatReachedICloudBeforeLaunchBeatsTheDelete() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
