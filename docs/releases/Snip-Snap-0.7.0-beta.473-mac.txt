@@ -1,0 +1,5 @@
+Snip Snap 0.7.0 Beta 473 — Mac
+
+- Keep a snip's file after Keep Both or a merge
+- Check iCloud for newer changes before a waiting delete
+- Let sync recover after iCloud storage was full
