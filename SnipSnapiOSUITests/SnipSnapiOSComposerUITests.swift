@@ -32,6 +32,10 @@ extension SnipSnapiOSUITests {
         let ready = XCTWaiter.wait(for: [layoutReady], timeout: 3)
         if ready != .completed { attachUIState("Composer before Send morph", in: app) }
         XCTAssertEqual(ready, .completed)
+        XCTAssertLessThanOrEqual(
+            app.buttons["composer-add-attachments"].frame.maxY, keyboard.frame.minY - 7,
+            "The composer keeps a gap above the keyboard."
+        )
         let initialSendFrame = send.frame
         try visibleTouchCenter(of: send, in: app).press(forDuration: 1)
         let picker = app.descendants(matching: .any)["composer-send-picker"]

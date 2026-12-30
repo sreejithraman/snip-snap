@@ -166,6 +166,8 @@ struct CompactLibraryControls: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, SnipSnapSpacing.cardContentInset)
         .padding(.top, showsListEditor ? 0 : SnipSnapSpacing.relatedContent)
+        // At rest the controls sit on the safe area; above the keyboard they need a gap.
+        .padding(.bottom, isComposerFocused ? SnipSnapSpacing.relatedContent : 0)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
         .toolbar {
             if prefersSideButtons {
