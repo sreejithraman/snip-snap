@@ -822,13 +822,16 @@ extension CloudAttachmentTransferTests {
     defer { try? FileManager.default.removeItem(at: device.creator.root) }
     let second = try await add("Doesn't fit either", to: device)
     await assertTryAgainReportsFullStorage(on: device)
+    let errors = try await savedSendErrors(on: device)
     let secondRecord = CloudKitRecordMapper.recordID(for: .snip(second, in: Self.dataZone))
     device.engine.saveError.withLock { $0 = { $0.recordID == secondRecord ? .quotaExceeded : nil } }
     try await device.lifecycle.scheduleAutomaticSync()
     await device.engine.sendQueued()
     try await waitUntil("The upload is saved") { await device.transport.isApplied() }
     try await assertUploaded(first, on: device)
-    try await assertStatus(isFull: true, on: device)
+    try await device.lifecycle.scheduleAutomaticSync()
+    let kept = try await savedSendErrors(on: device)
+    XCTAssertTrue(kept.isSuperset(of: errors), "The errors stay while a snip is unsent")
     try await assertSyncStaysOnForFullStorage(on: device)
 
     device.engine.saveError.withLock { $0 = nil }
@@ -849,6 +852,7 @@ extension CloudAttachmentTransferTests {
     try await device.lifecycle.scheduleAutomaticSync()
     await device.engine.sendQueued()
     try await assertUploaded(snipID, on: device)
+    try await device.lifecycle.scheduleAutomaticSync()
     try await assertStatus(isFull: true, on: device)
 
     device.engine.fetchError.withLock { $0 = nil }
@@ -868,6 +872,7 @@ extension CloudAttachmentTransferTests {
     try await edit(device.creator.snipID, to: "Doesn't fit", on: device)
     await assertTryAgainReportsFullStorage(on: device)
     let undo = try await deleteWaitingForUndo(on: device)
+    try await device.lifecycle.scheduleAutomaticSync()
     try await assertStatus(isFull: true, on: device)
 
     XCTAssertTrue(device.persistence.heldDeletes.release(undo))
@@ -877,6 +882,48 @@ extension CloudAttachmentTransferTests {
     let record = await device.creator.server.fullSnapshot(
       for: .snip(device.creator.snipID, in: Self.dataZone))
     XCTAssertNil(record, "The delete went out first")
+    await device.transport.reset()
+  }
+
+  /// iCloud refused the send as a whole, so the error doesn't name the snip.
+  func testAFullStorageErrorWithoutRecordsStaysUntilTheSnipUploads() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.wholeSendError.withLock { $0 = .quotaExceeded }
+    let snipID = try await add("Doesn't fit", to: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    try await device.lifecycle.scheduleAutomaticSync()
+    try await device.lifecycle.scheduleAutomaticSync()
+    try await assertStatus(isFull: true, on: device)
+
+    device.engine.wholeSendError.withLock { $0 = nil }
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+    try await assertUploaded(snipID, on: device)
+  }
+
+  /// Another device deletes the snip, so the refused edit moves to a recovered snip with a new ID.
+  func testAFullStorageErrorStaysUntilARecoveredEditUploads() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    try await edit(device.creator.snipID, to: "Doesn't fit", on: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    let errors = try await savedSendErrors(on: device)
+    _ = try await device.creator.library.perform(.delete(ids: [device.creator.snipID]), sortedBy: .manual)
+    try await settle(device.creator)
+    try await device.engine.fetchFromServer()
+    try await waitUntil("The edit is recovered") {
+      try await device.library.checkedSnapshot(sortedBy: .manual).snips.contains {
+        $0.content == "Doesn't fit" && $0.id != device.creator.snipID
+      }
+    }
+    try await device.lifecycle.scheduleAutomaticSync()
+    let kept = try await savedSendErrors(on: device)
+    XCTAssertTrue(kept.isSuperset(of: errors), "The errors stay while the edit is unsent")
+
+    device.engine.saveError.withLock { $0 = nil }
+    await device.engine.sendQueued()
+    try await waitUntil("The errors clear") { try await self.savedSendErrors(on: device).isEmpty }
     await device.transport.reset()
   }
 
@@ -900,8 +947,19 @@ extension CloudAttachmentTransferTests {
     try await assertSyncTurnsOff(keeping: snipID, on: device)
   }
 
+  /// The saved errors themselves, because a new refusal would hide one that was removed too early.
+  private func savedSendErrors(on device: ModeDevice) async throws -> Set<UUID> {
+    let events = try await device.records().library
+      .cloudFullRecoveryEvents(namespaceKey: device.creator.namespace.namespaceKey)
+    return Set(events.filter { $0.kind == .terminalSend }.map(\.batchID))
+  }
+
   private func assertStatus(isFull: Bool, on device: ModeDevice, line: UInt = #line) async throws {
-    _ = try await device.records().pendingChanges()
+    if !isFull {
+      try await waitUntil("Settings stops saying storage is full") {
+        if case .settled = try await device.records().syncStatus() { true } else { false }
+      }
+    }
     switch try await device.records().syncStatus() {
     case .settled: XCTAssertFalse(isFull, "Settings should say storage is full", line: line)
     case .issue(.iCloudStorageFull): XCTAssertTrue(isFull, "Storage is no longer full", line: line)
