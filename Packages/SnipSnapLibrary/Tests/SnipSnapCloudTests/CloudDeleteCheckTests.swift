@@ -214,11 +214,10 @@ extension CloudAttachmentTransferTests {
     await device.transport.checkBeforeDeletes()
     try await delete(snipID, on: device)
 
-    try await waitUntil("The delete goes out") {
-      device.clock.release()
-      await device.engine.sendQueued()
-      return await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone)) == nil
-    }
+    // Usually the first check is enough. If its changes were saved before it returned, the repeat plans the delete.
+    try await waitUntil("The check starts") { device.clock.longWaits.count == 1 }
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
   }
 
   func testAFetchThatStartedBeforeTheUndoWaitEndedDoesNotCount() async throws {
@@ -303,10 +302,10 @@ extension CloudAttachmentTransferTests {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let device = try await connect(peer)
-    try await assertFileOpens(on: peer, "downloaded")
+    let snipID = try await addSyncedText("Undone", to: creator, and: device)
     device.engine.fetchError.withLock { $0 = .serviceUnavailable }
     await device.transport.checkBeforeDeletes()
-    let deletion = try await startDelete(on: peer)
+    let deletion = try await startDelete(on: peer, ids: [snipID])
     try await device.planAndSend()
     try await waitUntilCheckFails(on: device)
     try await deletion.undo()
@@ -319,7 +318,11 @@ extension CloudAttachmentTransferTests {
 
     let deletions = await creator.server.acceptedDeletionCount()
     XCTAssertEqual(deletions, 0)
-    try await assertOneFileEverywhere([peer, creator], "undone during the check")
+    try await settle(creator)
+    for client in [peer, creator] {
+      let kept = try await contents(of: client)
+      XCTAssertTrue(kept.contains("Undone"))
+    }
   }
 
   /// The snips move to Inbox in iCloud first. Their list goes later.
@@ -468,9 +471,13 @@ extension CloudAttachmentTransferTests {
       try await Task.sleep(for: .milliseconds(5))
     }
     XCTFail("Timed out: \(what)", line: line)
+    // The test is about to delete the stores, so sync must stop first.
+    for transport in runningTransports.withLock({ $0 }) { await transport.reset() }
     throw CancellationError()
   }
 }
+
+private let runningTransports = Mutex<[CloudKitRecordTransport]>([])
 
 /// A client's library, synced the way the app does it.
 private final class CheckedDevice: Sendable {
@@ -486,12 +493,14 @@ private final class CheckedDevice: Sendable {
     let (updates, network) = AsyncStream.makeStream(of: Bool.self)
     let transport = CloudKitRecordTransport(
       namespace: client.namespace, automaticallyFetchedZones: [CloudAttachmentTransferTests.dataZone],
-      diagnostics: AppDiagnosticRecorder(record: { _ in }), sleep: { [clock] in try await clock.sleep($0) },
+      diagnostics: AppDiagnosticRecorder(record: { _ in }), now: { [clock] in clock.now },
+      sleep: { [clock] in try await clock.sleep($0) },
       readRecords: { _, _ in [:] }, makeEngine: { _, _, _ in engine }, networkUpdates: { updates })
     let sync = CloudFullSyncCoordinator(
       store: client.store, transport: transport,
       fetchScope: .zones([CloudAttachmentTransferTests.dataZone]))
     engine.transport.withLock { $0 = transport }
+    runningTransports.withLock { $0.append(transport) }
     self.client = client
     self.engine = engine
     self.transport = transport
@@ -530,12 +539,16 @@ private final class CheckClock: Sendable {
     var releases = 0
     var shortWaits = 0
     var longWaits: [Duration] = []
+    var elapsed = Duration.zero
   }
 
+  private let origin = ContinuousClock.now
   private let state = Mutex(State())
 
   var shortWaits: Int { state.withLock { $0.shortWaits } }
   var longWaits: [Duration] { state.withLock { $0.longWaits } }
+
+  var now: ContinuousClock.Instant { origin.advanced(by: state.withLock { $0.elapsed }) }
 
   func release() { state.withLock { $0.releases += 1 } }
 
@@ -547,8 +560,10 @@ private final class CheckClock: Sendable {
       if isRepeat { state.longWaits.append(duration) }
       return state.releases
     }
-    guard isReconnect || isRepeat else { return }
-    while state.withLock({ $0.releases }) == start { try await Task.sleep(for: .milliseconds(2)) }
+    while isReconnect || isRepeat, state.withLock({ $0.releases }) == start {
+      try await Task.sleep(for: .milliseconds(2))
+    }
+    state.withLock { $0.elapsed += duration }
   }
 }
 
