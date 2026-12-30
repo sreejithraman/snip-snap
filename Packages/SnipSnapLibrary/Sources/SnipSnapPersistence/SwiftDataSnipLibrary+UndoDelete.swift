@@ -173,7 +173,7 @@ extension SwiftDataSnipLibrary {
 
   /// Where the file's bytes are now: a snip that still uses it, its copy kept for Undo, or its own path.
   /// A damaged download doesn't count, since iCloud can still have the original.
-  private func localBytes(
+  func localBytes(
     of file: SnipAttachment, livePath: String?, digest: Data?
   ) -> (url: URL, path: String)? {
     let isDownload = file.relativePath.hasPrefix("CloudDownloads/")

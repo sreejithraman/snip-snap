@@ -17,6 +17,8 @@ struct CloudFullAttachmentBatchPlanner {
   private let cleanupByIdentity: [CloudTextStorageIdentity: CloudAttachmentCleanup]
   private let snipHasUnsentEdit: (UUID) -> Bool
   private let snipWasRemovedHere: (UUID) -> Bool
+  private let snipsUsingFile: (UUID) -> [UUID]
+  private let downloads: [UUID: URL]
 
   init(
     dataZone: CloudZoneID,
@@ -26,8 +28,10 @@ struct CloudFullAttachmentBatchPlanner {
     sentItemResults: [CloudRecordID: CloudSendItemResult],
     storage: CloudAttachmentStorageSnapshot,
     snipHasUnsentEdit: @escaping (UUID) -> Bool,
-    snipWasRemovedHere: @escaping (UUID) -> Bool
+    snipWasRemovedHere: @escaping (UUID) -> Bool,
+    snipsUsingFile: @escaping (UUID) -> [UUID]
   ) {
+    self.snipsUsingFile = snipsUsingFile
     self.snipWasRemovedHere = snipWasRemovedHere
     self.snipHasUnsentEdit = snipHasUnsentEdit
     self.dataZone = dataZone
@@ -42,6 +46,8 @@ struct CloudFullAttachmentBatchPlanner {
       storage.publications.map { ($0.metadata.payloadIdentity, $0) },
       uniquingKeysWith: { first, _ in first }
     )
+    downloads = Dictionary(
+      storage.cacheEntries.map { ($0.attachmentID, $0.fileURL) }, uniquingKeysWith: { first, _ in first })
     cleanupByIdentity = Dictionary(
       storage.cleanups.map { ($0.identity, $0) },
       uniquingKeysWith: { first, _ in first }
@@ -79,6 +85,11 @@ struct CloudFullAttachmentBatchPlanner {
       guard let local = publicationByMetadataIdentity[identity] else { return .handled(nil) }
       if case .delete = operation {
         if !local.isLocallyPresent {
+          // A merge on another device moved the file. The store decides whether this deletion
+          // still applies to it there, and if so sends it again from this version.
+          if case .conflict? = sentItemResults[snapshot.id], metadata.snipID != local.metadata.snipID {
+            return .handled(remoteAcceptance)
+          }
           // The snip can come back in this batch, and its file then needs all of iCloud's metadata.
           // If it doesn't, the delete is sent again from this version.
           if case .conflict? = sentItemResults[.snip(local.metadata.snipID, in: dataZone)] {
@@ -153,6 +164,7 @@ struct CloudFullAttachmentBatchPlanner {
     let operation = outboundOperations[id]
     if let local = publicationByMetadataIdentity[identity] {
       if operation == nil {
+        if mergedHere(local) { return .handled(metadataUnknown(local)) }
         return .handled(.remoteMetadataDeleted(metadataIdentity: identity))
       }
       if case .delete? = operation {
@@ -247,6 +259,16 @@ struct CloudFullAttachmentBatchPlanner {
       && server.payloadIdentity == local.metadata.payloadIdentity && server.sha256 == local.metadata.sha256
   }
 
+  /// A merge here moved the file out of the snip that iCloud has it in, so a deletion there doesn't
+  /// cover it. The snip's own deletion can arrive later, so this can't tell a removed file.
+  private func mergedHere(_ local: CloudAttachmentPublication) -> Bool {
+    guard local.isLocallyPresent, local.payloadAccepted || local.localSourceURL != nil,
+      let base = metadata(of: try? local.metadataShadowData.map(CloudRecordShadow.init(data:)))
+    else { return false }
+    let snipIDs = snipsUsingFile(local.metadata.attachmentID)
+    return !snipIDs.isEmpty && !snipIDs.contains(base.snipID)
+  }
+
   private func metadata(of shadow: CloudRecordShadow?) -> CloudAttachmentMetadataValue? {
     guard let payloadZone,
       let record = try? shadow.map({ try CloudKitRecordMapper.snapshot($0.record()) })
@@ -273,6 +295,15 @@ struct CloudFullAttachmentBatchPlanner {
   }
 
   private func metadataUnknown(_ local: CloudAttachmentPublication) -> CloudAttachmentTransition {
+    // A download can be the last copy. If it's here but can't be read, only this file waits, for Try Again.
+    if local.localSourceURL == nil, let download = downloads[local.metadata.attachmentID] {
+      do {
+        _ = try AttachmentFileIO.isIntact(download, sha256: local.metadata.sha256)
+      } catch {
+        return .operationFailed(
+          attachmentID: local.metadata.attachmentID, expectedRevision: local.revision, failure: .localStorage)
+      }
+    }
     let replacementAttachmentID = UUID()
     return .metadataUnknown(
       attachmentID: local.metadata.attachmentID,

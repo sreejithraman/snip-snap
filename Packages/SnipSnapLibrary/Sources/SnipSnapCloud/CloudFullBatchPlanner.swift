@@ -117,7 +117,10 @@ struct CloudFullBatchPlanner {
         return hasUnsentFile || !CloudFullSyncPersistence.sameSnipFields(
           acceptedFields, CloudFullSyncPersistence.snipFields(snip, accepted: record))
       },
-      snipWasRemovedHere: snipWasRemovedHere
+      snipWasRemovedHere: snipWasRemovedHere,
+      snipsUsingFile: { fileID in
+        local.snips.filter { $0.attachments.contains { $0.id == fileID } }.map(\.id)
+      }
     )
     var recoveryInputs = normalized.recoveryInputs
     var movedByDeletedList: [UUID: [UUID]] = [:]
