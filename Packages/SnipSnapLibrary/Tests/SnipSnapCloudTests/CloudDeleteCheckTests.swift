@@ -860,6 +860,26 @@ extension CloudAttachmentTransferTests {
     await device.transport.reset()
   }
 
+  /// A plan leaves out a delete that waits for Undo, but the snip's change still isn't in iCloud.
+  func testAFullStorageErrorStaysWhileTheSnipsDeleteWaitsForUndo() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    device.engine.saveError.withLock { $0 = { _ in .quotaExceeded } }
+    try await edit(device.creator.snipID, to: "Doesn't fit", on: device)
+    await assertTryAgainReportsFullStorage(on: device)
+    let undo = try await deleteWaitingForUndo(on: device)
+    try await assertStatus(isFull: true, on: device)
+
+    XCTAssertTrue(device.persistence.heldDeletes.release(undo))
+    try await turnOffWhenNotBusy(device)
+    let isOn = try await device.isOn()
+    XCTAssertFalse(isOn)
+    let record = await device.creator.server.fullSnapshot(
+      for: .snip(device.creator.snipID, in: Self.dataZone))
+    XCTAssertNil(record, "The delete went out first")
+    await device.transport.reset()
+  }
+
   /// The snip and its file were refused together. Now only the file doesn't fit.
   func testStatusStillSaysFullWhenOnlyAFileDoesNotFit() async throws {
     let device = try await modeDevice()
@@ -973,13 +993,8 @@ extension CloudAttachmentTransferTests {
     let device = try await modeDevice()
     let (creator, engine) = (device.creator, device.engine)
     defer { try? FileManager.default.removeItem(at: creator.root) }
-    _ = try await device.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
-    let undo = UUID()
+    let undo = try await deleteWaitingForUndo(on: device)
     let held = device.persistence.heldDeletes
-    let storeURL = await device.persistence.storeFileURL(try await device.persistence.snapshot().activeStore)
-    held.hold([creator.snipID], for: undo)
-    held.save(needed: [creator.snipID], removed: [creator.snipID],
-      in: SnipLibraryStore(url: storeURL.appendingPathExtension("lock")))
     let fetches = engine.fetchCount
     let endUndo: @Sendable () -> Void = {
       guard engine.fetchCount > fetches, held.release(undo), checkFails else { return }
@@ -1012,6 +1027,18 @@ extension CloudAttachmentTransferTests {
       XCTAssertNil(record, "The delete still goes out")
     }
     await device.transport.reset()
+  }
+
+  /// Deletes the creator's snip as if a file of it were only in iCloud, and returns the open Undo.
+  private func deleteWaitingForUndo(on device: ModeDevice) async throws -> UUID {
+    let snipID = device.creator.snipID
+    _ = try await device.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    let undo = UUID()
+    let storeURL = await device.persistence.storeFileURL(try await device.persistence.snapshot().activeStore)
+    device.persistence.heldDeletes.hold([snipID], for: undo)
+    device.persistence.heldDeletes.save(needed: [snipID], removed: [snipID],
+      in: SnipLibraryStore(url: storeURL.appendingPathExtension("lock")))
+    return undo
   }
 
   private func turnOffWhenNotBusy(
