@@ -266,6 +266,35 @@ extension CloudAttachmentTransferTests {
     await assertNoDeleteReachedICloud(creator)
   }
 
+  /// The newer fetch ends without saying whether it worked. The older one's return says nothing about it.
+  func testALateReturnDoesNotVouchForANewerFetch() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    device.engine.namesFetchedZones.withLock { $0 = false }
+    let older = device.engine.pauseNextFetch(beforeReturning: true)
+    device.clock.advance(.seconds(10))
+    await device.transport.requestFetch()
+    try await waitUntil("The older fetch has only to return") { older.isPaused.withLock { $0 } }
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    try await device.planAndSend()
+    try await device.engine.fetchFromServer(overlapping: true)
+    try await waitUntil("The newer fetch is saved") { await device.transport.isApplied() }
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    let check = device.engine.pauseNextFetch(beforeReturning: false)
+    older.resume()
+    try await waitUntil("The next check has read iCloud") { check.isPaused.withLock { $0 } }
+    try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
+    check.resume()
+    try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
+    await assertNoDeleteReachedICloud(creator)
+  }
+
   // MARK: The delete still goes out
 
   func testTheDeleteGoesOutWhenTheUndoWaitEndsAndNothingChanged() async throws {
