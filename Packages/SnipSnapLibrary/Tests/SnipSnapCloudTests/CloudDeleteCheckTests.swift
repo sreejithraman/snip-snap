@@ -754,17 +754,36 @@ extension CloudAttachmentTransferTests {
   }
 
   /// Nobody presses Try Again. The engine sends what the app planned.
-  func testASnipUploadsByItselfAfterFreeingSpace() async throws {
-    let (device, snipID) = try await deviceWithFullStorage()
+  func testStatusSettlesWhenASnipUploadsAfterFreeingSpace() async throws {
+    let (device, _) = try await deviceThatUploadsAfterFreeingSpace()
     defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    let status = try await device.records().syncStatus()
+    if case .settled = status {} else { XCTFail("Storage is no longer full: \(status)") }
+    await device.transport.reset()
+  }
+
+  func testSyncTurnsOffWhenASnipUploadedAfterFreeingSpace() async throws {
+    let (device, snipID) = try await deviceThatUploadsAfterFreeingSpace()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    try await assertSyncTurnsOff(keeping: snipID, on: device)
+  }
+
+  private func deviceThatUploadsAfterFreeingSpace() async throws -> (ModeDevice, UUID) {
+    let (device, snipID) = try await deviceWithFullStorage()
     device.engine.saveError.withLock { $0 = nil }
     try await device.lifecycle.scheduleAutomaticSync()
     await device.engine.sendQueued()
     try await assertUploaded(snipID, on: device)
     try await waitUntil("The upload is saved") { await device.transport.isApplied() }
-    let status = try await device.records().syncStatus()
-    XCTAssertEqual(status, .settled, "Storage is no longer full")
-    try await assertSyncTurnsOff(keeping: snipID, on: device)
+    return (device, snipID)
+  }
+
+  /// The snip that didn't fit is gone, so nothing is left to upload.
+  func testSyncTurnsOffAfterDeletingTheSnipThatDidNotFit() async throws {
+    let (device, snipID) = try await deviceWithFullStorage()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    _ = try await device.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await assertSyncTurnsOff(keeping: device.creator.snipID, on: device)
   }
 
   func testSyncTurnsOffAfterFreeingSpace() async throws {
