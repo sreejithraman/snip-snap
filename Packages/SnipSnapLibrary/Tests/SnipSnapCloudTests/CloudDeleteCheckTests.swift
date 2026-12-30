@@ -360,68 +360,6 @@ extension CloudAttachmentTransferTests {
     XCTAssertNotNil(record, "The old delete removed the edit from iCloud", line: line)
   }
 
-  /// The check had already read iCloud when another change failed to send.
-  func testASendThatFailsDuringACheckStartsItAgain() async throws {
-    let (creator, peer) = try await makeSyncedAttachmentClients()
-    defer { try? FileManager.default.removeItem(at: creator.root) }
-    let device = try await connect(peer)
-    let snipID = try await addSyncedText("Before", to: creator, and: device)
-    let check = try await startCheck(deleting: snipID, on: device)
-    _ = try await addText("Fails to send", to: peer)
-    device.engine.saveError.withLock { $0 = { _ in .networkFailure } }
-    try await device.planAndSend()
-    device.engine.saveError.withLock { $0 = nil }
-    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
-    try await settle(creator)
-
-    check.resume()
-    try await waitUntil("The edit comes back") {
-      await device.engine.sendQueued()
-      await self.assertNoDeleteReachedICloud(creator)
-      return try await self.contents(of: peer).contains("typed elsewhere")
-    }
-    try await device.planAndSend()
-    await assertNoDeleteReachedICloud(creator)
-  }
-
-  /// Fetches work and one upload never does, so each check meets another failed send.
-  func testAnUploadThatKeepsFailingDoesNotHoldADeleteForever() async throws {
-    let (creator, peer) = try await makeSyncedAttachmentClients()
-    defer { try? FileManager.default.removeItem(at: creator.root) }
-    let device = try await connect(peer)
-    let snipID = try await addSyncedText("Before", to: creator, and: device)
-    let first = try await startCheck(deleting: snipID, on: device)
-    _ = try await addText("Never sends", to: peer)
-    device.engine.saveError.withLock { $0 = { _ in .networkFailure } }
-    try await device.planAndSend()
-    let fetches = device.engine.fetchCount
-    let second = device.engine.pauseNextFetch(beforeReturning: false)
-    first.resume()
-    try await waitUntil("The check starts again") { second.isPaused.withLock { $0 } }
-    await device.engine.sendQueued()
-    second.resume()
-
-    // Sends only once the delete is planned. Sending nonstop would outrun the saves that lead to the plan.
-    try await waitUntil("The delete is planned") {
-      device.engine.pendingRecordZoneChanges.contains { if case .deleteRecord = $0 { true } else { false } }
-    }
-    await device.engine.sendQueued()
-    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
-    XCTAssertNil(record, "The delete goes out")
-    for _ in 0..<5 { try await device.planAndSend() }
-    try await Task.sleep(for: .milliseconds(50))
-    XCTAssertEqual(device.engine.fetchCount, fetches + 1, "Failed sends started one more check, not one each")
-  }
-
-  /// Deletes a snip while deletes wait. The check has read iCloud and is paused.
-  private func startCheck(deleting snipID: UUID, on device: CheckedDevice) async throws -> ServerRecordEngine.Pause {
-    let check = device.engine.pauseNextFetch(beforeReturning: false)
-    await device.transport.checkBeforeDeletes()
-    try await delete(snipID, on: device)
-    try await waitUntil("The check has read iCloud") { check.isPaused.withLock { $0 } }
-    return check
-  }
-
   /// The saved position expires on the extra fetch that Try Again makes for waiting deletes.
   func testTryAgainSurvivesAnExpiredPositionDuringItsExtraFetch() async throws {
     try await tryAgain(expiredFetches: 1)

@@ -720,14 +720,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         running.explicitTransfer.recordFinished(batch)
         // A connection can fail without the network going away.
         let offline: Set<CloudOperationFailure> = [.networkUnavailable, .iCloudUnavailable]
-        let sendFailed = !offline.isDisjoint(with: CloudSyncIssueError.failures(in: .sent(batch)))
-        let deleteFailed = sent.operations.contains { operation in
-            operation.isDelete && offline.contains { batch.items.contains(.failed(operation.id, $0)) }
-        }
-        // While sends keep failing, only a failed delete starts another check. Otherwise an upload that
-        // never works could hold deletes back forever.
-        if deleteFailed || (sendFailed && !running.sendsFail) { checkBeforeDeletes() }
-        if sendFailed || batch.hasResults { running.sendsFail = sendFailed }
+        if !running.deleteCheck.holdsDeletes, batch.items.contains(where: {
+            if case .failed(_, let failure) = $0 { offline.contains(failure) } else { false }
+        }) || batch.databaseEvents.contains(where: {
+            if case .failed(_, let failure) = $0 { offline.contains(failure) } else { false }
+        }) { checkBeforeDeletes() }
         recordDiagnosticSnapshot()
         return batch
     }
@@ -1013,8 +1010,6 @@ private final class RunningEngine {
     var deleteCheck = CloudDeleteCheck()
     /// The latest plan had deletes that the check holds back.
     var deletesWait = false
-    /// Sends have failed for lack of a connection since one last worked.
-    var sendsFail = false
     var deleteCheckTask: Task<Void, any Error>?
     var isOnline = true
     var networkTask: Task<Void, Never>?

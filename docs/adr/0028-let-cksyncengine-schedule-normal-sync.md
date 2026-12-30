@@ -152,9 +152,10 @@ has succeeded and its batch is saved. Other work still goes out. Any such fetch
 counts, including the engine's own. A zone that fails keeps the deletes back, with no
 time limit; a record that can't be read blocks only its own.
 
-A send that fails this way during a check starts it again. While sends keep failing,
-that happens once, unless a delete itself fails, so an upload that never works can't
-hold deletes back forever.
+A send that fails this way while deletes already wait doesn't start the check again, so
+a failing upload can't keep restarting it. The check that's running still counts. If it
+had already read iCloud, a delete can then remove an edit made elsewhere during the
+outage.
 
 A check, or a saved fetch that brought records, takes unsent deletes out of the
 engine's queue, because a change can have cancelled them. Only a plan made afterwards

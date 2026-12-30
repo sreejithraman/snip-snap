@@ -109,7 +109,7 @@ package struct CloudSyncIssueError: Error, Equatable, Sendable, AppDiagnosticErr
     failures(in: batch).compactMap(\.syncIssue)
   }
 
-  static func failures(in batch: CloudSyncBatch) -> [CloudOperationFailure] {
+  private static func failures(in batch: CloudSyncBatch) -> [CloudOperationFailure] {
     switch batch {
     case .fetched(let fetched):
       fetched.items.compactMap(\.failure)
