@@ -834,7 +834,6 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             var interval = Self.deleteCheckInterval
             while true {
                 if delay > .zero { try await sleep(delay) }
-                try Task.checkCancellation()
                 guard let self, await self.fetchForDeletes(from: engine) else { return }
                 delay = interval
                 interval = min(interval * 2, Self.deleteCheckIntervalLimit)
@@ -844,7 +843,9 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
 
     /// Returns whether to try again. Nothing repeats offline, because reconnecting starts over.
     private func fetchForDeletes(from engine: any CloudKitRecordEngine) -> Bool {
-        guard let running = session(for: engine), running.deletesWait, running.isOnline else { return false }
+        // Checked here, because a newer check can replace this one while it waits for the actor.
+        guard !Task.isCancelled, let running = session(for: engine), running.deletesWait, running.isOnline
+        else { return false }
         requestFetch(sharesRecent: false)
         return true
     }
