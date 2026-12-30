@@ -462,7 +462,7 @@ extension CloudFullSyncPersistence {
       .filter(Self.hasFailedFetchRecords).map(Self.recoveryKey)
     try await library.clearCloudFullRecoveryEvents(namespaceKey: namespaceKey, keys: keys.subtracting(retained))
   }
-  private static func recoveryKey(_ input: CloudFullRecoveryInput) -> String {
+  static func recoveryKey(_ input: CloudFullRecoveryInput) -> String {
     "full-recovery-\(input.batchID.uuidString.lowercased())"
   }
 

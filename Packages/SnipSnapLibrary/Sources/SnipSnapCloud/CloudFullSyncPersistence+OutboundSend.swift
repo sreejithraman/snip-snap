@@ -361,6 +361,8 @@ extension CloudFullSyncPersistence {
         return draft.recordType == CloudAttachmentRecordCodec.payloadRecordType
       }
     }
+    // Includes what this plan is about to leave out.
+    let unsent = Set(operations.map(\.id))
     // Undo needs iCloud's copy of a file that isn't here. The delete stays queued, so if Undo
     // ends or the app quits, a later plan sends it. Other work isn't affected.
     let heldSnips = await library.snipsWithHeldDeletes().filter { snips[$0] == nil }
@@ -386,6 +388,16 @@ extension CloudFullSyncPersistence {
         .sorted { Self.operationOrder($0) < Self.operationOrder($1) },
       zonesToSave: zonesToSave
     )
+    // These leave unsent changes out of `operations`, so they keep every full-storage error.
+    if stored.namespaceState.phase == .active, stored.deferredEntities.isEmpty, stored.conflicts.isEmpty,
+      archivedReferences.isEmpty, zonesToSave.isEmpty
+    {
+      let finished = recovery.filter { Self.isFullStorageError($0, withNoneOf: unsent) }
+      if !finished.isEmpty {
+        try await library.clearCloudFullRecoveryEvents(
+          namespaceKey: namespaceKey, keys: Set(finished.map(Self.recoveryKey)))
+      }
+    }
     let phase: AppDiagnosticSyncPhase = switch stored.namespaceState.phase {
     case .notEnrolled: .uninitialized
     case .remoteChecked: .remoteChecked
@@ -399,6 +411,21 @@ extension CloudFullSyncPersistence {
       pendingUploads: batch.operations.count, pendingDownloads: stored.deferredEntities.count,
       blockedRecords: failedFetchIDs.count))
     return (batch, stored, holdsDeletes)
+  }
+
+  /// Whether iCloud refused a send only because storage was full, and none of its refused records
+  /// still need sending. A file that didn't fit keeps its own error.
+  private static func isFullStorageError(
+    _ event: CloudFullRecoveryInput, withNoneOf unsent: Set<CloudRecordID>
+  ) -> Bool {
+    guard event.kind == .terminalSend, let issues = storedSyncIssues(for: event),
+      issues.allSatisfy({ $0 == .iCloudStorageFull || $0.retriesAutomatically }),
+      let raw = try? JSONDecoder().decode(RawStagedBatch.self, from: event.resultData),
+      case .sent(let sent) = raw.batch
+    else { return false }
+    return sent.items.allSatisfy { item in
+      if case .failed(let id, _) = item { !unsent.contains(id) } else { true }
+    }
   }
 
   private struct AttachmentOperationPlan {
