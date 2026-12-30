@@ -917,7 +917,7 @@ extension CloudAttachmentTransferTests {
       let storeID = try await persistence.snapshot().activeStore.id
       return CloudFullSyncPersistence(
         library: try await persistence.libraryForTransition(storeID: storeID), namespace: creator.namespace,
-        dataZone: CloudDeleteCheckTests.dataZone, payloadZone: CloudDeleteCheckTests.payloadZone)
+        dataZone: CloudAttachmentTransferTests.dataZone, payloadZone: CloudAttachmentTransferTests.payloadZone)
     }
   }
 
