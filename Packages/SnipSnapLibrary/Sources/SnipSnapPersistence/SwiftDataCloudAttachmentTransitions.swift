@@ -208,10 +208,12 @@ extension SwiftDataSnipLibrary {
             if row.metadata != metadata { row.lifecycle.editMetadataLocally() }
             continue
           }
+          let changedParent = row.snipID != metadata.snipID
+          // This device already had that version when it moved the file, so the move is newer.
+          if changedParent, row.metadataShadowData == shadow { continue }
           if row.payloadIdentity != metadata.payloadIdentity {
             removeCache(for: metadata.attachmentID)
           }
-          let changedParent = row.snipID != metadata.snipID
           if changedParent {
             removeMaterialized(
               attachmentID: row.attachmentID, snipID: row.snipID,
@@ -323,6 +325,20 @@ extension SwiftDataSnipLibrary {
         else {
           throw CloudAttachmentStorageError.staleTransition
         }
+        // A verified download can stand in for a file added here. If it can't be copied, as on a full
+        // disk, the batch fails and runs again later, since this can be the last copy.
+        var download: String?
+        if row.lifecycle.localSourceRelativePath == nil,
+          let path = storedAttachments[attachmentID]?.first?.relativePath,
+          let source = try? attachmentURL(relativePath: path),
+          try AttachmentFileIO.isIntact(source, sha256: row.sha256)
+        {
+          let copy = try copyCloudAttachmentToDurableStorage(
+            attachmentID: replacementAttachmentID, fileName: row.fileName, source: source,
+            expectedByteCount: row.byteCount, expectedSHA256: row.sha256, storedAttachments: [])
+          download = copy.relativePath
+          row.lifecycle.setLocalSource(copy.relativePath)
+        }
         let originalLifecycle = row.lifecycle
         let (replacementLifecycle, cleanups) = try originalLifecycle.remappedReplacement(
           expectedRevision: expected
@@ -334,6 +350,9 @@ extension SwiftDataSnipLibrary {
         }
         guard originalLifecycle.republishesUnknownMetadata else {
           // The device that deleted it owns the payload's cleanup.
+          for reference in storedReferences[attachmentID] ?? [] where reference.snipID != row.snipID {
+            removeMaterialized(attachmentID: attachmentID, snipID: reference.snipID)
+          }
           removeRemotelyDeleted(row)
           continue
         }
@@ -346,7 +365,7 @@ extension SwiftDataSnipLibrary {
           let replacementAttachment = StoredAttachmentRecord(SnipAttachment(
             id: replacementAttachmentID,
             fileName: attachment.fileName,
-            relativePath: attachment.relativePath,
+            relativePath: download ?? attachment.relativePath,
             contentType: attachment.contentType,
             byteCount: attachment.byteCount
           ))

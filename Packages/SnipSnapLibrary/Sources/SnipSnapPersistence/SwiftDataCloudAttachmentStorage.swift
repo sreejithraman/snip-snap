@@ -46,6 +46,8 @@ extension SwiftDataSnipLibrary {
     var local: [UUID: (UUID, Int, SnipAttachment)] = [:]
     for snip in loaded.state.snips {
       for (position, attachment) in snip.attachments.enumerated() {
+        // Two snips share a file until a choice about them is made. Its record stays with the snip it names.
+        guard local[attachment.id] == nil || byAttachment[attachment.id]?.snipID == snip.id else { continue }
         local[attachment.id] = (snip.id, position, attachment)
       }
     }
@@ -196,6 +198,7 @@ extension SwiftDataSnipLibrary {
       let awaitingRestore = try Self.cloudSnipsAwaitingRestore(namespaceKey: namespaceKey, context: context)
       for row in existing where local[row.attachmentID] == nil && awaitingRestore.contains(row.snipID)
         && !row.lifecycle.isLocallyPresent && row.lifecycle.hasPublishedMetadata
+        && !row.lifecycle.wasRemovedFromKeptSnip
       {
         if row.lifecycle.restoreLocalPresence() { changed = true }
       }
@@ -219,7 +222,8 @@ extension SwiftDataSnipLibrary {
         try lock.check()
         changed = true
         let abandonedUpload: CloudAttachmentAbandonedUpload?
-        switch row.lifecycle.removeLocally() {
+        let snipIsKept = loaded.state.snips.contains { $0.id == row.snipID }
+        switch row.lifecycle.removeLocally(fromKeptSnip: snipIsKept) {
         case .awaitMetadataDeletion(let abandoned):
           abandonedUpload = abandoned
         case .discard(let abandoned):

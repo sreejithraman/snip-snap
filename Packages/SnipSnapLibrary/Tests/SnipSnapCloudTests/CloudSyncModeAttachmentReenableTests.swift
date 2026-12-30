@@ -676,6 +676,75 @@ extension ICloudSyncModeCoordinatorTests {
         }
     }
 
+    /// Turning sync back on puts both versions in the library before the choice, sharing one file.
+    func testKeepBothAfterTurningSyncBackOnGivesEachSnipItsOwnFile() async throws {
+        for syncsBeforeChoice in [false, true] {
+            let root = temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = try AttachmentReenableFixture(root: root)
+            let snip = try await fixture.publishInitialSnip()
+            let bytes = try Data(contentsOf: fixture.initialURL)
+            let optedOut = try await fixture.mode(for: fixture.first).optOut(.useCurrentCacheAfterStaleDataWarning)
+            XCTAssertEqual(optedOut.state, .off)
+            for (client, text) in [(fixture.first, "local text"), (fixture.peer, "peer text")] {
+                let library = try await client.activeLibrary()
+                let current = try await fixture.snip(snip.id, on: client)
+                _ = try await library.perform(.update(
+                    id: snip.id, content: text, attachmentURLs: nil,
+                    expectedUpdatedAt: current.updatedAt, now: Date()
+                ), sortedBy: .manual)
+            }
+            try await fixture.sync(fixture.peer)
+            let status = try await fixture.mode(for: fixture.first).enableOrRetry()
+            XCTAssertEqual(status.state, .needsAttention, "Two versions wait for a choice")
+            if syncsBeforeChoice {
+                try await fixture.sync(fixture.first)
+                try await fixture.sync(fixture.peer)
+            }
+
+            let library = await (try await fixture.cloudStore(for: fixture.first)).library
+            let scope = SnipRecoveryScope(fixture.namespace.namespaceKey.rawValue)
+            let pending = try await library.recoverySnapshot(in: scope).pendingSnips
+            let review = try XCTUnwrap(pending.first)
+            let before = try await fixture.snip(review.id, on: fixture.first)
+            XCTAssertEqual(before.attachments.map(\.id), snip.attachments.map(\.id))
+            // The file's record stays with the first snip while the choice is open.
+            let fileID = try XCTUnwrap(snip.attachments.first?.id)
+            let owner = try await fixture.serverOwner(of: fileID)
+            XCTAssertEqual(owner, snip.id)
+            _ = try await library.resolveRecovery(review.id, in: scope, choice: .keepBoth)
+            for client in [fixture.first, fixture.peer, fixture.first] { try await fixture.sync(client) }
+
+            let ownerAfterChoice = try await fixture.serverOwner(of: fileID)
+            XCTAssertEqual(ownerAfterChoice, snip.id)
+            for client in [fixture.first, fixture.peer] {
+                let first = try await fixture.snip(snip.id, on: client)
+                let second = try await fixture.snip(review.id, on: client)
+                XCTAssertEqual(first.content, "peer text")
+                XCTAssertEqual(second.content, "local text")
+                XCTAssertEqual(first.attachments.map(\.id), snip.attachments.map(\.id))
+                XCTAssertEqual(second.attachments.count, 1)
+                XCTAssertNotEqual(second.attachments.map(\.id), first.attachments.map(\.id))
+                for file in first.attachments + second.attachments {
+                    let opened = try await fixture.openAttachment(file.id, on: client)
+                    XCTAssertEqual(opened, bytes)
+                }
+            }
+
+            // Deleting the first snip leaves the second one's file.
+            _ = try await fixture.first.activeLibrary().perform(.delete(ids: [snip.id]), sortedBy: .manual)
+            try await fixture.sync(fixture.first)
+            try await fixture.sync(fixture.peer)
+            for client in [fixture.first, fixture.peer] {
+                let remaining = try await client.activeLibrary().checkedSnapshot(sortedBy: .manual).snips
+                XCTAssertEqual(remaining.map(\.id), [review.id])
+                let file = try XCTUnwrap(remaining.first?.attachments.first)
+                let opened = try await fixture.openAttachment(file.id, on: client)
+                XCTAssertEqual(opened, bytes)
+            }
+        }
+    }
+
     func testFullReenableKeepsLocalAttachmentWhenDormantBundleHasNoDigest() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1038,6 +1107,14 @@ private struct AttachmentReenableFixture {
             snipID: snipID, content: snip.content, edits: [],
             expectedUpdatedAt: snip.updatedAt, now: Date()
         ), sortedBy: .manual)
+    }
+
+    func serverOwner(of attachmentID: UUID) async throws -> UUID {
+        let stored = await server.fullSnapshot(for: metadataRecordID(attachmentID))
+        let record = try XCTUnwrap(stored)
+        return try CloudAttachmentRecordCodec.metadata(
+            from: record, metadataZone: metadataZone, payloadZone: payloadZone
+        ).snipID
     }
 
     func metadataRecordID(_ attachmentID: UUID) -> CloudRecordID {

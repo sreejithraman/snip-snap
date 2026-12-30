@@ -209,6 +209,13 @@ package enum AttachmentFileIO {
     return try digest(descriptor: opened.descriptor)
   }
 
+  /// False for a file that is missing or damaged. Throws if it's here but can't be read, as before a
+  /// device is first unlocked, because it can be the last copy.
+  package static func isIntact(_ fileURL: URL, sha256: Data) throws -> Bool {
+    guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return false }
+    return try digest(at: fileURL) == sha256
+  }
+
   package static func readRegularFile(
     fromRoot rootURL: URL,
     relativePath: String

@@ -517,6 +517,10 @@ extension SwiftDataSnipLibrary {
       try lock.check()
       let returningAttachmentIDs = try Self.attachmentsReturning(
         withSnips: returningSnipIDs, deletedHere: deletedHereSnipIDs, rows: rows)
+      let movedAttachmentIDs = try Self.attachmentsMovedFromDeletedSnips(
+        batch.attachmentTransitions, rows: rows)
+      // Taking iCloud's metadata releases a queued upload, which can hold the only copy.
+      try restoreAttachments(movedAttachmentIDs, namespaceKey: batch.namespaceKey, context: context)
       let refreshedAttachmentIDs = try applyCloudAttachmentTransitions(
         namespaceKey: batch.namespaceKey,
         transitions: batch.attachmentTransitions,
@@ -532,7 +536,8 @@ extension SwiftDataSnipLibrary {
         try Self.applyLocalMutation(mutation, rows: rows)
       }
       try lock.check()
-      try restoreAttachments(returningAttachmentIDs, namespaceKey: batch.namespaceKey, context: context)
+      try restoreAttachments(
+        returningAttachmentIDs.union(movedAttachmentIDs), namespaceKey: batch.namespaceKey, context: context)
       try materializeFetchedAttachments(
         namespaceKey: batch.namespaceKey,
         refreshedAttachmentIDs: refreshedAttachmentIDs,
