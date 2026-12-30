@@ -361,6 +361,8 @@ extension CloudFullSyncPersistence {
         return draft.recordType == CloudAttachmentRecordCodec.payloadRecordType
       }
     }
+    // Includes what this plan is about to leave out.
+    let hasUnsentChanges = !operations.isEmpty
     // Undo needs iCloud's copy of a file that isn't here. The delete stays queued, so if Undo
     // ends or the app quits, a later plan sends it. Other work isn't affected.
     let heldSnips = await library.snipsWithHeldDeletes().filter { snips[$0] == nil }
@@ -386,6 +388,17 @@ extension CloudFullSyncPersistence {
         .sorted { Self.operationOrder($0) < Self.operationOrder($1) },
       zonesToSave: zonesToSave
     )
+    // A refused send doesn't always name its records, and a refused edit can move to a recovered snip.
+    // So these errors stay until nothing is unsent, including what `operations` never holds.
+    if !hasUnsentChanges, zonesToSave.isEmpty, stored.namespaceState.phase == .active,
+      stored.deferredEntities.isEmpty, stored.conflicts.isEmpty, archivedReferences.isEmpty
+    {
+      let finished = recovery.filter(Self.isFullStorageError)
+      if !finished.isEmpty {
+        try await library.clearCloudFullRecoveryEvents(
+          namespaceKey: namespaceKey, keys: Set(finished.map(Self.recoveryKey)))
+      }
+    }
     let phase: AppDiagnosticSyncPhase = switch stored.namespaceState.phase {
     case .notEnrolled: .uninitialized
     case .remoteChecked: .remoteChecked
@@ -399,6 +412,13 @@ extension CloudFullSyncPersistence {
       pendingUploads: batch.operations.count, pendingDownloads: stored.deferredEntities.count,
       blockedRecords: failedFetchIDs.count))
     return (batch, stored, holdsDeletes)
+  }
+
+  /// Whether iCloud refused a send because storage was full, with no other permanent failure. A file
+  /// that didn't fit keeps its own error.
+  private static func isFullStorageError(_ event: CloudFullRecoveryInput) -> Bool {
+    guard event.kind == .terminalSend, let issues = storedSyncIssues(for: event) else { return false }
+    return issues.allSatisfy { $0 == .iCloudStorageFull || $0.retriesAutomatically }
   }
 
   private struct AttachmentOperationPlan {
