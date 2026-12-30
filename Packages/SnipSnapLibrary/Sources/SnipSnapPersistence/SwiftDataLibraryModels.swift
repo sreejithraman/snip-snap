@@ -338,10 +338,10 @@ final class StoredCloudAttachmentCacheEntry {
 }
 
 @Model
-package final class StoredRequestRecord {
-  @Attribute(.unique) package var id: UUID
+final class StoredRequestRecord {
+  @Attribute(.unique) var id: UUID
 
-  package init(id: UUID) {
+  init(id: UUID) {
     self.id = id
   }
 }
