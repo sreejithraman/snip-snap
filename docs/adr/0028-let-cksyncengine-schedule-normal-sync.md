@@ -152,6 +152,10 @@ has succeeded and its batch is saved. Other work still goes out. Any such fetch
 counts, including the engine's own. A zone that fails keeps the deletes back, with no
 time limit; a record that can't be read blocks only its own.
 
+A send that fails this way during a check starts it again. While sends keep failing,
+that happens once, unless a delete itself fails, so an upload that never works can't
+hold deletes back forever.
+
 A check, or a saved fetch that brought records, takes unsent deletes out of the
 engine's queue, because a change can have cancelled them. Only a plan made afterwards
 puts them back. If no plan follows, because planning failed or the app was suspended,
@@ -160,7 +164,8 @@ every 15 minutes. Nothing repeats while the network is gone, and each reconnect
 starts a check. The deletes stay in the store, so a relaunch plans them again.
 
 Try Again and turning sync off fetch once more when only waiting deletes are left, and
-report pending changes if the deletes still can't go.
+report pending changes if the deletes still can't go. If the saved position has expired
+during that fetch, they start over once with a full fetch.
 
 Scheduling work does not mean it reached iCloud. Settings clears a prior sync failure only after the record module reports settled work. A sync, retry, or engine batch that finds another generation stops with the keep-local result of ADR 0024. The account check, the sync generation check ([ADR 0018](0018-use-a-generation-marker-for-cloud-resets.md)), and the keep-local rules in ADR 0015 and ADR 0024 still govern every apply and send.
 

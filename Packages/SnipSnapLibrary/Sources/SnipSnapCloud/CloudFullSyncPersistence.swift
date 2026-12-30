@@ -286,6 +286,13 @@ package actor CloudFullSyncCoordinator {
       guard emptySends == 1 else { continue }
       let fetched = try await transport.fetch(scope: fetchScope)
       try await applyReturned(.fetched(fetched), outbound: nil, state: &state, beforeApply: beforeApply)
+      if state.resetEngine {
+        // This fetch runs once per request, so this starts over at most once.
+        try await ensureStarted()
+        let retry = try await transport.fetch(scope: .all)
+        try await applyReturned(.fetched(retry), outbound: nil, state: &state, beforeApply: beforeApply)
+      }
+      if session.requiresInitialFetch { state.sendIssue = .someChangesPending }
     }
     try await drainEvents(state: &state, beforeApply: beforeApply, beforeStateSave: beforeApply)
     return try await outcome(for: state, includeStoredStatus: false,
