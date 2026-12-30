@@ -571,10 +571,13 @@ package extension CloudRecordTransport {
 package protocol CloudAutomaticSyncConfiguring: Sendable {
     typealias WorkAvailableHandler = @Sendable () async -> Void
     typealias RecordSendGate = @Sendable () async throws -> Void
+    /// Whether an Undo wait ended since the last call, so its deletes can be out of date.
+    typealias EndedUndoWait = @Sendable () -> Bool
 
     func configureAutomaticSync(
         workAvailableHandler: @escaping WorkAvailableHandler,
-        recordSendGate: @escaping RecordSendGate
+        recordSendGate: @escaping RecordSendGate,
+        takeEndedUndoWait: @escaping EndedUndoWait
     ) async
 }
 
@@ -585,6 +588,4 @@ package protocol CloudAutomaticSyncScheduling: Sendable {
     /// Asks the running engine to fetch once and returns without waiting. Results arrive as
     /// ordinary engine events. Requests close together share one fetch.
     func requestFetch() async
-    /// Holds back deletes until a new fetch shows that no other device changed those records.
-    func checkBeforeDeletes() async
 }

@@ -137,6 +137,83 @@ extension CloudAttachmentTransferTests {
     XCTAssertEqual(deletions, 0)
   }
 
+  /// Try Again fetches, then sends. Here the wait ends in between.
+  func testAnEditBeatsADeleteWhoseUndoWaitEndsDuringTryAgain() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    try await device.sync.fetchRemote()
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+
+    let sent = try await device.sync.sendPendingUntilSettled()
+    await assertNoDeleteReachedICloud(creator)
+    XCTAssertFalse(sent.settled)
+    try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
+    try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
+  }
+
+  /// A damaged record makes the plan fail, and a second plan leaves that record out.
+  func testAnEditBeatsADeleteInThePlanThatFollowsADamagedRecord() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let damaged = try await addSyncedText("Damaged", to: creator, and: device)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    try damageAcceptedRecord(of: damaged, in: peer)
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+
+    do {
+      try await device.sync.prepareAutomaticSync()
+      XCTFail("Expected the damaged record to be reported")
+    } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .appDataIssue) }
+    await device.engine.sendQueued()
+    await assertNoDeleteReachedICloud(creator)
+    try await waitUntil("The edit comes back") {
+      try await self.contents(of: peer).contains("typed elsewhere")
+    }
+  }
+
+  /// The older fetch's last event arrives before the wait ends, and its return after a newer fetch starts.
+  func testALateReturnFromAnOlderFetchDoesNotCount() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let deletion = try await startDelete(on: peer)
+    try await device.planAndSend()
+    let older = device.engine.pauseNextFetch(beforeReturning: true)
+    device.clock.advance(.seconds(10))
+    await device.transport.requestFetch()
+    try await waitUntil("The older fetch has only to return") { older.isPaused.withLock { $0 } }
+    try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+    try await device.planAndSend()
+    let newer = device.engine.pauseNextFetch(beforeReturning: false)
+    let fetch = Task { try await device.engine.fetchFromServer(overlapping: true) }
+    try await waitUntil("The newer fetch is reading") { newer.isPaused.withLock { $0 } }
+
+    older.resume()
+    try await waitUntil("The older fetch returns") { older.isDone.withLock { $0 } }
+    try await Task.sleep(for: .milliseconds(50))
+    try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
+    newer.resume()
+    try await fetch.value
+    try await waitUntil("The edit comes back") {
+      await device.engine.sendQueued()
+      return try await self.contents(of: peer) == ["typed elsewhere"]
+    }
+    await assertNoDeleteReachedICloud(creator)
+  }
+
   // MARK: The delete still goes out
 
   func testTheDeleteGoesOutWhenTheUndoWaitEndsAndNothingChanged() async throws {
@@ -190,6 +267,13 @@ extension CloudAttachmentTransferTests {
     device.engine.fetchError.withLock { $0 = nil }
     device.clock.release()
     try await waitUntilDeleted(deletion: snipID, by: device)
+
+    let fetches = device.engine.fetchCount
+    for _ in 0..<3 {
+      device.clock.release()
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(device.engine.fetchCount, fetches, "The repeat stops once nothing waits")
   }
 
   func testTheEnginesOwnFetchReleasesADeleteAfterAFailedCheck() async throws {
@@ -238,20 +322,65 @@ extension CloudAttachmentTransferTests {
     XCTAssertFalse(CloudSyncIssueError.blocksOutbound(in: .fetched(batch)))
   }
 
-  /// CKSyncEngine may not name a zone that had no changes.
+  /// CKSyncEngine may not name a zone that had no changes. Only the return then shows that the fetch worked,
+  /// here after its changes are saved and a plan has already left the delete out.
   func testACheckThatFindsNoChangesReleasesTheDeleteWithoutAZoneResult() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     let device = try await connect(peer)
     let snipID = try await addSyncedText("Before", to: creator, and: device)
     device.engine.namesFetchedZones.withLock { $0 = false }
+    let check = device.engine.pauseNextFetch(beforeReturning: true)
     await device.transport.checkBeforeDeletes()
     try await delete(snipID, on: device)
+    try await waitUntil("The check has only to return") {
+      let isApplied = await device.transport.isApplied()
+      return check.isPaused.withLock { $0 } && isApplied
+    }
+    try await device.planAndSend()
+    await assertNoDeleteReachedICloud(creator)
 
-    // Usually the first check is enough. If its changes were saved before it returned, the repeat plans the delete.
-    try await waitUntil("The check starts") { device.clock.longWaits.count == 1 }
-    device.clock.release()
+    check.resume()
     try await waitUntilDeleted(deletion: snipID, by: device)
+    XCTAssertEqual(device.clock.longWaits.count, 1, "Nothing waited for the repeat")
+  }
+
+  func testTheEnginesOwnFetchWithoutAZoneResultStartsACheck() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    await device.transport.checkBeforeDeletes()
+    try await delete(snipID, on: device)
+    try await waitUntilCheckFails(on: device)
+
+    device.engine.fetchError.withLock { $0 = nil }
+    device.engine.namesFetchedZones.withLock { $0 = false }
+    try await device.engine.fetchFromServer()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+    XCTAssertEqual(device.clock.longWaits.count, 1, "Nothing waited for the repeat")
+  }
+
+  func testADeleteAfterAnIdleReconnectDoesNotWait() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let fetches = device.engine.fetchCount
+    device.setOnline(false)
+    device.setOnline(true)
+    try await waitUntil("The reconnect settles") { device.clock.shortWaits == 1 }
+    device.clock.release()
+    try await waitUntil("The reconnect fetches") {
+      let isApplied = await device.transport.isApplied()
+      return device.engine.fetchCount == fetches + 1 && !device.engine.isFetching && isApplied
+    }
+    try await delete(snipID, on: device)
+
+    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record)
+    XCTAssertEqual(device.engine.fetchCount, fetches + 1)
   }
 
   func testAFetchThatStartedBeforeTheUndoWaitEndedDoesNotCount() async throws {
@@ -260,7 +389,7 @@ extension CloudAttachmentTransferTests {
     let device = try await connect(peer)
     let deletion = try await startDelete(on: peer)
     try await device.planAndSend()
-    let earlier = device.engine.pauseNextFetchAfterReading()
+    let earlier = device.engine.pauseNextFetch(beforeReturning: false)
     let fetch = Task { try await device.engine.fetchFromServer() }
     try await waitUntil("The fetch has read iCloud") { earlier.isPaused.withLock { $0 } }
     try await editText(ofSnip: creator.snipID, to: "typed elsewhere", in: creator.library)
@@ -564,7 +693,8 @@ private final class CheckedDevice: Sendable {
 
   func configure() async {
     await transport.configureAutomaticSync(
-      workAvailableHandler: { [sync] in _ = try? await sync.processAutomaticChanges() }, recordSendGate: {})
+      workAvailableHandler: { [sync] in _ = try? await sync.processAutomaticChanges() }, recordSendGate: {},
+      takeEndedUndoWait: { [library = client.library] in library.takeEndedUndoWait() })
   }
 
   /// What the app does after a change, with an engine that sends at once.
@@ -597,6 +727,7 @@ private final class CheckClock: Sendable {
   var now: ContinuousClock.Instant { origin.advanced(by: state.withLock { $0.elapsed }) }
 
   func release() { state.withLock { $0.releases += 1 } }
+  func advance(_ duration: Duration) { state.withLock { $0.elapsed += duration } }
 
   func sleep(_ duration: Duration) async throws {
     // Retries wait 1 and 2 seconds, so a reconnect's wait can be told apart.
@@ -617,14 +748,19 @@ private final class CheckClock: Sendable {
 /// CKSyncEngine's events and queue, with the fake server as iCloud. It sends when the test says so.
 private final class ServerRecordEngine: CloudKitRecordEngine {
   final class Pause: Sendable {
+    let beforeReturning: Bool
     let isPaused = Mutex(false)
+    let isDone = Mutex(false)
     private let isResumed = Mutex(false)
+
+    init(beforeReturning: Bool) { self.beforeReturning = beforeReturning }
 
     func resume() { isResumed.withLock { $0 = true } }
 
     func wait() async throws {
       isPaused.withLock { $0 = true }
       while !isResumed.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+      isDone.withLock { $0 = true }
     }
   }
 
@@ -638,6 +774,7 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   private let server: FakeCloudServer
   private let fetches = Mutex(0)
   private let failedFetches = Mutex(0)
+  private let running = Mutex(0)
   private let fetchGate = AsyncOperationGate()
   private let pause = Mutex<Pause?>(nil)
   private let records = Mutex<[CKSyncEngine.PendingRecordZoneChange]>([])
@@ -649,6 +786,7 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   }
 
   var fetchCount: Int { fetches.withLock { $0 } }
+  var isFetching: Bool { running.withLock { $0 } > 0 }
   var failedFetchCount: Int { failedFetches.withLock { $0 } }
   var pendingRecordZoneChanges: [CKSyncEngine.PendingRecordZoneChange] { records.withLock { $0 } }
   var pendingDatabaseChanges: [CKSyncEngine.PendingDatabaseChange] { zones.withLock { $0 } }
@@ -672,8 +810,9 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   /// CKSyncEngine forgets its queue when the account changes.
   func dropPendingChanges() { records.withLock { $0 = [] } }
 
-  func pauseNextFetchAfterReading() -> Pause {
-    let value = Pause()
+  /// Pauses the next fetch once it has read iCloud, or once it has only to return.
+  func pauseNextFetch(beforeReturning: Bool) -> Pause {
+    let value = Pause(beforeReturning: beforeReturning)
     pause.withLock { $0 = value }
     return value
   }
@@ -681,10 +820,19 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   func fetchChanges(_ options: CKSyncEngine.FetchChangesOptions) async throws { try await fetchFromServer() }
   func sendChanges(_ options: CKSyncEngine.SendChangesOptions) async throws { await sendQueued() }
 
-  func fetchFromServer() async throws { try await fetchGate.withLease { try await self.fetchNow() } }
+  func fetchFromServer(overlapping: Bool = false) async throws {
+    if overlapping { return try await fetchNow() }
+    try await fetchGate.withLease { try await self.fetchNow() }
+  }
 
   private func fetchNow() async throws {
     fetches.withLock { $0 += 1 }
+    running.withLock { $0 += 1 }
+    defer { running.withLock { $0 -= 1 } }
+    let paused = pause.withLock { pause in
+      defer { pause = nil }
+      return pause
+    }
     if !isOnline.withLock({ $0 }) { throw CKError(.networkUnavailable) }
     if let code = fetchError.withLock({ $0 }) {
       failedFetches.withLock { $0 += 1 }
@@ -698,11 +846,7 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
     } else {
       let (batch, next) = await server.changes(
         after: cursors.withLock { $0 }, scope: .zones([zone]), failures: [:])
-      let paused = pause.withLock { pause in
-        defer { pause = nil }
-        return pause
-      }
-      try await paused?.wait()
+      if paused?.beforeReturning == false { try await paused?.wait() }
       var saved: [CKRecord] = []
       var deleted: [CKRecord.ID] = []
       for item in batch.items {
@@ -722,6 +866,7 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
     }
     await emit(.stateUpdate(Self.serialization))
     await emit(.didFetchChanges)
+    if paused?.beforeReturning == true { try await paused?.wait() }
   }
 
   func sendQueued() async {

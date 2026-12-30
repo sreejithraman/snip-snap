@@ -23,16 +23,12 @@ package protocol CloudFullSyncStore: Sendable {
   func syncStatus() async throws -> CloudFullSyncStatus
   func destructiveResetSignal() async throws -> CloudZoneDeletionReason?
   func prepareManualRetry() async throws -> Bool
-  /// Whether an Undo wait ended since the last call, so its deletes can be out of date.
-  func takeEndedDeleteWait() async -> Bool
 }
 
 package extension CloudFullSyncStore {
   func outboundAdmission() async throws -> CloudRecordOutboundAdmission {
     CloudRecordOutboundAdmission(blocksAll: try await destructiveResetSignal() != nil)
   }
-
-  func takeEndedDeleteWait() async -> Bool { false }
 }
 
 package struct CloudFullSyncOutcome: Sendable {
@@ -276,6 +272,8 @@ package actor CloudFullSyncCoordinator {
       try await beforeSend(outbound)
       let sent = try await transport.send(outbound)
       try await applyReturned(.sent(sent), outbound: outbound, state: &state, beforeApply: beforeApply)
+      // Only deletes that wait for a check are left. They go out later.
+      if !sent.hasResults { break }
       sendCount += 1
       guard drainOutbound else { break }
       guard state.sendIssue == nil else { break }
@@ -533,8 +531,6 @@ package actor CloudFullSyncCoordinator {
     guard let scheduler = transport as? any CloudAutomaticSyncScheduling else { return }
     let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeSchedule)
     try await beforeSchedule()
-    // Asked after planning, so a wait that ends in between can't slip its delete past the check.
-    if await store.takeEndedDeleteWait() { await scheduler.checkBeforeDeletes() }
     try await scheduler.scheduleAutomaticSync(outbound)
   }
 

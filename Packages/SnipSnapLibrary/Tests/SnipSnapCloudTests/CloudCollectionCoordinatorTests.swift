@@ -631,7 +631,8 @@ actor LifecycleAutomaticTransportProbe: CloudRecordTransport,
   func start(state: CloudEngineStateEnvelope?) { recorded.append("started") }
   func configureAutomaticSync(
     workAvailableHandler: @escaping WorkAvailableHandler,
-    recordSendGate: @escaping RecordSendGate
+    recordSendGate: @escaping RecordSendGate,
+    takeEndedUndoWait: @escaping EndedUndoWait
   ) {
     sendGate = recordSendGate
     mailbox.configure { [weak self] in
@@ -641,7 +642,6 @@ actor LifecycleAutomaticTransportProbe: CloudRecordTransport,
   }
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { recorded.append("scheduled") }
   func requestFetch() { recorded.append("requested") }
-  func checkBeforeDeletes() {}
   func fetch(scope: CloudFetchScope) throws -> CloudFetchedBatch {
     recorded.append("fetched")
     guard let namespace else { throw CloudTransportError.syncAlreadyRunning }

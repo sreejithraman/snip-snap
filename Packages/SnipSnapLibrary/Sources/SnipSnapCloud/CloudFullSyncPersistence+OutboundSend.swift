@@ -117,8 +117,6 @@ extension CloudFullSyncPersistence {
     }
   }
 
-  package func takeEndedDeleteWait() async -> Bool { await library.takeEndedDeleteWait() }
-
   package func pendingChanges() async throws -> CloudOutboundBatch {
     try await mutate { try await self.planWithinMutation().batch }
   }

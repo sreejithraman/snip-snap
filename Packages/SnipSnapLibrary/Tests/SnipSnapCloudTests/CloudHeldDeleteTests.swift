@@ -587,7 +587,6 @@ actor QueueingTransport: CloudRecordTransport, CloudAutomaticSyncScheduling {
 
   func scheduleAutomaticSync(_ batch: CloudOutboundBatch) { queued = batch.operations }
   func requestFetch() {}
-  func checkBeforeDeletes() {}
 
   func send(_ batch: CloudOutboundBatch) async throws -> CloudSentBatch {
     queued = batch.operations

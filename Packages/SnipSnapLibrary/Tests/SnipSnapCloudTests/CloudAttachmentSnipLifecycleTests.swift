@@ -333,19 +333,22 @@ extension CloudAttachmentTransferTests {
 
   /// Damages the accepted snip record and lets a plan set it aside.
   func damageAcceptedSnip(of client: AttachmentClient) async throws {
-    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
-    let context = ModelContext(try ModelContainer(for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
-      configurations: [ModelConfiguration("SnipSnapLocal", schema: schema, url: client.storeURL,
-        cloudKitDatabase: .none)]))
-    let id = client.snipID
-    let record = try XCTUnwrap(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
-      predicate: #Predicate { $0.domainID == id })).first)
-    record.shadowData = Data("broken shadow".utf8)
-    try context.save()
+    try damageAcceptedRecord(of: client.snipID, in: client)
     do {
       _ = try await client.store.pendingChanges()
       XCTFail("Expected the damaged record to be reported")
     } catch let error as CloudSyncIssueError { XCTAssertEqual(error.issue, .appDataIssue) }
+  }
+
+  func damageAcceptedRecord(of id: UUID, in client: AttachmentClient) throws {
+    let schema = Schema(versionedSchema: SnipSnapSchemaV10.self)
+    let context = ModelContext(try ModelContainer(for: schema, migrationPlan: SnipSnapSchemaMigrationPlan.self,
+      configurations: [ModelConfiguration("SnipSnapLocal", schema: schema, url: client.storeURL,
+        cloudKitDatabase: .none)]))
+    let record = try XCTUnwrap(try context.fetch(FetchDescriptor<StoredCloudEntityRecord>(
+      predicate: #Predicate { $0.domainID == id })).first)
+    record.shadowData = Data("broken shadow".utf8)
+    try context.save()
   }
 
   /// As above, but E also moved the snip into a new list and D fetches the snip before that

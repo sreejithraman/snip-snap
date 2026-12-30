@@ -2,7 +2,8 @@ import Foundation
 import Network
 
 /// CloudKit deletes don't check for newer edits (ADR 0014). At launch, after a reconnect, and after an
-/// Undo wait, deletes stay back until a fetch that started later has been saved here.
+/// Undo wait, deletes stay back until a fetch that started later has been saved here. The transport asks
+/// this each time it hands work to the engine, so no kind of plan or send can skip it.
 struct CloudDeleteCheck {
     private enum Phase: Equatable {
         case passed
@@ -16,6 +17,8 @@ struct CloudDeleteCheck {
     private var phase = Phase.passed
 
     var holdsDeletes: Bool { phase != .passed }
+    /// A fetch ended without showing whether it worked.
+    var lacksProof: Bool { if case .started(.some) = phase { true } else { false } }
 
     mutating func require() { phase = .needed }
 
@@ -29,10 +32,11 @@ struct CloudDeleteCheck {
         phase = failed ? .needed : coversEveryZone ? .fetched(batchID) : .started(lastBatch: batchID)
     }
 
-    /// The app's own fetch returned without an error.
-    mutating func fetchSucceeded(isUnsaved: (UUID) -> Bool) {
-        guard case .started(let lastBatch) = phase else { return }
-        phase = if let lastBatch, isUnsaved(lastBatch) { .fetched(lastBatch) } else { .passed }
+    /// The app's own fetch returned without an error. Returns whether its changes were already saved.
+    mutating func fetchSucceeded(isUnsaved: (UUID) -> Bool) -> Bool {
+        guard case .started(let lastBatch?) = phase else { return false }
+        phase = isUnsaved(lastBatch) ? .fetched(lastBatch) : .passed
+        return phase == .passed
     }
 
     mutating func saved(_ batchID: UUID) {

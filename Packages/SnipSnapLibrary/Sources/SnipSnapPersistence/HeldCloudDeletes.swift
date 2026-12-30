@@ -41,7 +41,7 @@ package final class HeldCloudDeletes: Sendable {
     }
   }
 
-  /// Returns whether a wait ended since the last call.
+  /// Returns whether a wait ended since the last call. The end is noted before a plan can include its deletes.
   func takeEndedWait() -> Bool {
     waitEnded.withLock { ended in
       defer { ended = false }
@@ -54,7 +54,10 @@ package final class HeldCloudDeletes: Sendable {
   }
 
   /// While paused, sync sends the deletes that were waiting.
-  func setPaused(_ value: Bool) { paused.withLock { $0 = value } }
+  func setPaused(_ value: Bool) {
+    paused.withLock { $0 = value }
+    if value { waitEnded.withLock { $0 = true } }
+  }
 
   func snipIDs(in store: SnipLibraryStore) -> Set<UUID> {
     if paused.withLock({ $0 }) { return [] }

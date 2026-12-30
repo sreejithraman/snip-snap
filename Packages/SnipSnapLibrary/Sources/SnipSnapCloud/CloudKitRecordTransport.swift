@@ -34,6 +34,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     /// A network that comes and goes causes one check.
     static let reconnectDelay = Duration.milliseconds(1_500)
     private var recordSendGate: RecordSendGate?
+    private var takeEndedUndoWait: EndedUndoWait = { false }
     private let diagnostics: AppDiagnosticRecorder
     private var lastDiagnosticSnapshot: AppDiagnosticEvent?
 
@@ -126,9 +127,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
 
     package func configureAutomaticSync(
         workAvailableHandler: @escaping WorkAvailableHandler,
-        recordSendGate: @escaping RecordSendGate
+        recordSendGate: @escaping RecordSendGate,
+        takeEndedUndoWait: @escaping EndedUndoWait
     ) {
         mailbox.configure(workAvailable: workAvailableHandler)
+        self.takeEndedUndoWait = takeEndedUndoWait
         self.recordSendGate = recordSendGate
     }
 
@@ -172,7 +175,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         defer { running.explicitTransfer = .idle }
         running.fetchedBatch.isInitialFetch = running.initialFetch == .required
         do {
-            try await running.engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
+            try await fetchChanges(in: zones, on: running)
         } catch {
             keepFetchDeadline(from: error)
             guard isCurrent(running) else { throw CloudTransportError.notStarted }
@@ -467,6 +470,8 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             diagnostics.record(.started(operation: "sync.fetch"))
             running.cycles.begin(.fetch)
             running.requestedFetch.failure = nil
+            if takeEndedUndoWait() { running.deleteCheck.require() }
+            running.fetchCount += 1
             running.deleteCheck.fetchStarted()
             running.fetchedBatch.isInitialFetch = running.initialFetch == .required
         case .didFetchChanges:
@@ -678,6 +683,8 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         // Admission holds back the delete of a record that can't be read. Others don't wait for it.
         running.deleteCheck.fetchFinished(batch.id, coversEveryZone: coversEveryZone(batch),
             failed: batch.deferredFailure != nil || CloudSyncIssueError.blocksOutbound(in: .fetched(batch)))
+        if running.deletesWait, running.deleteCheck.lacksProof, !running.requestedFetch.isFetching,
+           !running.explicitTransfer.isFetching { requestFetch(sharesRecent: false) }
         // Applying a batch checks iCloud first, which would report the outage this request keeps quiet.
         // A fetch that delivered nothing has nothing to apply. The next event carries its checkpoint.
         if draft.deferredFailure != nil, draft.items.isEmpty, draft.databaseEvents.isEmpty, draft.zoneEvents.isEmpty {
@@ -794,13 +801,13 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     private func networkChanged(isOnline: Bool, for engine: any CloudKitRecordEngine) {
         guard let running = session(for: engine), running.isOnline != isOnline else { return }
         running.isOnline = isOnline
-        checkBeforeDeletes(after: isOnline ? Self.reconnectDelay : .zero)
+        checkBeforeDeletes()
+        // Even with nothing waiting, so that a later delete needn't.
+        if isOnline { repeatDeleteCheck(on: running, after: Self.reconnectDelay) }
     }
 
-    package func checkBeforeDeletes() { checkBeforeDeletes(after: .zero) }
-
     /// Takes back unsent deletes, including any the engine has. The next plan offers them again.
-    private func checkBeforeDeletes(after delay: Duration) {
+    func checkBeforeDeletes() {
         guard let running = runningEngine, recordSendGate != nil else { return }
         let unsent = outboundQueue.current
         let waits = running.deletesWait || unsent.operations.contains(where: \.isDelete)
@@ -809,13 +816,16 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         try? scheduleAutomaticSync(unsent)
         guard waits else { return }
         running.deletesWait = true
-        repeatDeleteCheck(on: running, after: delay)
+        repeatDeleteCheck(on: running, after: .zero)
     }
 
     private func holdingBackDeletes(in batch: CloudOutboundBatch, on running: RunningEngine) -> CloudOutboundBatch {
-        // Every explicit send follows an explicit fetch.
-        let holds = if case .sending(nil) = running.explicitTransfer { false } else { running.deleteCheck.holdsDeletes }
-        let waits = holds && batch.operations.contains(where: \.isDelete)
+        // Asked after planning, so a wait that ends in between can't slip its delete past the check.
+        if takeEndedUndoWait() {
+            running.deleteCheck.require()
+            running.deletesWait = false
+        }
+        let waits = running.deleteCheck.holdsDeletes && batch.operations.contains(where: \.isDelete)
         if waits != running.deletesWait {
             running.deletesWait = waits
             if waits { repeatDeleteCheck(on: running, after: .zero) } else { running.deleteCheckTask?.cancel() }
@@ -844,10 +854,10 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     /// Returns whether to try again. Nothing repeats offline, because reconnecting starts over.
     private func fetchForDeletes(from engine: any CloudKitRecordEngine) -> Bool {
         // Checked here, because a newer check can replace this one while it waits for the actor.
-        guard !Task.isCancelled, let running = session(for: engine), running.deletesWait, running.isOnline
-        else { return false }
+        guard !Task.isCancelled, let running = session(for: engine), running.isOnline,
+              running.deletesWait || running.deleteCheck.holdsDeletes else { return false }
         requestFetch(sharesRecent: false)
-        return true
+        return running.deletesWait
     }
 
     package func requestFetch() { requestFetch(sharesRecent: true) }
@@ -893,13 +903,23 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         defer { running.requestedFetch.isFetching = false }
         let zones = automaticallyFetchedZones.map(CloudKitRecordMapper.zoneID(for:))
         do {
-            try await engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
+            try await fetchChanges(in: zones, on: running)
         } catch {
             keepFetchDeadline(from: error)
             throw error
         }
         if let failure = running.requestedFetch.failure { throw failure }
-        running.deleteCheck.fetchSucceeded(isUnsaved: mailbox.contains)
+    }
+
+    private func fetchChanges(in zones: [CKRecordZone.ID], on running: RunningEngine) async throws {
+        let count = running.fetchCount
+        try await running.engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
+        // If another fetch started meanwhile, this return can't prove that one worked.
+        guard isCurrent(running), running.fetchCount == count + 1, zones.count == automaticallyFetchedZones.count,
+              running.deleteCheck.fetchSucceeded(isUnsaved: mailbox.contains), running.deletesWait else { return }
+        // Its changes are already saved, so only a new event leads to a new plan.
+        let empty = CloudFetchedBatch(id: UUID(), items: [], engineState: nil)
+        mailbox.append(.batch(CloudPendingBatch(batch: .fetched(empty), outbound: nil)))
     }
 
     private func keepFetchDeadline(from error: any Error) {
@@ -963,6 +983,7 @@ private final class RunningEngine {
     var unverifiedAccountEvent: UUID?
     var explicitTransfer = ExplicitTransfer.idle
     var requestedFetch = RequestedFetch()
+    var fetchCount = 0
     var deleteCheck = CloudDeleteCheck()
     /// The latest plan had deletes that the check holds back.
     var deletesWait = false
