@@ -580,6 +580,7 @@ private final class CheckClock: Sendable {
   func release() { state.withLock { $0.releases += 1 } }
 
   func sleep(_ duration: Duration) async throws {
+    // Retries wait 1 and 2 seconds, so a reconnect's wait can be told apart.
     let isReconnect = duration == CloudKitRecordTransport.reconnectDelay
     let isRepeat = duration >= CloudKitRecordTransport.deleteCheckInterval
     let start = state.withLock { state in

@@ -32,7 +32,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     static let deleteCheckInterval = Duration.seconds(60)
     static let deleteCheckIntervalLimit = Duration.seconds(900)
     /// A network that comes and goes causes one check.
-    static let reconnectDelay = Duration.seconds(1)
+    static let reconnectDelay = Duration.milliseconds(1_500)
     private var recordSendGate: RecordSendGate?
     private let diagnostics: AppDiagnosticRecorder
     private var lastDiagnosticSnapshot: AppDiagnosticEvent?
