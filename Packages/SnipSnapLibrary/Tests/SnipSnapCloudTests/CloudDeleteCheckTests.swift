@@ -823,6 +823,7 @@ extension CloudAttachmentTransferTests {
     let second = try await add("Doesn't fit either", to: device)
     await assertTryAgainReportsFullStorage(on: device)
     let errors = try await savedSendErrors(on: device)
+    XCTAssertFalse(errors.isEmpty)
     let secondRecord = CloudKitRecordMapper.recordID(for: .snip(second, in: Self.dataZone))
     device.engine.saveError.withLock { $0 = { $0.recordID == secondRecord ? .quotaExceeded : nil } }
     try await device.lifecycle.scheduleAutomaticSync()
@@ -909,6 +910,7 @@ extension CloudAttachmentTransferTests {
     try await edit(device.creator.snipID, to: "Doesn't fit", on: device)
     await assertTryAgainReportsFullStorage(on: device)
     let errors = try await savedSendErrors(on: device)
+    XCTAssertFalse(errors.isEmpty)
     _ = try await device.creator.library.perform(.delete(ids: [device.creator.snipID]), sortedBy: .manual)
     try await settle(device.creator)
     try await device.engine.fetchFromServer()
