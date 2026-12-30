@@ -15,6 +15,7 @@ package final class HeldCloudDeletes: Sendable {
 
   private let holds = Mutex<[UUID: Hold]>([:])
   private let paused = Mutex(false)
+  private let waitEnded = Mutex(false)
 
   package init() {}
 
@@ -33,7 +34,19 @@ package final class HeldCloudDeletes: Sendable {
 
   /// Returns whether a delete was waiting.
   func release(_ undo: UUID) -> Bool {
-    holds.withLock { $0.removeValue(forKey: undo) }?.saved?.snipIDs.isEmpty == false
+    holds.withLock { holds in
+      guard holds.removeValue(forKey: undo)?.saved?.snipIDs.isEmpty == false else { return false }
+      waitEnded.withLock { $0 = true }
+      return true
+    }
+  }
+
+  /// Returns whether a wait ended since the last call. The end is noted before a plan can include its deletes.
+  func takeEndedWait() -> Bool {
+    waitEnded.withLock { ended in
+      defer { ended = false }
+      return ended
+    }
   }
 
   var isHolding: Bool {
@@ -41,7 +54,10 @@ package final class HeldCloudDeletes: Sendable {
   }
 
   /// While paused, sync sends the deletes that were waiting.
-  func setPaused(_ value: Bool) { paused.withLock { $0 = value } }
+  func setPaused(_ value: Bool) {
+    if value { waitEnded.withLock { $0 = true } }
+    paused.withLock { $0 = value }
+  }
 
   func snipIDs(in store: SnipLibraryStore) -> Set<UUID> {
     if paused.withLock({ $0 }) { return [] }

@@ -269,11 +269,13 @@ extension CloudAttachmentTransferTests {
 
   // MARK: Merge
 
-  /// The deleting device sends before it fetches, so iCloud refuses its delete.
+  /// The deleting device sends before it fetches. iCloud's web service refuses its delete. The app fetches
+  /// first when CKSyncEngine would accept it (CloudDeleteCheckTests).
   func testAMergedSnipKeepsItsFileWhenTheDeleteIsSentBeforeTheMergeIsFetched() async throws {
     for deletesOnCreator in [true, false] {
       let (creator, peer) = try await makeSyncedAttachmentClients()
       defer { try? FileManager.default.removeItem(at: creator.root) }
+      await creator.server.refuseOutdatedDeletes()
       let (deleting, merging) = deletesOnCreator ? (creator, peer) : (peer, creator)
       let other = try await addTextSnip(to: merging, content: "other")
       try await syncAll([merging, deleting])

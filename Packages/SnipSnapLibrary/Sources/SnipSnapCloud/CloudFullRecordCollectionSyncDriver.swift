@@ -129,7 +129,8 @@ package actor CloudFullRecordCollectionSyncDriver: CloudCollectionSyncDriver {
         recordSendGate: { [weak self] in
           guard let self else { throw CloudRecordWorkError.replaced }
           try await self.requireSendable(context, from: library)
-        }
+        },
+        takeEndedUndoWait: { library.takeEndedUndoWait() }
       )
     }
     let owner = Owner(

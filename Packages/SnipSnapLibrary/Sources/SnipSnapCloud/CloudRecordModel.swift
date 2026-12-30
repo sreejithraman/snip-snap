@@ -413,6 +413,8 @@ package enum CloudOutboundOperation: Codable, Equatable, Sendable {
         case .delete(let id, _): id
         }
     }
+
+    var isDelete: Bool { if case .delete = self { true } else { false } }
 }
 
 package struct CloudOutboundBatch: Codable, Equatable, Sendable {
@@ -569,10 +571,13 @@ package extension CloudRecordTransport {
 package protocol CloudAutomaticSyncConfiguring: Sendable {
     typealias WorkAvailableHandler = @Sendable () async -> Void
     typealias RecordSendGate = @Sendable () async throws -> Void
+    /// Whether an Undo wait ended since the last call, so its deletes can be out of date.
+    typealias EndedUndoWait = @Sendable () -> Bool
 
     func configureAutomaticSync(
         workAvailableHandler: @escaping WorkAvailableHandler,
-        recordSendGate: @escaping RecordSendGate
+        recordSendGate: @escaping RecordSendGate,
+        takeEndedUndoWait: @escaping EndedUndoWait
     ) async
 }
 

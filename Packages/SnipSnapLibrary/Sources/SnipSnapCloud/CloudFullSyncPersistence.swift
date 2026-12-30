@@ -260,6 +260,7 @@ package actor CloudFullSyncCoordinator {
       }
     }
     var sendCount = 0
+    var emptySends = 0
     while send, !state.blocksOutbound, !session.requiresInitialFetch {
       let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
       guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else {
@@ -269,12 +270,29 @@ package actor CloudFullSyncCoordinator {
         break
       }
       guard sendCount < 16 else { break }
+      guard emptySends < 2 else {
+        state.sendIssue = .someChangesPending
+        break
+      }
       try await beforeSend(outbound)
       let sent = try await transport.send(outbound)
       try await applyReturned(.sent(sent), outbound: outbound, state: &state, beforeApply: beforeApply)
       sendCount += 1
       guard drainOutbound else { break }
       guard state.sendIssue == nil else { break }
+      guard !sent.hasResults, outbound.operations.contains(where: \.isDelete) else { continue }
+      // The deletes wait for a check, or a change arrived first.
+      emptySends += 1
+      guard emptySends == 1 else { continue }
+      let fetched = try await transport.fetch(scope: fetchScope)
+      try await applyReturned(.fetched(fetched), outbound: nil, state: &state, beforeApply: beforeApply)
+      if state.resetEngine {
+        // This fetch runs once per request, so this starts over at most once.
+        try await ensureStarted()
+        let retry = try await transport.fetch(scope: .all)
+        try await applyReturned(.fetched(retry), outbound: nil, state: &state, beforeApply: beforeApply)
+      }
+      if session.requiresInitialFetch { state.sendIssue = .someChangesPending }
     }
     try await drainEvents(state: &state, beforeApply: beforeApply, beforeStateSave: beforeApply)
     return try await outcome(for: state, includeStoredStatus: false,

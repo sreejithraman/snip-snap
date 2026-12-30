@@ -120,11 +120,11 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         try await unconfigured.transport.start(state: nil)
 
         let configured = makeFixture()
-        await configured.transport.configureAutomaticSync(workAvailableHandler: {}, recordSendGate: {})
+        await configured.transport.configureAutomaticSync(workAvailableHandler: {}, recordSendGate: {}, takeEndedUndoWait: { false })
         try await configured.transport.start(state: nil)
 
         let blocked = makeFixture()
-        await blocked.transport.configureAutomaticSync(workAvailableHandler: {}, recordSendGate: {})
+        await blocked.transport.configureAutomaticSync(workAvailableHandler: {}, recordSendGate: {}, takeEndedUndoWait: { false })
         try await blocked.transport.startEngine(
             state: nil,
             initialOutbound: nil,
@@ -1081,7 +1081,7 @@ final class CloudKitRecordTransportLifecycleTests: XCTestCase {
         await transport.configureAutomaticSync(workAvailableHandler: {}, recordSendGate: {
             reachedGate.fulfill()
             await gate.wait()
-        })
+        }, takeEndedUndoWait: { false })
         try await transport.start(state: nil)
         let old = try fixture.engine(0)
         let zone = fixture.zoneFetched(0)

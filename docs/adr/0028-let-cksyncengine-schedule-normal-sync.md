@@ -146,6 +146,28 @@ is gone or clear an earlier fetch failure. A failed fetch that delivered nothing
 leaves nothing to apply. A reset stops the retries. Local backoff ends with the
 request, so opening the app offline does not delay the next open.
 
+At launch, after a reconnect or a send that failed for lack of a connection, and
+when an Undo wait ends, unsent deletes wait for a check: a fetch that started later
+has succeeded and its batch is saved. Other work still goes out. Any such fetch
+counts, including the engine's own. A zone that fails keeps the deletes back, with no
+time limit; a record that can't be read blocks only its own.
+
+A send that fails this way while deletes already wait doesn't start the check again, so
+a failing upload can't keep restarting it. The check that's running still counts. If it
+had already read iCloud, a delete can then remove an edit made elsewhere during the
+outage.
+
+A check, or a saved fetch that brought records, takes unsent deletes out of the
+engine's queue, because a change can have cancelled them. Only a plan made afterwards
+puts them back. If no plan follows, because planning failed or the app was suspended,
+a fetch leads to one. A failed check repeats after one minute, then less often, up to
+every 15 minutes. Nothing repeats while the network is gone, and each reconnect
+starts a check. The deletes stay in the store, so a relaunch plans them again.
+
+Try Again and turning sync off fetch once more when only waiting deletes are left, and
+report pending changes if the deletes still can't go. If the saved position has expired
+during that fetch, they start over once with a full fetch.
+
 Scheduling work does not mean it reached iCloud. Settings clears a prior sync failure only after the record module reports settled work. A sync, retry, or engine batch that finds another generation stops with the keep-local result of ADR 0024. The account check, the sync generation check ([ADR 0018](0018-use-a-generation-marker-for-cloud-resets.md)), and the keep-local rules in ADR 0015 and ADR 0024 still govern every apply and send.
 
 We chose two clear actions: schedule background work, with a fetch when the app

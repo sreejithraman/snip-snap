@@ -219,9 +219,12 @@ extension CloudAttachmentTransferTests {
     try await assertFiles(["original.txt": "original payload"], on: [relaunched, peer])
   }
 
+  // MARK: iCloud's web service refuses outdated deletes. CKSyncEngine's deletes always go through.
+
   /// iCloud refuses the snip's delete, but deletes its file.
   func testSyncSettlesWhenICloudDeletesTheFileButKeepsItsSnip() async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
+    await creator.server.refuseOutdatedDeletes()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await deleteSnip(on: creator)
     let deletion = try await creator.store.pendingChanges()
@@ -240,6 +243,7 @@ extension CloudAttachmentTransferTests {
 
   func testFilesSurviveWhenICloudRefusesEveryDelete() async throws {
     let (creator, peer) = try await makePairWithTwoFiles()
+    await creator.server.refuseOutdatedDeletes()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await deleteSnip(on: creator)
     let deletion = try await creator.store.pendingChanges()
@@ -269,6 +273,7 @@ extension CloudAttachmentTransferTests {
     plannedByAnOlderBuild: Bool, line: UInt = #line
   ) async throws {
     let (creator, peer) = try await makeSyncedAttachmentClients()
+    await creator.server.refuseOutdatedDeletes()
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await deleteSnip(on: peer)
     let deletion = try await peer.store.pendingChanges()

@@ -401,6 +401,7 @@ extension CloudAttachmentTransferTests {
     defer { try? FileManager.default.removeItem(at: client.root) }
     let (library, namespace, server, snipID, sync) =
       (client.library, client.namespace, client.server, client.snipID, client.sync)
+    await server.refuseOutdatedDeletes()
     try await sync.fetchThenSendOneBatch()
     try await sync.fetchThenSendOneBatch()
     let settled = try await snapshot(library, namespace)

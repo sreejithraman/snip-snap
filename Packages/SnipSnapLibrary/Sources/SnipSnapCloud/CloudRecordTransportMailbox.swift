@@ -86,6 +86,7 @@ package final class CloudRecordTransportMailbox: Sendable {
   private let state = Mutex(State())
 
   package var first: CloudRecordTransportEvent? { state.withLock { $0.events.first } }
+  package func contains(_ id: UUID) -> Bool { state.withLock { $0.events.contains { $0.id == id } } }
   package var diagnosticCounts: (events: Int, downloads: Int) {
     state.withLock {
       ($0.events.count, $0.events.reduce(0) { count, event in

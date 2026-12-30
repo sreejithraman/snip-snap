@@ -631,7 +631,8 @@ actor LifecycleAutomaticTransportProbe: CloudRecordTransport,
   func start(state: CloudEngineStateEnvelope?) { recorded.append("started") }
   func configureAutomaticSync(
     workAvailableHandler: @escaping WorkAvailableHandler,
-    recordSendGate: @escaping RecordSendGate
+    recordSendGate: @escaping RecordSendGate,
+    takeEndedUndoWait: @escaping EndedUndoWait
   ) {
     sendGate = recordSendGate
     mailbox.configure { [weak self] in
