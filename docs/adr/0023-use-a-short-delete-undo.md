@@ -27,7 +27,9 @@ holds back that snip's deletion until its Undo ends, because iCloud can't return
 an attachment it has deleted. Other work keeps syncing. The hold is kept in
 memory, so a relaunch sends the deletion. While **Retry Undo** is available the
 hold has no time limit. Turning sync off sends held deletions first when iCloud
-can be reached. If that fails, sync stays on and they keep waiting.
+can be reached, and any other deletion still planned. If that fails, sync stays on
+and they keep waiting. This applies only to deletions, so a file that sync has given
+up on doesn't keep sync on. Turning it off with this device's copy sends nothing.
 
 The default Undo window is six seconds. Hover, keyboard focus, and assistive
 access keep an actionable snackbar available while it is being used. Ordinary
