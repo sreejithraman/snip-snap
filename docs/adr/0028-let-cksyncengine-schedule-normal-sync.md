@@ -149,8 +149,10 @@ request, so opening the app offline does not delay the next open.
 At launch, after a reconnect or a send that failed for lack of a connection, and
 when an Undo wait ends, unsent deletes leave the engine's queue until a fetch that
 started later has succeeded and its batch is saved. The transport applies this
-where it hands work to the engine, so every plan and send follows it, including Try
-Again. Other work still goes out. Any such fetch counts, including the engine's own.
+when it schedules work and again when the engine asks for records, so a delete the
+engine already has waits too. Other work still goes out. Any such fetch counts,
+including the engine's own. Try Again and turning sync off fetch once more when only
+waiting deletes are left, and report pending changes if the deletes still can't go.
 A zone that fails keeps the deletes back, with no time limit; a record that can't be
 read blocks only its own. A failed check repeats after one minute, then less often,
 up to every 15 minutes. No new check starts while the network is gone, and each

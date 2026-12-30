@@ -260,6 +260,7 @@ package actor CloudFullSyncCoordinator {
       }
     }
     var sendCount = 0
+    var fetchedForDeletes = false
     while send, !state.blocksOutbound, !session.requiresInitialFetch {
       let outbound = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
       guard !outbound.operations.isEmpty || !outbound.zonesToSave.isEmpty else {
@@ -272,11 +273,21 @@ package actor CloudFullSyncCoordinator {
       try await beforeSend(outbound)
       let sent = try await transport.send(outbound)
       try await applyReturned(.sent(sent), outbound: outbound, state: &state, beforeApply: beforeApply)
-      // Only deletes that wait for a check are left. They go out later.
-      if !sent.hasResults { break }
       sendCount += 1
       guard drainOutbound else { break }
       guard state.sendIssue == nil else { break }
+      guard !sent.hasResults, outbound.operations.contains(where: \.isDelete) else { continue }
+      // A change arrived first, or deletes wait for a check. The engine mustn't keep the older plan.
+      let left = try await pendingChangesOrResetEngine(beforeSchedule: beforeApply)
+      try? await (transport as? any CloudAutomaticSyncScheduling)?.scheduleAutomaticSync(left)
+      guard left.operations.contains(where: \.isDelete) else { continue }
+      guard !fetchedForDeletes else {
+        state.sendIssue = .someChangesPending
+        break
+      }
+      fetchedForDeletes = true
+      let fetched = try await transport.fetch(scope: fetchScope)
+      try await applyReturned(.fetched(fetched), outbound: nil, state: &state, beforeApply: beforeApply)
     }
     try await drainEvents(state: &state, beforeApply: beforeApply, beforeStateSave: beforeApply)
     return try await outcome(for: state, includeStoredStatus: false,

@@ -470,7 +470,8 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             diagnostics.record(.started(operation: "sync.fetch"))
             running.cycles.begin(.fetch)
             running.requestedFetch.failure = nil
-            if takeEndedUndoWait() { running.deleteCheck.require() }
+            // An Undo wait that ended before this fetch can use it as its check.
+            _ = holdsDeletes(on: running)
             running.fetchCount += 1
             running.deleteCheck.fetchStarted()
             running.fetchedBatch.isInitialFetch = running.initialFetch == .required
@@ -533,9 +534,11 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             }
         })
         guard let sendCycle = outboundQueue.cycle else { return nil }
+        // The engine can still have deletes from before the hold. The plan after this send replaces them.
+        let holdsBack = holdsDeletes(on: running)
         let pendingChanges: [CKSyncEngine.PendingRecordZoneChange] = sendCycle.operations(
             pendingIDs: pendingIDs
-        ).map { operation in
+        ).filter { !(holdsBack && $0.isDelete) }.map { operation in
             let id = CloudKitRecordMapper.recordID(for: operation.id)
             return switch operation {
             case .save: .saveRecord(id)
@@ -557,7 +560,8 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         )
         guard let batch, isCurrent(running), outboundQueue.cycle?.id == sendCycle.id,
               running.unverifiedAccountEvent == nil, !outboundQueue.admission.blocksAll,
-              !mailbox.blocksRecordProvider else { return nil }
+              !mailbox.blocksRecordProvider,
+              batch.recordIDsToDelete.isEmpty || !holdsDeletes(on: running) else { return nil }
         let suppliedIDs = Set((batch.recordsToSave.map(\.recordID) + batch.recordIDsToDelete)
             .map(CloudKitRecordMapper.id(for:)))
         guard Set(outboundQueue.cycle?.operations(pendingIDs: suppliedIDs).map(\.id) ?? []) == suppliedIDs
@@ -683,7 +687,7 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         // Admission holds back the delete of a record that can't be read. Others don't wait for it.
         running.deleteCheck.fetchFinished(batch.id, coversEveryZone: coversEveryZone(batch),
             failed: batch.deferredFailure != nil || CloudSyncIssueError.blocksOutbound(in: .fetched(batch)))
-        if running.deletesWait, running.deleteCheck.lacksProof, !running.requestedFetch.isFetching,
+        if running.deletesWait, running.isOnline, running.deleteCheck.lacksProof, !running.requestedFetch.isFetching,
            !running.explicitTransfer.isFetching { requestFetch(sharesRecent: false) }
         // Applying a batch checks iCloud first, which would report the outage this request keeps quiet.
         // A fetch that delivered nothing has nothing to apply. The next event carries its checkpoint.
@@ -819,16 +823,22 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         repeatDeleteCheck(on: running, after: .zero)
     }
 
-    private func holdingBackDeletes(in batch: CloudOutboundBatch, on running: RunningEngine) -> CloudOutboundBatch {
-        // Asked after planning, so a wait that ends in between can't slip its delete past the check.
+    /// Asked at each step, so an Undo wait that ends in between can't slip its delete past the check.
+    private func holdsDeletes(on running: RunningEngine) -> Bool {
         if takeEndedUndoWait() {
             running.deleteCheck.require()
             running.deletesWait = false
         }
-        let waits = running.deleteCheck.holdsDeletes && batch.operations.contains(where: \.isDelete)
+        return running.deleteCheck.holdsDeletes
+    }
+
+    private func holdingBackDeletes(in batch: CloudOutboundBatch, on running: RunningEngine) -> CloudOutboundBatch {
+        let waits = holdsDeletes(on: running) && batch.operations.contains(where: \.isDelete)
         if waits != running.deletesWait {
             running.deletesWait = waits
-            if waits { repeatDeleteCheck(on: running, after: .zero) } else { running.deleteCheckTask?.cancel() }
+            // An explicit send fetches for its own deletes. Another fetch could get in the way of what follows it.
+            let delay = running.explicitTransfer.isIdle ? .zero : Self.deleteCheckInterval
+            if waits { repeatDeleteCheck(on: running, after: delay) } else { running.deleteCheckTask?.cancel() }
         }
         guard waits else { return batch }
         return CloudOutboundBatch(
@@ -916,9 +926,10 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
         try await running.engine.fetchChanges(CKSyncEngine.FetchChangesOptions(scope: .zoneIDs(zones)))
         // If another fetch started meanwhile, this return can't prove that one worked.
         guard isCurrent(running), running.fetchCount == count + 1, zones.count == automaticallyFetchedZones.count,
-              running.deleteCheck.fetchSucceeded(isUnsaved: mailbox.contains), running.deletesWait else { return }
-        // Its changes are already saved, so only a new event leads to a new plan.
-        let empty = CloudFetchedBatch(id: UUID(), items: [], engineState: nil)
+              running.deleteCheck.fetchSucceeded(isUnsaved: mailbox.contains), running.deletesWait,
+              running.cycles.completion == nil else { return }
+        // Its changes are already saved, so only a new event leads to a new plan. A cycle still running sends one.
+        let empty = CloudFetchedBatch(id: UUID(), items: [], engineState: envelope(of: running))
         mailbox.append(.batch(CloudPendingBatch(batch: .fetched(empty), outbound: nil)))
     }
 
@@ -1075,6 +1086,7 @@ private enum ExplicitTransfer {
     }
 
     var isFetching: Bool { fetchZones != nil }
+    var isIdle: Bool { if case .idle = self { true } else { false } }
 
     var fetchedResult: CloudFetchedBatch? {
         guard case .fetching(_, let result) = self else { return nil }

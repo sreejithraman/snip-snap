@@ -156,12 +156,10 @@ extension CloudAttachmentTransferTests {
     try await settle(creator)
     _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
 
-    let check = device.engine.pauseNextFetch(beforeReturning: false)
     let sent = try await device.sync.sendPendingUntilSettled()
-    await assertNoDeleteReachedICloud(creator)
-    XCTAssertFalse(sent.settled, "The delete still waits")
-    check.resume()
-    try await waitUntil("The edit comes back") { try await self.contents(of: peer) == ["typed elsewhere"] }
+    XCTAssertTrue(sent.settled)
+    let restored = try await contents(of: peer)
+    XCTAssertEqual(restored, ["typed elsewhere"])
     try await device.planAndSend()
     await assertNoDeleteReachedICloud(creator)
   }
@@ -518,6 +516,14 @@ extension CloudAttachmentTransferTests {
 
   /// Turning sync off fetches, then sends. Here the Undo wait ends in between.
   func testTurningSyncOffDoesNotLeaveTheDeleteBehind() async throws {
+    try await turnSyncOff(checkFails: false)
+  }
+
+  func testSyncStaysOnWhenTheDeleteCannotBeChecked() async throws {
+    try await turnSyncOff(checkFails: true)
+  }
+
+  private func turnSyncOff(checkFails: Bool) async throws {
     let creator = try await makeAttachmentClient(files: [], content: "Deleted here")
     defer { try? FileManager.default.removeItem(at: creator.root) }
     try await settle(creator)
@@ -555,15 +561,27 @@ extension CloudAttachmentTransferTests {
     held.save(needed: [creator.snipID], removed: [creator.snipID],
       in: SnipLibraryStore(url: storeURL.appendingPathExtension("lock")))
     let fetches = engine.fetchCount
-    control.onRead { if engine.fetchCount > fetches { _ = held.release(undo) } }
-    var failure: (any Error)?
-    do { try await lifecycle.disableICloudSync(.refreshThenCopy) } catch { failure = error }
+    control.onRead {
+      guard engine.fetchCount > fetches, held.release(undo), checkFails else { return }
+      engine.fetchError.withLock { $0 = .serviceUnavailable }
+    }
+    var issue: SyncedContentSyncIssue?
+    do { try await lifecycle.disableICloudSync(.refreshThenCopy) } catch let error as CloudSyncIssueError {
+      issue = error.issue
+    }
 
     XCTAssertFalse(held.isHolding, "The wait ended while sync was turning off")
     let isInICloud = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone)) != nil
     let isOn = try await persistence.snapshot().activeStore.kind == .iCloudSync
-    XCTAssertTrue(!isInICloud || isOn, "Sync turned off and the delete was never sent")
-    XCTAssertEqual(isOn, failure != nil, "\(String(describing: failure))")
+    XCTAssertEqual(isInICloud, checkFails)
+    XCTAssertEqual(isOn, checkFails)
+    XCTAssertEqual(issue != nil, checkFails)
+    if checkFails {
+      engine.fetchError.withLock { $0 = nil }
+      _ = try await lifecycle.retrySynchronization()
+      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
+      XCTAssertNil(record, "The delete still goes out")
+    }
     await transport.reset()
   }
 

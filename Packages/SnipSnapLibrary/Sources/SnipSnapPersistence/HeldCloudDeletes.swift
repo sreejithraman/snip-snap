@@ -55,8 +55,8 @@ package final class HeldCloudDeletes: Sendable {
 
   /// While paused, sync sends the deletes that were waiting.
   func setPaused(_ value: Bool) {
-    paused.withLock { $0 = value }
     if value { waitEnded.withLock { $0 = true } }
+    paused.withLock { $0 = value }
   }
 
   func snipIDs(in store: SnipLibraryStore) -> Set<UUID> {
