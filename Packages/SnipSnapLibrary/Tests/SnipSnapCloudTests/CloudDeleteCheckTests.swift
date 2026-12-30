@@ -295,6 +295,127 @@ extension CloudAttachmentTransferTests {
     await assertNoDeleteReachedICloud(creator)
   }
 
+  // MARK: The engine still has a delete that a saved fetch cancelled
+
+  /// Try Again fetches, and the engine asks for records before the plan that follows.
+  func testAFetchedEditBeatsADeleteTheEngineHadWhenTheUndoWaitEnded() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    let deletion = try await startDelete(on: peer, ids: [peer.snipID, snipID])
+    try await device.sync.prepareAutomaticSync()
+    XCTAssertEqual(device.engine.pendingRecordZoneChanges.count, 1)
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    _ = await deletion.session.discardDeletion(token: deletion.token, sortedBy: .manual)
+
+    try await device.sync.fetchRemote()
+    try await assertTheEditSurvivesASend(of: snipID, on: device)
+  }
+
+  func testAFetchedEditBeatsAnOrdinaryDeleteTheEngineHas() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await queueDeleteOfASnipEditedElsewhere(creator, device)
+
+    try await device.sync.fetchRemote()
+    try await assertTheEditSurvivesASend(of: snipID, on: device)
+  }
+
+  /// The engine's own fetch is saved, and the engine asks for records before the new plan reaches it.
+  func testAFetchedEditBeatsADeleteBeforeTheNextAutomaticPlan() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await queueDeleteOfASnipEditedElsewhere(creator, device)
+    await device.configure(workAvailable: {})
+    try await device.engine.fetchFromServer()
+
+    try await device.sync.processAutomaticChanges(
+      beforeStateSave: { [engine = device.engine] in await engine.sendQueued() })
+    try await assertTheEditSurvivesASend(of: snipID, on: device)
+  }
+
+  private func queueDeleteOfASnipEditedElsewhere(
+    _ creator: AttachmentClient, _ device: CheckedDevice
+  ) async throws -> UUID {
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    _ = try await device.client.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await device.sync.prepareAutomaticSync()
+    XCTAssertEqual(device.engine.pendingRecordZoneChanges.count, 1)
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+    return snipID
+  }
+
+  private func assertTheEditSurvivesASend(
+    of snipID: UUID, on device: CheckedDevice, line: UInt = #line
+  ) async throws {
+    let restored = try await contents(of: device.client)
+    XCTAssertTrue(restored.contains("typed elsewhere"), "The fetch brought the edit back", line: line)
+    await device.engine.sendQueued()
+    let record = await device.client.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNotNil(record, "The old delete removed the edit from iCloud", line: line)
+  }
+
+  /// A saved change takes the delete back, then planning fails or the app is suspended.
+  func testADeleteTakenBackWithoutANewPlanStillGoesOut() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    _ = try await peer.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await device.sync.prepareAutomaticSync()
+    _ = try await addText("Another snip", to: creator)
+    try await settle(creator)
+    await device.configure(workAvailable: {})
+    try await device.sync.fetchRemote()
+    XCTAssertEqual(device.engine.pendingRecordZoneChanges, [], "Only a new plan offers the delete again")
+    await device.engine.sendQueued()
+
+    await device.configure()
+    try await waitUntil("The repeat waits") { !device.clock.longWaits.isEmpty }
+    device.clock.release()
+    try await waitUntilDeleted(deletion: snipID, by: device)
+    let kept = try await contents(of: peer)
+    XCTAssertTrue(kept.contains("Another snip"))
+  }
+
+  func testAFetchThatBringsNothingLeavesTheDeleteQueued() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    _ = try await peer.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    try await device.sync.prepareAutomaticSync()
+    await device.configure(workAvailable: {})
+    try await device.sync.fetchRemote()
+
+    await device.engine.sendQueued()
+    let record = await creator.server.fullSnapshot(for: .snip(snipID, in: Self.dataZone))
+    XCTAssertNil(record)
+  }
+
+  /// The whole send fails before the engine asks for records, and the network still looks up.
+  func testAnEditBeatsADeleteAfterAWholeSendFails() async throws {
+    let (creator, peer) = try await makeSyncedAttachmentClients()
+    defer { try? FileManager.default.removeItem(at: creator.root) }
+    let device = try await connect(peer)
+    let snipID = try await addSyncedText("Before", to: creator, and: device)
+    _ = try await peer.library.perform(.delete(ids: [snipID]), sortedBy: .manual)
+    device.engine.wholeSendError.withLock { $0 = .networkFailure }
+    device.engine.fetchError.withLock { $0 = .networkFailure }
+    let sent = try await device.sync.sendPendingUntilSettled()
+    XCTAssertNotNil(sent.issue)
+    try await editText(ofSnip: snipID, to: "typed elsewhere", in: creator.library)
+    try await settle(creator)
+
+    await device.engine.sendQueued()
+    await assertNoDeleteReachedICloud(creator)
+  }
+
   // MARK: The delete still goes out
 
   func testTheDeleteGoesOutWhenTheUndoWaitEndsAndNothingChanged() async throws {
@@ -545,16 +666,133 @@ extension CloudAttachmentTransferTests {
 
   /// Turning sync off fetches, then sends. Here the Undo wait ends in between.
   func testTurningSyncOffDoesNotLeaveTheDeleteBehind() async throws {
-    try await turnSyncOff(checkFails: false)
+    try await turnSyncOff(undoEnds: .duringTheFetch)
   }
 
   func testSyncStaysOnWhenTheDeleteCannotBeChecked() async throws {
-    try await turnSyncOff(checkFails: true)
+    try await turnSyncOff(undoEnds: .duringTheFetchThenChecksFail)
   }
 
-  private func turnSyncOff(checkFails: Bool) async throws {
-    let creator = try await makeAttachmentClient(files: [], content: "Deleted here")
+  func testTurningSyncOffDoesNotMissAWaitThatEndsAfterTheLastPlan() async throws {
+    try await turnSyncOff(undoEnds: .afterTheLastPlan)
+  }
+
+  /// A file that's too big for iCloud may never be sent, so it can't keep sync on.
+  func testAnUnsendableFileDoesNotStopSyncFromTurningOff() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    let file = device.creator.root.appendingPathComponent("large.txt")
+    try Data("large".utf8).write(to: file)
+    _ = try await device.library.perform(.add(
+      content: "Has a file", origin: .quickEntry, source: nil, listID: SnipList.inbox.id,
+      attachmentURLs: [file], requestID: UUID(), now: Date()), sortedBy: .manual)
+    device.engine.sendError.withLock { $0 = .quotaExceeded }
+    _ = try? await device.lifecycle.retrySynchronization()
+    device.engine.sendError.withLock { $0 = nil }
+
+    try await turnOffWhenNotBusy(device)
+    let isOn = try await device.isOn()
+    XCTAssertFalse(isOn)
+    let files = await device.creator.server.storedRecordTypes(in: Self.payloadZone)
+    XCTAssertEqual(files, [], "The file still can't be sent")
+    let kept = try await device.lifecycle.activeLibrary().library.checkedSnapshot(sortedBy: .manual)
+    XCTAssertEqual(kept.snips.first { $0.content == "Has a file" }?.attachments.count, 1)
+    await device.transport.reset()
+  }
+
+  /// The app offers this device's copy after any refusal.
+  func testSyncCanTurnOffFromThisDevicesCopyWhenICloudCannotBeRead() async throws {
+    let device = try await modeDevice()
+    defer { try? FileManager.default.removeItem(at: device.creator.root) }
+    _ = try await device.library.perform(.delete(ids: [device.creator.snipID]), sortedBy: .manual)
+    device.engine.fetchError.withLock { $0 = .serviceUnavailable }
+    do {
+      try await device.lifecycle.disableICloudSync(.refreshThenCopy)
+      XCTFail("Sync can't turn off this way without iCloud")
+    } catch {}
+    device.control.fails.withLock { $0 = true }
+
+    try await turnOffWhenNotBusy(device, .useCurrentCache)
+    let isOn = try await device.isOn()
+    XCTAssertFalse(isOn)
+    await device.transport.reset()
+  }
+
+  private enum UndoEnd { case duringTheFetch, duringTheFetchThenChecksFail, afterTheLastPlan }
+
+  private func turnSyncOff(undoEnds: UndoEnd) async throws {
+    let checkFails = undoEnds == .duringTheFetchThenChecksFail
+    let device = try await modeDevice()
+    let (creator, engine) = (device.creator, device.engine)
     defer { try? FileManager.default.removeItem(at: creator.root) }
+    _ = try await device.library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
+    let undo = UUID()
+    let held = device.persistence.heldDeletes
+    let storeURL = await device.persistence.storeFileURL(try await device.persistence.snapshot().activeStore)
+    held.hold([creator.snipID], for: undo)
+    held.save(needed: [creator.snipID], removed: [creator.snipID],
+      in: SnipLibraryStore(url: storeURL.appendingPathExtension("lock")))
+    let fetches = engine.fetchCount
+    let endUndo: @Sendable () -> Void = {
+      guard engine.fetchCount > fetches, held.release(undo), checkFails else { return }
+      engine.fetchError.withLock { $0 = .serviceUnavailable }
+    }
+    if undoEnds == .afterTheLastPlan { device.plans.onPlan(endUndo) } else { device.control.onRead(endUndo) }
+    var issue: SyncedContentSyncIssue?
+    do {
+      try await device.lifecycle.disableICloudSync(.refreshThenCopy)
+    } catch let error as CloudSyncIssueError {
+      issue = error.issue
+    } catch SyncModePersistenceError.transitionInProgress {
+      // Background sync can briefly keep the library busy. The delete must have gone out even then.
+      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
+      XCTAssertNil(record, "The delete was not sent before sync was refused")
+      try await turnOffWhenNotBusy(device)
+    }
+
+    XCTAssertFalse(held.isHolding, "The wait ended while sync was turning off")
+    let isInICloud = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone)) != nil
+    let isOn = try await device.isOn()
+    XCTAssertTrue(!isInICloud || isOn, "Sync turned off and the delete was never sent")
+    XCTAssertEqual(isInICloud, checkFails)
+    XCTAssertEqual(isOn, checkFails)
+    XCTAssertEqual(issue != nil, checkFails)
+    if checkFails {
+      engine.fetchError.withLock { $0 = nil }
+      _ = try await device.lifecycle.retrySynchronization()
+      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
+      XCTAssertNil(record, "The delete still goes out")
+    }
+    await device.transport.reset()
+  }
+
+  private func turnOffWhenNotBusy(
+    _ device: ModeDevice, _ choice: SyncedContentDisableChoice = .refreshThenCopy
+  ) async throws {
+    try await waitUntil("Sync turns off") {
+      do {
+        try await device.lifecycle.disableICloudSync(choice)
+        return true
+      } catch SyncModePersistenceError.transitionInProgress { return false }
+    }
+  }
+
+  private struct ModeDevice {
+    let creator: AttachmentClient
+    let persistence: SwiftDataSyncModePersistence
+    let engine: ServerRecordEngine
+    let transport: CloudKitRecordTransport
+    let plans: PlanHook
+    let control: ControlReadHook
+    let lifecycle: SnipSnapICloudSyncLifecycle
+    let library: any SnipLibrary
+
+    func isOn() async throws -> Bool { try await persistence.snapshot().activeStore.kind == .iCloudSync }
+  }
+
+  /// A device with sync turned on in the app's own sync mode, holding the creator's text snip.
+  private func modeDevice() async throws -> ModeDevice {
+    let creator = try await makeAttachmentClient(files: [], content: "Deleted here")
     try await settle(creator)
     let namespace = creator.namespace
     let collection = CloudCollectionDescriptor(
@@ -571,59 +809,20 @@ extension CloudAttachmentTransferTests {
       sleep: { try await clock.sleep($0) }, readRecords: { _, _ in [:] }, makeEngine: { _, _, _ in engine })
     engine.transport.withLock { $0 = transport }
     runningTransports.withLock { $0.append(transport) }
+    let plans = PlanHook(base: transport)
     let control = ControlReadHook(base: FakeCloudControlTransport(server: creator.server))
     let lifecycle = SnipSnapICloudSyncLifecycle(
       rootURL: root, sourceLibrary: try JSONSnipLibrary(fileURL: creator.root.appendingPathComponent("source.json")),
       syncModeStore: SnipSyncModeStore(persistence), cloudScope: namespace.cloudScope,
       accountLineage: namespace.accountLineage, ownerName: Self.dataZone.ownerName,
-      controlTransport: control, makeRecordTransport: { _ in transport }, makeDescriptor: { collection })
+      controlTransport: control, makeRecordTransport: { _ in plans }, makeDescriptor: { collection })
     _ = try await lifecycle.retrySynchronization()
     let library = try await lifecycle.activeLibrary().library
     let received = try await library.checkedSnapshot(sortedBy: .manual)
     XCTAssertEqual(try XCTUnwrap(received.snips.first).id, creator.snipID)
-
-    _ = try await library.perform(.delete(ids: [creator.snipID]), sortedBy: .manual)
-    let undo = UUID()
-    let held = persistence.heldDeletes
-    let storeURL = await persistence.storeFileURL(try await persistence.snapshot().activeStore)
-    held.hold([creator.snipID], for: undo)
-    held.save(needed: [creator.snipID], removed: [creator.snipID],
-      in: SnipLibraryStore(url: storeURL.appendingPathExtension("lock")))
-    let fetches = engine.fetchCount
-    control.onRead {
-      guard engine.fetchCount > fetches, held.release(undo), checkFails else { return }
-      engine.fetchError.withLock { $0 = .serviceUnavailable }
-    }
-    var issue: SyncedContentSyncIssue?
-    do {
-      try await lifecycle.disableICloudSync(.refreshThenCopy)
-    } catch let error as CloudSyncIssueError {
-      issue = error.issue
-    } catch SyncModePersistenceError.transitionInProgress {
-      // Background sync can briefly keep the library busy. The delete must have gone out even then.
-      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
-      XCTAssertNil(record, "The delete was not sent before sync was refused")
-      try await waitUntil("Sync turns off") {
-        do {
-          try await lifecycle.disableICloudSync(.refreshThenCopy)
-          return true
-        } catch SyncModePersistenceError.transitionInProgress { return false }
-      }
-    }
-
-    XCTAssertFalse(held.isHolding, "The wait ended while sync was turning off")
-    let isInICloud = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone)) != nil
-    let isOn = try await persistence.snapshot().activeStore.kind == .iCloudSync
-    XCTAssertEqual(isInICloud, checkFails)
-    XCTAssertEqual(isOn, checkFails)
-    XCTAssertEqual(issue != nil, checkFails)
-    if checkFails {
-      engine.fetchError.withLock { $0 = nil }
-      _ = try await lifecycle.retrySynchronization()
-      let record = await creator.server.fullSnapshot(for: .snip(creator.snipID, in: Self.dataZone))
-      XCTAssertNil(record, "The delete still goes out")
-    }
-    await transport.reset()
+    return ModeDevice(
+      creator: creator, persistence: persistence, engine: engine, transport: transport, plans: plans,
+      control: control, lifecycle: lifecycle, library: library)
   }
 
   // MARK: What happens meanwhile
@@ -858,9 +1057,10 @@ private final class CheckedDevice: Sendable {
     network.yield(isOnline)
   }
 
-  func configure() async {
+  func configure(workAvailable: (@Sendable () async -> Void)? = nil) async {
     await transport.configureAutomaticSync(
-      workAvailableHandler: { [sync] in _ = try? await sync.processAutomaticChanges() }, recordSendGate: {},
+      workAvailableHandler: workAvailable ?? { [sync] in _ = try? await sync.processAutomaticChanges() },
+      recordSendGate: {},
       takeEndedUndoWait: { [library = client.library] in library.takeEndedUndoWait() })
   }
 
@@ -876,6 +1076,58 @@ private final class CheckedDevice: Sendable {
   }
 }
 
+/// Runs a step after each plan reaches the app's real transport.
+private final class PlanHook: CloudRecordTransport, CloudAutomaticSyncConfiguring, CloudAutomaticSyncScheduling {
+  // Called through the protocols, so an actor's own methods win over the protocols' async defaults.
+  private let base: any CloudRecordTransport & CloudAutomaticSyncConfiguring & CloudAutomaticSyncScheduling
+  private let step = Mutex<(@Sendable () -> Void)?>(nil)
+
+  init(base: CloudKitRecordTransport) { self.base = base }
+
+  func onPlan(_ value: @escaping @Sendable () -> Void) { step.withLock { $0 = value } }
+
+  func scheduleAutomaticSync(_ batch: CloudOutboundBatch) async throws {
+    try await base.scheduleAutomaticSync(batch)
+    step.withLock { $0 }?()
+  }
+
+  func requestFetch() async { await base.requestFetch() }
+
+  func configureAutomaticSync(
+    workAvailableHandler: @escaping WorkAvailableHandler, recordSendGate: @escaping RecordSendGate,
+    takeEndedUndoWait: @escaping EndedUndoWait
+  ) async {
+    await base.configureAutomaticSync(
+      workAvailableHandler: workAvailableHandler, recordSendGate: recordSendGate,
+      takeEndedUndoWait: takeEndedUndoWait)
+  }
+
+  func start(state: CloudEngineStateEnvelope?) async throws { try await base.start(state: state) }
+  func start(
+    state: CloudEngineStateEnvelope?, initialOutbound: CloudOutboundBatch?,
+    outboundAdmission: CloudRecordOutboundAdmission
+  ) async throws {
+    try await base.start(state: state, initialOutbound: initialOutbound, outboundAdmission: outboundAdmission)
+  }
+  func reset() async { await base.reset() }
+  func fetch(scope: CloudFetchScope) async throws -> CloudFetchedBatch { try await base.fetch(scope: scope) }
+  func send(_ batch: CloudOutboundBatch) async throws -> CloudSentBatch { try await base.send(batch) }
+  func confirmApplied(_ batchID: UUID) async throws { try await base.confirmApplied(batchID) }
+  func confirmApplied(_ batchID: UUID, outboundAdmission: CloudRecordOutboundAdmission) async throws {
+    try await base.confirmApplied(batchID, outboundAdmission: outboundAdmission)
+  }
+  func pendingEvent() async -> CloudRecordTransportEvent? { await base.pendingEvent() }
+  func finishCurrentSyncCycle() async throws { try await base.finishCurrentSyncCycle() }
+  func fetchRecord(_ id: CloudRecordID, fields: Set<String>) async throws -> CloudRecordSnapshot? {
+    try await base.fetchRecord(id, fields: fields)
+  }
+  func fetchAsset(
+    _ id: CloudRecordID, field: String, destination: CloudAssetDestination
+  ) async throws -> CloudAssetReceipt? {
+    try await base.fetchAsset(id, field: field, destination: destination)
+  }
+}
+
 /// Runs a step each time the app reads the collection's control record.
 private final class ControlReadHook: CloudCollectionControlTransport {
   private let base: FakeCloudControlTransport
@@ -883,10 +1135,13 @@ private final class ControlReadHook: CloudCollectionControlTransport {
 
   init(base: FakeCloudControlTransport) { self.base = base }
 
+  let fails = Mutex(false)
+
   func onRead(_ value: @escaping @Sendable () -> Void) { step.withLock { $0 = value } }
 
   func fetchControl() async throws -> CloudCollectionControlRecord? {
     step.withLock { $0 }?()
+    if fails.withLock({ $0 }) { throw CloudTransportError.fetchFailed }
     return await base.fetchControl()
   }
 
@@ -961,6 +1216,8 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   let fetchError = Mutex<CKError.Code?>(nil)
   let zoneError = Mutex<CKError.Code?>(nil)
   let sendError = Mutex<CKError.Code?>(nil)
+  /// Fails an explicit send before the engine asks for records.
+  let wholeSendError = Mutex<CKError.Code?>(nil)
   let namesFetchedZones = Mutex(true)
   let cursors: Mutex<[CloudZoneID: Int]>
   private let server: FakeCloudServer
@@ -1010,7 +1267,10 @@ private final class ServerRecordEngine: CloudKitRecordEngine {
   }
 
   func fetchChanges(_ options: CKSyncEngine.FetchChangesOptions) async throws { try await fetchFromServer() }
-  func sendChanges(_ options: CKSyncEngine.SendChangesOptions) async throws { await sendQueued() }
+  func sendChanges(_ options: CKSyncEngine.SendChangesOptions) async throws {
+    if let code = wholeSendError.withLock({ $0 }) { throw CKError(code) }
+    await sendQueued()
+  }
 
   func fetchFromServer(overlapping: Bool = false) async throws {
     if overlapping { return try await fetchNow() }
