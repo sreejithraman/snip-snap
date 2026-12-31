@@ -2,6 +2,9 @@ require 'fileutils'
 require 'securerandom'
 require_relative 'lost-mac-jobs'
 
+# Apple's tools and the sources write UTF-8, whatever the caller's locale.
+Encoding.default_external = Encoding::UTF_8
+
 # What the scripts share that do GitHub's Mac work here. They set @work, and @simulator and @simulator_set
 # if a simulator was named.
 module LocalRun

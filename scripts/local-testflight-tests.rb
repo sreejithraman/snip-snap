@@ -153,7 +153,8 @@ class LocalTestFlightTest < Minitest::Test
       if [[ "$2" == -vv ]]; then cat "${0%/*}/authority" >&2; else cat "${0%/*}/entitlements"; fi
     BASH
     tool(File.join(@bin, 'security'), "#!/bin/bash\ncat \"${0%/*}/profile\"\n")
-    write('authority', "Authority=Apple Distribution: Example\n")
+    # macOS puts a narrow no-break space in the time. The script runs without a locale here.
+    write('authority', "Authority=Apple Distribution: Example\nTimestamp=Dec 31, 2026 at 5:10:22\u202FPM\n")
     write('entitlements', '<key>aps-environment</key><string>production</string><key>get-task-allow</key><false/>')
     write('profile', '<key>Name</key>')
     @user_folders = File.join(@root, 'user')
