@@ -219,8 +219,14 @@ class LostMacJobsTest < Minitest::Test
     ci_runs(run_record, run_record.merge('id' => RUN + 1, 'event' => 'workflow_dispatch'))
     attempt(1, mac: failed, ios: passed, run: RUN + 1)
     assert_refused gate, 'did not pass'
-    script('gate', {})
-    refute calls.any? { |call| call.include?('event=') }, 'A filter would hide it'
+    asked = calls.grep(%r{workflows/ci\.yml/runs})
+    assert asked.any? && asked.all? { |call| call.include?("head_sha=#{HEAD}") && !call.include?('event=') }, asked.inspect
+    # That run is over, but GitHub still lists its job as waiting.
+    attempt(1, mac: lost.merge('status' => 'queued', 'conclusion' => nil), ios: passed, run: RUN + 1)
+    assert_refused gate, "GitHub does not list how #{J::MAC} ended yet"
+    # Another run that has only not started the job says nothing.
+    ci_runs(run_record, run_record.merge('id' => RUN + 1, 'event' => 'workflow_dispatch', 'status' => 'queued', 'conclusion' => nil))
+    assert_accepted gate
   end
 
   # A Mac test pass here leaves out the tests that need a key window, so it only stands in for a lost job.

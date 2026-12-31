@@ -88,8 +88,15 @@ module LostMacJobs
     raise Unanswered, "GitHub's list of CI runs for #{head} is incomplete" unless
       answer.fetch('total_count') == runs.length && runs.include?(id)
 
-    listed = runs.flat_map { |run| jobs(run).map { |job| job.merge('run' => run) } }.select { |job| job.fetch('name') == name }
+    over = answer.fetch('workflow_runs').select { |run| run.fetch('status') == 'completed' }.map { |run| run.fetch('id') }
+    listed = runs.flat_map { |run| jobs(run).map { |job| job.merge('run' => run, 'over' => over.include?(run)) } }
+                 .select { |job| job.fetch('name') == name }
     [head, listed]
+  end
+
+  # GitHub's list of jobs can lag behind a run that is over.
+  def lagging?(job)
+    job.fetch('over') && job.fetch('conclusion').nil?
   end
 
   # A local pass may never hide what GitHub found. So on a machine, this job may only have passed. A new
@@ -102,7 +109,8 @@ module LostMacJobs
     results = listed.select { |job| machine?(job) }.map { |job| job.fetch('conclusion') }.uniq - ['success']
     raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if results.any?
     raise Unanswered, "#{name} is still running on GitHub" unless results.empty?
-    raise Unanswered, "GitHub does not list how #{name} ended yet" if ended && current.fetch('conclusion').nil?
+    raise Unanswered, "GitHub does not list how #{name} ended yet" if
+      listed.any? { |job| lagging?(job) } || (ended && current.fetch('conclusion').nil?)
   end
 
   # The owner's newest record for exactly this commit, if it is a pass. Anyone who can push, and some
@@ -124,7 +132,7 @@ module LostMacJobs
   end
 
   def replacement(run, attempt, name, group, commit, owner)
-    # GitHub's list can lag behind the result that CI already has.
+    # CI already has this job's result, so GitHub must list it.
     require_no_other_result(run, attempt, name, ended: true)
     local_pass(commit, group, owner) ||
       raise(Refused, "#{name} did not run on GitHub, and there is no local pass for #{commit}. " \
@@ -138,7 +146,7 @@ module LostMacJobs
 
     asking do
       local_pass(commit, group, owner) &&
-        history(run, name).last.all? { |job| !machine?(job) || job.fetch('conclusion') == 'success' }
+        history(run, name).last.all? { |job| !lagging?(job) && (!machine?(job) || job.fetch('conclusion') == 'success') }
     end
   end
 
