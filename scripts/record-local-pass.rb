@@ -81,6 +81,7 @@ class RecordLocalPass
 
     @commit = match[1]
     @head = head.fetch('sha')
+    @draft = pull.fetch('draft')
     @base = pull.fetch('base').fetch('ref')
     @selected = LostMacJobs.groups(*match.captures.drop(1))
   end
@@ -221,9 +222,9 @@ class RecordLocalPass
 
     attempt = run.fetch('run_attempt')
     listed = LostMacJobs.jobs(id, attempt)
-    # The check of a run that skipped its jobs, as a draft's does, can't change. The next run reads the record.
-    return puts('Mark the PR ready for review, or run all of its CI jobs again, for CI to use the record.') if
-      listed.any? { |job| @selected.key?(job.fetch('name')) && job.fetch('conclusion') == 'skipped' }
+    # A draft's run skipped its jobs without looking for a record, so its check can't change. In any other
+    # run, a skipped job is one whose record the run found.
+    return puts('Mark the PR ready for review for CI to use the record.') if @draft
 
     @selected.each do |name, group|
       next if listed.find { |job| job.fetch('name') == name }.fetch('conclusion') == 'success'
