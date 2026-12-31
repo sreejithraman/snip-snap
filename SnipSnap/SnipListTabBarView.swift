@@ -6,16 +6,49 @@ struct SnipListTabBarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private typealias TabSelection = PanelTabPage
 
+    var style: PanelListSwitcherStyle = .bar
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
     let dragSessionController: PanelDragSessionController
     let createList: () -> Void
+    @State private var hoveredTab: TabSelection?
+    @State private var tabMidYs: [TabSelection: CGFloat] = [:]
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
     @State private var editingList: SnipList?
     @State private var listPendingDeletion: SnipList?
 
     var body: some View {
+        Group {
+            switch style {
+            case .bar: bar
+            case .rail: rail
+            case .deck: deck
+            }
+        }
+        .onDisappear { hoverOpenTask?.cancel() }
+        .onChange(of: editingList?.id) { previousListID, listID in
+            guard let listID,
+                  let list = model.lists.first(where: { $0.id == listID }) else {
+                if let previousListID {
+                    coordinator.dismissPanelDialog(id: .editList(previousListID))
+                }
+                return
+            }
+            coordinator.presentPanelDialog(id: .editList(listID), title: String(localized: "Edit list")) {
+                editingList = nil
+            } content: {
+                SnipListEditSheet(model: model, list: list) {
+                    editingList = nil
+                }
+            }
+        }
+        .onChange(of: listPendingDeletion?.id) { previousListID, listID in
+            presentDeleteListDialog(listID: listID, previousListID: previousListID)
+        }
+    }
+
+    private var bar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 tabButtons
@@ -40,27 +73,179 @@ struct SnipListTabBarView: View {
                 controller: dragSessionController
             )
         }
-        .onDisappear { hoverOpenTask?.cancel() }
-        .onChange(of: editingList?.id) { previousListID, listID in
-            guard let listID,
-                  let list = model.lists.first(where: { $0.id == listID }) else {
-                if let previousListID {
-                    coordinator.dismissPanelDialog(id: .editList(previousListID))
-                }
-                return
+    }
+
+    // MARK: Prototype: side rail
+
+    private var rail: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 0) {
+                railItems
+                railNewListButton
             }
-            coordinator.presentPanelDialog(id: .editList(listID), title: String(localized: "Edit list")) {
-                editingList = nil
-            } content: {
-                SnipListEditSheet(model: model, list: list) {
-                    editingList = nil
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { railItems }
+                        .scrollIndicators(.hidden)
+                        .onAppear { scrollSelectedTab(using: proxy) }
+                        .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
+                        .onChange(of: tabs) { _, _ in scrollSelectedTab(using: proxy) }
+                }
+                railNewListButton
+            }
+        }
+        .frame(width: PanelRailMetrics.width)
+        .clipShape(Capsule())
+        .panelGlassSurface(in: Capsule())
+        .background { PanelDragBlockingRegion(controller: dragSessionController) }
+        // A drag moves the panel; a click still switches lists.
+        .highPriorityGesture(WindowDragGesture())
+        .coordinateSpace(.named(Self.railSpace))
+        .overlay(alignment: .topLeading) { railName }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("prototype-list-rail")
+    }
+
+    private static let railSpace = "prototype-rail"
+
+    private var railItems: some View {
+        VStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { tab in
+                tabButton(tab) {
+                    tabIcon(tab)
+                        .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
+                        .panelDropTargetState(in: Circle(), isTargeted: dropTargetTab == tab)
+                }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .named(Self.railSpace)).midY
+                } action: { midY in
+                    tabMidYs[tab] = midY
+                }
+                .onHover { isHovering in
+                    if isHovering { hoveredTab = tab } else if hoveredTab == tab { hoveredTab = nil }
                 }
             }
         }
-        .onChange(of: listPendingDeletion?.id) { previousListID, listID in
-            presentDeleteListDialog(listID: listID, previousListID: previousListID)
+        .background(alignment: .top) {
+            if let index = tabs.firstIndex(of: currentTab) {
+                PanelListLens(color: tabColor(currentTab))
+                    .frame(width: PanelRailMetrics.lensLength, height: PanelRailMetrics.lensLength)
+                    .frame(height: PanelRailMetrics.itemHeight)
+                    .offset(y: CGFloat(index) * PanelRailMetrics.itemHeight)
+                    .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: index)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
+
+    @ViewBuilder
+    private var railName: some View {
+        if let hoveredTab, let midY = tabMidYs[hoveredTab] {
+            Text(tabName(hoveredTab))
+                .appFont(.subheadline, weight: .semibold)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, SnipSnapSpacing.controlContentInset)
+                .frame(height: 26)
+                .background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(SnipSnapColors.contentCardEdge, lineWidth: PanelEdgeThickness.subtle) }
+                .offset(x: PanelRailMetrics.width + 6, y: midY - 13)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var railNewListButton: some View {
+        Button(action: createList) {
+            Image(systemName: "plus")
+                .appFont(.body, weight: .semibold)
+                .foregroundStyle(SnipSnapColors.textSecondary)
+                .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("New List")
+        .help("New List")
+        .disabled(model.editingID != nil)
+    }
+
+    // MARK: Prototype: deck
+
+    /// Other pages in tab order, nearest the current one when they don't all fit.
+    private var deckTabs: [TabSelection] {
+        let others = tabs.filter { $0 != currentTab }
+        let limit = PanelDeckMetrics.maximumStripCount - 1
+        guard others.count > limit, let current = tabs.firstIndex(of: currentTab) else { return others }
+        let start = min(max(0, current - limit / 2), others.count - limit)
+        return Array(others[start..<(start + limit)])
+    }
+
+    private var deck: some View {
+        let others = deckTabs
+        let count = others.count + 1
+        let height = PanelDeckMetrics.stripHeight(count: count)
+        return GlassEffectContainer(spacing: 0) {
+            VStack(spacing: 0) {
+                Button(action: createList) {
+                    deckStrip(height: height, tint: nil) {
+                        Image(systemName: "plus").font(.system(size: 8, weight: .bold))
+                        Text("New List")
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New List")
+                .help("New List")
+                .disabled(model.editingID != nil)
+                .padding(.horizontal, CGFloat(count) * PanelDeckMetrics.sideInset)
+
+                ForEach(Array(others.enumerated()), id: \.element) { index, tab in
+                    tabButton(tab) {
+                        deckStrip(height: height, tint: tabColor(tab)) { Text(tabName(tab)) }
+                            .overlay {
+                                if dropTargetTab == tab {
+                                    PanelDeckStripShape()
+                                        .fill(SnipSnapColors.dropTargetFill)
+                                        .stroke(SnipSnapColors.dropTargetEdge, lineWidth: PanelEdgeThickness.prominent)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                    }
+                    .padding(.horizontal, CGFloat(count - 1 - index) * PanelDeckMetrics.sideInset)
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: currentTab)
+        .background { PanelDragBlockingRegion(controller: dragSessionController) }
+        .highPriorityGesture(WindowDragGesture())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("prototype-list-deck")
+    }
+
+    private func deckStrip<Label: View>(
+        height: CGFloat, tint: Color?, @ViewBuilder label: () -> Label
+    ) -> some View {
+        HStack(spacing: 4) {
+            if height >= PanelDeckMetrics.minimumNamedStripHeight { label() }
+            Spacer(minLength: 0)
+        }
+        .appFont(.caption, weight: .semibold)
+        .foregroundStyle(SnipSnapColors.textPrimary)
+        .lineLimit(1)
+        .padding(.horizontal, SnipSnapSpacing.paneContentInset)
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .glassEffect(.regular.tint(tint?.opacity(0.35)).interactive(), in: PanelDeckStripShape())
+        .contentShape(Rectangle())
+    }
+
+    private func tabColor(_ tab: TabSelection) -> Color {
+        model.displayedLists.first(where: { $0.id == tab.listID })?.accent.color ?? .secondary
+    }
+
+    // MARK: Bar
 
     private var scrollingTabStrip: some View {
         ScrollViewReader { proxy in
@@ -123,35 +308,47 @@ struct SnipListTabBarView: View {
     }
 
     private func tabButton(_ tab: TabSelection) -> some View {
+        tabButton(tab) { barTabLabel(tab) }
+    }
+
+    private func barTabLabel(_ tab: TabSelection) -> some View {
         let selected = selectedTab.wrappedValue == tab
         let remembered = model.isShowingClipboard
             && tab == .list(model.activeListID)
         let targeted = dropTargetTab == tab
+        return ZStack {
+            Color.clear
+                .frame(
+                    width: PanelControlMetrics.compactSelectionWidth,
+                    height: PanelControlMetrics.compactSelectionHeight
+                )
+                .panelCompactStateSurface(
+                    isEmphasized: selected,
+                    isSubdued: remembered,
+                    tint: model.displayedLists.first(where: { $0.id == tab.listID })?.accent.color
+                )
+                .panelDropTargetState(in: Circle(), isTargeted: targeted)
+
+            tabIcon(tab)
+        }
+        .frame(
+            width: PanelControlMetrics.tabItemWidth,
+            height: PanelControlMetrics.tabBarHeight
+        )
+    }
+
+    /// Every layout shares one button, so clicks, drops and the context menu match.
+    private func tabButton<Label: View>(
+        _ tab: TabSelection, @ViewBuilder label: () -> Label
+    ) -> some View {
+        let selected = selectedTab.wrappedValue == tab
         let name = tabName(tab)
 
         return Button {
             selectedTab.wrappedValue = tab
         } label: {
-            ZStack {
-                Color.clear
-                    .frame(
-                        width: PanelControlMetrics.compactSelectionWidth,
-                        height: PanelControlMetrics.compactSelectionHeight
-                    )
-                    .panelCompactStateSurface(
-                        isEmphasized: selected,
-                        isSubdued: remembered,
-                        tint: model.displayedLists.first(where: { $0.id == tab.listID })?.accent.color
-                    )
-                    .panelDropTargetState(in: Circle(), isTargeted: targeted)
-
-                tabIcon(tab)
-            }
-            .frame(
-                width: PanelControlMetrics.tabItemWidth,
-                height: PanelControlMetrics.tabBarHeight
-            )
-            .contentShape(Rectangle())
+            label()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .id(tab)

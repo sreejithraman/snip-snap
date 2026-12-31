@@ -58,6 +58,11 @@ struct ContentView: View {
     @State private var selectedPreviewURL: URL?
     @StateObject private var commandNumberPicker = CommandNumberPicker()
     @FocusState private var focusedTarget: PanelFocusTarget?
+#if DEBUG
+    @AppStorage(PanelListSwitcherStyle.storageKey) private var listSwitcher = PanelListSwitcherStyle.initial
+#else
+    private let listSwitcher = PanelListSwitcherStyle.bar
+#endif
 
     init(
         coordinator: AppCoordinator,
@@ -83,6 +88,20 @@ struct ContentView: View {
                 .accessibilityHidden(panelDialogs.isPresented)
         }
         .padding(AppWindowDefaults.effectGutter)
+#if DEBUG
+        .overlay(alignment: .bottom) {
+            if DevelopmentBuildIdentity.current != nil {
+                PanelListSwitcherPicker(style: $listSwitcher).padding(.bottom, 2)
+            }
+        }
+        .onChange(of: listSwitcher, initial: true) { _, style in
+            guard DevelopmentBuildIdentity.current != nil else { return }
+            // The panel exists only after its first content view loads.
+            Task { @MainActor in
+                PanelListSwitcherWindow.apply(style, isRightToLeft: layoutDirection == .rightToLeft)
+            }
+        }
+#endif
         .overlay(alignment: .topTrailing) {
             if let developmentBuild = DevelopmentBuildIdentity.current {
                 DevelopmentBuildBadge(identity: developmentBuild)
@@ -98,7 +117,8 @@ struct ContentView: View {
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
                 + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.inlineEntryBaseHeight : 0)
-                + (model.isSearchExpanded ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
+                + (model.isSearchExpanded || listSwitcher != .bar
+                    ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
             onAction: model.performToastAction,
@@ -168,16 +188,22 @@ struct ContentView: View {
                 PanelFailureNotices(model: model)
             }
 
-            mainPanel
-
-            if !model.isSearchExpanded {
-                SnipListTabBarView(
-                    model: model,
-                    coordinator: coordinator,
-                    dragSessionController: dragSessionController
-                ) {
-                    newListMovingIDs = []
-                    showingNewList = true
+            switch listSwitcher {
+            case .bar:
+                VStack(spacing: SnipSnapSpacing.relatedContent) {
+                    mainPanel
+                    listSwitcherView
+                }
+            case .rail:
+                HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
+                    // Above the page, so a list's name can show over it.
+                    listSwitcherView.zIndex(1)
+                    mainPanel
+                }
+            case .deck:
+                VStack(spacing: 0) {
+                    listSwitcherView
+                    mainPanel
                 }
             }
         }
@@ -186,7 +212,7 @@ struct ContentView: View {
             PanelDragRegion()
         }
         .frame(
-            minWidth: AppWindowDefaults.minimumContentSize.width,
+            minWidth: AppWindowDefaults.minimumContentSize.width + listSwitcher.extraPanelWidth,
             minHeight: AppWindowDefaults.minimumContentSize.height
         )
     }
@@ -396,6 +422,21 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private var listSwitcherView: some View {
+        if !model.isSearchExpanded {
+            SnipListTabBarView(
+                style: listSwitcher,
+                model: model,
+                coordinator: coordinator,
+                dragSessionController: dragSessionController
+            ) {
+                newListMovingIDs = []
+                showingNewList = true
+            }
+        }
+    }
+
     private func presentStandaloneFileImporter() {
         showingFileImporter = false
         guard let target = fileImportTarget else { return }
@@ -430,7 +471,8 @@ struct ContentView: View {
         return PanelTabPager(
             selectedPage: selectedPage,
             pages: PanelTabPage.ordered(lists: model.displayedLists),
-            animatesChanges: !model.isSearchExpanded,
+            // As on iPad, the page changes at once beside the rail; only the lens moves.
+            animatesChanges: !model.isSearchExpanded && listSwitcher == .bar,
             onSelectionChange: { commandNumberPicker.setOrderedTargets([]) }
         ) { page, isInteractive in
             tabPage(page, isInteractive: isInteractive)
