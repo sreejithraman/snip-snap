@@ -103,8 +103,10 @@ struct SnipListTabBarView: View {
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         // A drag moves the panel; a click still switches lists.
         .modifier(PanelSwitcherWindowDrag())
-        .overlay {
+        // Only as wide as its edge: a surface over the whole rail stops hover from reaching the lists.
+        .overlay(alignment: .leading) {
             PanelResizeSurface(allowedEdges: layoutDirection == .rightToLeft ? .right : .left)
+                .frame(width: PanelResizeHitTesting.edgeWidth)
                 .accessibilityHidden(true)
         }
         .accessibilityElement(children: .contain)
