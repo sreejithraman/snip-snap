@@ -190,6 +190,8 @@ struct ContentView: View {
                 syncedContentSettings: target.settings,
                 syncNow: { await target.model.librarySync?.retry() }
             )
+            // Lets the gaps between the top buttons move the panel, now that lists on the rail reorder.
+            .panelSwitcherPressArea(in: Capsule(), opacity: listSwitcher == .rail ? 0.005 : 0)
             .padding(.leading, listSwitcher.extraPanelWidth)
 
             if accessibilityPermissions.isSetupCardVisible {

@@ -221,8 +221,8 @@ struct PanelRailItemDrag: ViewModifier {
 extension View {
     /// macOS sends presses on fully clear pixels to the window behind, and glass counts as clear.
     /// This fill is too faint to see but keeps every press on the switcher.
-    func panelSwitcherPressArea<S: Shape>(in shape: S) -> some View {
-        background { shape.fill(Color.black.opacity(0.02)).accessibilityHidden(true) }
+    func panelSwitcherPressArea<S: Shape>(in shape: S, opacity: Double = 0.02) -> some View {
+        background { shape.fill(Color.black.opacity(opacity)).accessibilityHidden(true) }
     }
 }
 
