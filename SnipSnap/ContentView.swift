@@ -453,7 +453,7 @@ struct ContentView: View {
 
     private var composerIsSeparate: Bool { listSwitcher == .rail }
 
-    /// The separate composer and the gap above it. The rail ends here so New List never sits beside
+    /// The separate composer and the gap above it. The rail ends above it so New List never sits beside
     /// Add Attachment. Pages without a composer keep the space, so a long rail doesn't move between them.
     private var composerRowHeight: CGFloat {
         let hasComposer = !model.isSearchExpanded && !model.isShowingClipboard

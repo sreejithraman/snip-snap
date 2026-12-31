@@ -88,45 +88,42 @@ struct SnipListTabBarView: View {
     // MARK: Prototype: side rail
 
     private var rail: some View {
-        VStack(spacing: SnipSnapSpacing.relatedContent) {
-            railLists
-            railNewListButton
-        }
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("prototype-list-rail")
-    }
-
-    private var railLists: some View {
         ViewThatFits(in: .vertical) {
-            railItems
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                railItems
+                railNewListButton
+            }
+            .fixedSize(horizontal: false, vertical: true)
 
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) { railItems }
-                    .scrollIndicators(.hidden)
-                    .scrollPosition($railScrollPosition)
-                    .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
-                        PanelRailScroll(
-                            offset: geometry.contentOffset.y,
-                            maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
-                            viewportHeight: geometry.containerSize.height
-                        )
-                    } action: { _, scroll in
-                        railScroll = scroll
-                        reorder?.scrollOffset = scroll.offset
-                    }
-                    .onAppear { scrollSelectedTab(using: proxy) }
-                    .onDisappear { railScroll = PanelRailScroll() }
-                    .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
-                    // A reorder keeps the count, so the rail stays where the list was dropped.
-                    .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) { railItems }
+                        .scrollIndicators(.hidden)
+                        .scrollPosition($railScrollPosition)
+                        .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
+                            PanelRailScroll(
+                                offset: geometry.contentOffset.y,
+                                maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
+                                viewportHeight: geometry.containerSize.height
+                            )
+                        } action: { _, scroll in
+                            railScroll = scroll
+                            reorder?.scrollOffset = scroll.offset
+                        }
+                        .onAppear { scrollSelectedTab(using: proxy) }
+                        .onDisappear { railScroll = PanelRailScroll() }
+                        .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
+                        // A reorder keeps the count, so the rail stays where the list was dropped.
+                        .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+                }
+                railNewListButton
             }
         }
         .frame(width: PanelRailMetrics.width)
         .clipShape(Capsule())
         .panelGlassSurface(in: Capsule())
         .panelSwitcherPressArea(in: Capsule())
+        .background { PanelDragBlockingRegion(controller: dragSessionController) }
         .coordinateSpace(.named(Self.railSpace))
         .task(id: hoveredTab) { await updateNamedTab() }
         .task(id: reorder.map { railScroll.direction(at: $0.pointerY) } ?? 0) { await scrollWhileReordering() }
@@ -149,6 +146,8 @@ struct SnipListTabBarView: View {
                 .frame(width: PanelResizeHitTesting.edgeWidth)
                 .accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("prototype-list-rail")
     }
 
     private var railItems: some View {
@@ -196,12 +195,16 @@ struct SnipListTabBarView: View {
 
     private var railNewListButton: some View {
         Button(action: createList) {
-            // The same symbol as the iPad rail, sized like the list icons above it.
-            Image(systemName: "text.badge.plus")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(SnipSnapColors.textPrimary)
-                .panelStandaloneActionControl(length: PanelRailMetrics.width)
-                .panelSwitcherPressArea(in: Circle())
+            // Its own container keeps this glass distinct from the rail's, as in the bar.
+            GlassEffectContainer {
+                // The same symbol as the iPad rail, sized like the list icons above it.
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(SnipSnapColors.textPrimary)
+                    .panelStandaloneActionControl(length: PanelControlMetrics.compactControlLength)
+            }
+            .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("New List")
