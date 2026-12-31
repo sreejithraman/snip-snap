@@ -135,9 +135,9 @@ module LostMacJobs
   end
 
   # Whether the required check would take the owner's pass for this job, so that it need not start. Where
-  # GitHub has another result, only GitHub can settle it.
+  # GitHub has another result, only GitHub can settle it. A draft needs no answer, because it must not pass.
   def early?(run, name, group, commit, owner)
-    return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && group
+    return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && ENV['DRAFT'] == 'false' && group
 
     asking { local_pass(commit, group, owner) && require_no_failure(run, name) }
   end

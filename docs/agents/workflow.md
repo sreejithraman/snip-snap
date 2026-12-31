@@ -34,8 +34,9 @@ A ready PR that got no Mac can use a record too.
 
 A local run leaves out the few Mac tests that need a key window, because they take
 the keyboard. The record says how many. Beta candidate runs them after the merge, so
-wait for GitHub's Mac if a PR changes what they cover. A
-[beta built locally](../testflight-setup.md#when-github-has-no-mac-for-the-ios-beta) goes out without them.
+wait for GitHub's Mac if a PR changes what they cover. If GitHub never ran them for a
+commit, a [beta built locally](../testflight-setup.md#when-github-has-no-mac-for-the-ios-beta)
+goes out without them.
 
 On Linux, the iOS tests can run on a booted iPhone 18 Pro of
 [x86Sim](https://github.com/x86sim/x86sim) instead:

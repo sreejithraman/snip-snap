@@ -84,11 +84,11 @@ class LostMacJobsTest < Minitest::Test
     job('skipped', runner: '', steps: [])
   end
 
-  def recorded(selected, event: 'pull_request')
+  def recorded(selected, event: 'pull_request', draft: 'false')
     output = File.join(@root, 'output')
     FileUtils.rm_f(output)
     names = %w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].zip(selected.split(':')).to_h
-    text, status = script('recorded', names.merge('GITHUB_SHA' => COMMIT, 'GITHUB_EVENT_NAME' => event, 'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
+    text, status = script('recorded', names.merge('GITHUB_SHA' => COMMIT, 'GITHUB_EVENT_NAME' => event, 'DRAFT' => draft, 'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
                                                   'GITHUB_OUTPUT' => output))
     assert status.success?, text
     File.readlines(output, chomp: true)
@@ -251,6 +251,10 @@ class LostMacJobsTest < Minitest::Test
     assert_equal %w[mac_recorded=true ios_recorded=false], recorded('true:true:false')
     assert_equal %w[mac_recorded=false ios_recorded=false], recorded('false:false:false')
     assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:false:true', event: 'workflow_dispatch')
+    # A draft whose checks are all run again must fail again, whatever is recorded.
+    ['true', '', nil].each do |draft|
+      assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:true', draft: draft)
+    end
     # A policy pass is no pass of the Mac tests.
     statuses(COMMIT, status(context: 'Local policy checks'))
     assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:true')
