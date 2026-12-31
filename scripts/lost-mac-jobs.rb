@@ -80,37 +80,36 @@ module LostMacJobs
     messages.all?(LOST)
   end
 
-  # This job in every attempt of every CI run of the PR's head, runs started by hand included.
-  def history(id, name)
+  # A local pass may never hide what GitHub found. So on a machine, this job may only have passed, in any
+  # attempt of any CI run of the PR's head, runs started by hand included. A new push starts afresh.
+  # Returns every listing of the job.
+  def require_no_failure(id, name)
     head = api("actions/runs/#{id}").fetch('head_sha')
     answer = api("actions/workflows/ci.yml/runs?head_sha=#{head}&per_page=100")
-    runs = answer.fetch('workflow_runs').map { |run| run.fetch('id') }
+    runs = answer.fetch('workflow_runs')
     raise Unanswered, "GitHub's list of CI runs for #{head} is incomplete" unless
-      answer.fetch('total_count') == runs.length && runs.include?(id)
+      answer.fetch('total_count') == runs.length && runs.any? { |run| run.fetch('id') == id }
 
-    over = answer.fetch('workflow_runs').select { |run| run.fetch('status') == 'completed' }.map { |run| run.fetch('id') }
-    listed = runs.flat_map { |run| jobs(run).map { |job| job.merge('run' => run, 'over' => over.include?(run)) } }
-                 .select { |job| job.fetch('name') == name }
-    [head, listed]
-  end
+    listed = runs.flat_map do |run|
+      found = jobs(run.fetch('id')).select { |job| job.fetch('name') == name }
+      # The list of jobs can lag behind a run that is over.
+      raise Unanswered, "GitHub does not list how #{name} ended yet" if
+        run.fetch('status') == 'completed' && found.any? { |job| !machine?(job) && job.fetch('conclusion').nil? }
 
-  # GitHub's list of jobs can lag behind a run that is over.
-  def lagging?(job)
-    job.fetch('over') && job.fetch('conclusion').nil?
-  end
-
-  # A local pass may never hide what GitHub found. So on a machine, this job may only have passed. A new
-  # push starts afresh.
-  def require_no_other_result(id, attempt, name, ended: false)
-    head, listed = history(id, name)
-    current = listed.find { |job| job.fetch('run') == id && job.fetch('run_attempt') == attempt }
-    raise Unanswered, "GitHub does not list #{name} in this attempt yet" unless current
-
+      found.map { |job| job.merge('run' => run.fetch('id')) }
+    end
     results = listed.select { |job| machine?(job) }.map { |job| job.fetch('conclusion') }.uniq - ['success']
     raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if results.any?
     raise Unanswered, "#{name} is still running on GitHub" unless results.empty?
-    raise Unanswered, "GitHub does not list how #{name} ended yet" if
-      listed.any? { |job| lagging?(job) } || (ended && current.fetch('conclusion').nil?)
+
+    listed
+  end
+
+  # `ended` says that CI already has this attempt's result, so GitHub must list it too.
+  def require_no_other_result(id, attempt, name, ended: false)
+    current = require_no_failure(id, name).find { |job| job.fetch('run') == id && job.fetch('run_attempt') == attempt }
+    raise Unanswered, "GitHub does not list #{name} in this attempt yet" unless current
+    raise Unanswered, "GitHub does not list how #{name} ended yet" if ended && current.fetch('conclusion').nil?
   end
 
   # The owner's newest record for exactly this commit, if it is a pass. Anyone who can push, and some
@@ -132,7 +131,6 @@ module LostMacJobs
   end
 
   def replacement(run, attempt, name, group, commit, owner)
-    # CI already has this job's result, so GitHub must list it.
     require_no_other_result(run, attempt, name, ended: true)
     local_pass(commit, group, owner) ||
       raise(Refused, "#{name} did not run on GitHub, and there is no local pass for #{commit}. " \
@@ -144,10 +142,7 @@ module LostMacJobs
   def early?(run, name, group, commit, owner)
     return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && EARLY.include?(group)
 
-    asking do
-      local_pass(commit, group, owner) &&
-        history(run, name).last.all? { |job| !lagging?(job) && (!machine?(job) || job.fetch('conclusion') == 'success') }
-    end
+    asking { local_pass(commit, group, owner) && require_no_failure(run, name) }
   end
 
   # Only skips a request for a Mac. The required check reads the record again, and decides.
