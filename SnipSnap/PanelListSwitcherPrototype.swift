@@ -76,7 +76,9 @@ struct PanelRailHoverName: View {
                     .overlay {
                         Capsule().strokeBorder(SnipSnapColors.contentCardEdge, lineWidth: PanelEdgeThickness.subtle)
                     }
-                    .offset(x: geometry[hover.edge].x + 6, y: geometry[hover.edge].y - Self.height / 2)
+                    .padding(.leading, PanelRailMetrics.width + 6)
+                    .padding(.top, geometry[hover.edge].y - Self.height / 2)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
