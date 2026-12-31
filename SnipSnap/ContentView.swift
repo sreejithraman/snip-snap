@@ -212,7 +212,7 @@ struct ContentView: View {
             PanelDragRegion()
         }
         .frame(
-            minWidth: AppWindowDefaults.minimumContentSize.width + listSwitcher.extraPanelWidth,
+            minWidth: AppWindowDefaults.minimumContentSize.width,
             minHeight: AppWindowDefaults.minimumContentSize.height
         )
     }

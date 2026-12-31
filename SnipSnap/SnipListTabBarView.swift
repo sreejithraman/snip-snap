@@ -196,7 +196,6 @@ struct SnipListTabBarView: View {
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: currentTab)
-        .panelSwitcherPressArea(in: Rectangle())
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         .modifier(PanelSwitcherWindowDrag())
         .accessibilityElement(children: .contain)
@@ -217,6 +216,9 @@ struct SnipListTabBarView: View {
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .glassEffect(.regular.tint(tint?.opacity(0.35)).interactive(), in: PanelDeckStripShape())
+        .panelSwitcherPressArea(in: UnevenRoundedRectangle(
+            topLeadingRadius: PanelDeckMetrics.cornerRadius, topTrailingRadius: PanelDeckMetrics.cornerRadius
+        ))
         .contentShape(Rectangle())
     }
 
@@ -333,7 +335,7 @@ struct SnipListTabBarView: View {
         .id(tab)
         .accessibilityLabel(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(name)
+        .help(tooltip(name))
         .disabled(model.editingID != nil)
         .contextMenu {
             if case .list(let listID) = tab,
@@ -523,17 +525,22 @@ struct SnipListTabBarView: View {
         )
     }
 
+    /// The rail shows the name itself, so a system tooltip would repeat it.
+    private func tooltip(_ name: String) -> String {
+        style == .rail ? "" : name
+    }
+
     @ViewBuilder
     private func tabIcon(_ tab: TabSelection) -> some View {
         switch tab {
         case .clipboard:
             Image(systemName: "clipboard.fill")
                 .accessibilityLabel("Clipboard")
-                .help("Clipboard")
+                .help(tooltip(String(localized: "Clipboard")))
         case .list(let listID):
             if let list = model.displayedLists.first(where: { $0.id == listID }) {
                 SnipListMarkView(list: list, diameter: 22)
-                    .help(list.displayName)
+                    .help(tooltip(list.displayName))
             }
         }
     }
