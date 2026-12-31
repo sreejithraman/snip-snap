@@ -78,7 +78,7 @@ module CIChanges
     scripts/test-diagnostic.sh scripts/test-runner-tests.sh scripts/testflight-notes-tests.rb
     scripts/testflight-notes.rb scripts/testflight-policy-tests.sh scripts/testflight-policy.sh
     scripts/testflight-tests.sh scripts/testflight.sh scripts/tracked-input-policy-tests.sh
-    scripts/tracked-input-policy.sh scripts/update-symbol-availability.py
+    scripts/test-ios-x86sim.sh scripts/tracked-input-policy.sh scripts/update-symbol-availability.py
   ].freeze
 
   def self.mac_only?(path)
