@@ -213,6 +213,7 @@ struct ContentView: View {
             case .rail:
                 HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
                     listSwitcherView
+                        .padding(.bottom, composerRowHeight)
                     VStack(spacing: SnipSnapSpacing.relatedContent) {
                         mainPanel
                         separateComposer
@@ -451,6 +452,14 @@ struct ContentView: View {
     }
 
     private var composerIsSeparate: Bool { listSwitcher == .rail }
+
+    /// The separate composer and the gap above it. The rail ends here so New List never sits beside
+    /// Add Attachment. Pages without a composer keep the space, so a long rail doesn't move between them.
+    private var composerRowHeight: CGFloat {
+        let hasComposer = !model.isSearchExpanded && !model.isShowingClipboard
+        let height = hasComposer ? inlineEntryHeight(for: model.activeListID) : PanelControlMetrics.inlineEntryBaseHeight
+        return height - PanelControlMetrics.inlineEntryInset * 2 + SnipSnapSpacing.relatedContent
+    }
 
     @ViewBuilder
     private var separateComposer: some View {
