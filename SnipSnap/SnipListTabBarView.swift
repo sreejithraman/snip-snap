@@ -195,8 +195,9 @@ struct SnipListTabBarView: View {
 
     private var railNewListButton: some View {
         Button(action: createList) {
-            Image(systemName: "plus")
-                .appFont(.body, weight: .semibold)
+            // The same symbol as the iPad rail, sized like the list icons above it.
+            Image(systemName: "text.badge.plus")
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(SnipSnapColors.textSecondary)
                 .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
                 .contentShape(Rectangle())
