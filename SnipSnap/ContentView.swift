@@ -60,8 +60,10 @@ struct ContentView: View {
     @FocusState private var focusedTarget: PanelFocusTarget?
 #if DEBUG
     @AppStorage(PanelListSwitcherStyle.storageKey) private var listSwitcher = PanelListSwitcherStyle.initial
+    @State private var switcherMinimumWidth: CGFloat = 0
 #else
     private let listSwitcher = PanelListSwitcherStyle.bar
+    private let switcherMinimumWidth: CGFloat = 0
 #endif
 
     init(
@@ -99,7 +101,14 @@ struct ContentView: View {
             guard DevelopmentBuildIdentity.current != nil else { return }
             // The panel exists only after its first content view loads.
             Task { @MainActor in
+                // This minimum also becomes the panel's. Raising it before the panel grows would stretch
+                // a narrow panel first, and lowering it afterwards would stop the panel from shrinking.
+                if style.extraPanelWidth < switcherMinimumWidth {
+                    switcherMinimumWidth = style.extraPanelWidth
+                    await Task.yield()
+                }
                 PanelListSwitcherWindow.apply(style, isRightToLeft: layoutDirection == .rightToLeft)
+                switcherMinimumWidth = style.extraPanelWidth
             }
         }
 #endif
@@ -215,7 +224,7 @@ struct ContentView: View {
             PanelDragRegion()
         }
         .frame(
-            minWidth: AppWindowDefaults.minimumContentSize.width,
+            minWidth: AppWindowDefaults.minimumContentSize.width + switcherMinimumWidth,
             minHeight: AppWindowDefaults.minimumContentSize.height
         )
     }
@@ -525,7 +534,7 @@ struct ContentView: View {
                 isTargeted: acceptsFileDrops && fileDropController.isTargeted
             )
             .overlay {
-                PanelResizeSurface()
+                PanelResizeSurface(minimumSize: listSwitcher.minimumPanelSize)
                     .accessibilityHidden(true)
             }
             .onChange(of: controlActiveState) { _, state in

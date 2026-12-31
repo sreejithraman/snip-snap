@@ -29,6 +29,13 @@ enum PanelListSwitcherStyle: String, CaseIterable {
     var extraPanelWidth: CGFloat {
         self == .rail ? PanelRailMetrics.width + SnipSnapSpacing.relatedContent : 0
     }
+
+    /// Where a resize drag stops. The bar keeps today's behavior.
+    var minimumPanelSize: CGSize? {
+        guard self == .rail else { return nil }
+        let size = AppWindowDefaults.minimumSize
+        return CGSize(width: size.width + extraPanelWidth, height: size.height)
+    }
 }
 
 enum PanelRailMetrics {

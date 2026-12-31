@@ -174,15 +174,20 @@ enum PanelResizeHitTesting {
 
 struct PanelResizeSurface: NSViewRepresentable {
     var allowedEdges: PanelResizeEdges = .all
+    /// Stops a drag here. The window's own minimum reads as zero once SwiftUI hosts its content, so
+    /// without this a drag past the minimum pushes the far edge along.
+    var minimumSize: CGSize?
 
     func makeNSView(context: Context) -> PanelResizeView {
         let view = PanelResizeView(frame: .zero)
         view.allowedEdges = allowedEdges
+        view.minimumSize = minimumSize
         return view
     }
 
     func updateNSView(_ nsView: PanelResizeView, context: Context) {
         nsView.allowedEdges = allowedEdges
+        nsView.minimumSize = minimumSize
     }
 }
 
@@ -192,6 +197,7 @@ final class PanelResizeView: NSView {
     var allowedEdges: PanelResizeEdges = .all {
         didSet { if allowedEdges != oldValue { updateTrackingAreas() } }
     }
+    var minimumSize: CGSize?
     private let screenMouseLocation: (NSEvent?) -> CGPoint
     private var initialMouseLocation: CGPoint?
     private var initialWindowFrame: CGRect?
@@ -312,7 +318,7 @@ final class PanelResizeView: NSView {
             from: initialWindowFrame,
             dragDelta: dragDelta,
             edges: activeEdges,
-            minimumSize: window.minSize,
+            minimumSize: minimumSize ?? window.minSize,
             maximumSize: window.maxSize
         )
         window.setFrame(frame, display: true)
