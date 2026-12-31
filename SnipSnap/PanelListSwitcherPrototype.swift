@@ -39,6 +39,46 @@ enum PanelRailMetrics {
     static let lensLength: CGFloat = 34
 }
 
+/// The list under the pointer on the rail, and the middle of its edge beside the page.
+struct PanelRailHover {
+    let name: String
+    let edge: Anchor<CGPoint>
+}
+
+struct PanelRailHoverKey: PreferenceKey {
+    static var defaultValue: PanelRailHover? { nil }
+
+    static func reduce(value: inout PanelRailHover?, nextValue: () -> PanelRailHover?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// Goes outside the panel's glass container, which draws the page's glass over anything inside it.
+struct PanelRailHoverName: View {
+    private static let height: CGFloat = 26
+    let hover: PanelRailHover?
+
+    var body: some View {
+        if let hover {
+            GeometryReader { geometry in
+                Text(hover.name)
+                    .appFont(.subheadline, weight: .semibold)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, SnipSnapSpacing.controlContentInset)
+                    .frame(height: Self.height)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(SnipSnapColors.contentCardEdge, lineWidth: PanelEdgeThickness.subtle)
+                    }
+                    .offset(x: geometry[hover.edge].x + 6, y: geometry[hover.edge].y - Self.height / 2)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 enum PanelDeckMetrics {
     static let cornerRadius = PanelShapeMetrics.paneCornerRadius
     static let sideInset: CGFloat = 3
@@ -93,6 +133,31 @@ struct PanelDeckStripShape: Shape {
         )
         path.closeSubpath()
         return path
+    }
+}
+
+/// Moves the panel once a press travels past a click's natural wobble. `WindowDragGesture` claims the
+/// press at the first movement, which loses slightly shaky clicks on the lists.
+struct PanelSwitcherWindowDrag: ViewModifier {
+    @GestureState private var isMoving = false
+
+    func body(content: Content) -> some View {
+        content.highPriorityGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .updating($isMoving) { _, isMoving, _ in
+                    guard !isMoving, let event = NSApp.currentEvent, event.type == .leftMouseDragged else { return }
+                    isMoving = true
+                    event.window?.performDrag(with: event)
+                }
+        )
+    }
+}
+
+extension View {
+    /// macOS sends presses on fully clear pixels to the window behind, and glass counts as clear.
+    /// This fill is too faint to see but keeps every press on the switcher.
+    func panelSwitcherPressArea<S: Shape>(in shape: S) -> some View {
+        background { shape.fill(Color.black.opacity(0.02)).accessibilityHidden(true) }
     }
 }
 
@@ -161,7 +226,8 @@ enum PanelListSwitcherWindow {
             ?? (panel.restoredSavedFrame ? CGFloat(UserDefaults.standard.double(forKey: widthKey)) : 0)
         let extra = style.extraPanelWidth
         appliedWidth = extra
-        UserDefaults.standard.set(Double(extra), forKey: widthKey)
+        // A background launch doesn't save its frame, so it must not save this either.
+        if !panel.frameAutosaveName.isEmpty { UserDefaults.standard.set(Double(extra), forKey: widthKey) }
 
         panel.minSize.width = AppWindowDefaults.minimumSize.width + extra
         var frame = panel.frame

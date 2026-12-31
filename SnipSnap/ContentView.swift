@@ -87,6 +87,7 @@ struct ContentView: View {
                 .disabled(panelDialogs.isPresented)
                 .accessibilityHidden(panelDialogs.isPresented)
         }
+        .overlayPreferenceValue(PanelRailHoverKey.self) { PanelRailHoverName(hover: $0) }
         .padding(AppWindowDefaults.effectGutter)
 #if DEBUG
         .overlay(alignment: .bottom) {
@@ -196,8 +197,7 @@ struct ContentView: View {
                 }
             case .rail:
                 HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
-                    // Above the page, so a list's name can show over it.
-                    listSwitcherView.zIndex(1)
+                    listSwitcherView
                     mainPanel
                 }
             case .deck:

@@ -12,7 +12,6 @@ struct SnipListTabBarView: View {
     let dragSessionController: PanelDragSessionController
     let createList: () -> Void
     @State private var hoveredTab: TabSelection?
-    @State private var tabMidYs: [TabSelection: CGFloat] = [:]
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
     @State private var editingList: SnipList?
@@ -99,16 +98,13 @@ struct SnipListTabBarView: View {
         .frame(width: PanelRailMetrics.width)
         .clipShape(Capsule())
         .panelGlassSurface(in: Capsule())
+        .panelSwitcherPressArea(in: Capsule())
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         // A drag moves the panel; a click still switches lists.
-        .highPriorityGesture(WindowDragGesture())
-        .coordinateSpace(.named(Self.railSpace))
-        .overlay(alignment: .topLeading) { railName }
+        .modifier(PanelSwitcherWindowDrag())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prototype-list-rail")
     }
-
-    private static let railSpace = "prototype-rail"
 
     private var railItems: some View {
         VStack(spacing: 0) {
@@ -118,10 +114,8 @@ struct SnipListTabBarView: View {
                         .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
                         .panelDropTargetState(in: Circle(), isTargeted: dropTargetTab == tab)
                 }
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.frame(in: .named(Self.railSpace)).midY
-                } action: { midY in
-                    tabMidYs[tab] = midY
+                .anchorPreference(key: PanelRailHoverKey.self, value: .trailing) {
+                    hoveredTab == tab ? PanelRailHover(name: tabName(tab), edge: $0) : nil
                 }
                 .onHover { isHovering in
                     if isHovering { hoveredTab = tab } else if hoveredTab == tab { hoveredTab = nil }
@@ -138,23 +132,6 @@ struct SnipListTabBarView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var railName: some View {
-        if let hoveredTab, let midY = tabMidYs[hoveredTab] {
-            Text(tabName(hoveredTab))
-                .appFont(.subheadline, weight: .semibold)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, SnipSnapSpacing.controlContentInset)
-                .frame(height: 26)
-                .background(.regularMaterial, in: Capsule())
-                .overlay { Capsule().strokeBorder(SnipSnapColors.contentCardEdge, lineWidth: PanelEdgeThickness.subtle) }
-                .offset(x: PanelRailMetrics.width + 6, y: midY - 13)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
     }
 
@@ -218,8 +195,9 @@ struct SnipListTabBarView: View {
             }
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: currentTab)
+        .panelSwitcherPressArea(in: Rectangle())
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
-        .highPriorityGesture(WindowDragGesture())
+        .modifier(PanelSwitcherWindowDrag())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prototype-list-deck")
     }
