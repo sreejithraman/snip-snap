@@ -14,6 +14,7 @@ struct SnipListTabBarView: View {
     @State private var hoveredTab: TabSelection?
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
+    @State private var restingDrop: RestingDrop?
     @State private var editingList: SnipList?
     @State private var listPendingDeletion: SnipList?
 
@@ -350,9 +351,10 @@ struct SnipListTabBarView: View {
         .dropDestination(
             for: PanelDropPayload.self,
             isEnabled: tab.listID != nil && model.editingID == nil
-        ) { payloads, _ in
+        ) { payloads, session in
             guard let listID = tab.listID else { return }
-            performDrop(payloads, in: listID)
+            performDrop(payloads, in: restingDrop.flatMap { $0.holds(session) ? $0.listID : nil } ?? listID)
+            restingDrop = nil
         }
         .onDropSessionUpdated { session in
             updateDropSession(session, over: tab)
@@ -364,6 +366,19 @@ struct SnipListTabBarView: View {
             var configuration = DropConfiguration(operation: operation)
             configuration.acceptedItemCount = 1
             return configuration
+        }
+    }
+
+    /// Opening a list reorders the deck under a pointer that hasn't moved. Until it moves, the drag
+    /// still belongs to the list it opened, not to the sheet that slid beneath it.
+    private struct RestingDrop {
+        let session: DropSession.ID
+        let listID: UUID
+        let location: CGPoint
+
+        func holds(_ session: DropSession) -> Bool {
+            let pointer = NSEvent.mouseLocation
+            return session.id == self.session && hypot(pointer.x - location.x, pointer.y - location.y) < 8
         }
     }
 
@@ -390,13 +405,14 @@ struct SnipListTabBarView: View {
     private func updateDropSession(_ session: DropSession, over tab: TabSelection) {
         guard tab.listID != nil else { return }
         switch session.phase {
-        case .entering:
-            dropTargetTab = tab
-            scheduleHoverOpen(for: tab)
-        case .active:
-            if dropTargetTab != tab {
+        case .entering, .active:
+            if let restingDrop, restingDrop.holds(session) {
+                dropTargetTab = nil
+                cancelHoverOpen()
+            } else if session.phase == .entering || dropTargetTab != tab {
+                restingDrop = nil
                 dropTargetTab = tab
-                scheduleHoverOpen(for: tab)
+                scheduleHoverOpen(for: tab, in: session.id)
             }
         case .exiting, .ended, .dataTransferCompleted:
             if dropTargetTab == tab {
@@ -408,7 +424,7 @@ struct SnipListTabBarView: View {
         }
     }
 
-    private func scheduleHoverOpen(for tab: TabSelection) {
+    private func scheduleHoverOpen(for tab: TabSelection, in session: DropSession.ID) {
         cancelHoverOpen()
         hoverOpenTask = Task { @MainActor in
             do {
@@ -420,6 +436,9 @@ struct SnipListTabBarView: View {
                   let listID = tab.listID,
                   let list = model.lists.first(where: { $0.id == listID }) else {
                 return
+            }
+            if style == .deck {
+                restingDrop = RestingDrop(session: session, listID: listID, location: NSEvent.mouseLocation)
             }
             model.selectList(list, preservingSelection: true)
             hoverOpenTask = nil
