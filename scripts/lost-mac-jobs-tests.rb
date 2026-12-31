@@ -210,6 +210,7 @@ class LostMacJobsTest < Minitest::Test
 
   # CI already has the job's result, but GitHub's list still shows it waiting.
   def test_a_result_that_github_does_not_list_yet_is_not_a_lost_job
+    ci_runs(run_record(status: 'in_progress', conclusion: nil))
     waiting = lost.merge('status' => 'queued', 'conclusion' => nil)
     attempt(1, mac: waiting, ios: passed)
     assert_refused gate(mac: 'failure'), "GitHub does not list how #{J::MAC} ended yet"
