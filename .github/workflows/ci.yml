@@ -62,6 +62,7 @@ jobs:
       - name: Look for local passes
         id: recorded
         env:
+          DRAFT: ${{ github.event.pull_request.draft }}
           GH_TOKEN: ${{ github.token }}
           MAC_REQUIRED: ${{ steps.select.outputs.mac }}
           MAC_TESTS_REQUIRED: ${{ steps.select.outputs.mac_tests }}

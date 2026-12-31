@@ -84,11 +84,11 @@ class LostMacJobsTest < Minitest::Test
     job('skipped', runner: '', steps: [])
   end
 
-  def recorded(selected, event: 'pull_request')
+  def recorded(selected, event: 'pull_request', draft: 'false')
     output = File.join(@root, 'output')
     FileUtils.rm_f(output)
     names = %w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].zip(selected.split(':')).to_h
-    text, status = script('recorded', names.merge('GITHUB_SHA' => COMMIT, 'GITHUB_EVENT_NAME' => event, 'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
+    text, status = script('recorded', names.merge('GITHUB_SHA' => COMMIT, 'GITHUB_EVENT_NAME' => event, 'DRAFT' => draft, 'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
                                                   'GITHUB_OUTPUT' => output))
     assert status.success?, text
     File.readlines(output, chomp: true)
@@ -230,12 +230,15 @@ class LostMacJobsTest < Minitest::Test
     assert_accepted gate
   end
 
-  # A Mac test pass here leaves out the tests that need a key window, so it only stands in for a lost job.
-  def test_only_policy_and_ios_passes_count_before_the_job_started
+  def test_a_mac_pass_recorded_before_the_job_started_must_be_for_the_selected_group
     attempt(1, mac: skipped, ios: passed)
-    statuses(COMMIT, status, status(context: 'Local policy checks', id: 2))
-    assert_refused gate(mac: 'skipped', ios: 'success', mac_recorded: 'true'), 'Drafts skip them'
+    statuses(COMMIT, status)
+    assert_accepted gate(mac: 'skipped', ios: 'success', mac_recorded: 'true')
+    assert_refused gate(mac: 'skipped', ios: 'success', selected: 'true:false:true', mac_recorded: 'true'), 'no local pass'
+    statuses(COMMIT, status(context: 'Local policy checks'))
     assert_accepted gate(mac: 'skipped', ios: 'success', selected: 'true:false:true', mac_recorded: 'true')
+    assert_refused gate(mac: 'skipped', ios: 'success', mac_recorded: 'true'), 'no local pass'
+    assert_refused gate(mac: 'skipped', ios: 'success', mac_recorded: 'false'), 'Drafts skip them'
   end
 
   def test_select_finds_the_passes_that_already_count
@@ -243,10 +246,19 @@ class LostMacJobsTest < Minitest::Test
     statuses(COMMIT, *every)
     # The jobs have not started, so GitHub does not list them yet.
     attempt(1, mac: nil, ios: nil, gate: nil)
-    assert_equal %w[mac_recorded=false ios_recorded=true], recorded('true:true:true')
+    assert_equal %w[mac_recorded=true ios_recorded=true], recorded('true:true:true')
     assert_equal %w[mac_recorded=true ios_recorded=true], recorded('true:false:true')
-    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:false')
+    assert_equal %w[mac_recorded=true ios_recorded=false], recorded('true:true:false')
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('false:false:false')
     assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:false:true', event: 'workflow_dispatch')
+    # A draft whose checks are all run again must fail again, whatever is recorded.
+    ['true', '', nil].each do |draft|
+      assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:true', draft: draft)
+    end
+    # A policy pass is no pass of the Mac tests.
+    statuses(COMMIT, status(context: 'Local policy checks'))
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:true')
+    statuses(COMMIT, *every)
     # The required check would refuse the record, so only another run on GitHub can help.
     attempt(1, mac: skipped, ios: failed)
     assert_equal %w[mac_recorded=true ios_recorded=false], recorded('true:false:true')
