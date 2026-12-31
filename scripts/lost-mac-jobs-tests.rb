@@ -80,6 +80,20 @@ class LostMacJobsTest < Minitest::Test
     job('cancelled', runner: '', steps: [], notes: notes)
   end
 
+  def skipped
+    job('skipped', runner: '', steps: [])
+  end
+
+  def recorded(selected, event: 'pull_request')
+    output = File.join(@root, 'output')
+    FileUtils.rm_f(output)
+    names = %w[MAC_REQUIRED MAC_TESTS_REQUIRED IOS_REQUIRED].zip(selected.split(':')).to_h
+    text, status = script('recorded', names.merge('GITHUB_SHA' => COMMIT, 'GITHUB_EVENT_NAME' => event, 'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
+                                                  'GITHUB_OUTPUT' => output))
+    assert status.success?, text
+    File.readlines(output, chomp: true)
+  end
+
   def attempt(number, mac:, ios:, gate: failed, run: RUN)
     jobs = { J::SELECT => passed, J::MAC => mac, J::IOS => ios, J::GATE => gate }
            .compact.map { |name, job| job.merge('name' => name) }
@@ -118,11 +132,13 @@ class LostMacJobsTest < Minitest::Test
     File.exist?(path) ? File.readlines(path, chomp: true) : []
   end
 
-  def gate(mac: 'cancelled', ios: 'success', selected: 'true:true:true', changes: 'success', attempts: 1)
+  def gate(mac: 'cancelled', ios: 'success', selected: 'true:true:true', changes: 'success', attempts: 1,
+           mac_recorded: 'false', ios_recorded: 'false')
     mac_required, mac_tests, ios_required = selected.split(':')
     script('gate', 'CHANGES_RESULT' => changes, 'MAC_REQUIRED' => mac_required, 'MAC_TESTS_REQUIRED' => mac_tests,
                    'IOS_REQUIRED' => ios_required, 'MAC_RESULT' => mac, 'IOS_RESULT' => ios, 'GITHUB_SHA' => COMMIT,
-                   'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_RUN_ATTEMPT' => attempts.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s)
+                   'GITHUB_RUN_ID' => RUN.to_s, 'GITHUB_RUN_ATTEMPT' => attempts.to_s, 'GITHUB_REPOSITORY_OWNER_ID' => OWNER.to_s,
+                   'MAC_RECORDED' => mac_recorded, 'IOS_RECORDED' => ios_recorded)
   end
 
   def assert_accepted(result)
@@ -174,6 +190,73 @@ class LostMacJobsTest < Minitest::Test
     assert_refused gate(mac: 'cancelled', ios: 'skipped'), 'Drafts skip them'
   end
 
+  # The job was skipped because Select PR checks had already found the pass.
+  def test_a_pass_recorded_before_the_job_started_replaces_it
+    attempt(1, mac: passed, ios: skipped)
+    statuses(COMMIT, status(context: 'Local iOS tests'))
+    output, status = gate(mac: 'success', ios: 'skipped', ios_recorded: 'true')
+    assert status.success?, output
+    assert_includes output, '::notice title=iOS tests and bundle checks ran on the owner'
+    statuses(COMMIT)
+    assert_refused gate(mac: 'success', ios: 'skipped', ios_recorded: 'true'), 'no local pass'
+    statuses(COMMIT, status(context: 'Local iOS tests', creator: 7))
+    assert_refused gate(mac: 'success', ios: 'skipped', ios_recorded: 'true'), 'no local pass'
+    # GitHub already found a failure in the same code.
+    statuses(COMMIT, status(context: 'Local iOS tests'))
+    attempt(1, mac: passed, ios: failed)
+    attempt(2, mac: passed, ios: skipped)
+    assert_refused gate(mac: 'success', ios: 'skipped', attempts: 2, ios_recorded: 'true'), 'did not pass'
+  end
+
+  # CI already has the job's result, but GitHub's list still shows it waiting.
+  def test_a_result_that_github_does_not_list_yet_is_not_a_lost_job
+    ci_runs(run_record(status: 'in_progress', conclusion: nil))
+    waiting = lost.merge('status' => 'queued', 'conclusion' => nil)
+    attempt(1, mac: waiting, ios: passed)
+    assert_refused gate(mac: 'failure'), "GitHub does not list how #{J::MAC} ended yet"
+  end
+
+  def test_a_failure_in_a_run_started_by_hand_blocks_a_pass
+    ci_runs(run_record, run_record.merge('id' => RUN + 1, 'event' => 'workflow_dispatch'))
+    attempt(1, mac: failed, ios: passed, run: RUN + 1)
+    assert_refused gate, 'did not pass'
+    asked = calls.grep(%r{workflows/ci\.yml/runs})
+    assert asked.any? && asked.all? { |call| call.include?("head_sha=#{HEAD}") && !call.include?('event=') }, asked.inspect
+    # That run is over, but GitHub still lists its job as waiting.
+    attempt(1, mac: lost.merge('status' => 'queued', 'conclusion' => nil), ios: passed, run: RUN + 1)
+    assert_refused gate, "GitHub does not list how #{J::MAC} ended yet"
+    # Another run that has only not started the job says nothing.
+    ci_runs(run_record, run_record.merge('id' => RUN + 1, 'event' => 'workflow_dispatch', 'status' => 'queued', 'conclusion' => nil))
+    assert_accepted gate
+  end
+
+  # A Mac test pass here leaves out the tests that need a key window, so it only stands in for a lost job.
+  def test_only_policy_and_ios_passes_count_before_the_job_started
+    attempt(1, mac: skipped, ios: passed)
+    statuses(COMMIT, status, status(context: 'Local policy checks', id: 2))
+    assert_refused gate(mac: 'skipped', ios: 'success', mac_recorded: 'true'), 'Drafts skip them'
+    assert_accepted gate(mac: 'skipped', ios: 'success', selected: 'true:false:true', mac_recorded: 'true')
+  end
+
+  def test_select_finds_the_passes_that_already_count
+    every = J::RECORDS.values.map.with_index { |context, id| status(context: context, id: id) }
+    statuses(COMMIT, *every)
+    # The jobs have not started, so GitHub does not list them yet.
+    attempt(1, mac: nil, ios: nil, gate: nil)
+    assert_equal %w[mac_recorded=false ios_recorded=true], recorded('true:true:true')
+    assert_equal %w[mac_recorded=true ios_recorded=true], recorded('true:false:true')
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:true:false')
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:false:true', event: 'workflow_dispatch')
+    # The required check would refuse the record, so only another run on GitHub can help.
+    attempt(1, mac: skipped, ios: failed)
+    assert_equal %w[mac_recorded=true ios_recorded=false], recorded('true:false:true')
+    statuses(COMMIT, status(context: 'Local iOS tests', state: 'failure'))
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:false:true')
+    # Without an answer, GitHub runs the job.
+    @answers.delete("commits/#{COMMIT}/statuses")
+    assert_equal %w[mac_recorded=false ios_recorded=false], recorded('true:false:true')
+  end
+
   def test_a_lost_job_with_the_owners_pass_is_accepted_and_reported
     output, status = gate
     assert status.success?, output
@@ -206,7 +289,7 @@ class LostMacJobsTest < Minitest::Test
 
   def test_each_group_needs_its_own_pass
     attempt(1, mac: lost, ios: lost)
-    assert_refused gate(ios: 'cancelled'), 'GitHub gave iOS tests and bundle checks no Mac'
+    assert_refused gate(ios: 'cancelled'), 'iOS tests and bundle checks did not run on GitHub'
     statuses(COMMIT, status, status(context: 'Local iOS tests'))
     assert_accepted gate(ios: 'cancelled')
     # A policy-only run doesn't stand in for the Mac tests.
@@ -373,6 +456,14 @@ class LostMacJobsTest < Minitest::Test
     assert_equal({ 'actions' => 'read', 'contents' => 'read', 'statuses' => 'read' }, gate.fetch('permissions'))
     step = gate.fetch('steps').last
     assert_equal '/usr/bin/ruby scripts/lost-mac-jobs.rb gate', step.fetch('run')
+    changes = jobs.fetch('changes')
+    assert_equal({ 'actions' => 'read', 'contents' => 'read', 'statuses' => 'read' }, changes.fetch('permissions'))
+    assert_equal '/usr/bin/ruby scripts/lost-mac-jobs.rb recorded', changes.fetch('steps').find { |entry| entry['id'] == 'recorded' }.fetch('run')
+    %w[mac ios].each do |id|
+      assert_equal "${{ steps.recorded.outputs.#{id}_recorded }}", changes.fetch('outputs').fetch("#{id}_recorded")
+      assert_includes jobs.fetch(id).fetch('if'), "needs.changes.outputs.#{id}_recorded != 'true'"
+      assert_equal "${{ needs.changes.outputs.#{id}_recorded }}", step.fetch('env').fetch("#{id.upcase}_RECORDED")
+    end
     # YAML reads the key `on` as true.
     assert_equal({ 'types' => %w[opened synchronize reopened ready_for_review] }, ci.fetch(true).fetch('pull_request'))
     restart = YAML.load_file(File.join(workflows, 'restart.yml'))

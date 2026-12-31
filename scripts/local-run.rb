@@ -51,8 +51,17 @@ module LocalRun
     "Xcode #{version}"
   end
 
+  # Its xcodebuild stands in for the Xcode it names, so the record names x86Sim.
+  def select_x86sim
+    refuse 'x86sim is not on PATH.' unless on_path?('x86sim')
+    version = capture('x86sim', '--version')[/\Ax86Sim (\d+(?:\.\d+)*)/, 1]
+    refuse 'x86sim does not name its version.' unless version
+
+    "x86Sim #{version}"
+  end
+
   def require_lease
-    refuse "Lease an #{IPHONE} simulator from SimLock and pass --simulator and --simulator-set." if !@simulator && on_path?('simlock')
+    refuse "Lease an #{IPHONE} simulator from SimLock and pass --simulator and --simulator-set." if !@simulator && !@x86sim && on_path?('simlock')
   end
 
   # One item at a time, because macOS lets nothing remove the TemporaryItems folder that apps use here.
@@ -86,6 +95,11 @@ module LocalRun
 
   # Nothing else from this shell reaches the build or the tests, CI included.
   def test_environment(group)
+    if @x86sim
+      return ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS')
+                .merge('LANG' => 'en_US.UTF-8', 'SNIP_SNAP_DERIVED_DATA' => derived_data, 'SNIP_SNAP_X86SIM_DEVICE' => @x86sim)
+    end
+
     kept = ENV.to_h.slice('HOME', 'USER', 'LOGNAME', 'TMPDIR')
     kept.merge!('PATH' => '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'LANG' => 'en_US.UTF-8',
                 'SNIP_SNAP_DERIVED_DATA' => derived_data, 'DEVELOPER_DIR' => ENV.fetch('DEVELOPER_DIR'))
@@ -139,7 +153,9 @@ module LocalRun
   end
 
   def result(bundle, kind)
-    JSON.parse(capture('xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', bundle, '--compact'))
+    # Without a device's name, x86Sim would read the bundle in any booted one, another run's included.
+    reader = @x86sim ? ['x86sim', '--phone', @x86sim, 'xcresulttool'] : %w[xcrun xcresulttool]
+    JSON.parse(capture(*reader, 'get', 'test-results', kind, '--path', bundle, '--compact'))
   end
 
   def skip_reasons(nodes)

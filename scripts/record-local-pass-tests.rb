@@ -149,6 +149,9 @@ class RecordLocalPassTest < Minitest::Test
     %w[record-local-pass.rb lost-mac-jobs.rb local-run.rb].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(@repo, 'scripts')) }
     File.write(File.join(@repo, 'scripts/test.sh'), FAKE_TESTS)
     File.chmod(0o755, File.join(@repo, 'scripts/test.sh'))
+    # The Linux runner takes no group, so it asks the same stand-in for the iOS tests.
+    File.write(File.join(@repo, 'scripts/test-ios-x86sim.sh'), "#!/bin/bash\nexec ./scripts/test.sh --ios-only\n")
+    File.chmod(0o755, File.join(@repo, 'scripts/test-ios-x86sim.sh'))
     File.write(File.join(@repo, '.fixture'), @bin)
     File.write(File.join(@repo, 'README'), 'base')
     FileUtils.mkdir_p(File.join(@repo, '.github/actions/xcode'))
@@ -183,12 +186,12 @@ class RecordLocalPassTest < Minitest::Test
             'status' => 'completed', 'conclusion' => 'failure', 'run_attempt' => 1 }
     jobs = [job(1, J::SELECT, 'success'), job(4, J::GATE, 'failure')]
     { 2 => [J::MAC, mac], 3 => [J::IOS, ios] }.each do |id, (name, conclusion)|
-      lost = conclusion == 'cancelled'
+      lost = %w[cancelled skipped].include?(conclusion)
       jobs << job(id, name, conclusion, runner: lost ? '' : 'GitHub Actions 1', steps: lost ? [] : [{}])
     end
     @answers = {
       'user' => OWNER, '' => { 'owner' => { 'id' => OWNER } },
-      'pulls/7' => { 'state' => 'open', 'head' => { 'sha' => @head, 'ref' => 'fix', 'repo' => source },
+      'pulls/7' => { 'state' => 'open', 'draft' => false, 'head' => { 'sha' => @head, 'ref' => 'fix', 'repo' => source },
                      'base' => { 'ref' => 'main' } },
       'git/ref/heads/main' => { 'object' => { 'sha' => @base } },
       'actions/workflows/ci.yml/runs' => { 'total_count' => 1, 'workflow_runs' => [run] }, "actions/runs/#{RUN}" => run,
@@ -464,6 +467,83 @@ class RecordLocalPassTest < Minitest::Test
     assert_equal 3, lines('asked').length
     assert_includes output, 'A newer CI run or attempt replaced this one'
     assert_equal 1, lines('posts').length
+  end
+
+  def test_x86sim_records_the_ios_tests_without_xcode
+    %w[xcode-select xcodebuild getconf xcrun].each { |name| FileUtils.rm(File.join(@bin, name)) }
+    assert_nothing_recorded record('--x86sim', 'phone-1'), 'x86sim is not on PATH', tested: false
+    tool('x86sim', <<~BASH)
+      #!/bin/bash
+      if [[ "$1" == --version ]]; then echo 'x86Sim 0.23.0 (Darling 0315691, userns mode)'; exit; fi
+      [[ "$1 $2 $3 $4 $5" == '--phone phone-1 xcresulttool get test-results' && "$7" == --path ]] || exit 1
+      cat "$8/$6"
+    BASH
+    output, status = record('--x86sim', 'phone-1', CI: 'true')
+    assert status.success?, output
+    assert_equal %w[--ios-only], lines('tested')
+    assert_equal "statuses/#{@commit} -f state=success -f context=Local iOS tests -f description=6 passed, 1 skipped. " \
+                 'iPhone 18 Pro, iOS 27.0. x86Sim 0.23.0.', lines('posts').first
+    assert_includes lines('environment'), 'SNIP_SNAP_X86SIM_DEVICE=phone-1'
+    assert_empty lines('environment').grep(/\A(CI|DEVELOPER_DIR)=/)
+    results('ios', passed: 6, device: 'iPhone 17 Pro')
+    assert_nothing_recorded record('--x86sim', 'phone-1'), 'must run on one iPhone 18 Pro'
+    assert_nothing_recorded record('mac', '--x86sim', 'phone-1'), 'only the iOS tests', tested: false
+    assert_nothing_recorded record('--simulator', 'A', '--x86sim', 'phone-1'), 'Usage', tested: false
+  end
+
+  # Both run the same tests in the same way, or a pass on x86Sim would mean something else.
+  def test_x86sim_runs_what_the_ios_group_runs
+    ours, theirs = %w[test-ios-x86sim.sh test.sh].map { |name| File.read(File.join(__dir__, name)) }
+    theirs = theirs[/^    ios_xcodebuild\(\).*\z/m]
+    options = ours[/^ios_xcodebuild\(\).*?^source/m].scan(/^ +(-?[A-Za-z][^\\\n]*?) ?\\?$/).flatten.reject { |line| line.match?(/\A(x86sim|-project|-destination|-derivedDataPath)/) }
+    assert_operator options.length, :>=, 8
+    options.each { |option| assert_includes theirs, option }
+    assert_equal theirs.scan(/-(?:skip|only)-testing:\S+/), ours.scan(/-(?:skip|only)-testing:\S+/)
+  end
+
+  def test_a_draft_keeps_its_record_for_when_it_is_ready
+    github(mac: 'skipped', ios: 'skipped')
+    @answers['pulls/7']['draft'] = true
+    output, status = record('ios')
+    assert status.success?, output
+    assert_equal 1, lines('posts').length
+    assert_includes output, 'Mark the PR ready for review'
+  end
+
+  # CI found the iOS pass before it started, and then lost the Mac job.
+  def test_an_early_pass_does_not_keep_a_lost_job_from_its_own
+    github(ios: 'skipped')
+    output, status = record('mac')
+    assert status.success?, output
+    assert_equal 'actions/jobs/4/rerun --method POST', lines('posts').last
+  end
+
+  def test_x86sim_runner_checks_the_built_bundle
+    root = File.join(@root, 'runner')
+    app = File.join(root, 'derived/ios/Build/Products/Debug-iphonesimulator/Snip Snap iOS.app')
+    share = File.join(app, 'PlugIns/SnipSnapShareExtension.appex')
+    FileUtils.mkdir_p([File.join(root, 'scripts'), share])
+    %w[test-ios-x86sim.sh ios-bundle-check.sh].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(root, 'scripts')) }
+    files = [File.join(app, 'Snip Snap iOS'), File.join(app, 'PrivacyInfo.xcprivacy')] +
+            %w[Info.plist SnipSnapShareExtension PrivacyInfo.xcprivacy].map { |name| File.join(share, name) }
+    FileUtils.touch(files)
+    tool('x86sim', "#!/bin/bash\necho \"$@\" >> '#{@bin}/x86sim-calls'\n[[ ! -f '#{@bin}/fail' ]]\n")
+    run = lambda do
+      Open3.capture2e({ 'PATH' => "#{@bin}:/usr/bin:/bin", 'SNIP_SNAP_X86SIM_DEVICE' => 'phone-1', 'SNIP_SNAP_DERIVED_DATA' => File.join(root, 'derived') },
+                      File.join(root, 'scripts/test-ios-x86sim.sh'))
+    end
+    output, status = run.call
+    assert status.success?, output
+    assert_equal [true, true], lines('x86sim-calls').map { |call| call.start_with?('tool xcodebuild ') && call.include?('name=phone-1') }
+    files.each do |file|
+      FileUtils.rm(file)
+      output, status = run.call
+      refute status.success?, file
+      assert_includes output, 'iOS bundle check: '
+      FileUtils.touch(file)
+    end
+    FileUtils.touch(File.join(@bin, 'fail'))
+    refute run.call.last.success?
   end
 
   def test_needs_a_leased_simulator_where_simlock_is_installed
