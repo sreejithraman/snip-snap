@@ -6,7 +6,7 @@ import SnipSnapCore
 extension AppModelTests {
     @MainActor
     func testMovingAListChangesTheSavedOrder() async throws {
-        let library = InMemorySnipLibrary(snips: [])
+        let library = try JSONSnipLibrary(fileURL: storeURL())
         let model = AppModel(library: library, defaults: defaults())
         await model.waitForInitialLoad()
         for name in ["First", "Second"] {
