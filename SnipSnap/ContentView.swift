@@ -850,7 +850,7 @@ struct ContentView: View {
             }
             .panelEmbeddedInputSurface(
                 minHeight: PanelControlMetrics.compactComposerHeight,
-                tint: composerIsSeparate ? PanelComposerMetrics.separateGlassTint : nil
+                isSeparateComposer: composerIsSeparate
             )
         }
         .frame(maxWidth: .infinity)
@@ -872,9 +872,7 @@ struct ContentView: View {
                     width: PanelControlMetrics.floatingIconLength,
                     height: PanelControlMetrics.floatingIconLength
                 )
-                .panelStandaloneActionControl(
-                    tint: composerIsSeparate ? PanelComposerMetrics.separateGlassTint : SnipSnapColors.nestedGlassTint
-                )
+                .panelStandaloneActionControl(isSeparateComposer: composerIsSeparate)
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
