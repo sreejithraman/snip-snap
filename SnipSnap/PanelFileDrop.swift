@@ -119,8 +119,58 @@ private final class PanelFileDropRegionView: NSView {
     }
 }
 
+/// Sits over a text input so a dropped file is attached. The focused text editor takes files too, and
+/// would type their paths. Text drags don't match this view and still reach the editor.
+struct PanelTextInputFileDropCatcher: NSViewRepresentable {
+    func makeNSView(context: Context) -> PanelTextInputFileDropCatcherView { PanelTextInputFileDropCatcherView() }
+
+    func updateNSView(_ nsView: PanelTextInputFileDropCatcherView, context: Context) {}
+}
+
+final class PanelTextInputFileDropCatcherView: NSView {
+    init() {
+        super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var panel: (any PanelFileDropReceiving)? {
+        sequence(first: self as NSView, next: \.superview).lazy.compactMap { $0 as? any PanelFileDropReceiving }.first
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        panel?.draggingEntered(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        panel?.draggingUpdated(sender) ?? []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { panel?.draggingExited(sender) }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        panel?.prepareForDragOperation(sender) ?? false
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        panel?.performDragOperation(sender) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) { panel?.concludeDragOperation(sender) }
+}
+
+/// The panel's own drop handling, which views inside it hand file drags to.
 @MainActor
-final class PanelFileDropHostingView<Content: View>: NSHostingView<Content> {
+protocol PanelFileDropReceiving: NSView {}
+
+@MainActor
+final class PanelFileDropHostingView<Content: View>: NSHostingView<Content>, PanelFileDropReceiving {
     private let controller: PanelFileDropController
     private var validatedDrop: (changeCount: Int, urls: [URL])?
 

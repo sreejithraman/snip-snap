@@ -190,6 +190,7 @@ struct PanelMultilineTextInput: View {
     private let isFocused: Bool
     private let isAcceptingKeyboardInput: Bool
     private let startsWithCaretAtEnd: Bool
+    private let attachesDroppedFiles: Bool
     private let onFocusChange: (Bool) -> Void
     private let readPastedImages: () -> [PanelPastedImage]
     private let readPastedText: () -> String?
@@ -213,6 +214,7 @@ struct PanelMultilineTextInput: View {
         isFocused: Bool,
         isAcceptingKeyboardInput: Bool = true,
         startsWithCaretAtEnd: Bool = false,
+        attachesDroppedFiles: Bool = false,
         onFocusChange: @escaping (Bool) -> Void,
         readPastedImages: @escaping () -> [PanelPastedImage] = {
             PanelImagePasteboard.images()
@@ -235,6 +237,7 @@ struct PanelMultilineTextInput: View {
         self.isFocused = isFocused
         self.isAcceptingKeyboardInput = isAcceptingKeyboardInput
         self.startsWithCaretAtEnd = startsWithCaretAtEnd
+        self.attachesDroppedFiles = attachesDroppedFiles
         self.onFocusChange = onFocusChange
         self.readPastedImages = readPastedImages
         self.readPastedText = readPastedText
@@ -261,6 +264,12 @@ struct PanelMultilineTextInput: View {
         .lineSpacing(lineSpacing)
         .focused($editorFocused)
         .disabled(!isAcceptingKeyboardInput)
+        .overlay {
+            if attachesDroppedFiles {
+                PanelTextInputFileDropCatcher()
+                    .accessibilityHidden(true)
+            }
+        }
         .onKeyPress(.return, phases: .down) { press in
             guard isAcceptingKeyboardInput else { return .ignored }
             switch PanelTextInputReturnAction.action(

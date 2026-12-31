@@ -18,6 +18,53 @@ extension PanelTests {
     }
 
     @MainActor
+    func testFileDroppedOnTextInputReachesThePanel() throws {
+        let controller = PanelFileDropController()
+        let hostingView = PanelFileDropHostingView(
+            rootView: PanelTextInputFileDropCatcher()
+                .frame(width: 200, height: 40)
+                .background { PanelFileDropRegion(controller: controller, isEnabled: true) },
+            controller: controller,
+            dragSessionController: PanelDragSessionController()
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 40),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let catcher = try XCTUnwrap(fileDropCatcher(in: hostingView))
+        // Text drags must pass to the editor below.
+        XCTAssertEqual(catcher.registeredDraggedTypes, [.fileURL])
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try Data("note".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.writeObjects([file as NSURL]))
+        var received: [URL] = []
+        let subscription = controller.fileDrops.sink { received += $0 }
+        defer { subscription.cancel() }
+        let drag = FileDragInfo(window: window, location: NSPoint(x: 100, y: 20), pasteboard: pasteboard)
+
+        XCTAssertEqual(catcher.draggingEntered(drag), .copy)
+        XCTAssertTrue(controller.isTargeted)
+        XCTAssertTrue(catcher.performDragOperation(drag))
+        XCTAssertEqual(received.map(\.standardizedFileURL), [file.standardizedFileURL])
+        XCTAssertFalse(controller.isTargeted)
+    }
+
+    @MainActor
+    private func fileDropCatcher(in view: NSView) -> PanelTextInputFileDropCatcherView? {
+        if let view = view as? PanelTextInputFileDropCatcherView { return view }
+        return view.subviews.lazy.compactMap { self.fileDropCatcher(in: $0) }.first
+    }
+
+    @MainActor
     func testSnipSnapPanelWindowPolicy() {
         let panel = SnipSnapPanel.make(
             contentViewController: NSViewController(),
@@ -590,4 +637,33 @@ private final class PanelResizeCancelResponder: NSResponder {
     override func cancelOperation(_ sender: Any?) {
         didCancel = true
     }
+}
+
+@MainActor
+private final class FileDragInfo: NSObject, NSDraggingInfo {
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggingPasteboard: NSPasteboard
+    let draggingSourceOperationMask: NSDragOperation = .copy
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 1
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard) {
+        draggingDestinationWindow = window
+        draggingLocation = location
+        draggingPasteboard = pasteboard
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+    func resetSpringLoading() {}
 }

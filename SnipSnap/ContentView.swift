@@ -894,6 +894,7 @@ struct ContentView: View {
             lineSpacing: PanelComposerMetrics.textLineSpacing,
             isFocused: isInteractive && focusedTarget == .inlineEntry,
             isAcceptingKeyboardInput: isInteractive && sendDestination?.sourceID == nil,
+            attachesDroppedFiles: true,
             onFocusChange: { isFocused in
                 guard isInteractive, selectedPage == .list(listID) else { return }
                 if isFocused {
