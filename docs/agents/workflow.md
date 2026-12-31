@@ -21,18 +21,21 @@ in draft while you iterate, mark at most two ready at a time, and run benchmarks
 locally. Drafts skip the Mac and iOS jobs and, unless they only change docs, can't
 merge until those have run, on GitHub or on the owner's machine.
 
-If a ready PR still gets no Mac, the repository owner can run its checks locally
-and record the pass on GitHub:
+The repository owner can run a PR's checks locally and record the pass on GitHub:
 
 ```sh
 scripts/record-local-pass.rb PR
 ```
 
-For the iOS tests and the policy checks, record the pass while the PR is still a
-draft. Once it is ready, CI finds the record and asks for no Mac. The record is for
-the exact merge that CI tests, so a newer commit on the PR or its base needs a new
-one; without it, GitHub runs the job. The Mac tests always go to GitHub first,
-because a local run leaves out those that need a key window.
+Record the pass while the PR is still a draft. Once it is ready, CI finds the
+record and asks for no Mac. The record is for the exact merge that CI tests, so a
+newer commit on the PR or its base needs a new one; without it, GitHub runs the job.
+A ready PR that got no Mac can use a record too.
+
+A local run leaves out the few Mac tests that need a key window, because they take
+the keyboard. The record says how many. Beta candidate runs them after the merge, so
+wait for GitHub's Mac if a PR changes what they cover. A
+[beta built locally](../testflight-setup.md#when-github-has-no-mac-for-the-ios-beta) goes out without them.
 
 On Linux, the iOS tests can run on a booted iPhone 18 Pro of
 [x86Sim](https://github.com/x86sim/x86sim) instead:

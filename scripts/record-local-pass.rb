@@ -1,8 +1,8 @@
 #!/usr/bin/ruby
 # Runs the test groups CI selected for a PR on this Mac, from a clean checkout of the exact commit
 # its newest CI run tests, and records each full pass on that commit. CI's required check accepts the
-# record for a job that got no Mac from GitHub and, for the policy checks and the iOS tests, skips the job
-# if the record is there before it starts. The code runs as you, so PRs from forks are refused.
+# record for a job that got no Mac from GitHub, and CI skips the job if the record is there before it
+# starts. The code runs as you, so PRs from forks are refused.
 #
 # --x86sim runs the iOS tests on Linux instead, on a booted x86Sim iPhone (https://github.com/x86sim/x86sim).
 require 'fileutils'

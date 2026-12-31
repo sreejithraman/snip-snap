@@ -16,9 +16,6 @@ module LostMacJobs
   GATE = 'Tests and iOS compile check'.freeze
   # The commit status that records a local pass of each scripts/test.sh group.
   RECORDS = { 'mac' => 'Local Mac tests', 'policy' => 'Local policy checks', 'ios' => 'Local iOS tests' }.freeze
-  # The groups whose pass counts before GitHub is asked for a Mac. The Mac tests are not among them: a
-  # local run leaves out the tests that need a key window.
-  EARLY = %w[policy ios].freeze
   # Only a docs-only change skips the Mac job, which runs the policy checks for every other change;
   # any other selection without it is a selection bug.
   SELECTIONS = %w[true:true:true true:true:false true:false:true true:false:false false:false:false].freeze
@@ -140,7 +137,7 @@ module LostMacJobs
   # Whether the required check would take the owner's pass for this job, so that it need not start. Where
   # GitHub has another result, only GitHub can settle it.
   def early?(run, name, group, commit, owner)
-    return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && EARLY.include?(group)
+    return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && group
 
     asking { local_pass(commit, group, owner) && require_no_failure(run, name) }
   end
@@ -169,7 +166,7 @@ module LostMacJobs
       ended.all? { |name, result| selected.key?(name) || result == 'skipped' }
     early = { MAC => results['MAC_RECORDED'], IOS => results['IOS_RECORDED'] }
     raise Refused, 'The Mac and iOS tests did not run. Drafts skip them; mark the PR ready for review.' if
-      selected.any? { |name, group| ended[name] == 'skipped' && !(early[name] == 'true' && EARLY.include?(group)) }
+      selected.any? { |name, _| ended[name] == 'skipped' && early[name] != 'true' }
 
     selected.reject { |name, _| ended[name] == 'success' }
   end
