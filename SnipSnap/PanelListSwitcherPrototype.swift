@@ -77,6 +77,38 @@ struct PanelRailHoverName: View {
     }
 }
 
+/// Reports how far down the rail's items the pointer is, or nil when it leaves. SwiftUI's `onHover`
+/// stopped reporting in the panel after a key press, while AppKit still received every move.
+struct PanelRailPointerReader: NSViewRepresentable {
+    let onMove: (CGFloat?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView { ReaderView() }
+
+    func updateNSView(_ view: ReaderView, context: Context) { view.onMove = onMove }
+
+    final class ReaderView: NSView {
+        var onMove: (CGFloat?) -> Void = { _ in }
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self
+            ))
+        }
+
+        override func mouseEntered(with event: NSEvent) { report(event) }
+        override func mouseMoved(with event: NSEvent) { report(event) }
+        override func mouseExited(with event: NSEvent) { onMove(nil) }
+
+        private func report(_ event: NSEvent) { onMove(convert(event.locationInWindow, from: nil).y) }
+    }
+}
+
 /// Moves the panel once a press travels past a click's natural wobble. `WindowDragGesture` claims the
 /// press at the first movement, which loses slightly shaky clicks on the lists.
 struct PanelSwitcherWindowDrag: ViewModifier {

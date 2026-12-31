@@ -124,10 +124,15 @@ struct SnipListTabBarView: View {
                 .anchorPreference(key: PanelRailHoverKey.self, value: .trailing) {
                     hoveredTab == tab && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
                 }
-                .onHover { isHovering in
-                    if isHovering { hoveredTab = tab } else if hoveredTab == tab { hoveredTab = nil }
-                }
             }
+        }
+        .background {
+            PanelRailPointerReader { y in
+                let index = y.map { Int($0 / PanelRailMetrics.itemHeight) }
+                let tab = index.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
+                if hoveredTab != tab { hoveredTab = tab }
+            }
+            .accessibilityHidden(true)
         }
         .background(alignment: .top) {
             if !model.isSearchExpanded, let index = tabs.firstIndex(of: currentTab) {
