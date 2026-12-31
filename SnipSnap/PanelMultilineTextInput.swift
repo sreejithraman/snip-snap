@@ -266,7 +266,7 @@ struct PanelMultilineTextInput: View {
         .disabled(!isAcceptingKeyboardInput)
         .overlay {
             if attachesDroppedFiles {
-                PanelTextInputFileDropCatcher()
+                PanelTextInputFileDropCatcher(isFocused: editorFocused)
                     .accessibilityHidden(true)
             }
         }

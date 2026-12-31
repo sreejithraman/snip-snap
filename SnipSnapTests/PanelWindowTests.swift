@@ -21,7 +21,7 @@ extension PanelTests {
     func testFileDroppedOnTextInputReachesThePanel() throws {
         let controller = PanelFileDropController()
         let hostingView = PanelFileDropHostingView(
-            rootView: PanelTextInputFileDropCatcher()
+            rootView: PanelTextInputFileDropCatcher(isFocused: true)
                 .frame(width: 200, height: 40)
                 .background { PanelFileDropRegion(controller: controller, isEnabled: true) },
             controller: controller,
@@ -35,7 +35,11 @@ extension PanelTests {
         window.contentView = hostingView
         hostingView.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        let catcher = try XCTUnwrap(fileDropCatcher(in: hostingView))
+        let editor = NSTextView(frame: hostingView.bounds)
+        hostingView.addSubview(editor)
+        XCTAssertNil(fileDropCatcher(in: hostingView))
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        let catcher = try XCTUnwrap(fileDropCatcher(in: editor))
         // Text drags must pass to the editor below.
         XCTAssertEqual(catcher.registeredDraggedTypes, [.fileURL])
 
@@ -56,6 +60,9 @@ extension PanelTests {
         XCTAssertTrue(catcher.performDragOperation(drag))
         XCTAssertEqual(received.map(\.standardizedFileURL), [file.standardizedFileURL])
         XCTAssertFalse(controller.isTargeted)
+
+        window.makeFirstResponder(nil)
+        XCTAssertNil(fileDropCatcher(in: editor))
     }
 
     @MainActor

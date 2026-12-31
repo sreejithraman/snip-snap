@@ -119,14 +119,56 @@ private final class PanelFileDropRegionView: NSView {
     }
 }
 
-/// Sits over a text input so a dropped file is attached. The focused text editor takes files too, and
-/// would type their paths. Text drags don't match this view and still reach the editor.
+/// Attaches files dropped on a focused text input. Its text editor takes files too, and would type
+/// their paths, so this puts a view that catches them inside the editor. A view beside the text
+/// input isn't enough, because SwiftUI can move the input above it.
 struct PanelTextInputFileDropCatcher: NSViewRepresentable {
-    func makeNSView(context: Context) -> PanelTextInputFileDropCatcherView { PanelTextInputFileDropCatcherView() }
+    let isFocused: Bool
 
-    func updateNSView(_ nsView: PanelTextInputFileDropCatcherView, context: Context) {}
+    func makeNSView(context: Context) -> PanelTextInputFileDropAnchorView { PanelTextInputFileDropAnchorView() }
+
+    func updateNSView(_ nsView: PanelTextInputFileDropAnchorView, context: Context) {
+        nsView.isInputFocused = isFocused
+    }
+
+    static func dismantleNSView(_ nsView: PanelTextInputFileDropAnchorView, coordinator: ()) {
+        nsView.isInputFocused = false
+    }
 }
 
+final class PanelTextInputFileDropAnchorView: NSView {
+    var isInputFocused = false {
+        didSet {
+            if isInputFocused != oldValue { placeCatcher() }
+        }
+    }
+    private let catcher = PanelTextInputFileDropCatcherView()
+    private var firstResponderObservation: NSKeyValueObservation?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // The editor can become first responder after SwiftUI reports the focus.
+        firstResponderObservation = window?.observe(\.firstResponder) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.placeCatcher() }
+        }
+        placeCatcher()
+    }
+
+    private func placeCatcher() {
+        guard isInputFocused, let editor = window?.firstResponder as? NSTextView else {
+            catcher.removeFromSuperview()
+            return
+        }
+        guard catcher.superview !== editor else { return }
+        catcher.frame = editor.bounds
+        catcher.autoresizingMask = [.width, .height]
+        editor.addSubview(catcher)
+    }
+}
+
+/// Text drags don't match this view and still reach the editor.
 final class PanelTextInputFileDropCatcherView: NSView {
     init() {
         super.init(frame: .zero)
