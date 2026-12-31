@@ -20,7 +20,6 @@ struct SnipListTabBarView: View {
     @State private var reorder: PanelRailReorder?
     @State private var reorderWasCancelled = false
     @State private var pendingOrder: [UUID]?
-    @State private var escapeMonitor: Any?
     @State private var railScroll = PanelRailScroll()
     @State private var railScrollPosition = ScrollPosition()
     @GestureState private var isReordering = false
@@ -128,6 +127,7 @@ struct SnipListTabBarView: View {
         .coordinateSpace(.named(Self.railSpace))
         .task(id: hoveredTab) { await updateNamedTab() }
         .task(id: reorder.map { railScroll.direction(at: $0.pointerY) } ?? 0) { await scrollWhileReordering() }
+        .task(id: reorder?.id) { await cancelReorderOnEscape() }
         .onChange(of: isReordering) { _, isReordering in
             // The system can take a drag away without ending it.
             guard !isReordering else { return }
@@ -165,7 +165,7 @@ struct SnipListTabBarView: View {
                 .modifier(PanelRailItemDrag(reorder: canReorder(tab) ? reorderGesture(for: tab) : nil))
                 .zIndex(isDragged(tab) ? 1 : 0)
                 .anchorPreference(key: PanelRailHoverKey.self, value: .trailing) {
-                    namedTab == tab && reorder == nil && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
+                    namedTab == tab && showsNames && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
                 }
             }
         }
@@ -224,6 +224,8 @@ struct SnipListTabBarView: View {
         return ids.count > 1 && ids.contains(id)
     }
 
+    private var showsNames: Bool { reorder == nil && !reorderWasCancelled }
+
     private func isDragged(_ tab: TabSelection) -> Bool {
         reorder != nil && reorder?.id == tab.listID
     }
@@ -259,25 +261,18 @@ struct SnipListTabBarView: View {
         reorder = PanelRailReorder(
             id: id, order: movableIDs, startScrollOffset: railScroll.offset, scrollOffset: railScroll.offset
         )
-        // Escape would otherwise hide the panel in the middle of the drag.
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == 53 else { return event }
-            cancelReorder()
-            return nil
-        }
     }
 
     /// Puts the list back. The rest of this press does nothing.
     private func cancelReorder() {
         withAnimation(reduceMotion ? nil : Self.railSpring) { endReorder() }
-        reorderWasCancelled = isReordering
+        // The press is still down; its end clears this.
+        reorderWasCancelled = true
     }
 
     private func endReorder() {
         reorder = nil
         reorderWasCancelled = false
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        escapeMonitor = nil
     }
 
     private func moveList(_ id: UUID, by offset: Int) {
@@ -296,6 +291,14 @@ struct SnipListTabBarView: View {
         Task { @MainActor in
             _ = await model.moveList(id: id, before: next)
             withAnimation(reduceMotion ? nil : Self.railSpring) { pendingOrder = nil }
+        }
+    }
+
+    /// AppKit's mouse tracking drops key presses during a drag, so no key handler or monitor sees Escape.
+    private func cancelReorderOnEscape() async {
+        while !Task.isCancelled, reorder != nil {
+            if CGEventSource.keyState(.combinedSessionState, key: 53) { return cancelReorder() }
+            try? await Task.sleep(for: .milliseconds(16))
         }
     }
 
