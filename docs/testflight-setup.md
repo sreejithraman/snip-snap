@@ -360,7 +360,8 @@ scripts/local-testflight.rb
 ```
 
 It tests what GitHub could not, signs the build, and prints its number without
-uploading. To upload that build, run:
+uploading. Xcode can still open an empty upload record for that build at Apple. To
+upload the build, run:
 
 ```sh
 scripts/local-testflight.rb --upload BUILD
