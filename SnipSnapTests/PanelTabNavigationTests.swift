@@ -32,6 +32,15 @@ extension PanelTests {
         XCTAssertEqual(reorder.finalOrder, [ids[1], ids[0], ids[2]])
     }
 
+    func testRailDragStaysInViewPastEitherEnd() {
+        let scroll = PanelRailScroll(offset: 0, maximumOffset: 100, viewportHeight: 200)
+        XCTAssertEqual(scroll.visibleTravel(30, from: 80), 30)
+        XCTAssertEqual(scroll.visibleTravel(500, from: 80), 200 - PanelRailMetrics.itemHeight - 80)
+        XCTAssertEqual(scroll.visibleTravel(-500, from: 80), -80)
+        // A rail that fits has nothing to clip.
+        XCTAssertEqual(PanelRailScroll().visibleTravel(500, from: 80), 500)
+    }
+
     func testRailArrangementKeepsInboxInPlace() {
         let first = SnipList(id: UUID(), name: "First", systemImage: "folder", position: 1)
         let second = SnipList(id: UUID(), name: "Second", systemImage: "folder", position: 2)

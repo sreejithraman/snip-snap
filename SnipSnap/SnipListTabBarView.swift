@@ -248,7 +248,10 @@ struct SnipListTabBarView: View {
                     guard !reorderWasCancelled, pendingOrder == nil, let id = tab.listID else { return }
                     if reorder == nil { beginReorder(id) }
                     reorder?.pointerY = value.location.y
-                    reorder?.pointerTravel = value.translation.height
+                    if let reorder, let index = tabs.firstIndex(of: tab) {
+                        let top = CGFloat(index) * PanelRailMetrics.itemHeight - reorder.startScrollOffset
+                        self.reorder?.pointerTravel = railScroll.visibleTravel(value.translation.height, from: top)
+                    }
                 }
                 .onEnded { _ in
                     let finished = reorder

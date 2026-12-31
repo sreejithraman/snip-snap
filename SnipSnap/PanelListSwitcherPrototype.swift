@@ -109,6 +109,13 @@ struct PanelRailScroll: Equatable {
         return y > viewportHeight - Self.edgeLength ? 1 : 0
     }
 
+    /// Limits a drag so a list that started at `top` stays in view when the pointer goes past an end.
+    func visibleTravel(_ travel: CGFloat, from top: CGFloat) -> CGFloat {
+        guard maximumOffset > 0 else { return travel }
+        let lowest = viewportHeight - PanelRailMetrics.itemHeight - top
+        return min(max(travel, min(-top, 0)), max(lowest, 0))
+    }
+
     func offset(steppedIn direction: Int) -> CGFloat {
         min(max(offset + CGFloat(direction) * Self.step, 0), maximumOffset)
     }
