@@ -1,6 +1,7 @@
 // PROTOTYPE: compares ways to switch lists in the Mac panel. Not for release.
 // The rail is the pick. Once it has had some real use, delete the bar and the picker.
 import AppKit
+import SnipSnapCore
 import SwiftUI
 
 enum PanelListSwitcherStyle: String, CaseIterable {
@@ -42,6 +43,75 @@ enum PanelRailMetrics {
     static let width: CGFloat = 40
     static let itemHeight: CGFloat = 40
     static let lensLength: CGFloat = 34
+}
+
+/// One list being dragged along the rail. Inbox and Clipboard stay put, so `order` leaves them out.
+struct PanelRailReorder: Equatable {
+    let id: UUID
+    let order: [UUID]
+    let startScrollOffset: CGFloat
+    var pointerY: CGFloat = 0
+    var pointerTravel: CGFloat = 0
+    var scrollOffset: CGFloat = 0
+
+    private var source: Int { order.firstIndex(of: id) ?? 0 }
+
+    /// How far the list has moved, held between the first and last places it can take.
+    var travel: CGFloat {
+        let length = PanelRailMetrics.itemHeight
+        let raw = pointerTravel + scrollOffset - startScrollOffset
+        return min(max(raw, -CGFloat(source) * length), CGFloat(order.count - 1 - source) * length)
+    }
+
+    private var destination: Int {
+        source + Int((travel / PanelRailMetrics.itemHeight).rounded())
+    }
+
+    /// How far to draw a list from its saved place.
+    func shift(for listID: UUID) -> CGFloat {
+        guard listID != id else { return travel }
+        guard let index = order.firstIndex(of: listID) else { return 0 }
+        if index > source, index <= destination { return -PanelRailMetrics.itemHeight }
+        if index < source, index >= destination { return PanelRailMetrics.itemHeight }
+        return 0
+    }
+
+    var finalOrder: [UUID] { Self.moving(id, to: destination, in: order) }
+
+    static func moving(_ id: UUID, to index: Int, in order: [UUID]) -> [UUID] {
+        guard order.contains(id), order.indices.contains(index) else { return order }
+        var order = order.filter { $0 != id }
+        order.insert(id, at: index)
+        return order
+    }
+
+    /// Puts lists in `order`, leaving every list it doesn't name where it is.
+    static func arrange(_ lists: [SnipList], by order: [UUID]) -> [SnipList] {
+        let named = Set(order)
+        var queue = order.compactMap { id in lists.first { $0.id == id } }[...]
+        return lists.map { named.contains($0.id) ? queue.popFirst() ?? $0 : $0 }
+    }
+}
+
+/// How far the rail has scrolled and how far it can.
+struct PanelRailScroll: Equatable {
+    /// Dragging a list this close to either end scrolls the rail.
+    static let edgeLength: CGFloat = 24
+    static let step: CGFloat = 4
+
+    var offset: CGFloat = 0
+    var maximumOffset: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+
+    func direction(at y: CGFloat) -> Int {
+        guard maximumOffset > 0 else { return 0 }
+        if y < Self.edgeLength { return -1 }
+        return y > viewportHeight - Self.edgeLength ? 1 : 0
+    }
+
+    func offset(steppedIn direction: Int) -> CGFloat {
+        min(max(offset + CGFloat(direction) * Self.step, 0), maximumOffset)
+    }
 }
 
 /// The list under the pointer on the rail, and the middle of its edge beside the page.
@@ -132,6 +202,19 @@ struct PanelSwitcherWindowDrag: ViewModifier {
                     event.window?.performDrag(with: event)
                 }
         )
+    }
+}
+
+/// A drag on one of the user's lists reorders it. Anywhere else on the rail, it moves the panel.
+struct PanelRailItemDrag: ViewModifier {
+    let reorder: AnyGesture<Void>?
+
+    func body(content: Content) -> some View {
+        if let reorder {
+            content.highPriorityGesture(reorder)
+        } else {
+            content.modifier(PanelSwitcherWindowDrag())
+        }
     }
 }
 

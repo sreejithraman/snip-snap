@@ -131,6 +131,7 @@ struct ContentView: View {
                     ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
+            leadingInset: listSwitcher.extraPanelWidth,
             onAction: model.performToastAction,
             onDismiss: model.dismissToast
         )
@@ -847,7 +848,10 @@ struct ContentView: View {
                     }
                 }
             }
-            .panelEmbeddedInputSurface(minHeight: PanelControlMetrics.compactComposerHeight)
+            .panelEmbeddedInputSurface(
+                minHeight: PanelControlMetrics.compactComposerHeight,
+                tint: composerIsSeparate ? PanelComposerMetrics.separateGlassTint : nil
+            )
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
@@ -868,7 +872,9 @@ struct ContentView: View {
                     width: PanelControlMetrics.floatingIconLength,
                     height: PanelControlMetrics.floatingIconLength
                 )
-                .panelStandaloneActionControl()
+                .panelStandaloneActionControl(
+                    tint: composerIsSeparate ? PanelComposerMetrics.separateGlassTint : SnipSnapColors.nestedGlassTint
+                )
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)

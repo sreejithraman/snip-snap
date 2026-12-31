@@ -7,6 +7,42 @@ import SwiftUI
 @testable import SnipSnapPersistence
 
 extension PanelTests {
+    func testRailReorderMovesNeighborsAndStopsAtBothEnds() {
+        let ids = (0..<4).map { _ in UUID() }
+        var reorder = PanelRailReorder(id: ids[1], order: ids, startScrollOffset: 0)
+        XCTAssertEqual(reorder.finalOrder, ids)
+
+        reorder.pointerTravel = PanelRailMetrics.itemHeight * 1.6
+        XCTAssertEqual(reorder.finalOrder, [ids[0], ids[2], ids[3], ids[1]])
+        XCTAssertEqual(reorder.shift(for: ids[0]), 0)
+        XCTAssertEqual(reorder.shift(for: ids[2]), -PanelRailMetrics.itemHeight)
+        XCTAssertEqual(reorder.shift(for: ids[3]), -PanelRailMetrics.itemHeight)
+
+        reorder.pointerTravel = 1_000
+        XCTAssertEqual(reorder.travel, PanelRailMetrics.itemHeight * 2)
+        reorder.pointerTravel = -1_000
+        XCTAssertEqual(reorder.travel, -PanelRailMetrics.itemHeight)
+        XCTAssertEqual(reorder.finalOrder, [ids[1], ids[0], ids[2], ids[3]])
+    }
+
+    func testRailReorderCountsScrollingDuringTheDrag() {
+        let ids = (0..<3).map { _ in UUID() }
+        var reorder = PanelRailReorder(id: ids[0], order: ids, startScrollOffset: 20)
+        reorder.scrollOffset = 20 + PanelRailMetrics.itemHeight
+        XCTAssertEqual(reorder.finalOrder, [ids[1], ids[0], ids[2]])
+    }
+
+    func testRailArrangementKeepsInboxInPlace() {
+        let first = SnipList(id: UUID(), name: "First", systemImage: "folder", position: 1)
+        let second = SnipList(id: UUID(), name: "Second", systemImage: "folder", position: 2)
+        let lists = [SnipList.inbox, first, second]
+        XCTAssertEqual(
+            PanelRailReorder.arrange(lists, by: [second.id, first.id]).map(\.id),
+            [SnipList.inboxID, second.id, first.id]
+        )
+        XCTAssertEqual(PanelRailReorder.arrange(lists, by: []).map(\.id), lists.map(\.id))
+    }
+
     func testTrackpadSwipeSwitchesOncePerHorizontalGesture() {
         var swipe = PanelTrackpadSwipeState()
 

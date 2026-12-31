@@ -16,6 +16,14 @@ struct SnipListTabBarView: View {
     @State private var hoveredTab: TabSelection?
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
+    @State private var namedTab: TabSelection?
+    @State private var reorder: PanelRailReorder?
+    @State private var reorderWasCancelled = false
+    @State private var pendingOrder: [UUID]?
+    @State private var escapeMonitor: Any?
+    @State private var railScroll = PanelRailScroll()
+    @State private var railScrollPosition = ScrollPosition()
+    @GestureState private var isReordering = false
     @State private var editingList: SnipList?
     @State private var listPendingDeletion: SnipList?
 
@@ -26,7 +34,10 @@ struct SnipListTabBarView: View {
             case .rail: rail
             }
         }
-        .onDisappear { hoverOpenTask?.cancel() }
+        .onDisappear {
+            hoverOpenTask?.cancel()
+            endReorder()
+        }
         .onChange(of: editingList?.id) { previousListID, listID in
             guard let listID,
                   let list = model.lists.first(where: { $0.id == listID }) else {
@@ -89,9 +100,22 @@ struct SnipListTabBarView: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) { railItems }
                         .scrollIndicators(.hidden)
+                        .scrollPosition($railScrollPosition)
+                        .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
+                            PanelRailScroll(
+                                offset: geometry.contentOffset.y,
+                                maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
+                                viewportHeight: geometry.containerSize.height
+                            )
+                        } action: { _, scroll in
+                            railScroll = scroll
+                            reorder?.scrollOffset = scroll.offset
+                        }
                         .onAppear { scrollSelectedTab(using: proxy) }
+                        .onDisappear { railScroll = PanelRailScroll() }
                         .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
-                        .onChange(of: tabs) { _, _ in scrollSelectedTab(using: proxy) }
+                        // A reorder keeps the count, so the rail stays where the list was dropped.
+                        .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
                 }
                 railNewListButton
             }
@@ -101,8 +125,19 @@ struct SnipListTabBarView: View {
         .panelGlassSurface(in: Capsule())
         .panelSwitcherPressArea(in: Capsule())
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
-        // A drag moves the panel; a click still switches lists.
-        .modifier(PanelSwitcherWindowDrag())
+        .coordinateSpace(.named(Self.railSpace))
+        .task(id: hoveredTab) { await updateNamedTab() }
+        .task(id: reorder.map { railScroll.direction(at: $0.pointerY) } ?? 0) { await scrollWhileReordering() }
+        .onChange(of: isReordering) { _, isReordering in
+            // The system can take a drag away without ending it.
+            guard !isReordering else { return }
+            Task { @MainActor in
+                if !self.isReordering { endReorder() }
+            }
+        }
+        .onChange(of: movableIDs) { _, _ in
+            if reorder != nil { cancelReorder() }
+        }
         // Only as wide as its edge: a surface over the whole rail stops hover from reaching the lists.
         .overlay(alignment: .leading) {
             PanelResizeSurface(
@@ -123,8 +158,14 @@ struct SnipListTabBarView: View {
                         .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
                         .panelDropTargetState(in: Circle(), isTargeted: dropTargetTab == tab)
                 }
+                .scaleEffect(isDragged(tab) ? 1.15 : 1)
+                .shadow(color: .black.opacity(isDragged(tab) ? 0.25 : 0), radius: 4, y: 2)
+                .offset(y: railShift(for: tab))
+                .animation(isDragged(tab) || reduceMotion ? nil : Self.railSpring, value: railShift(for: tab))
+                .modifier(PanelRailItemDrag(reorder: canReorder(tab) ? reorderGesture(for: tab) : nil))
+                .zIndex(isDragged(tab) ? 1 : 0)
                 .anchorPreference(key: PanelRailHoverKey.self, value: .trailing) {
-                    hoveredTab == tab && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
+                    namedTab == tab && reorder == nil && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
                 }
             }
         }
@@ -141,8 +182,11 @@ struct SnipListTabBarView: View {
                 PanelListLens(color: tabColor(currentTab))
                     .frame(width: PanelRailMetrics.lensLength, height: PanelRailMetrics.lensLength)
                     .frame(height: PanelRailMetrics.itemHeight)
-                    .offset(y: CGFloat(index) * PanelRailMetrics.itemHeight)
-                    .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: index)
+                    .offset(y: CGFloat(index) * PanelRailMetrics.itemHeight + railShift(for: currentTab))
+                    .animation(
+                        isDragged(currentTab) || reduceMotion ? nil : Self.railSpring,
+                        value: CGFloat(index) * PanelRailMetrics.itemHeight + railShift(for: currentTab)
+                    )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -161,6 +205,117 @@ struct SnipListTabBarView: View {
         .accessibilityLabel("New List")
         .help("New List")
         .disabled(model.editingID != nil)
+        .modifier(PanelSwitcherWindowDrag())
+    }
+
+    // MARK: Reordering on the rail
+
+    private static let railSpace = "list-rail"
+    private static let railSpring = Animation.spring(duration: 0.3, bounce: 0.12)
+
+    /// Every list except Inbox, which the library keeps in place.
+    private var movableIDs: [UUID] {
+        model.displayedLists.map(\.id).filter { $0 != SnipList.inboxID }
+    }
+
+    private func canReorder(_ tab: TabSelection) -> Bool {
+        guard let id = tab.listID, model.editingID == nil else { return false }
+        let ids = movableIDs
+        return ids.count > 1 && ids.contains(id)
+    }
+
+    private func isDragged(_ tab: TabSelection) -> Bool {
+        reorder != nil && reorder?.id == tab.listID
+    }
+
+    private func railShift(for tab: TabSelection) -> CGFloat {
+        guard let id = tab.listID else { return 0 }
+        return reorder?.shift(for: id) ?? 0
+    }
+
+    private func reorderGesture(for tab: TabSelection) -> AnyGesture<Void> {
+        AnyGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.railSpace))
+                .updating($isReordering) { _, isReordering, _ in isReordering = true }
+                .onChanged { value in
+                    guard !reorderWasCancelled, pendingOrder == nil, let id = tab.listID else { return }
+                    if reorder == nil { beginReorder(id) }
+                    reorder?.pointerY = value.location.y
+                    reorder?.pointerTravel = value.translation.height
+                }
+                .onEnded { _ in
+                    let finished = reorder
+                    let order = finished?.finalOrder
+                    withAnimation(reduceMotion ? nil : Self.railSpring) {
+                        endReorder()
+                        if let finished, let order { saveOrder(order, moving: finished.id) }
+                    }
+                }
+                .map { _ in () }
+        )
+    }
+
+    private func beginReorder(_ id: UUID) {
+        reorder = PanelRailReorder(
+            id: id, order: movableIDs, startScrollOffset: railScroll.offset, scrollOffset: railScroll.offset
+        )
+        // Escape would otherwise hide the panel in the middle of the drag.
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            cancelReorder()
+            return nil
+        }
+    }
+
+    /// Puts the list back. The rest of this press does nothing.
+    private func cancelReorder() {
+        withAnimation(reduceMotion ? nil : Self.railSpring) { endReorder() }
+        reorderWasCancelled = isReordering
+    }
+
+    private func endReorder() {
+        reorder = nil
+        reorderWasCancelled = false
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
+    }
+
+    private func moveList(_ id: UUID, by offset: Int) {
+        let ids = movableIDs
+        guard pendingOrder == nil, let index = ids.firstIndex(of: id) else { return }
+        withAnimation(reduceMotion ? nil : Self.railSpring) {
+            saveOrder(PanelRailReorder.moving(id, to: index + offset, in: ids), moving: id)
+        }
+    }
+
+    /// Shows the new order at once, then saves it. A failed save puts the old order back.
+    private func saveOrder(_ order: [UUID], moving id: UUID) {
+        guard order != movableIDs, let index = order.firstIndex(of: id) else { return }
+        pendingOrder = order
+        let next = order.indices.contains(index + 1) ? order[index + 1] : nil
+        Task { @MainActor in
+            _ = await model.moveList(id: id, before: next)
+            withAnimation(reduceMotion ? nil : Self.railSpring) { pendingOrder = nil }
+        }
+    }
+
+    private func scrollWhileReordering() async {
+        while !Task.isCancelled, let reorder {
+            let direction = railScroll.direction(at: reorder.pointerY)
+            let offset = railScroll.offset(steppedIn: direction)
+            guard direction != 0, offset != railScroll.offset else { return }
+            railScrollPosition.scrollTo(y: offset)
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    /// Names wait for the pointer to rest, then follow it along the rail without another wait.
+    private func updateNamedTab() async {
+        if hoveredTab != nil, namedTab == nil {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+        }
+        namedTab = hoveredTab
     }
 
     private func tabColor(_ tab: TabSelection) -> Color {
@@ -284,6 +439,12 @@ struct SnipListTabBarView: View {
                let list = model.lists.first(where: { $0.id == listID }) {
                 Button("Edit List…") { editingList = list }
                     .disabled(model.editingID != nil)
+                if style == .rail {
+                    Button("Move Up") { moveList(listID, by: -1) }
+                        .disabled(!canReorder(tab) || movableIDs.first == listID)
+                    Button("Move Down") { moveList(listID, by: 1) }
+                        .disabled(!canReorder(tab) || movableIDs.last == listID)
+                }
                 Divider()
                 Button("Delete List", role: .destructive) {
                     listPendingDeletion = list
@@ -404,7 +565,7 @@ struct SnipListTabBarView: View {
     }
 
     private var tabs: [TabSelection] {
-        PanelTabPage.ordered(lists: model.displayedLists)
+        PanelTabPage.ordered(lists: PanelRailReorder.arrange(model.displayedLists, by: pendingOrder ?? []))
     }
 
     private var currentTab: TabSelection {

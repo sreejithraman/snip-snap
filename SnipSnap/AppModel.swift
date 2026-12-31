@@ -1120,6 +1120,21 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Moves a list in front of another, or to the end.
+    func moveList(id: UUID, before destinationID: UUID?) async -> Bool {
+        let result: Result<Void, Error>? = await withCommandLock {
+            guard editingID == nil else { return nil }
+            return await runSavedSnipsCommand(.moveList(id: id, before: destinationID)).map { _ in () }
+        }
+        guard let result else { return false }
+        if case .failure(let error) = result {
+            presentError(error, operation: "list.move")
+            return false
+        }
+        clearFailure(for: "list.move")
+        return true
+    }
+
     /// Saves to the active list unless another list is named.
     func saveClipboardEntry(_ entry: ClipboardEntry, to listID: UUID? = nil) async -> Bool {
         pendingLibraryWork += 1

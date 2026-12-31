@@ -84,7 +84,7 @@ struct AppFailure: Identifiable, Equatable, Sendable {
         case "clipboard.delete": String(localized: "Couldn’t delete clipboard entry")
         case "clipboard.clear": String(localized: "Couldn’t clear clipboard history")
         case "list.create": String(localized: "Couldn’t create list")
-        case "list.update": String(localized: "Couldn’t update list")
+        case "list.update", "list.move": String(localized: "Couldn’t update list")
         case "list.delete": String(localized: "Couldn’t delete list")
         case "selection.capture", "capture.screen": String(localized: "Couldn’t snip")
         case "attachment.prepare": String(localized: "Couldn’t prepare attachments")

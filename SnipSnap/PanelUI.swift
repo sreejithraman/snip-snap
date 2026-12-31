@@ -64,6 +64,8 @@ enum PanelListMetrics {
 }
 
 enum PanelComposerMetrics {
+    /// Small glass is clearer than the page's. Off the page, this keeps text behind it from competing.
+    static let separateGlassTint = Color(nsColor: .windowBackgroundColor).opacity(0.6)
     static let minimumTextLines = 1
     static let maximumTextLines = 5
     static let textLineRange = minimumTextLines...maximumTextLines
@@ -321,7 +323,8 @@ struct PanelEdgeStyle: Equatable {
 
 extension View {
     func panelStandaloneActionControl(
-        length: CGFloat = PanelControlMetrics.compactControlLength
+        length: CGFloat = PanelControlMetrics.compactControlLength,
+        tint: Color = SnipSnapColors.nestedGlassTint
     ) -> some View {
         let shape = Circle()
         return frame(
@@ -331,13 +334,14 @@ extension View {
         .panelGlassSurface(
             in: shape,
             interactive: true,
-            tint: SnipSnapColors.nestedGlassTint
+            tint: tint
         )
         .contentShape(shape)
     }
 
     func panelEmbeddedInputSurface(
-        minHeight: CGFloat = PanelControlMetrics.floatingRowHeight
+        minHeight: CGFloat = PanelControlMetrics.floatingRowHeight,
+        tint: Color? = nil
     ) -> some View {
         let shape = RoundedRectangle(
             cornerRadius: minHeight / 2,
@@ -346,7 +350,7 @@ extension View {
         return frame(minHeight: minHeight)
             .background {
                 GlassEffectContainer {
-                    Color.clear.panelGlassSurface(in: shape, interactive: true)
+                    Color.clear.panelGlassSurface(in: shape, interactive: true, tint: tint)
                 }
             }
             .contentShape(shape)

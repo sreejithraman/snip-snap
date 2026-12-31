@@ -5,6 +5,28 @@ import SnipSnapCore
 
 extension AppModelTests {
     @MainActor
+    func testMovingAListChangesTheSavedOrder() async throws {
+        let library = InMemorySnipLibrary(snips: [])
+        let model = AppModel(library: library, defaults: defaults())
+        await model.waitForInitialLoad()
+        for name in ["First", "Second"] {
+            let created = await model.createList(name: name, systemImage: "folder")
+            XCTAssertTrue(created)
+        }
+        let first = try XCTUnwrap(model.lists.first { $0.name == "First" })
+        let second = try XCTUnwrap(model.lists.first { $0.name == "Second" })
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, first.id, second.id])
+
+        let moved = await model.moveList(id: second.id, before: first.id)
+        XCTAssertTrue(moved)
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, second.id, first.id])
+
+        let returned = await model.moveList(id: second.id, before: nil)
+        XCTAssertTrue(returned)
+        XCTAssertEqual(model.lists.map(\.id), [SnipList.inboxID, first.id, second.id])
+    }
+
+    @MainActor
     func testSortModePersistsAndRestoresManualOrder() async throws {
         let repository = try JSONSnipLibrary(fileURL: storeURL())
         let olderResult = try await repository.add(

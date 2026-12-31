@@ -259,6 +259,7 @@ private struct AppToastPresenter: ViewModifier {
     let reservesSpace: Bool
     let usesFixedExpiry: Bool
     let bottomInset: CGFloat
+    let leadingInset: CGFloat
     let onAction: (AppToast) -> Void
     let onDismiss: (AppToast) -> Void
 
@@ -344,6 +345,7 @@ private struct AppToastPresenter: ViewModifier {
             toastView(toast)
                 .padding(12)
                 .padding(.bottom, bottomInset)
+                .padding(.leading, leadingInset)
                 .transition(
                     reduceMotion
                         ? .opacity
@@ -439,6 +441,7 @@ extension View {
         reservesSpace: Bool = false,
         usesFixedExpiry: Bool = false,
         bottomInset: CGFloat = 0,
+        leadingInset: CGFloat = 0,
         onAction: @escaping (AppToast) -> Void = { _ in },
         onDismiss: @escaping (AppToast) -> Void = { _ in }
     ) -> some View {
@@ -450,6 +453,7 @@ extension View {
                 reservesSpace: reservesSpace,
                 usesFixedExpiry: usesFixedExpiry,
                 bottomInset: bottomInset,
+                leadingInset: leadingInset,
                 onAction: onAction,
                 onDismiss: onDismiss
             )
@@ -464,13 +468,14 @@ extension View {
         reservesSpace: Bool = false,
         usesFixedExpiry: Bool = false,
         bottomInset: CGFloat = 0,
+        leadingInset: CGFloat = 0,
         onAction: @escaping (AppToast) -> Void = { _ in },
         onDismiss: @escaping (AppToast) -> Void = { _ in }
     ) -> some View {
         appToast(
             Binding(get: { toast() }, set: { _ in }), close: close,
             isHidden: isHidden, reservesSpace: reservesSpace,
-            usesFixedExpiry: usesFixedExpiry, bottomInset: bottomInset,
+            usesFixedExpiry: usesFixedExpiry, bottomInset: bottomInset, leadingInset: leadingInset,
             onAction: onAction, onDismiss: onDismiss
         )
     }
