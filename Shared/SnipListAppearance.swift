@@ -172,6 +172,7 @@ struct SnipListMarkView: View {
     let appearance: SnipListAppearance
     var diameter: CGFloat = 22
     var scalesWithText = true
+    var iconColor: Color?
 
     init(mark: SnipListMark, appearance: SnipListAppearance, diameter: CGFloat = 22, scalesWithText: Bool = true) {
         self.mark = mark
@@ -180,8 +181,9 @@ struct SnipListMarkView: View {
         self.scalesWithText = scalesWithText
     }
 
-    init(list: SnipList, diameter: CGFloat = 22, scalesWithText: Bool = true) {
+    init(list: SnipList, diameter: CGFloat = 22, scalesWithText: Bool = true, iconColor: Color? = nil) {
         self.init(mark: list.displayMark, appearance: list.accent, diameter: diameter, scalesWithText: scalesWithText)
+        self.iconColor = iconColor
     }
 
     var body: some View {
@@ -191,7 +193,7 @@ struct SnipListMarkView: View {
             case .icon(let systemImage):
                 Image(systemName: systemImage)
                     .font(.system(size: size * 0.6, weight: .medium))
-                    .foregroundStyle(appearance.color)
+                    .foregroundStyle(iconColor ?? appearance.color)
             case .letters(let letters):
                 Text(verbatim: letters)
                     .font(AppTypography.font(size: size * (letters.count > 1 ? 0.42 : 0.52), weight: .semibold))

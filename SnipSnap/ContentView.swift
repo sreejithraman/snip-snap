@@ -180,30 +180,33 @@ struct ContentView: View {
                 syncedContentSettings: target.settings,
                 syncNow: { await target.model.librarySync?.retry() }
             )
+            .padding(.leading, listSwitcher.extraPanelWidth)
 
             if accessibilityPermissions.isSetupCardVisible {
                 AccessibilitySetupCard(controller: accessibilityPermissions)
+                    .padding(.leading, listSwitcher.extraPanelWidth)
             }
 
             if !panelDialogs.isPresented {
                 PanelFailureNotices(model: model)
+                    .padding(.leading, listSwitcher.extraPanelWidth)
             }
 
             switch listSwitcher {
             case .bar:
                 VStack(spacing: SnipSnapSpacing.relatedContent) {
-                    mainPanel
-                    listSwitcherView
+                    mainPanel.background { fileDropRegion }
+                    if !model.isSearchExpanded { listSwitcherView }
                 }
             case .rail:
                 HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
                     listSwitcherView
-                    mainPanel
-                }
-            case .deck:
-                VStack(spacing: 0) {
-                    listSwitcherView
-                    mainPanel
+                    VStack(spacing: SnipSnapSpacing.relatedContent) {
+                        mainPanel
+                        separateComposer
+                    }
+                    // Files dropped on the page or the composer both become attachments.
+                    .background { fileDropRegion }
                 }
             }
         }
@@ -422,19 +425,41 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
     private var listSwitcherView: some View {
-        if !model.isSearchExpanded {
-            SnipListTabBarView(
-                style: listSwitcher,
-                model: model,
-                coordinator: coordinator,
-                dragSessionController: dragSessionController
-            ) {
-                newListMovingIDs = []
-                showingNewList = true
-            }
+        SnipListTabBarView(
+            style: listSwitcher,
+            model: model,
+            coordinator: coordinator,
+            dragSessionController: dragSessionController,
+            leaveSearch: { collapseSearch() }
+        ) {
+            newListMovingIDs = []
+            showingNewList = true
         }
+    }
+
+    private var composerIsSeparate: Bool { listSwitcher == .rail }
+
+    @ViewBuilder
+    private var separateComposer: some View {
+        if !model.isSearchExpanded, case .list(let listID) = selectedPage {
+            inlineEntry(for: listID, isInteractive: true)
+                .panelSwitcherPressArea(in: RoundedRectangle(
+                    cornerRadius: PanelControlMetrics.compactComposerHeight / 2, style: .continuous
+                ))
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    // The panel sizes itself for a composer with its inset, as inside the page.
+                    proxy.size.height + PanelControlMetrics.inlineEntryInset * 2
+                } action: { height in
+                    cacheInlineEntryHeight(height, for: listID, updatePanel: true)
+                }
+                .onAppear { updatePanelComposerExpansion(for: inlineEntryHeight(for: listID)) }
+                .id(listID)
+        }
+    }
+
+    private var fileDropRegion: some View {
+        PanelFileDropRegion(controller: fileDropController, isEnabled: acceptsFileDrops)
     }
 
     private func presentStandaloneFileImporter() {
@@ -479,14 +504,8 @@ struct ContentView: View {
         }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                PanelFileDropRegion(
-                    controller: fileDropController,
-                    isEnabled: acceptsFileDrops
-                )
-            }
-            .background {
                 PanelTrackpadSwipeObserver(
-                    excludedBottomHeight: model.isShowingClipboard || model.isSearchExpanded
+                    excludedBottomHeight: model.isShowingClipboard || model.isSearchExpanded || composerIsSeparate
                         ? 0
                         : inlineEntryHeight(for: model.activeListID),
                     canNavigate: {
@@ -611,7 +630,7 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             pageContent(for: page, isInteractive: isInteractive)
 
-            if !model.isSearchExpanded, case .list(let listID) = page {
+            if !composerIsSeparate, !model.isSearchExpanded, case .list(let listID) = page {
                 inlineEntry(for: listID, isInteractive: isInteractive)
                     .padding(PanelControlMetrics.inlineEntryInset)
                     .background {
@@ -714,7 +733,7 @@ struct ContentView: View {
                 showingFileImporter = true
             },
             captureScreenAreaForEdit: captureScreenAreaForEdit,
-            bottomContentInset: model.isSearchExpanded ? 0 : inlineEntryHeight(for: listID),
+            bottomContentInset: model.isSearchExpanded || composerIsSeparate ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
             clipboardDestination: coordinator.clipboardDestination,

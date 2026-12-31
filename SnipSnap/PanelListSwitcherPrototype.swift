@@ -1,12 +1,11 @@
 // PROTOTYPE: compares ways to switch lists in the Mac panel. Not for release.
-// Pick one, then delete this file and the unused layouts in SnipListTabBarView.
+// The rail is the pick. Once it has had some real use, delete the bar and the picker.
 import AppKit
 import SwiftUI
 
 enum PanelListSwitcherStyle: String, CaseIterable {
     case bar
     case rail
-    case deck
 
     static let storageKey = "prototypeListSwitcher"
 
@@ -23,7 +22,6 @@ enum PanelListSwitcherStyle: String, CaseIterable {
         switch self {
         case .bar: "Bar"
         case .rail: "Rail"
-        case .deck: "Deck"
         }
     }
 
@@ -76,63 +74,6 @@ struct PanelRailHoverName: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-    }
-}
-
-enum PanelDeckMetrics {
-    static let cornerRadius = PanelShapeMetrics.paneCornerRadius
-    static let sideInset: CGFloat = 3
-    static let sheetGap: CGFloat = 2
-    static let maximumStackHeight: CGFloat = 104
-    static let maximumStripHeight: CGFloat = 26
-    static let minimumStripHeight: CGFloat = 12
-    static let minimumNamedStripHeight: CGFloat = 20
-
-    static func stripHeight(count: Int) -> CGFloat {
-        guard count > 0 else { return 0 }
-        return min(maximumStripHeight, max(minimumStripHeight, (maximumStackHeight / CGFloat(count)).rounded(.down)))
-    }
-
-    static let maximumStripCount = Int(maximumStackHeight / minimumStripHeight)
-}
-
-/// The part of a sheet that shows above the sheet in front of it. Its lower edge follows the front
-/// sheet's rounded corners, so the two sheets of glass sit next to each other and never overlap.
-struct PanelDeckStripShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let radius = PanelDeckMetrics.cornerRadius
-        let inset = PanelDeckMetrics.sideInset
-        let bottom = rect.maxY - PanelDeckMetrics.sheetGap
-        // Where the front sheet's corner arc, `inset` wider on each side, crosses this sheet's side.
-        let reach = radius - inset
-        let side = bottom + radius - (radius * radius - reach * reach).squareRoot()
-        let angle = Angle(radians: acos(Double(reach / radius)))
-
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: side))
-        path.addLine(to: CGPoint(x: rect.minX, y: min(rect.minY + radius, side)))
-        path.addArc(
-            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.minX + radius, y: rect.minY),
-            radius: min(radius, side - rect.minY)
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.maxX, y: rect.minY + radius),
-            radius: min(radius, side - rect.minY)
-        )
-        path.addLine(to: CGPoint(x: rect.maxX, y: side))
-        path.addArc(
-            center: CGPoint(x: rect.maxX - reach, y: bottom + radius), radius: radius,
-            startAngle: -angle, endAngle: .degrees(-90), clockwise: true
-        )
-        path.addLine(to: CGPoint(x: rect.minX + reach, y: bottom))
-        path.addArc(
-            center: CGPoint(x: rect.minX + reach, y: bottom + radius), radius: radius,
-            startAngle: .degrees(-90), endAngle: .degrees(-180) + angle, clockwise: true
-        )
-        path.closeSubpath()
-        return path
     }
 }
 

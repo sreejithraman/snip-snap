@@ -8,6 +8,7 @@ struct PanelResizeEdges: OptionSet, Equatable {
     static let right = Self(rawValue: 1 << 1)
     static let bottom = Self(rawValue: 1 << 2)
     static let top = Self(rawValue: 1 << 3)
+    static let all: Self = [.left, .right, .bottom, .top]
 }
 
 enum PanelResizeGeometry {
@@ -77,7 +78,7 @@ enum PanelResizeHitTesting {
         let edges: PanelResizeEdges
     }
 
-    static func regions(in bounds: CGRect) -> [Region] {
+    static func regions(in bounds: CGRect, allowed: PanelResizeEdges = .all) -> [Region] {
         guard bounds.width > 0, bounds.height > 0 else { return [] }
 
         let cornerWidth = min(cornerSize, bounds.width / 2)
@@ -160,26 +161,37 @@ enum PanelResizeHitTesting {
                 ),
                 edges: .top
             )
-        ].filter { !$0.rect.isEmpty }
+        ].filter { !$0.rect.isEmpty && allowed.isSuperset(of: $0.edges) }
     }
 
-    static func edges(at point: CGPoint, in bounds: CGRect) -> PanelResizeEdges {
+    static func edges(
+        at point: CGPoint, in bounds: CGRect, allowed: PanelResizeEdges = .all
+    ) -> PanelResizeEdges {
         guard bounds.contains(point) else { return [] }
-        return regions(in: bounds).first { $0.rect.contains(point) }?.edges ?? []
+        return regions(in: bounds, allowed: allowed).first { $0.rect.contains(point) }?.edges ?? []
     }
 }
 
 struct PanelResizeSurface: NSViewRepresentable {
+    var allowedEdges: PanelResizeEdges = .all
+
     func makeNSView(context: Context) -> PanelResizeView {
-        PanelResizeView(frame: .zero)
+        let view = PanelResizeView(frame: .zero)
+        view.allowedEdges = allowedEdges
+        return view
     }
 
-    func updateNSView(_ nsView: PanelResizeView, context: Context) { }
+    func updateNSView(_ nsView: PanelResizeView, context: Context) {
+        nsView.allowedEdges = allowedEdges
+    }
 }
 
 final class PanelResizeView: NSView {
     static let trackingEdgesKey = "PanelResizeEdges"
 
+    var allowedEdges: PanelResizeEdges = .all {
+        didSet { if allowedEdges != oldValue { updateTrackingAreas() } }
+    }
     private let screenMouseLocation: (NSEvent?) -> CGPoint
     private var initialMouseLocation: CGPoint?
     private var initialWindowFrame: CGRect?
@@ -226,7 +238,7 @@ final class PanelResizeView: NSView {
         resizeTrackingAreas.removeAll(keepingCapacity: true)
         super.updateTrackingAreas()
 
-        for region in PanelResizeHitTesting.regions(in: bounds) {
+        for region in PanelResizeHitTesting.regions(in: bounds, allowed: allowedEdges) {
             let area = NSTrackingArea(
                 rect: region.rect,
                 options: [.mouseEnteredAndExited, .activeAlways],
@@ -252,7 +264,7 @@ final class PanelResizeView: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let edges = PanelResizeHitTesting.edges(at: point, in: bounds)
+        let edges = PanelResizeHitTesting.edges(at: point, in: bounds, allowed: allowedEdges)
         return edges.isEmpty ? nil : self
     }
 
@@ -272,7 +284,8 @@ final class PanelResizeView: NSView {
     override func mouseDown(with event: NSEvent) {
         let edges = PanelResizeHitTesting.edges(
             at: convert(event.locationInWindow, from: nil),
-            in: bounds
+            in: bounds,
+            allowed: allowedEdges
         )
         guard !edges.isEmpty, let window else { return }
         activeEdges = edges
@@ -334,7 +347,8 @@ final class PanelResizeView: NSView {
     private func updateHover(atWindowPoint point: CGPoint) {
         hoverEdges = PanelResizeHitTesting.edges(
             at: convert(point, from: nil),
-            in: bounds
+            in: bounds,
+            allowed: allowedEdges
         )
     }
 

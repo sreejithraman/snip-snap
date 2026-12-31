@@ -286,6 +286,15 @@ extension PanelTests {
         )
     }
 
+    func testRestrictedResizeSurfaceIgnoresOtherEdges() {
+        let bounds = CGRect(x: 0, y: 0, width: 40, height: 200)
+
+        XCTAssertEqual(PanelResizeHitTesting.edges(at: CGPoint(x: 2, y: 100), in: bounds, allowed: .left), .left)
+        XCTAssertTrue(PanelResizeHitTesting.edges(at: CGPoint(x: 38, y: 100), in: bounds, allowed: .left).isEmpty)
+        XCTAssertTrue(PanelResizeHitTesting.edges(at: CGPoint(x: 20, y: 2), in: bounds, allowed: .left).isEmpty)
+        XCTAssertTrue(PanelResizeHitTesting.edges(at: CGPoint(x: 2, y: 2), in: bounds, allowed: .left).isEmpty)
+    }
+
     func testVisiblePaneResizeTrackingRegionsCoverTheRimWithoutOverlap() {
         let bounds = CGRect(x: 0, y: 0, width: 300, height: 400)
         let regions = PanelResizeHitTesting.regions(in: bounds)

@@ -4,17 +4,18 @@ import SwiftUI
 
 struct SnipListTabBarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     private typealias TabSelection = PanelTabPage
 
     var style: PanelListSwitcherStyle = .bar
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
     let dragSessionController: PanelDragSessionController
+    var leaveSearch: () -> Void = {}
     let createList: () -> Void
     @State private var hoveredTab: TabSelection?
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
-    @State private var restingDrop: RestingDrop?
     @State private var editingList: SnipList?
     @State private var listPendingDeletion: SnipList?
 
@@ -23,7 +24,6 @@ struct SnipListTabBarView: View {
             switch style {
             case .bar: bar
             case .rail: rail
-            case .deck: deck
             }
         }
         .onDisappear { hoverOpenTask?.cancel() }
@@ -103,6 +103,10 @@ struct SnipListTabBarView: View {
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         // A drag moves the panel; a click still switches lists.
         .modifier(PanelSwitcherWindowDrag())
+        .overlay {
+            PanelResizeSurface(allowedEdges: layoutDirection == .rightToLeft ? .right : .left)
+                .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("prototype-list-rail")
     }
@@ -116,7 +120,7 @@ struct SnipListTabBarView: View {
                         .panelDropTargetState(in: Circle(), isTargeted: dropTargetTab == tab)
                 }
                 .anchorPreference(key: PanelRailHoverKey.self, value: .trailing) {
-                    hoveredTab == tab ? PanelRailHover(name: tabName(tab), edge: $0) : nil
+                    hoveredTab == tab && !isSelected(tab) ? PanelRailHover(name: tabName(tab), edge: $0) : nil
                 }
                 .onHover { isHovering in
                     if isHovering { hoveredTab = tab } else if hoveredTab == tab { hoveredTab = nil }
@@ -124,7 +128,7 @@ struct SnipListTabBarView: View {
             }
         }
         .background(alignment: .top) {
-            if let index = tabs.firstIndex(of: currentTab) {
+            if !model.isSearchExpanded, let index = tabs.firstIndex(of: currentTab) {
                 PanelListLens(color: tabColor(currentTab))
                     .frame(width: PanelRailMetrics.lensLength, height: PanelRailMetrics.lensLength)
                     .frame(height: PanelRailMetrics.itemHeight)
@@ -148,78 +152,6 @@ struct SnipListTabBarView: View {
         .accessibilityLabel("New List")
         .help("New List")
         .disabled(model.editingID != nil)
-    }
-
-    // MARK: Prototype: deck
-
-    /// Other pages in tab order, nearest the current one when they don't all fit.
-    private var deckTabs: [TabSelection] {
-        let others = tabs.filter { $0 != currentTab }
-        let limit = PanelDeckMetrics.maximumStripCount - 1
-        guard others.count > limit, let current = tabs.firstIndex(of: currentTab) else { return others }
-        let start = min(max(0, current - limit / 2), others.count - limit)
-        return Array(others[start..<(start + limit)])
-    }
-
-    private var deck: some View {
-        let others = deckTabs
-        let count = others.count + 1
-        let height = PanelDeckMetrics.stripHeight(count: count)
-        return GlassEffectContainer(spacing: 0) {
-            VStack(spacing: 0) {
-                Button(action: createList) {
-                    deckStrip(height: height, tint: nil) {
-                        Image(systemName: "plus").font(.system(size: 8, weight: .bold))
-                        Text("New List")
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New List")
-                .help("New List")
-                .disabled(model.editingID != nil)
-                .padding(.horizontal, CGFloat(count) * PanelDeckMetrics.sideInset)
-
-                ForEach(Array(others.enumerated()), id: \.element) { index, tab in
-                    tabButton(tab) {
-                        deckStrip(height: height, tint: tabColor(tab)) { Text(tabName(tab)) }
-                            .overlay {
-                                if dropTargetTab == tab {
-                                    PanelDeckStripShape()
-                                        .fill(SnipSnapColors.dropTargetFill)
-                                        .stroke(SnipSnapColors.dropTargetEdge, lineWidth: PanelEdgeThickness.prominent)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                    }
-                    .padding(.horizontal, CGFloat(count - 1 - index) * PanelDeckMetrics.sideInset)
-                }
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: currentTab)
-        .background { PanelDragBlockingRegion(controller: dragSessionController) }
-        .modifier(PanelSwitcherWindowDrag())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("prototype-list-deck")
-    }
-
-    private func deckStrip<Label: View>(
-        height: CGFloat, tint: Color?, @ViewBuilder label: () -> Label
-    ) -> some View {
-        HStack(spacing: 4) {
-            if height >= PanelDeckMetrics.minimumNamedStripHeight { label() }
-            Spacer(minLength: 0)
-        }
-        .appFont(.caption, weight: .semibold)
-        .foregroundStyle(SnipSnapColors.textPrimary)
-        .lineLimit(1)
-        .padding(.horizontal, SnipSnapSpacing.paneContentInset)
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .glassEffect(.regular.tint(tint?.opacity(0.35)).interactive(), in: PanelDeckStripShape())
-        .panelSwitcherPressArea(in: UnevenRoundedRectangle(
-            topLeadingRadius: PanelDeckMetrics.cornerRadius, topTrailingRadius: PanelDeckMetrics.cornerRadius
-        ))
-        .contentShape(Rectangle())
     }
 
     private func tabColor(_ tab: TabSelection) -> Color {
@@ -322,7 +254,7 @@ struct SnipListTabBarView: View {
     private func tabButton<Label: View>(
         _ tab: TabSelection, @ViewBuilder label: () -> Label
     ) -> some View {
-        let selected = selectedTab.wrappedValue == tab
+        let selected = isSelected(tab)
         let name = tabName(tab)
 
         return Button {
@@ -353,10 +285,9 @@ struct SnipListTabBarView: View {
         .dropDestination(
             for: PanelDropPayload.self,
             isEnabled: tab.listID != nil && model.editingID == nil
-        ) { payloads, session in
+        ) { payloads, _ in
             guard let listID = tab.listID else { return }
-            performDrop(payloads, in: restingDrop.flatMap { $0.holds(session) ? $0.listID : nil } ?? listID)
-            restingDrop = nil
+            performDrop(payloads, in: listID)
         }
         .onDropSessionUpdated { session in
             updateDropSession(session, over: tab)
@@ -368,19 +299,6 @@ struct SnipListTabBarView: View {
             var configuration = DropConfiguration(operation: operation)
             configuration.acceptedItemCount = 1
             return configuration
-        }
-    }
-
-    /// Opening a list reorders the deck under a pointer that hasn't moved. Until it moves, the drag
-    /// still belongs to the list it opened, not to the sheet that slid beneath it.
-    private struct RestingDrop {
-        let session: DropSession.ID
-        let listID: UUID
-        let location: CGPoint
-
-        func holds(_ session: DropSession) -> Bool {
-            let pointer = NSEvent.mouseLocation
-            return session.id == self.session && hypot(pointer.x - location.x, pointer.y - location.y) < 8
         }
     }
 
@@ -408,13 +326,9 @@ struct SnipListTabBarView: View {
         guard tab.listID != nil else { return }
         switch session.phase {
         case .entering, .active:
-            if let restingDrop, restingDrop.holds(session) {
-                dropTargetTab = nil
-                cancelHoverOpen()
-            } else if session.phase == .entering || dropTargetTab != tab {
-                restingDrop = nil
+            if session.phase == .entering || dropTargetTab != tab {
                 dropTargetTab = tab
-                scheduleHoverOpen(for: tab, in: session.id)
+                scheduleHoverOpen(for: tab)
             }
         case .exiting, .ended, .dataTransferCompleted:
             if dropTargetTab == tab {
@@ -426,8 +340,10 @@ struct SnipListTabBarView: View {
         }
     }
 
-    private func scheduleHoverOpen(for tab: TabSelection, in session: DropSession.ID) {
+    private func scheduleHoverOpen(for tab: TabSelection) {
         cancelHoverOpen()
+        // Opening a list closes Search and removes the row being dragged.
+        guard !model.isSearchExpanded else { return }
         hoverOpenTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .milliseconds(650))
@@ -438,9 +354,6 @@ struct SnipListTabBarView: View {
                   let listID = tab.listID,
                   let list = model.lists.first(where: { $0.id == listID }) else {
                 return
-            }
-            if style == .deck {
-                restingDrop = RestingDrop(session: session, listID: listID, location: NSEvent.mouseLocation)
             }
             model.selectList(list, preservingSelection: true)
             hoverOpenTask = nil
@@ -491,6 +404,11 @@ struct SnipListTabBarView: View {
             : .list(model.activeListID)
     }
 
+    /// Search covers every list, so no list is selected while it's open.
+    private func isSelected(_ tab: TabSelection) -> Bool {
+        !model.isSearchExpanded && currentTab == tab
+    }
+
     private func scrollSelectedTab(using proxy: ScrollViewProxy) {
         Task { @MainActor in
             await Task.yield()
@@ -520,9 +438,16 @@ struct SnipListTabBarView: View {
                 currentTab
             },
             set: { tab in
+                if model.isSearchExpanded { leaveSearch() }
                 tab.select(in: model)
             }
         )
+    }
+
+    /// The lens has the list's own color, so its icon moves toward black or white to stand out.
+    private func lensIconColor(for list: SnipList) -> Color? {
+        guard style == .rail, isSelected(.list(list.id)) else { return nil }
+        return list.accent.color.mix(with: .primary, by: 0.55)
     }
 
     /// The rail shows the name itself, so a system tooltip would repeat it.
@@ -539,7 +464,7 @@ struct SnipListTabBarView: View {
                 .help(tooltip(String(localized: "Clipboard")))
         case .list(let listID):
             if let list = model.displayedLists.first(where: { $0.id == listID }) {
-                SnipListMarkView(list: list, diameter: 22)
+                SnipListMarkView(list: list, diameter: 22, iconColor: lensIconColor(for: list))
                     .help(tooltip(list.displayName))
             }
         }
