@@ -13,6 +13,8 @@ struct SnipRow: View {
     var isGathering = false
     /// The composer is editing this snip, so the row marks which one.
     var isBeingEdited = false
+    /// Nil keeps long text collapsed. Each change expands or collapses it.
+    var expansionRequests: Int? = nil
     var sourceFrameChanged: ((CGRect) -> Void)? = nil
     @State private var isChangingCompletion = false
     var onPreviewAttachment: ((SnipAttachment) -> Void)? = nil
@@ -70,7 +72,8 @@ struct SnipRow: View {
                     isRecovered: isRecovered,
                     onPreviewAttachment: onPreviewAttachment,
                     showsPin: isGathering || onCopy == nil,
-                    showsLinks: true
+                    showsLinks: true,
+                    expansionRequests: expansionRequests
                 )
             }
             .background {
@@ -100,6 +103,8 @@ struct SnipContentView: View {
     var onPreviewAttachment: ((SnipAttachment) -> Void)? = nil
     var showsPin = true
     var showsLinks = false
+    /// Nil keeps long text collapsed. Each change expands or collapses it.
+    var expansionRequests: Int? = nil
 
     static func accessibilityLabel(for snip: Snip, text: SnipTextContent) -> String {
         let content = text.accessibilityText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,8 +131,8 @@ struct SnipContentView: View {
                     content: text,
                     lineLimit: lineLimit,
                     isDone: snip.isDone,
-                    // A tap edits the snip in the composer, which shows its full text.
-                    allowsExpansion: false,
+                    allowsExpansion: expansionRequests != nil,
+                    expansionRequests: expansionRequests ?? 0,
                     accessibilityIdentifier: "snip-text-\(snip.id)"
                 )
             }

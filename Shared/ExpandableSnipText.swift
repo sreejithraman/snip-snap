@@ -25,6 +25,8 @@ struct ExpandableSnipText: View {
     var strikethroughColor: Color? = nil
     var lineSpacing: CGFloat = 0
     var allowsExpansion = true
+    /// Each change toggles the text, so a tap elsewhere on its row can too.
+    var expansionRequests = 0
     var accessibilityIdentifier = ""
     var onActivate: (_ isPointerClick: Bool) -> Bool = { _ in true }
     var onDoubleClick: (() -> Void)? = nil
@@ -42,7 +44,7 @@ struct ExpandableSnipText: View {
         let isExpanded = expansion.isExpanded
         Group {
             if canExpand || isExpanded {
-                Button(action: { toggleExpansion(isPointerClick: false) }) {
+                Button(action: { activate(isPointerClick: false) }) {
 #if os(iOS)
                     ExpandingSnipTextLayout(collapsedHeight: limitedHeight, expansion: isExpanded ? 1 : 0) {
                         snipText(expansion.keepsFullText ? presentation.fullText : presentation.preview)
@@ -66,7 +68,7 @@ struct ExpandableSnipText: View {
                 // The card also selects on click; text clicks belong to this control.
                 .highPriorityGesture(
                     TapGesture(count: 2).onEnded { onDoubleClick?() }
-                        .exclusively(before: TapGesture().onEnded { toggleExpansion(isPointerClick: true) })
+                        .exclusively(before: TapGesture().onEnded { activate(isPointerClick: true) })
                 )
 #endif
                 .accessibilityLabel(Text(presentation.accessibilityText))
@@ -96,6 +98,9 @@ struct ExpandableSnipText: View {
                 .accessibilityHidden(true)
         }
         .onChange(of: content.source) { resetExpansion() }
+        .onChange(of: expansionRequests) {
+            if canExpand || isExpanded { toggleExpansion() }
+        }
         .onChange(of: allowsExpansion) { _, allowed in
             if !allowed { resetExpansion() }
         }
@@ -107,10 +112,13 @@ struct ExpandableSnipText: View {
             .lineSpacing(lineSpacing)
     }
 
+    private func activate(isPointerClick: Bool) {
+        if onActivate(isPointerClick) { toggleExpansion() }
+    }
+
     // On iOS the full text swaps in inside this animated write. Its `.transaction`
     // drops the animation, so only the reveal height animates.
-    private func toggleExpansion(isPointerClick: Bool) {
-        guard onActivate(isPointerClick) else { return }
+    private func toggleExpansion() {
         let token = UUID()
         let phase: SnipTextExpansion = expansion.isExpanded ? .closing(token) : .opening(token)
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.18), completionCriteria: .removed) {

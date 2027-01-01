@@ -195,6 +195,7 @@ private final class ExpandableTextTransitionProbe: ObservableObject {
     }
 
     @Published var content = SnipTextContent.literal(ExpandableTextTransitionProbe.longText("First"))
+    @Published var expansionRequests = 0
     private(set) var activations = 0
     private(set) var heights: [CGFloat] = []
     /// What the hosted text reads for Reduce Motion, once the view appears.
@@ -223,6 +224,7 @@ private struct ExpandableTextTransitionView: View {
     var body: some View {
         ExpandableSnipText(
             content: probe.content, lineLimit: 2,
+            expansionRequests: probe.expansionRequests,
             accessibilityIdentifier: ExpandableTextTransitionProbe.identifier,
             onActivate: { _ in probe.activate() }
         )
@@ -638,6 +640,20 @@ final class SharedTransitionHostTests: XCTestCase {
         try await Task.sleep(for: settleTime)
         XCTAssertTrue(text.isExpanded)
         XCTAssertEqual(text.probe.activations, activations + 2 * interruption.attempt)
+    }
+
+    func testTappingElsewhereOnTheRowExpandsAndCollapsesTheText() async throws {
+        let text = try await HostedExpandableText.mount(for: self)
+        defer { text.window.isHidden = true }
+
+        text.probe.expansionRequests += 1
+        let expanded = await TestReadiness.wait { text.isExpanded }
+        XCTAssertTrue(expanded, "A tap on the row should show the full text.")
+        try await Task.sleep(for: settleTime)
+
+        text.probe.expansionRequests += 1
+        let collapsed = await TestReadiness.wait { text.isCollapsed }
+        XCTAssertTrue(collapsed, "A second tap on the row should collapse the text.")
     }
 
     func testExpandableTextContentChangeDuringExpansionResetsCollapsed() async throws {

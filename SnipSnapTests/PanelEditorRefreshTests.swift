@@ -171,8 +171,7 @@ private struct RefreshedEditorTestView: View {
                                 guard let session else { return }
                                 model.removeInlineEditAttachment(url, from: session)
                             },
-                            onSelect: {},
-                            onSelectForExpansion: { _ in false }, onOpen: {},
+                            onSelect: { _ in false }, onOpen: {},
                             useSource: PanelUseSource(
                                 use: PanelUseState(defaults: UserDefaults(suiteName: "SnipSnapTests-editor-refresh")!),
                                 destination: ClipboardDestination(), canPaste: false

@@ -470,8 +470,8 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         createList("Work", in: app)
         createSnip("Moving draft", in: app)
-        row(named: "Moving draft", in: app)
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        chooseEdit(from: row(named: "Moving draft", in: app)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
@@ -994,7 +994,7 @@ extension SnipSnapiOSUITests {
         try requireCompactSelector(in: app)
         createList("Work", in: app)
         createSnip("Keep draft", in: app)
-        try visibleTouchCenter(of: row(named: "Keep draft", in: app), in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: row(named: "Keep draft", in: app), in: app), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         try visibleTouchCenter(of: editor, in: app).tap()
