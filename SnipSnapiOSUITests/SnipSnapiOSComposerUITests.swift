@@ -704,7 +704,7 @@ extension SnipSnapiOSUITests {
             format: "identifier BEGINSWITH %@", "search-snip-"
         )).firstMatch
         XCTAssertTrue(searchResult.waitForExistence(timeout: 5))
-        searchResult.tap()
+        chooseEdit(from: searchResult.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), in: app)
         XCTAssertTrue(app.descendants(matching: .any)["edit-snip-text"].waitForExistence(timeout: 5))
         app.buttons["edit-snip-add-attachments"].tap()
         app.buttons["Choose Photos"].firstMatch.tap()

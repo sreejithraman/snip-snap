@@ -2,7 +2,7 @@ import UIKit
 import XCTest
 
 extension SnipSnapiOSUITests {
-    func testTappingLongSnipEditsItsFullTextInTheComposer() throws {
+    func testTappingLongSnipExpandsItAndItsMenuEditsTheFullText() throws {
         continueAfterFailure = false
         let app = launchApp()
         let text = "First line\nSecond line\nThird line\nFourth line\nLast line of the snip"
@@ -14,8 +14,22 @@ extension SnipSnapiOSUITests {
         let savedRow = row(named: "First line", in: app)
         XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
 
-        try visibleTouchCenter(of: savedRow, in: app).tap()
         let editor = app.descendants(matching: .any)["edit-snip-text"]
+        let collapsedHeight = savedRow.frame.height
+        // The date under the text belongs to the row, so this also covers taps outside the text.
+        let date = savedRow.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.95))
+        date.tap()
+        let expanded = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in savedRow.frame.height > collapsedHeight + 20 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 3), .completed)
+        XCTAssertFalse(editor.exists, "A tap never edits")
+        try visibleTouchCenter(of: savedRow, in: app).tap()
+        let collapsed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in abs(savedRow.frame.height - collapsedHeight) < 1 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [collapsed], timeout: 3), .completed)
+        XCTAssertFalse(editor.exists, "A tap never edits")
+
+        chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, text)
         XCTAssertTrue((savedRow.value as? String)?.hasPrefix("Editing") == true)
@@ -41,7 +55,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)["composer-text"].waitForExistence(timeout: 3))
 
-        try visibleTouchCenter(of: savedRow, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, text, "Discarding keeps the saved text")
         try visibleTouchCenter(of: app.buttons["edit-snip-cancel"], in: app).tap()
@@ -61,7 +75,7 @@ extension SnipSnapiOSUITests {
         let savedRow = row(named: "Line 1", in: app)
         XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
 
-        try visibleTouchCenter(of: savedRow, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         let expand = app.buttons["edit-snip-expand"]
@@ -115,7 +129,7 @@ extension SnipSnapiOSUITests {
         let savedRow = row(named: "Line 1", in: app)
         XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
 
-        try visibleTouchCenter(of: savedRow, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
@@ -154,7 +168,7 @@ extension SnipSnapiOSUITests {
             app.buttons["composer-send"].tap()
             let savedRow = row(named: "Line 1", in: app)
             XCTAssertTrue(savedRow.waitForExistence(timeout: 3))
-            try visibleTouchCenter(of: savedRow, in: app).tap()
+            chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
             let editor = app.descendants(matching: .any)["edit-snip-text"]
             XCTAssertTrue(editor.waitForExistence(timeout: 3))
 
@@ -215,7 +229,7 @@ extension SnipSnapiOSUITests {
         rendered.lifetime = .keepAlways
         add(rendered)
 
-        try visibleTouchCenter(of: savedRow, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: savedRow, in: app), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, source)
@@ -234,7 +248,7 @@ extension SnipSnapiOSUITests {
         app = launchApp(storeName: storeName)
         let persistedRow = row(named: "Release plan", in: app)
         XCTAssertTrue(persistedRow.waitForExistence(timeout: 3))
-        try visibleTouchCenter(of: persistedRow, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: persistedRow, in: app), in: app)
         XCTAssertTrue(app.descendants(matching: .any)["edit-snip-text"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.descendants(matching: .any)["edit-snip-text"].value as? String, source)
     }
@@ -331,7 +345,7 @@ extension SnipSnapiOSUITests {
         let leaving = row(named: "Goes away", in: app)
         let staying = row(named: "Stays here", in: app)
 
-        try visibleTouchCenter(of: leaving, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: leaving, in: app), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         try visibleTouchCenter(of: leaving, in: app).press(forDuration: 1)
         XCTAssertTrue(app.buttons["delete-context-snip"].waitForExistence(timeout: 3))
@@ -339,7 +353,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(leaving.waitForNonExistence(timeout: 4))
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3), "Deleting the open snip closes its unchanged edit")
 
-        try visibleTouchCenter(of: staying, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: staying, in: app), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         try visibleTouchCenter(of: editor, in: app).tap()
         editor.typeText(" edited")
@@ -374,7 +388,7 @@ extension SnipSnapiOSUITests {
         ).firstMatch
         XCTAssertTrue(snipRow.waitForExistence(timeout: 3))
         let touch = try visibleTouchCenter(of: snipRow, clippedTo: app.frame, in: app)
-        touch.tap()
+        chooseEdit(from: touch, in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         let inlineEditorScreenshot = XCTAttachment(screenshot: app.screenshot())
@@ -396,7 +410,8 @@ extension SnipSnapiOSUITests {
         let app = launchApp()
         try requireCompactSelector(in: app)
         createSnip("Inline draft", in: app)
-        row(named: "Inline draft", in: app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        chooseEdit(from: row(named: "Inline draft", in: app)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), in: app)
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         editor.typeText(" unsaved")
@@ -419,7 +434,7 @@ extension SnipSnapiOSUITests {
             format: "identifier BEGINSWITH %@", "search-snip-"
         )).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 3))
-        result.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        chooseEdit(from: result.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), in: app)
         XCTAssertTrue(result.waitForNonExistence(timeout: 3), "Opening a result closes search")
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, draft)
@@ -437,7 +452,7 @@ extension SnipSnapiOSUITests {
         let selectionSearch = openSearch(in: app)
         selectionSearch.typeText("Inline draft")
         XCTAssertTrue(result.waitForExistence(timeout: 3))
-        result.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        chooseEdit(from: result.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["selection-actions"].exists)
         app.buttons["edit-snip-cancel"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -456,7 +471,7 @@ extension SnipSnapiOSUITests {
             "search-snip-", "Copy mixed fixture"
         )).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 3))
-        try visibleSearchResultTouchCenter(identifiedBy: result.identifier, in: app).tap()
+        chooseEdit(from: try visibleSearchResultTouchCenter(identifiedBy: result.identifier, in: app), in: app)
         XCTAssertTrue(libraryPage(named: "Inbox", in: app).waitForExistence(timeout: 3))
         let editor = app.descendants(matching: .any)["edit-snip-text"]
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
@@ -469,7 +484,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(editor.waitForNonExistence(timeout: 3))
 
         let saved = row(named: text, in: app)
-        try visibleTouchCenter(of: saved, in: app).tap()
+        chooseEdit(from: try visibleTouchCenter(of: saved, in: app), in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 3))
         XCTAssertEqual(editor.value as? String, text)
         XCTAssertFalse(app.buttons["remove-attachment-sample.png"].exists)

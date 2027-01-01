@@ -410,25 +410,21 @@ struct SnipCollectionView: View {
     }
 
     private func editableRow(_ snip: Snip) -> some View {
-        SnipRow(
-            snip: snip,
-            model: model,
-            isRecovered: model.isRecoveredSnip(snip.id),
-            isBeingEdited: inlineEditDraft?.original.id == snip.id,
-            sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
-            onPreviewAttachment: previewAttachment,
-            onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
-            onToggleDone: {
-                guard closeUnchangedEdit(of: snip) else { return false }
-                return await copyShare.toggleDone(snip: snip, model: model)
-            }
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { beginEditing(snip) }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Edits the snip. Touch and hold for actions.")
-        .accessibilityAction {
-            beginEditing(snip)
+        ExpandableRow { expansionRequests in
+            SnipRow(
+                snip: snip,
+                model: model,
+                isRecovered: model.isRecoveredSnip(snip.id),
+                isBeingEdited: inlineEditDraft?.original.id == snip.id,
+                expansionRequests: expansionRequests,
+                sourceFrameChanged: { gatheringFrames.rows[snip.id] = $0 },
+                onPreviewAttachment: previewAttachment,
+                onCopy: { Task { await copyShare.copy(snips: [snip], model: model) } },
+                onToggleDone: {
+                    guard closeUnchangedEdit(of: snip) else { return false }
+                    return await copyShare.toggleDone(snip: snip, model: model)
+                }
+            )
         }
         .accessibilityAction(named: "Edit") {
             beginEditing(snip)
@@ -537,6 +533,11 @@ struct SnipCollectionView: View {
         previewURLs = []
     }
 
+    private func editButton(for snip: Snip) -> some View {
+        Button("Edit", systemImage: "pencil") { beginEditing(snip) }
+            .accessibilityIdentifier("edit-snip")
+    }
+
     @ViewBuilder
     private func itemContextActions(for snip: Snip) -> some View {
         CopyShareActions(
@@ -548,10 +549,7 @@ struct SnipCollectionView: View {
             beforeAction: { model.yieldUnchangedSnipEdit() }
         )
         Divider()
-        Button("Edit", systemImage: "pencil") {
-            beginEditing(snip)
-        }
-        .accessibilityIdentifier("edit-snip")
+        editButton(for: snip)
         Button(snip.isPinned ? "Unpin" : "Pin", systemImage: snip.isPinned ? "pin.slash" : "pin") {
             performMenuAction { await model.togglePinned(id: snip.id) }
         }
@@ -633,7 +631,11 @@ struct SnipCollectionView: View {
         .tag(snip.id)
         .listRowSeparator(.hidden)
         .contextMenu {
-            if !model.holdsSnipEdit { itemContextActions(for: snip) }
+            if !model.holdsSnipEdit {
+                itemContextActions(for: snip)
+            } else if model.canBeginInlineSnipEdit(snip) {
+                editButton(for: snip)
+            }
         }
         .moveDisabled(reorderLocked || snip.isPinned)
     }
@@ -702,6 +704,21 @@ struct SnipCollectionView: View {
         editMode.isEditing
     }
 
+}
+
+/// A tap anywhere on the row expands or collapses its long text. Editing is in the row's menu.
+private struct ExpandableRow<Content: View>: View {
+    @ViewBuilder let content: (_ expansionRequests: Int) -> Content
+    @State private var expansionRequests = 0
+
+    var body: some View {
+        content(expansionRequests)
+            .contentShape(Rectangle())
+            .onTapGesture { expansionRequests += 1 }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Touch and hold for actions.")
+            .accessibilityAction { expansionRequests += 1 }
+    }
 }
 
 struct CollectionEmptyState: View {
@@ -817,33 +834,34 @@ struct LibrarySearchView: View {
                 .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
                 .accessibilityIdentifier("copy-search-snip-\(snip.id)")
             } content: {
-                SnipContentView(
-                    snip: snip,
-                    text: text,
-                    model: model,
-                    isRecovered: model.isRecoveredSnip(snip.id),
-                    onPreviewAttachment: { attachment in
-                        Task { previewURL = await model.prepareAttachmentPreview(attachment.id) }
-                    },
-                    showsPin: false,
-                    showsLinks: true
-                )
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
-                .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
-                .contentShape(Rectangle())
-                .onTapGesture { beginEditing(snip) }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint("Edits the snip. Touch and hold for actions.")
-                .accessibilityAction { beginEditing(snip) }
+                ExpandableRow { expansionRequests in
+                    SnipContentView(
+                        snip: snip,
+                        text: text,
+                        model: model,
+                        isRecovered: model.isRecoveredSnip(snip.id),
+                        onPreviewAttachment: { attachment in
+                            Task { previewURL = await model.prepareAttachmentPreview(attachment.id) }
+                        },
+                        showsPin: false,
+                        showsLinks: true,
+                        expansionRequests: expansionRequests
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
+                    .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
+                }
+                .accessibilityAction(named: "Edit") { beginEditing(snip) }
                 .accessibilityIdentifier("search-snip-\(snip.id)")
             }
         }
         .listRowSeparator(.hidden)
         .contextMenu {
-            if !model.holdsSnipEdit {
+            if model.canBeginInlineSnipEdit(snip) {
                 Button("Edit", systemImage: "pencil") { beginEditing(snip) }
                     .accessibilityIdentifier("edit-snip")
+            }
+            if !model.holdsSnipEdit {
                 Button("Copy", systemImage: "doc.on.doc") {
                     model.yieldUnchangedSnipEdit()
                     Task { await copyShare.copy(snips: [snip], model: model) }

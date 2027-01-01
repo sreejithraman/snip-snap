@@ -548,6 +548,14 @@ final class SnipSnapiOSUITests: XCTestCase {
         return row
     }
 
+    /// Editing starts from a snip's menu; a tap only expands long text.
+    func chooseEdit(from touch: XCUICoordinate, in app: XCUIApplication) {
+        touch.press(forDuration: 1)
+        let edit = app.buttons["edit-snip"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 3))
+        edit.tap()
+    }
+
     func selectedListContents(in app: XCUIApplication) -> XCUIElement {
         let contents = app.collectionViews.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND enabled == true", "snip-list-"

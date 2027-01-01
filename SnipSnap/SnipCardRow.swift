@@ -19,8 +19,8 @@ struct SnipCardRow: View {
     let onRemovePreviewURL: (URL) -> Void
     let onAddEditAttachments: ([URL]) -> Void
     let onRemoveEditAttachment: (URL) -> Void
-    let onSelect: () -> Void
-    let onSelectForExpansion: (_ isPointerClick: Bool) -> Bool
+    /// Selects the snip and says whether its text should expand or collapse too.
+    let onSelect: (_ isPointerClick: Bool) -> Bool
     let onOpen: () -> Void
     /// Says what the leading control does: check off and copy, or check off and paste.
     let useSource: PanelUseSource
@@ -32,6 +32,7 @@ struct SnipCardRow: View {
     let onSaveEdit: (String) async -> Bool
     let onEditError: (String) -> Void
 
+    @State private var expansionRequests = 0
     @State private var isCopied = false
     @State private var copyConfirmationID = UUID()
     @State private var editText = ""
@@ -100,7 +101,7 @@ struct SnipCardRow: View {
             if !isEditing { onOpen() }
         }
         .onTapGesture(count: 1) {
-            if !isEditing { onSelect() }
+            if !isEditing, onSelect(true) { expansionRequests += 1 }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isEditing)
         .onChange(of: isEditing, initial: true) { _, editing in
@@ -159,8 +160,9 @@ struct SnipCardRow: View {
                     ItemRowText(
                         content: text,
                         isDone: snip.isDone && !snip.isPinned,
+                        expansionRequests: expansionRequests,
                         accessibilityIdentifier: "snip-text-\(snip.id)",
-                        onActivate: onSelectForExpansion,
+                        onActivate: onSelect,
                         onDoubleClick: onOpen
                     )
                 }

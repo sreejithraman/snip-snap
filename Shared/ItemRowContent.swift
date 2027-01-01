@@ -20,6 +20,7 @@ struct ItemRowText: View {
     var lineLimit: Int? = previewLineLimit
     var isDone = false
     var allowsExpansion = true
+    var expansionRequests = 0
     var accessibilityIdentifier = ""
     var onActivate: (_ isPointerClick: Bool) -> Bool = { _ in true }
     var onDoubleClick: (() -> Void)? = nil
@@ -56,6 +57,7 @@ struct ItemRowText: View {
                     strikethroughColor: strikethroughColor,
                     lineSpacing: lineSpacing,
                     allowsExpansion: allowsExpansion,
+                    expansionRequests: expansionRequests,
                     accessibilityIdentifier: accessibilityIdentifier,
                     onActivate: onActivate,
                     onDoubleClick: onDoubleClick

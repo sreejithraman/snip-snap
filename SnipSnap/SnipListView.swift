@@ -636,8 +636,7 @@ struct SnipListView: View {
                 guard let session else { return }
                 model.removeInlineEditAttachment(url, from: session)
             },
-            onSelect: { select(snip.id) },
-            onSelectForExpansion: { isPointerClick in
+            onSelect: { isPointerClick in
                 if isPointerClick {
                     // Single-click recognition waits for a possible double click.
                     // Keep the modifiers captured at mouse-down during that delay.
@@ -752,11 +751,6 @@ struct SnipListView: View {
                 model.presentError(error, operation: "attachment.prepare")
             }
         }
-    }
-
-    private func select(_ id: UUID) {
-        model.selectSnip(id, modifiers: selectionModifiers(for: id))
-        focusedTarget = .list(scope)
     }
 
     private func edit(_ id: UUID) {
