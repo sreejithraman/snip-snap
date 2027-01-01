@@ -591,7 +591,11 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(initials.isSelected)
         XCTAssertGreaterThanOrEqual(initials.frame.width, 44)
         XCTAssertGreaterThanOrEqual(initials.frame.height, 44)
-        XCTAssertEqual(initials.frame.midY, star.frame.midY, accuracy: 1)
+        // Recent icons come before the star, so compare with whichever symbol is first.
+        let firstSymbol = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'list-icon-' AND NOT identifier IN %@", ["list-icon-none", "list-icon-preview"]
+        )).firstMatch
+        XCTAssertEqual(initials.frame.midY, firstSymbol.frame.midY, accuracy: 1)
         keepScreenshot(of: app, named: "Yellow initials")
         star.tap()
         XCTAssertTrue(star.isSelected)

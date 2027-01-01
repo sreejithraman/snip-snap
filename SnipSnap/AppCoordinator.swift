@@ -1044,7 +1044,8 @@ final class AppCoordinator {
     }
 
     func presentRailList(_ action: RailListSession.Action) {
-        guard !panelDialogs.isPresented, !model.isCLIInteractionReserved, model.editingID == nil else { return }
+        guard !panelDialogs.isPresented, !model.isCLIInteractionReserved, !model.isEditingRow else { return }
+        model.cancelPendingEditOpening()
         panelWindow?.makeFirstResponder(nil)
         panelDialogs.active = .railList(RailListSession(action))
     }

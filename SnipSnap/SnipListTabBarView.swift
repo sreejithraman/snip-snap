@@ -223,7 +223,7 @@ struct SnipListTabBarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("New List")
         .help("New List")
-        .disabled(model.editingID != nil)
+        .disabled(model.isEditingRow)
         .modifier(PanelSwitcherWindowDrag())
     }
 
@@ -473,7 +473,7 @@ struct SnipListTabBarView: View {
                     if style == .rail { coordinator.presentRailList(.edit(list)) }
                     else { editingList = list }
                 }
-                    .disabled(model.editingID != nil)
+                    .disabled(style == .rail ? model.isEditingRow : model.editingID != nil)
                 if style == .rail {
                     Button("Move Up") { moveList(listID, by: -1) }
                         .disabled(!canReorder(tab) || movableIDs.first == listID)
@@ -485,7 +485,7 @@ struct SnipListTabBarView: View {
                     if style == .rail { coordinator.presentRailList(.delete(list)) }
                     else { listPendingDeletion = list }
                 }
-                .disabled(model.editingID != nil)
+                .disabled(style == .rail ? model.isEditingRow : model.editingID != nil)
             }
         }
         .dropDestination(

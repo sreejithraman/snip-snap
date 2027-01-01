@@ -544,6 +544,19 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testCancelledEditOpeningStaysClosed() async throws {
+        let (snips, handler, model) = try await gatedAttachmentEdit("Edit me", sourceName: "cancelled-edit.md")
+        let pendingEdit = Task { @MainActor in await model.beginEditing(snips[0].id) }
+        await handler.waitUntilPreparationStarts()
+        model.cancelPendingEditOpening()
+        await handler.releasePreparation()
+
+        let didBeginEditing = await pendingEdit.value
+        XCTAssertFalse(didBeginEditing)
+        XCTAssertNil(model.editingID)
+    }
+
+    @MainActor
     func testSupersededEditOpeningStaysClosedAfterTheLaterEditEnds() async throws {
         let (snips, handler, model) = try await gatedAttachmentEdit(
             "Edit me first", sourceName: "superseded-edit.md", textOnly: ["Text only"]

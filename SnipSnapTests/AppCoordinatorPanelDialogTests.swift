@@ -66,6 +66,19 @@ extension AppCoordinatorTests {
     }
 
     @MainActor
+    func testRailListEditorWaitsForAClipboardEditToEnd() throws {
+        let (model, coordinator) = try untrustedCoordinator()
+        model.editingClipboardEntryID = UUID()
+        for action in [RailListSession.Action.create([]), .edit(.inbox), .delete(.inbox)] {
+            coordinator.presentRailList(action)
+            XCTAssertNil(coordinator.panelDialogs.railList)
+        }
+        model.editingClipboardEntryID = nil
+        coordinator.presentRailList(.create([]))
+        XCTAssertNotNil(coordinator.panelDialogs.railList)
+    }
+
+    @MainActor
     func testGlobalPanelActionsKeepDialogOwnershipAndHideWithoutReopeningParent() async throws {
         let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()
