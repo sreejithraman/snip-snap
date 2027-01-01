@@ -213,7 +213,7 @@ final class SnipCLIApplicationHandler {
         case .showClipboard:
             try requireCLIInteractionAvailable()
             return try await cliApplicationLocked(request) {
-                guard self.model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
+                guard !self.model.isEditingRow else { throw SnipCLIRequestError.editingInProgress }
                 try self.cliShowPanel()
                 self.model.showClipboard()
                 return receipt(self.cliApplicationStatus(), message: "Showing clipboard history.")
@@ -221,17 +221,17 @@ final class SnipCLIApplicationHandler {
         case .closeSearch:
             try requireCLIInteractionAvailable()
             return try await cliApplicationLocked(request) {
-                guard self.model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
+                guard !self.model.isEditingRow else { throw SnipCLIRequestError.editingInProgress }
                 self.model.exitSearch()
                 return receipt(self.cliApplicationStatus(), message: "Closed search.")
             }
         case .selectList(let selector):
             try requireCLIInteractionAvailable()
             return try await cliApplicationLocked(request) {
-                guard self.model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
+                guard !self.model.isEditingRow else { throw SnipCLIRequestError.editingInProgress }
                 let snapshot = try await self.model.session.checkedSnapshot(sortedBy: self.model.sortMode)
                 try self.validateCLIApplicationScope(request)
-                guard self.model.editingID == nil, !self.model.cliDialogIsPresented() else {
+                guard !self.model.isEditingRow, !self.model.cliDialogIsPresented() else {
                     throw SnipCLIRequestError.editingInProgress
                 }
                 let list = try self.model.cliList(selector, in: snapshot.lists)
@@ -308,14 +308,14 @@ final class SnipCLIApplicationHandler {
     }
 
     private func requireCLISettingsAvailable() throws {
-        guard model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
+        guard !model.isEditingRow else { throw SnipCLIRequestError.editingInProgress }
         guard !coordinator.panelDialogs.isPresented else { throw cliApplicationError("Close the current dialog before changing settings.") }
         guard !ShortcutRecordingState.isActive else { throw cliApplicationError("Finish recording the current shortcut first.") }
     }
 
     private func requireCLIInteractionAvailable() throws {
         try requireCLIDialogAvailable()
-        guard model.editingID == nil, !model.cliDialogIsPresented() else {
+        guard !model.isEditingRow, !model.cliDialogIsPresented() else {
             throw SnipCLIRequestError.editingInProgress
         }
     }
@@ -417,7 +417,7 @@ final class SnipCLIApplicationHandler {
             "active-list-id": model.activeListID.uuidString,
             "view": model.isShowingClipboard ? "clipboard" : "snips",
             "search-expanded": String(model.isSearchExpanded),
-            "editing": String(model.editingID != nil),
+            "editing": String(model.isEditingRow),
             "dialog-presented": String(coordinator.panelDialogs.isPresented),
             "accessibility-granted": String(coordinator.accessibilityPermissions.refresh()),
             "screen-recording-granted": String(CGPreflightScreenCaptureAccess()),

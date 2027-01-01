@@ -134,7 +134,8 @@ enum PanelRailFrameUpgrade {
         defaults: UserDefaults = .standard
     ) {
         guard !defaults.bool(forKey: doneKey) else { return }
-        defer { defaults.set(true, forKey: doneKey) }
+        // Marked first: an interruption may leave the panel narrow, but never widens it twice.
+        defaults.set(true, forKey: doneKey)
         guard defaults.double(forKey: prototypeWidthKey) == 0 else { return }
 
         // The panel's own content would stretch a narrow frame before it could be read.

@@ -117,7 +117,7 @@ struct PanelHeaderView: View {
                     searchIcon.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.editingID != nil)
+                .disabled(model.isEditingRow)
                 .padding(.leading, controlSpacing)
                 .help(filteringClipboard ? "Search all lists and Clipboard (⌘F)" : "Focus search")
                 .accessibilityLabel(filteringClipboard ? "Search all lists and Clipboard" : "Focus search")
@@ -129,7 +129,7 @@ struct PanelHeaderView: View {
                     .appFont(.body)
                     .foregroundStyle(SnipSnapColors.textPrimary)
                     .focused($focusedTarget, equals: filteringClipboard ? .clipboard : .search)
-                    .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
+                    .disabled(model.isEditingRow)
                     .accessibilityLabel(filteringClipboard ? "Filter Clipboard" : "Search all lists and Clipboard")
                     .accessibilityIdentifier(filteringClipboard ? "clipboard-filter" : "global-search-field")
                     .id(filteringClipboard)
@@ -153,7 +153,7 @@ struct PanelHeaderView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
+                    .disabled(model.isEditingRow)
                     .padding(.trailing, searchControlInset)
                     .accessibilityLabel(filteringClipboard ? "Clear Clipboard filter" : "Close search")
                     .accessibilityIdentifier(filteringClipboard ? "clipboard-filter-clear" : "global-search-close")
@@ -173,7 +173,7 @@ struct PanelHeaderView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(model.editingID != nil)
+                .disabled(model.isEditingRow)
                 .help("Search all lists and Clipboard")
                 .accessibilityLabel("Search all lists and Clipboard")
                 .accessibilityIdentifier("global-search-expand")

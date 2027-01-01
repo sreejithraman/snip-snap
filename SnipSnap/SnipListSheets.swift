@@ -11,7 +11,7 @@ private struct SnipListIconBrowser: View {
             ListIconSearchField(query: $query)
                 .submitScope()
                 .padding(.bottom, 8)
-            ListIconGrid(selection: $selection, query: query, inlineAccent: accent)
+            ListIconGrid(selection: $selection, query: query, accent: accent)
         }
     }
 }
@@ -93,8 +93,7 @@ struct RailListEditor: View {
                         ScrollView {
                             SnipListColorPicker(
                                 selection: $draft.color,
-                                automatic: session.draft.automaticColor,
-                                showsTitle: false
+                                automatic: session.draft.automaticColor
                             )
                             .padding(.vertical, 8)
                         }

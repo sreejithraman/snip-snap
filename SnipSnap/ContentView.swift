@@ -254,6 +254,7 @@ struct ContentView: View {
             sendDestination = nil
             cacheComposerDraft(for: listID)
         }
+        .onChange(of: selectedPage) { _, page in focusArrivingList(page) }
         .onChange(of: model.composerDraftScope) { _, _ in
             sendDestination = nil
         }
@@ -505,7 +506,7 @@ struct ContentView: View {
                 PanelTrackpadSwipeObserver(
                     canNavigate: {
                         !panelDialogs.isPresented
-                            && model.editingID == nil
+                            && !model.isEditingRow
                             && !model.isSearchExpanded
                             && selectedPreviewURL == nil
                             && !model.lists.isEmpty
@@ -568,6 +569,17 @@ struct ContentView: View {
             && controlActiveState == .key && model.editingID == nil
     }
 
+    /// The page left behind takes its focus with it, so the keyboard would reach nothing.
+    private func focusArrivingList(_ page: PanelTabPage) {
+        guard page != .clipboard else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard page == selectedPage, !panelDialogs.isPresented, !model.isSearchExpanded,
+                  !model.isEditingRow, focusedTarget != .inlineEntry else { return }
+            focusedTarget = .list(.page)
+        }
+    }
+
     private func pickCommandNumber(_ target: CommandNumberTarget) {
         guard coordinator.libraries.model === model else { return }
         // Command-number keys run the main action, as Return does.
@@ -582,7 +594,7 @@ struct ContentView: View {
     }
 
     private func expandSearch() {
-        guard model.editingID == nil else { return }
+        guard !model.isEditingRow else { return }
         if !model.isSearchExpanded {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                 model.enterSearch()
@@ -595,7 +607,7 @@ struct ContentView: View {
     }
 
     private func collapseSearch(focus: PanelFocusTarget? = nil) {
-        guard model.editingID == nil else { return }
+        guard !model.isEditingRow else { return }
         focusedTarget = nil
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.14)) {
             model.exitSearch()
@@ -1161,7 +1173,7 @@ struct ContentView: View {
             return
         }
         guard !panelDialogs.isPresented else { return }
-        guard model.editingID == nil else { return }
+        guard !model.isEditingRow else { return }
         if model.isSearchExpanded {
             collapseSearch()
         } else if model.isShowingClipboard && !model.clipboardFilter.isEmpty {

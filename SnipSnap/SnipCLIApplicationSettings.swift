@@ -8,7 +8,7 @@ enum SnipCLIApplicationSettings {
         updates: UpdateChannelSettings, updatesAvailable: Bool,
         resetUpdateCycle: () -> Void = {}
     ) throws {
-        guard model.editingID == nil else { throw SnipCLIRequestError.editingInProgress }
+        guard !model.isEditingRow else { throw SnipCLIRequestError.editingInProgress }
         guard key.accepts(value) else { throw SnipLibraryError.invalidCommand }
         switch key {
         case .appearance: model.setAppearance(AppAppearance(rawValue: value)!)

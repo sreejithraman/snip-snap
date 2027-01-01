@@ -327,18 +327,162 @@ extension PanelTests {
         fixture.panel.sendEvent(down)
     }
 
+    /// Clicks an item on the rail, counting down from Clipboard, which is level with the top of the page.
+    @MainActor
+    private func clickRail(item: Int, in fixture: HostedPanelFixture) throws {
+        let header = PanelControlMetrics.floatingRowHeight + SnipSnapSpacing.relatedContent
+        try clickPanel(at: NSPoint(
+            x: AppWindowDefaults.effectGutter + PanelRailMetrics.width / 2,
+            y: fixture.panel.frame.height - AppWindowDefaults.effectGutter - header
+                - PanelRailMetrics.itemHeight * (CGFloat(item) + 0.5)
+        ), in: fixture)
+    }
+
+    @MainActor
+    func testLeavingTheClipboardFilterGivesTheListKeyboardFocus() async throws {
+        let snip = Snip(content: "Call the venue", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
+        defer { fixture.close() }
+        // The rail clicks a button; a swipe selects the page directly.
+        for byRail in [true, false] {
+            fixture.model.showClipboard()
+            _ = try await clipboardEditor(in: fixture)
+            if byRail {
+                try clickRail(item: 1, in: fixture)
+            } else {
+                PanelTabPage.list(SnipList.inboxID).select(in: fixture.model)
+            }
+            try await settle("Inbox to open") {
+                !fixture.model.isShowingClipboard && fixture.panel.listKeyTarget != nil
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            try await assertListHasFocus(in: fixture, listing: snip)
+        }
+    }
+
+    @MainActor
+    func testChangingListsLeavesFocusInAnOpenListEditor() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let created = await fixture.model.createList(name: "Work", systemImage: "briefcase")
+        XCTAssertTrue(created)
+        func focusedPlaceholder() -> String? {
+            ((fixture.panel.firstResponder as? NSTextView)?.delegate as? NSTextField)?.placeholderString
+        }
+        fixture.coordinator.presentRailList(.create([]))
+        try await settle("the list name to take focus") { focusedPlaceholder() == "List name" }
+        fixture.model.selectList(.inbox)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(fixture.model.activeListID, SnipList.inboxID)
+        XCTAssertEqual(focusedPlaceholder(), "List name")
+    }
+
+    /// Offers a press to the page's click-away recognizer and, if it accepts, finishes the click.
+    /// Returns whether the page accepted the press.
+    /// AppKit doesn't complete a synthetic click's gestures in the background test host.
+    @MainActor
+    private func clickBlank(at point: NSPoint, in fixture: HostedPanelFixture) throws -> Bool {
+        let recognizer = try XCTUnwrap(
+            fixture.hostingView.gestureRecognizers.first { $0.delegate is PanelCardInteractionController }
+        )
+        let controller = try XCTUnwrap(recognizer.delegate as? PanelCardInteractionController)
+        let press = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: fixture.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        guard controller.gestureRecognizer(recognizer, shouldAttemptToRecognizeWith: press) else { return false }
+        controller.clearSelectionIfClickAway(atWindowPoint: point)
+        return true
+    }
+
+    @MainActor
+    func testClickingBehindTheDeletePromptKeepsTheSelection() async throws {
+        let snip = Snip(content: "Call the venue", origin: .quickEntry)
+        let fixture = try await makeHostedPanel(snips: [snip], searchQuery: nil)
+        defer { fixture.close() }
+        let created = await fixture.model.createList(name: "Work", systemImage: "briefcase")
+        XCTAssertTrue(created)
+        let work = try XCTUnwrap(fixture.model.lists.last)
+        fixture.model.selectList(.inbox)
+        try await settle("Inbox to open") { fixture.panel.listKeyTarget != nil }
+        fixture.model.selection = [snip.id]
+        fixture.coordinator.presentRailList(.delete(work))
+        let session = try XCTUnwrap(fixture.coordinator.panelDialogs.railList)
+        try await Task.sleep(for: .milliseconds(250))
+
+        // Blank space near the bottom of the page, below the prompt.
+        let blank = NSPoint(x: fixture.panel.frame.width - 80, y: AppWindowDefaults.effectGutter + 70)
+        XCTAssertFalse(try clickBlank(at: blank, in: fixture), "The prompt covers the page")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.model.selection, [snip.id])
+        fixture.coordinator.dismissRailList(session)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(fixture.model.selection, [snip.id], "Cancel keeps the selection")
+
+        XCTAssertTrue(try clickBlank(at: blank, in: fixture), "The page takes clicks again")
+    }
+
+    @MainActor
+    func testAClipboardEditKeepsItsPageAndText() async throws {
+        let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
+        defer { fixture.close() }
+        let model = fixture.model
+        let history = model.clipboardHistory
+        let entry = ClipboardEntry(items: [ClipboardEntry.textPayload("mint tea")])
+        XCTAssertTrue(history.restore(entry))
+        model.showClipboard()
+        _ = try await clipboardEditor(in: fixture)
+        XCTAssertTrue(fixture.panel.performKeyEquivalent(
+            with: try panelKeyEvent("e", keyCode: 14, modifiers: .command, in: fixture)
+        ))
+        replaceText(in: try await inlineEditor(placeholder: "Clipboard text", in: fixture), with: "mint basil")
+        try await Task.sleep(for: .milliseconds(50))
+
+        let attempts: [(String, () throws -> Void)] = [
+            ("rail", { try self.clickRail(item: 1, in: fixture) }),
+            ("hover-open", { model.selectList(.inbox, preservingSelection: true) }),
+            ("swipe", { PanelTabPage.list(SnipList.inboxID).select(in: model) }),
+            ("search", { model.enterSearch() }),
+            ("search text", { model.query = "mint" }),
+            ("search shortcut", { fixture.coordinator.focusPanelSearch() }),
+            ("search request", { fixture.coordinator.panelFocusRequests.send(.search) }),
+            ("composer request", { fixture.coordinator.panelFocusRequests.send(.inlineEntry) }),
+            ("Clipboard shortcut", { fixture.coordinator.toggleClipboard() }),
+            ("hide and show", {
+                fixture.coordinator.togglePanel()
+                fixture.coordinator.togglePanel()
+            }),
+        ]
+        for (name, attempt) in attempts {
+            try attempt()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(model.editingClipboardEntryID, entry.id, name)
+            XCTAssertTrue(model.isShowingClipboard, name)
+            XCTAssertFalse(model.isSearchExpanded, name)
+            XCTAssertTrue(fixture.panel.isVisible, name)
+            XCTAssertEqual(
+                findTextField(in: fixture.hostingView, placeholder: "Clipboard text")?.stringValue, "mint basil", name
+            )
+        }
+        XCTAssertFalse(model.canLeaveLibrary, "An account switch would drop the text")
+        XCTAssertThrowsError(try model.beginCLIScopeChange())
+
+        fixture.panel.makeFirstResponder(findTextField(in: fixture.hostingView, placeholder: "Clipboard text"))
+        fixture.panel.sendEvent(try panelKeyEvent(.return, keyCode: 36, modifiers: [], in: fixture))
+        try await settle("the edit saves") { history.entry(id: entry.id)?.text == "mint basil" }
+        try await settle("the edit ends") { model.editingClipboardEntryID == nil }
+        XCTAssertTrue(model.canLeaveLibrary)
+        model.selectList(.inbox)
+        XCTAssertFalse(model.isShowingClipboard, "Lists open again once the edit ends")
+        await history.flushPersistence()
+    }
+
     @MainActor
     func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
         // The rail button can take focus during mouse tracking. Selecting the model directly misses it.
-        // Clipboard is the first item, level with the top of the page.
-        let header = PanelControlMetrics.floatingRowHeight + SnipSnapSpacing.relatedContent
-        let center = NSPoint(
-            x: AppWindowDefaults.effectGutter + PanelRailMetrics.width / 2,
-            y: fixture.panel.frame.height - AppWindowDefaults.effectGutter - header - PanelRailMetrics.itemHeight / 2
-        )
-        try clickPanel(at: center, in: fixture)
+        try clickRail(item: 0, in: fixture)
         try await Task.sleep(for: .milliseconds(70))
         XCTAssertTrue(fixture.model.isShowingClipboard)
         for (key, code) in zip("mint", [UInt16(46), 34, 45, 17]) {

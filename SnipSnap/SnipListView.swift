@@ -241,21 +241,6 @@ struct SnipListView: View {
             model.reconcileSelection()
             updateCommandNumbers(snapshot)
         }
-        .onChange(of: isInteractive) { _, isInteractive in
-            guard isInteractive else { return }
-            model.reconcileSelection()
-            updateCommandNumbers(snapshot)
-            Task { @MainActor in
-                await Task.yield()
-                if scope == .page, !model.isShowingClipboard,
-                   !model.isSearchExpanded,
-                   model.activeListID == displayedListID,
-                   model.editingID == nil,
-                   focusedTarget != .inlineEntry {
-                    focusedTarget = .list(scope)
-                }
-            }
-        }
         .onChange(of: snapshot.orderedVisibleIDs) { _, _ in
             guard isInteractive else { return }
             updateCommandNumbers(snapshot)

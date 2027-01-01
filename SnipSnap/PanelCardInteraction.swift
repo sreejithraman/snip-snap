@@ -23,6 +23,8 @@ final class PanelCardInteractionController: NSObject, ObservableObject, NSGestur
     private weak var selectionArea: NSView?
     private var regions: [UUID: Region] = [:]
     private var onClickAway: () -> Void = {}
+    /// AppKit recognizers ignore SwiftUI's disabled state, such as behind the rail's delete prompt.
+    private var isEnabled = true
 
     private lazy var primaryClickRecognizer: NSClickGestureRecognizer = {
         let recognizer = NSClickGestureRecognizer(
@@ -46,7 +48,8 @@ final class PanelCardInteractionController: NSObject, ObservableObject, NSGestur
         hostView.addGestureRecognizer(primaryClickRecognizer)
     }
 
-    func configure(onClickAway: @escaping () -> Void) {
+    func configure(isEnabled: Bool = true, onClickAway: @escaping () -> Void) {
+        self.isEnabled = isEnabled
         self.onClickAway = onClickAway
     }
 
@@ -99,7 +102,8 @@ final class PanelCardInteractionController: NSObject, ObservableObject, NSGestur
         _ gestureRecognizer: NSGestureRecognizer,
         shouldAttemptToRecognizeWith event: NSEvent
     ) -> Bool {
-        Self.isPrimaryClick(event: event)
+        // Checked at the press, so a click that closes the prompt doesn't count either.
+        isEnabled && Self.isPrimaryClick(event: event)
     }
 
     static func isContextClick(
@@ -168,12 +172,13 @@ struct PanelCardInteractionHost: NSViewRepresentable {
     func makeNSView(context: Context) -> PanelCardInteractionHostView {
         PanelCardInteractionHostView(
             controller: controller,
+            isEnabled: context.environment.isEnabled,
             onClickAway: onClickAway
         )
     }
 
     func updateNSView(_ nsView: PanelCardInteractionHostView, context: Context) {
-        nsView.configure(onClickAway: onClickAway)
+        nsView.configure(isEnabled: context.environment.isEnabled, onClickAway: onClickAway)
     }
 
     static func dismantleNSView(_ nsView: PanelCardInteractionHostView, coordinator: ()) {
@@ -187,11 +192,12 @@ final class PanelCardInteractionHostView: NSView {
 
     init(
         controller: PanelCardInteractionController,
+        isEnabled: Bool = true,
         onClickAway: @escaping () -> Void
     ) {
         self.controller = controller
         super.init(frame: .zero)
-        configure(onClickAway: onClickAway)
+        configure(isEnabled: isEnabled, onClickAway: onClickAway)
         setAccessibilityElement(false)
     }
 
@@ -209,8 +215,8 @@ final class PanelCardInteractionHostView: NSView {
         nil
     }
 
-    func configure(onClickAway: @escaping () -> Void) {
-        controller.configure(onClickAway: onClickAway)
+    func configure(isEnabled: Bool = true, onClickAway: @escaping () -> Void) {
+        controller.configure(isEnabled: isEnabled, onClickAway: onClickAway)
     }
 
     func detach() {

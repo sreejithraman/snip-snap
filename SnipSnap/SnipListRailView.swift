@@ -33,32 +33,37 @@ struct SnipListRailView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) { railItems }
-                        .scrollIndicators(.hidden)
-                        .scrollPosition($railScrollPosition)
-                        .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
-                            PanelRailScroll(
-                                offset: geometry.contentOffset.y,
-                                maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
-                                viewportHeight: geometry.containerSize.height
-                            )
-                        } action: { _, scroll in
-                            railScroll = scroll
-                            reorder?.scrollOffset = scroll.offset
-                        }
-                        .onAppear { scrollSelectedTab(using: proxy) }
-                        .onDisappear { railScroll = PanelRailScroll() }
-                        .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
-                        // A reorder keeps the count, so the rail stays where the list was dropped.
-                        .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
-                        // The rail can resize as the editor opens, which would cut off the list it shows.
-                        .onChange(of: railScroll.viewportHeight) { _, _ in
-                            if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
-                        }
-                }
-                railNewListButton
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) { railItems }
+                    .scrollIndicators(.hidden)
+                    .scrollPosition($railScrollPosition)
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
+                        railNewListButton
+                            // Without its own destination, a drop here would reach the list behind it.
+                            .dropDestination(for: PanelDropPayload.self) { _, _ in }
+                            .dropConfiguration { _ in DropConfiguration(operation: .forbidden) }
+                    }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
+                        PanelRailScroll(
+                            offset: geometry.contentOffset.y,
+                            // The container leaves out the button's row.
+                            maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
+                            viewportHeight: geometry.containerSize.height
+                        )
+                    } action: { _, scroll in
+                        railScroll = scroll
+                        reorder?.scrollOffset = scroll.offset
+                    }
+                    .onAppear { scrollSelectedTab(using: proxy) }
+                    .onDisappear { railScroll = PanelRailScroll() }
+                    .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
+                    // A reorder keeps the count, so the rail stays where the list was dropped.
+                    .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+                    // The rail can resize as the editor opens, which would cut off the list it shows.
+                    .onChange(of: railScroll.viewportHeight) { _, _ in
+                        if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
+                    }
             }
         }
         .frame(width: PanelRailMetrics.width)
@@ -123,7 +128,7 @@ struct SnipListRailView: View {
         }
         .background {
             PanelRailPointerReader { y in
-                let index = y.map { Int($0 / PanelRailMetrics.itemHeight) }
+                let index = y.flatMap { railScroll.isCovered(at: $0) ? nil : Int($0 / PanelRailMetrics.itemHeight) }
                 let tab = index.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
                 if hoveredTab != tab { hoveredTab = tab }
             }
@@ -176,7 +181,7 @@ struct SnipListRailView: View {
     }
 
     private func canReorder(_ tab: TabSelection) -> Bool {
-        guard let id = tab.listID, model.editingID == nil else { return false }
+        guard let id = tab.listID, !model.isEditingRow else { return false }
         let ids = movableIDs
         return ids.count > 1 && ids.contains(id)
     }
@@ -251,6 +256,9 @@ struct SnipListRailView: View {
     private func saveOrder(_ order: [UUID], moving id: UUID) {
         guard order != movableIDs, let index = order.firstIndex(of: id) else { return }
         pendingOrder = order
+        let top = CGFloat(tabs.count - order.count + index) * PanelRailMetrics.itemHeight
+        let offset = railScroll.offset(revealing: top)
+        if offset != railScroll.offset { railScrollPosition.scrollTo(y: offset) }
         let next = order.indices.contains(index + 1) ? order[index + 1] : nil
         Task { @MainActor in
             _ = await model.moveList(id: id, before: next)
@@ -308,7 +316,7 @@ struct SnipListRailView: View {
         .id(tab)
         .accessibilityLabel(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(model.editingID != nil)
+        .disabled(model.isEditingRow)
         .contextMenu {
             if case .list(let listID) = tab,
                listID != SnipList.inboxID,
@@ -385,7 +393,7 @@ struct SnipListRailView: View {
     private func scheduleHoverOpen(for tab: TabSelection) {
         cancelHoverOpen()
         // Opening a list closes Search and removes the row being dragged.
-        guard !model.isSearchExpanded else { return }
+        guard !model.isSearchExpanded, !model.isEditingRow else { return }
         hoverOpenTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .milliseconds(650))

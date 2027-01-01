@@ -66,6 +66,7 @@ struct PanelRailScroll: Equatable {
 
     var offset: CGFloat = 0
     var maximumOffset: CGFloat = 0
+    /// The height where lists show clear of the New List button.
     var viewportHeight: CGFloat = 0
 
     func direction(at y: CGFloat) -> Int {
@@ -83,6 +84,17 @@ struct PanelRailScroll: Equatable {
 
     func offset(steppedIn direction: Int) -> CGFloat {
         min(max(offset + CGFloat(direction) * Self.step, 0), maximumOffset)
+    }
+
+    /// The nearest offset that shows the whole list at `top`, measured from the first item.
+    func offset(revealing top: CGFloat) -> CGFloat {
+        let lowest = top + PanelRailMetrics.itemHeight - viewportHeight
+        return min(max(min(max(offset, lowest), top), 0), maximumOffset)
+    }
+
+    /// Whether the New List button covers this distance from the first item.
+    func isCovered(at y: CGFloat) -> Bool {
+        maximumOffset > 0 && y - offset >= viewportHeight
     }
 }
 

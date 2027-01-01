@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
             return query
         }
         set {
-            guard editingID == nil || newValue == query else { return }
+            guard !isEditingRow || newValue == query else { return }
             switch searchMode {
             case .open:
                 searchMode = .open(query: newValue)
@@ -280,7 +280,7 @@ final class AppModel: ObservableObject {
     private var pendingLibraryWork = 0
 
     var canLeaveLibrary: Bool {
-        editingID == nil && pendingEditOpening == nil && pendingImportPreview == nil
+        !isEditingRow && pendingEditOpening == nil && pendingImportPreview == nil
             && !isCLIInteractionReserved && !cliDialogIsPresented()
             && clipboardWrites.pendingTask == nil && pendingLibraryWork == 0
     }
@@ -302,7 +302,7 @@ final class AppModel: ObservableObject {
 
     func beginCLIScopeChange() throws {
         guard !isCLIInteractionReserved else { throw SnipLibraryError.modeTransitionInProgress }
-        guard editingID == nil, !cliDialogIsPresented() else {
+        guard !isEditingRow, !cliDialogIsPresented() else {
             throw SnipCLIRequestError.editingInProgress
         }
         cliScopeChangeInProgress = true
@@ -319,13 +319,13 @@ final class AppModel: ObservableObject {
     func endCLIMutation() { cliMutationInProgress = false }
 
     func enterSearch() {
-        guard editingID == nil, searchMode == .closed else { return }
+        guard !isEditingRow, searchMode == .closed else { return }
         selection = []
         searchMode = .open(query: "")
     }
 
     func exitSearch() {
-        guard editingID == nil, searchMode != .closed else { return }
+        guard !isEditingRow, searchMode != .closed else { return }
         selection = []
         searchMode = .closed
     }
@@ -1030,7 +1030,7 @@ final class AppModel: ObservableObject {
     /// Changes the page without closing search, so a search selection moved
     /// to a new list stays on its results.
     private func showListPage(_ list: SnipList, preservingSelection: Bool) {
-        guard editingID == nil else { return }
+        guard !isEditingRow else { return }
         activeListID = list.id
         defaults.set(list.id.uuidString, forKey: Self.activeListDefaultsKey)
         isShowingClipboard = false
@@ -1038,7 +1038,7 @@ final class AppModel: ObservableObject {
     }
 
     func showClipboard() {
-        guard editingID == nil else { return }
+        guard !isEditingRow else { return }
         exitSearch()
         clipboardFilter = ""
         isShowingClipboard = true

@@ -103,19 +103,19 @@ final class SnipCLIApplicationNavigationTests: StoreBackedTestCase {
     }
 
     @MainActor
-    func testNavigationRefusesAnOpenFormAndPreservesSearch() async throws {
+    func testNavigationRefusesAnOpenDialogAndPreservesSearch() async throws {
         let fixture = await makeFixture()
         defer { fixture.coordinator.hidePanel(restoringPreviousApplication: false) }
         _ = try await handle(.search(query: "global match"), fixture)
-        fixture.coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Edit List", onDismiss: {}) {
-            Text("Unsaved list name")
+        fixture.coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Dialog", onDismiss: {}) {
+            Text("Dialog")
         }
         XCTAssertTrue(fixture.model.cliDialogIsPresented())
 
         for action in navigationActions {
             do {
                 _ = try await handle(action, fixture)
-                XCTFail("Navigation must preserve the open form: \(action)")
+                XCTFail("Navigation must preserve the open dialog: \(action)")
             } catch SnipCLIRequestError.editingInProgress {}
             XCTAssertTrue(fixture.model.cliDialogIsPresented())
             XCTAssertEqual(fixture.model.activeListID, SnipList.inboxID)
@@ -123,6 +123,52 @@ final class SnipCLIApplicationNavigationTests: StoreBackedTestCase {
             XCTAssertTrue(fixture.model.isSearchExpanded)
             XCTAssertEqual(fixture.model.query, "global match")
         }
+    }
+
+    @MainActor
+    func testNavigationRefusesAnOpenListEditorAndPreservesItsDraft() async throws {
+        let fixture = await makeFixture()
+        defer { fixture.coordinator.hidePanel(restoringPreviousApplication: false) }
+        _ = try await handle(.search(query: "global match"), fixture)
+        fixture.coordinator.presentRailList(.edit(fixture.destination))
+        let session = try XCTUnwrap(fixture.coordinator.panelDialogs.railList)
+        session.draft.name = "Unsaved list name"
+
+        for action in navigationActions + [.search(query: "other")] {
+            do {
+                _ = try await handle(action, fixture)
+                XCTFail("Navigation must preserve the open list editor: \(action)")
+            } catch SnipCLIRequestError.editingInProgress {}
+            XCTAssertTrue(fixture.coordinator.panelDialogs.railList === session)
+            XCTAssertEqual(session.draft.name, "Unsaved list name")
+            XCTAssertEqual(fixture.model.activeListID, SnipList.inboxID)
+            XCTAssertFalse(fixture.model.isShowingClipboard)
+            XCTAssertTrue(fixture.model.isSearchExpanded)
+            XCTAssertEqual(fixture.model.query, "global match")
+        }
+    }
+
+    @MainActor
+    func testNavigationRefusesAnOpenClipboardEdit() async throws {
+        let fixture = await makeFixture()
+        defer { fixture.coordinator.hidePanel(restoringPreviousApplication: false) }
+        _ = try await handle(.showClipboard, fixture)
+        let edited = UUID()
+        fixture.model.editingClipboardEntryID = edited
+
+        for action in navigationActions + [.search(query: "other"), .hide] {
+            do {
+                _ = try await handle(action, fixture)
+                XCTFail("Navigation must preserve the open Clipboard edit: \(action)")
+            } catch SnipCLIRequestError.editingInProgress {}
+            XCTAssertEqual(fixture.model.editingClipboardEntryID, edited)
+            XCTAssertTrue(fixture.model.isShowingClipboard)
+            XCTAssertFalse(fixture.model.isSearchExpanded)
+            XCTAssertTrue(fixture.panel.isVisible)
+        }
+        let status = try await handle(.status, fixture)
+        guard case .application(let result) = status.extendedResult else { return XCTFail("Expected a status") }
+        XCTAssertEqual(result.values["editing"], "true")
     }
 
     @MainActor

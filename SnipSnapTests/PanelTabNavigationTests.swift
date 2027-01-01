@@ -41,6 +41,30 @@ extension PanelTests {
         XCTAssertEqual(PanelRailScroll().visibleTravel(500, from: 80), 500)
     }
 
+    func testRailTreatsTheNewListButtonAsItsBottomEdge() {
+        // Ten lists in a 240-point rail, where the button covers the last 40 points.
+        let scroll = PanelRailScroll(offset: 0, maximumOffset: 200, viewportHeight: 200)
+        XCTAssertEqual(scroll.direction(at: 170), 0)
+        XCTAssertEqual(scroll.direction(at: 180), 1, "Scrolls just above the button")
+        XCTAssertEqual(scroll.direction(at: 230), 1, "Scrolls over the button")
+        XCTAssertEqual(scroll.visibleTravel(500, from: 80), 80, "A dragged list stops above the button")
+
+        XCTAssertFalse(scroll.isCovered(at: 199))
+        XCTAssertTrue(scroll.isCovered(at: 200))
+        var scrolled = scroll
+        scrolled.offset = 200
+        XCTAssertFalse(scrolled.isCovered(at: 399), "The last list scrolls clear of the button")
+        XCTAssertFalse(PanelRailScroll().isCovered(at: 500), "Nothing is covered on a rail that fits")
+    }
+
+    func testRailRevealsADroppedListWithTheLeastScrolling() {
+        let scroll = PanelRailScroll(offset: 50, maximumOffset: 200, viewportHeight: 200)
+        XCTAssertEqual(scroll.offset(revealing: 120), 50, "Already clear")
+        XCTAssertEqual(scroll.offset(revealing: 240), 80, "Partly behind the button")
+        XCTAssertEqual(scroll.offset(revealing: 40), 40, "Partly above the rail")
+        XCTAssertEqual(scroll.offset(revealing: 360), 200, "The last list")
+    }
+
     func testRailArrangementKeepsInboxInPlace() {
         let first = SnipList(id: UUID(), name: "First", systemImage: "folder", position: 1)
         let second = SnipList(id: UUID(), name: "Second", systemImage: "folder", position: 2)
@@ -245,21 +269,48 @@ extension PanelTests {
     }
 
     @MainActor
-    func testTabPagerReplacesARemovedPage() async throws {
+    func testTabPagerReplacesTheActiveListWhenItIsDeleted() async throws {
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)
+        let model = AppModel(
+            library: InMemorySnipLibrary(snips: [], lists: [.inbox, work]), defaults: isolatedDefaults()
+        )
+        await model.waitForInitialLoad()
+        model.selectList(work)
         let probe = PanelPagerProbe()
-        let host = NSHostingView(rootView: PanelPagerTestView(probe: probe))
+        let host = NSHostingView(rootView: ActiveListPagerTestView(model: model, probe: probe))
         host.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
         let window = NSWindow(contentRect: host.frame, styleMask: [], backing: .buffered, defer: false)
         window.contentView = host
         processLifetimePanelSearchWindows.append(window)
-        let mounted = await layOut(host) { probe.picker.target(forNumber: 1) != nil }
+        let mounted = await layOut(host) { probe.interactions == [.list(work.id): true] }
         XCTAssertTrue(mounted)
 
-        probe.selection = .list(SnipList.inboxID)
+        await model.deleteList(work)
+        XCTAssertFalse(model.lists.contains { $0.id == work.id })
         let settled = await layOut(host) { probe.interactions == [.list(SnipList.inboxID): true] }
 
         XCTAssertTrue(settled)
-        XCTAssertEqual(probe.picker.target(forNumber: 1), .snip(probe.snipID))
+        XCTAssertEqual(probe.picker.target(forNumber: 1), .snip(SnipList.inboxID))
+    }
+}
+
+/// Follows the model's active list, as the panel does.
+private struct ActiveListPagerTestView: View {
+    @ObservedObject var model: AppModel
+    let probe: PanelPagerProbe
+
+    var body: some View {
+        PanelTabPager(
+            selectedPage: model.isShowingClipboard ? .clipboard : .list(model.activeListID),
+            onSelectionChange: { probe.picker.setOrderedTargets([]) }
+        ) { identity, interactive in
+            Color.clear
+                .onChange(of: interactive, initial: true) { _, value in
+                    probe.interactions[identity] = value
+                    if value, let id = identity.listID { probe.picker.setOrderedTargets([.snip(id)]) }
+                }
+                .onDisappear { probe.interactions[identity] = nil }
+        }
     }
 }
 
