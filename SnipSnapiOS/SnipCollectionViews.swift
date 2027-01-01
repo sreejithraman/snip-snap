@@ -90,7 +90,7 @@ struct SnipCollectionView: View {
         }
         .disabled(model.isPerformingGatheredAction)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isSelecting && isActivePage && !model.isSearchPresented {
+            if isSelecting && isActivePage && !model.isSearchPresented && !showsListEditor {
                 gatheredSnipsDock
             }
         }

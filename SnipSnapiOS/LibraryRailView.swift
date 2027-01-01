@@ -400,7 +400,7 @@ struct LibraryRailView: View {
             edit: { model.editListInline(id: list.id) },
             delete: { Task { await deleteList(list.id) } }
         )
-        if list.id == SnipList.inboxID || isPageChangeBlocked || savingOrder {
+        if list.id == SnipList.inboxID || isReorderBlocked || savingOrder {
             row
         } else {
             let lists = model.lists
@@ -423,7 +423,7 @@ struct LibraryRailView: View {
     }
 
     private func moveList(_ source: UUID, onto target: UUID) {
-        guard !savingOrder, !isPageChangeBlocked,
+        guard !savingOrder, !isReorderBlocked,
               let move = RailListMove(from: source, onto: target, in: model.lists.map(\.id)) else { return }
         dropTarget = nil
         savingOrder = true
@@ -435,8 +435,17 @@ struct LibraryRailView: View {
 
     /// A sheet, menu, search, or list edit owns the moment; switching pages under it would abandon that work.
     private var isPageChangeBlocked: Bool {
+        isLibraryCovered || model.editingListID != nil
+    }
+
+    /// Order is separate from a list's draft, so an edit left on another page doesn't hold it up.
+    private var isReorderBlocked: Bool {
+        isLibraryCovered || (model.editingListID != nil && model.editingListID == model.selectedPage.listID)
+    }
+
+    private var isLibraryCovered: Bool {
         sheet != nil || glassMenuPresentation?.isPresented == true || model.newListMoveRequest != nil
-            || model.isSearchPresented || model.editingListID != nil
+            || model.isSearchPresented
     }
 
     private var isResizeBlocked: Bool {

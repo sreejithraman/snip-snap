@@ -948,7 +948,8 @@ struct ContentView: View {
             lineSpacing: PanelComposerMetrics.textLineSpacing,
             isFocused: isInteractive && focusedTarget == .inlineEntry,
             isAcceptingKeyboardInput: isInteractive && sendDestination?.sourceID == nil,
-            attachesDroppedFiles: true,
+            // The panel gives files to an open snip edit, so the composer can't claim them then.
+            attachesDroppedFiles: model.editingID == nil,
             onFocusChange: { isFocused in
                 guard isInteractive, selectedPage == .list(listID) else { return }
                 if isFocused {
