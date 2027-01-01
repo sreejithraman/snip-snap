@@ -57,6 +57,27 @@ extension PanelTests {
         XCTAssertFalse(PanelRailScroll().isCovered(at: 500), "Nothing is covered on a rail that fits")
     }
 
+    func testRailDragStartingAtAnEdgeScrollsOnlyOnPurpose() {
+        let id = UUID()
+        let start = PanelRailReorder(id: id, order: [id, UUID()], startScrollOffset: 0)
+        var nudged = start
+        nudged.movePointer(to: 182, translation: -8, edge: 1)
+        nudged.movePointer(to: 196, translation: 6, edge: 1)
+        XCTAssertFalse(nudged.canScroll, "A nudge in place")
+
+        var towardEdge = start
+        towardEdge.movePointer(to: 202, translation: 12, edge: 1)
+        XCTAssertTrue(towardEdge.canScroll)
+        var towardTop = start
+        towardTop.movePointer(to: 8, translation: -12, edge: -1)
+        XCTAssertTrue(towardTop.canScroll)
+
+        var leftAndReturned = start
+        leftAndReturned.movePointer(to: 150, translation: -40, edge: 0)
+        leftAndReturned.movePointer(to: 188, translation: -2, edge: 1)
+        XCTAssertTrue(leftAndReturned.canScroll)
+    }
+
     func testRailRevealsADroppedListWithTheLeastScrolling() {
         let scroll = PanelRailScroll(offset: 50, maximumOffset: 200, viewportHeight: 200)
         XCTAssertEqual(scroll.offset(revealing: 120), 50, "Already clear")

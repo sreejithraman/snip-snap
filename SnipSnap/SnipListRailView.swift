@@ -77,7 +77,7 @@ struct SnipListRailView: View {
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         .coordinateSpace(.named(Self.railSpace))
         .task(id: hoveredTab) { await updateNamedTab() }
-        .task(id: reorder.map { railScroll.direction(at: $0.pointerY) } ?? 0) { await scrollWhileReordering() }
+        .task(id: reorder.map(scrollDirection) ?? 0) { await scrollWhileReordering() }
         .task(id: reorder?.id) { await cancelReorderOnEscape() }
         .onChange(of: isReordering) { _, isReordering in
             // The system can take a drag away without ending it.
@@ -212,7 +212,10 @@ struct SnipListRailView: View {
                 .onChanged { value in
                     guard !reorderWasCancelled, pendingOrder == nil, let id = tab.listID else { return }
                     if reorder == nil { beginReorder(id) }
-                    reorder?.pointerY = value.location.y
+                    reorder?.movePointer(
+                        to: value.location.y, translation: value.translation.height,
+                        edge: railScroll.direction(at: value.location.y)
+                    )
                     if let reorder, let index = tabs.firstIndex(of: tab) {
                         let top = CGFloat(index) * PanelRailMetrics.itemHeight - reorder.startScrollOffset
                         self.reorder?.pointerTravel = railScroll.visibleTravel(value.translation.height, from: top)
@@ -279,9 +282,13 @@ struct SnipListRailView: View {
         }
     }
 
+    private func scrollDirection(for reorder: PanelRailReorder) -> Int {
+        reorder.canScroll ? railScroll.direction(at: reorder.pointerY) : 0
+    }
+
     private func scrollWhileReordering() async {
         while !Task.isCancelled, let reorder {
-            let direction = railScroll.direction(at: reorder.pointerY)
+            let direction = scrollDirection(for: reorder)
             let offset = railScroll.offset(steppedIn: direction)
             guard direction != 0, offset != railScroll.offset else { return }
             railScrollPosition.scrollTo(y: offset)

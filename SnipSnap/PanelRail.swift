@@ -15,9 +15,18 @@ struct PanelRailReorder: Equatable {
     let id: UUID
     let order: [UUID]
     let startScrollOffset: CGFloat
-    var pointerY: CGFloat = 0
+    static let scrollStartDistance: CGFloat = 12
+    private(set) var pointerY: CGFloat = 0
+    /// Whether this drag may scroll the rail. A list can start at an edge, where a nudge shouldn't.
+    private(set) var canScroll = false
     var pointerTravel: CGFloat = 0
     var scrollOffset: CGFloat = 0
+
+    /// Scrolling waits until the pointer leaves the edge it started at or clearly heads for it.
+    mutating func movePointer(to y: CGFloat, translation: CGFloat, edge: Int) {
+        pointerY = y
+        if edge == 0 || CGFloat(edge) * translation >= Self.scrollStartDistance { canScroll = true }
+    }
 
     private var source: Int { order.firstIndex(of: id) ?? 0 }
 
