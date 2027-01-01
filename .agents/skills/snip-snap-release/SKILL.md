@@ -26,16 +26,16 @@ Select the path requested by the user. Investigating an alert authorizes inspect
 
 ## Recover a failed delivery
 
-1. Read the failed run and job logs with `gh run view RUN_ID --log-failed`. Record which steps succeeded, the tested commit, version, build, and retained artifacts. An overall failure may still include a successful TestFlight upload. If a Mac job never got a machine, use [Deliver the iOS beta locally](#deliver-the-ios-beta-locally) instead.
+1. Read the failed run and job logs with `gh run view RUN_ID --log-failed`. Record which steps succeeded, the tested commit, version, build, and retained artifacts. An overall failure may still include a successful TestFlight upload. If the candidate's Mac jobs or the TestFlight upload never got a machine, use [Deliver the iOS beta locally](#deliver-the-ios-beta-locally) instead.
 2. If the failure says the version must be newer than an existing stable tag, prepare the next version through the beta path. Merge the change within authorization and follow the new delivery. Rerunning the old delivery uses its old commit and version, so it cannot repair this failure.
 3. For a resumable publishing failure, verify the retained files and release evidence match the original commit, version, build, checksums, and published notes. Then use `gh run rerun RUN_ID --failed` within authorization to retry failed jobs. A rerun keeps its build number. Successful uploads and published files must be reused unchanged.
 4. If files or notes differ, or the required original artifacts are unavailable, stop that retry and explain what is missing. Prepare a fresh tested candidate when a new delivery is needed; never replace a published asset, tag, or build number with different content.
 
 ## Deliver the iOS beta locally
 
-For a Beta candidate or delivery run whose Mac jobs never got a machine. Only the repository owner's Mac with the signing setup can do this. Read [the setup](../../../docs/testflight-setup.md#when-github-has-no-mac-for-the-ios-beta) first.
+For a Beta candidate whose Mac jobs never got a machine, or a delivery whose TestFlight upload never did. Only the repository owner's Mac with the signing setup can do this. Read [the setup](../../../docs/testflight-setup.md#when-github-has-no-mac-for-the-ios-beta) first.
 
-1. Run `scripts/local-testflight.rb`, which uploads nothing. It runs whatever GitHub couldn't, signs the build and prints its number. If tests are left to run, allow about 20 minutes, and pass a leased simulator with `--simulator UDID` on a Mac that shares its simulators. If it refuses, GitHub can still deliver, a job really failed, or something is missing: report its reason and don't work around it.
-2. Ask the user before uploading, unless they already asked for this beta to reach testers. Say that the upload uses up the build number and commit even if it fails, and that GitHub then ships no Mac beta of that commit either.
-3. Run `scripts/local-testflight.rb --upload BUILD` with the printed number. It repeats the checks, and needs the real `SNIP_SNAP_CI_WEB_API_TOKEN`; step 1 accepts any value.
+1. Run `scripts/local-testflight.rb`, which uploads nothing. It runs whatever GitHub couldn't, signs the build and prints its number and commit. If tests are left to run, allow about 20 minutes, and on a Mac that shares its simulators, lease an iPhone 18 Pro and pass `--simulator UDID --simulator-set PATH`. If it refuses, GitHub can still deliver, a job really failed, or something is missing: report its reason and don't work around it.
+2. Ask the user before uploading, unless they already asked for this beta to reach testers. Name the build and commit, and say that the upload uses up the build number and commit even if it fails, and that GitHub then ships no Mac beta of that commit either.
+3. Run `scripts/local-testflight.rb --upload BUILD` with the printed number and the same simulator arguments. It takes the newest candidate again, so first check that this is still the approved commit, and if its output names another one, stop it before it uploads and ask again. It repeats the checks, and needs the real `SNIP_SNAP_CI_WEB_API_TOKEN`; step 1 accepts any value.
 4. Confirm that TestFlight shows the build, and report what step 1 tested here.
