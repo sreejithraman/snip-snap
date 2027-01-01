@@ -623,8 +623,9 @@ done
 jobs = YAML.load_file(ARGV.fetch(0)).fetch('jobs')
 # Each selection reaches the jobs under its own name, and a run that isn't a PR selects everything.
 selection = %w[mac mac_tests ios]
-abort 'Selection outputs must map one to one' unless
-  jobs.fetch('changes').fetch('outputs') == selection.map { |name| [name, "${{ steps.select.outputs.#{name} }}"] }.to_h
+recorded = %w[mac_recorded ios_recorded]
+abort 'Selection outputs must map one to one' unless jobs.fetch('changes').fetch('outputs') ==
+  { 'select' => selection, 'recorded' => recorded }.flat_map { |step, names| names.map { |name| [name, "${{ steps.#{step}.outputs.#{name} }}"] } }.to_h
 select_step = jobs.fetch('changes').fetch('steps').find { |step| step['id'] == 'select' }
 abort 'Selection must compare the PR base with its head' unless select_step['env'] == {
   'BASE_SHA' => '${{ github.event.pull_request.base.sha }}', 'HEAD_SHA' => '${{ github.event.pull_request.head.sha }}'
@@ -683,8 +684,8 @@ end
 %w[mac ios].each do |group|
   job = jobs.fetch(group)
   abort "#{group} tests must depend only on selection" unless job['needs'] == 'changes'
-  abort "#{group} tests must honor selection and skip drafts" unless
-    job['if'] == "needs.changes.outputs.#{group} == 'true' && !github.event.pull_request.draft"
+  abort "#{group} tests must honor selection and recorded passes, and skip drafts" unless
+    job['if'] == "needs.changes.outputs.#{group} == 'true' && needs.changes.outputs.#{group}_recorded != 'true' && !github.event.pull_request.draft"
   commands = job.fetch('steps').map { |step| step['run'] }.compact
   expected_commands = []
   expected_commands << 'xcodebuild -downloadComponent MetalToolchain' if group == 'ios'
@@ -736,6 +737,8 @@ abort 'The required check must read both job results' unless step.fetch('env') =
   'MAC_REQUIRED' => '${{ needs.changes.outputs.mac }}',
   'MAC_TESTS_REQUIRED' => '${{ needs.changes.outputs.mac_tests }}',
   'IOS_REQUIRED' => '${{ needs.changes.outputs.ios }}',
+  'MAC_RECORDED' => '${{ needs.changes.outputs.mac_recorded }}',
+  'IOS_RECORDED' => '${{ needs.changes.outputs.ios_recorded }}',
   'MAC_RESULT' => '${{ needs.mac.result }}',
   'IOS_RESULT' => '${{ needs.ios.result }}'
 }

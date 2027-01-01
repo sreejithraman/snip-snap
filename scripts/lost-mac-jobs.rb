@@ -1,8 +1,9 @@
 #!/usr/bin/ruby
 # GitHub sometimes gives a Mac job no machine and cancels it after about 15 minutes
 # (actions/runner-images#15291). `gate` decides CI's required check. For a job without a machine, it
-# accepts a pass that the repository's owner recorded with scripts/record-local-pass.rb. `restart`
-# starts lost jobs again, once. Both refuse whenever GitHub's record leaves any doubt.
+# accepts a pass that the repository's owner recorded with scripts/record-local-pass.rb. `recorded` finds
+# the passes that are there before the jobs start, so that CI asks for no Mac. `restart` starts lost jobs
+# again, once. `gate` and `restart` refuse whenever GitHub's record leaves any doubt.
 require 'json'
 require 'open3'
 require 'uri'
@@ -76,22 +77,36 @@ module LostMacJobs
     messages.all?(LOST)
   end
 
-  # A local pass may never hide what GitHub found. So on a machine, this job may only have passed, in
-  # any attempt of any CI run of the PR's head. A new push starts afresh.
-  def require_no_other_result(id, attempt, name)
+  # A local pass may never hide what GitHub found. So on a machine, this job may only have passed, in any
+  # attempt of any CI run of the PR's head, runs started by hand included. A new push starts afresh.
+  # Returns every listing of the job.
+  def require_no_failure(id, name)
     head = api("actions/runs/#{id}").fetch('head_sha')
-    answer = api("actions/workflows/ci.yml/runs?event=pull_request&head_sha=#{head}&per_page=100")
-    runs = answer.fetch('workflow_runs').map { |run| run.fetch('id') }
+    answer = api("actions/workflows/ci.yml/runs?head_sha=#{head}&per_page=100")
+    runs = answer.fetch('workflow_runs')
     raise Unanswered, "GitHub's list of CI runs for #{head} is incomplete" unless
-      answer.fetch('total_count') == runs.length && runs.include?(id)
+      answer.fetch('total_count') == runs.length && runs.any? { |run| run.fetch('id') == id }
 
-    listed = runs.flat_map { |run| jobs(run).map { |job| job.merge('run' => run) } }.select { |job| job.fetch('name') == name }
-    raise Unanswered, "GitHub does not list #{name} in this attempt yet" unless
-      listed.any? { |job| job.fetch('run') == id && job.fetch('run_attempt') == attempt }
+    listed = runs.flat_map do |run|
+      found = jobs(run.fetch('id')).select { |job| job.fetch('name') == name }
+      # The list of jobs can lag behind a run that is over.
+      raise Unanswered, "GitHub does not list how #{name} ended yet" if
+        run.fetch('status') == 'completed' && found.any? { |job| !machine?(job) && job.fetch('conclusion').nil? }
 
+      found.map { |job| job.merge('run' => run.fetch('id')) }
+    end
     results = listed.select { |job| machine?(job) }.map { |job| job.fetch('conclusion') }.uniq - ['success']
     raise Refused, "#{name} ran on GitHub for #{head} and did not pass. Fix it and push." if results.any?
     raise Unanswered, "#{name} is still running on GitHub" unless results.empty?
+
+    listed
+  end
+
+  # `ended` says that CI already has this attempt's result, so GitHub must list it too.
+  def require_no_other_result(id, attempt, name, ended: false)
+    current = require_no_failure(id, name).find { |job| job.fetch('run') == id && job.fetch('run_attempt') == attempt }
+    raise Unanswered, "GitHub does not list #{name} in this attempt yet" unless current
+    raise Unanswered, "GitHub does not list how #{name} ended yet" if ended && current.fetch('conclusion').nil?
   end
 
   # The owner's newest record for exactly this commit, if it is a pass. Anyone who can push, and some
@@ -113,10 +128,32 @@ module LostMacJobs
   end
 
   def replacement(run, attempt, name, group, commit, owner)
-    require_no_other_result(run, attempt, name)
+    require_no_other_result(run, attempt, name, ended: true)
     local_pass(commit, group, owner) ||
-      raise(Refused, "GitHub gave #{name} no Mac, and there is no local pass for #{commit}. " \
+      raise(Refused, "#{name} did not run on GitHub, and there is no local pass for #{commit}. " \
                      'On your own Mac, run scripts/record-local-pass.rb with the PR number.')
+  end
+
+  # Whether the required check would take the owner's pass for this job, so that it need not start. Where
+  # GitHub has another result, only GitHub can settle it. A draft needs no answer, because it must not pass.
+  def early?(run, name, group, commit, owner)
+    return false unless ENV['GITHUB_EVENT_NAME'] == 'pull_request' && ENV['DRAFT'] == 'false' && group
+
+    asking { local_pass(commit, group, owner) && require_no_failure(run, name) }
+  end
+
+  # Only skips a request for a Mac. The required check reads the record again, and decides.
+  def recorded
+    selected = groups(*ENV.values_at('MAC_REQUIRED', 'MAC_TESTS_REQUIRED', 'IOS_REQUIRED'))
+    run, owner = %w[GITHUB_RUN_ID GITHUB_REPOSITORY_OWNER_ID].map { |name| Integer(ENV.fetch(name)) }
+    { 'mac' => MAC, 'ios' => IOS }.each do |output, name|
+      found = early?(run, name, selected[name], ENV.fetch('GITHUB_SHA'), owner)
+      puts "#{name}: the owner's own machine already passed this commit." if found
+      File.write(ENV.fetch('GITHUB_OUTPUT'), "#{output}_recorded=#{found ? true : false}\n", mode: 'a')
+    rescue Refused => error
+      puts "#{error.message} #{name} runs on GitHub."
+      File.write(ENV.fetch('GITHUB_OUTPUT'), "#{output}_recorded=false\n", mode: 'a')
+    end
   end
 
   # The selected jobs that did not pass, and their groups. Refuses results that no local pass can replace.
@@ -127,23 +164,27 @@ module LostMacJobs
     ended = { MAC => results['MAC_RESULT'], IOS => results['IOS_RESULT'] }
     raise Refused, 'A check that was not selected did not skip.' unless
       ended.all? { |name, result| selected.key?(name) || result == 'skipped' }
+    early = { MAC => results['MAC_RECORDED'], IOS => results['IOS_RECORDED'] }
     raise Refused, 'The Mac and iOS tests did not run. Drafts skip them; mark the PR ready for review.' if
-      selected.any? { |name, _| ended[name] == 'skipped' }
+      selected.any? { |name, _| ended[name] == 'skipped' && early[name] != 'true' }
 
     selected.reject { |name, _| ended[name] == 'success' }
   end
 
   def gate
     unpassed = missing(ENV.to_h)
+    skipped = { MAC => ENV['MAC_RESULT'], IOS => ENV['IOS_RESULT'] }.select { |_, result| result == 'skipped' }
     run, attempt, owner = %w[GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY_OWNER_ID].map { |name| Integer(ENV.fetch(name)) }
     records = unpassed.map do |name, group|
       [name, asking { replacement(run, attempt, name, group, ENV.fetch('GITHUB_SHA'), owner) }]
     end
     records.each do |name, record|
-      note = "GitHub gave this job no Mac. The owner's own Mac ran the same test group on the same commit: " \
-             "#{record.fetch('description')} Recorded #{record.fetch('created_at')}."
-      puts "::warning title=#{name} did not run on GitHub::#{note}"
-      File.write(ENV.fetch('GITHUB_STEP_SUMMARY'), "### #{name} did not run on GitHub\n\n#{note}\n", mode: 'a')
+      early = skipped.key?(name)
+      note = "#{early ? 'GitHub was not asked for a Mac.' : 'GitHub gave this job no Mac.'} The owner's own machine ran " \
+             "the same test group on the same commit: #{record.fetch('description')} Recorded #{record.fetch('created_at')}."
+      title = early ? "#{name} ran on the owner's machine" : "#{name} did not run on GitHub"
+      puts "::#{early ? 'notice' : 'warning'} title=#{title}::#{note}"
+      File.write(ENV.fetch('GITHUB_STEP_SUMMARY'), "### #{title}\n\n#{note}\n", mode: 'a')
     end
   end
 
@@ -197,8 +238,9 @@ if $PROGRAM_NAME == __FILE__
   begin
     case ARGV
     when ['gate'] then LostMacJobs.gate
+    when ['recorded'] then LostMacJobs.recorded
     when ['restart'] then LostMacJobs.restart(Integer(ENV.fetch('RUN_ID')))
-    else abort 'Usage: lost-mac-jobs.rb gate | restart'
+    else abort 'Usage: lost-mac-jobs.rb gate | recorded | restart'
     end
   rescue LostMacJobs::Refused, KeyError, ArgumentError, TypeError => error
     puts "::error::#{error.message}"

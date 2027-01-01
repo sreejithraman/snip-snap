@@ -51,6 +51,8 @@ final class IOSFoldContinuityTests: IOSModelTestCase {
     }
 
     func testAttachmentStagingFinishesAcrossSizeClassSwap() async throws {
+        // The system logs "unrecognised property key" here without ending the line, and x86Sim reads results by line.
+        addTeardownBlock { FileHandle.standardError.write(Data("\n".utf8)) }
         let storage = makeComposerStorage()
         storage.draftStore.setText("before ", for: SnipList.inboxID)
         let root = try RootHarness(test: self, storage: storage)

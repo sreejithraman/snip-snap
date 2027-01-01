@@ -1,8 +1,10 @@
 #!/usr/bin/ruby
 # Runs the test groups CI selected for a PR on this Mac, from a clean checkout of the exact commit
 # its newest CI run tests, and records each full pass on that commit. CI's required check accepts the
-# record only for a job that got no Mac from GitHub. The code runs as you, so PRs from forks are refused.
-require 'erb'
+# record for a job that got no Mac from GitHub, and CI skips the job if the record is there before it
+# starts. The code runs as you, so PRs from forks are refused.
+#
+# --x86sim runs the iOS tests on Linux instead, on a booted x86Sim iPhone (https://github.com/x86sim/x86sim).
 require 'fileutils'
 require 'tmpdir'
 require_relative 'local-run'
@@ -10,7 +12,7 @@ require_relative 'local-run'
 class RecordLocalPass
   include LocalRun
 
-  USAGE = 'Usage: record-local-pass.rb PR [mac|policy|ios]... [--simulator UDID [--simulator-set PATH]]'.freeze
+  USAGE = 'Usage: record-local-pass.rb PR [mac|policy|ios]... [--simulator UDID [--simulator-set PATH] | --x86sim DEVICE]'.freeze
 
   def initialize(arguments)
     @groups = []
@@ -18,12 +20,17 @@ class RecordLocalPass
       case argument = arguments.shift
       when '--simulator' then @simulator = arguments.shift || abort(USAGE)
       when '--simulator-set' then @simulator_set = arguments.shift || abort(USAGE)
+      when '--x86sim' then @x86sim = arguments.shift || abort(USAGE)
       when *LostMacJobs::RECORDS.keys then @groups << argument
       when /\A[1-9]\d*\z/ then @number ? abort(USAGE) : @number = argument
       else abort USAGE
       end
     end
-    abort USAGE unless @number && (@simulator || !@simulator_set)
+    abort USAGE unless @number && (@simulator || !@simulator_set) && !(@x86sim && @simulator)
+    return unless @x86sim
+
+    abort 'x86Sim runs only the iOS tests.' unless (@groups - ['ios']).empty?
+    @groups = ['ios']
   end
 
   def run
@@ -34,7 +41,7 @@ class RecordLocalPass
 
     find_run
     require_merge
-    @xcode = select_xcode(here('show', "#{@commit}:.github/actions/xcode/action.yml"))
+    @xcode = @x86sim ? select_x86sim : select_xcode(here('show', "#{@commit}:.github/actions/xcode/action.yml"))
     choose_groups
     if @groups.empty?
       puts 'Nothing to record: every selected job passed or has a local pass.'
@@ -74,6 +81,7 @@ class RecordLocalPass
 
     @commit = match[1]
     @head = head.fetch('sha')
+    @draft = pull.fetch('draft')
     @base = pull.fetch('base').fetch('ref')
     @selected = LostMacJobs.groups(*match.captures.drop(1))
   end
@@ -81,7 +89,7 @@ class RecordLocalPass
   # The CI run only claims which commit it tests, and that commit's code will run as you. So prove it is
   # nothing but the merge of the PR's head into its current base branch before checking it out.
   def require_merge
-    branch = @base.split('/').map { |part| ERB::Util.url_encode(part) }.join('/')
+    branch = @base.split('/').map { |part| URI.encode_www_form_component(part).gsub('+', '%20') }.join('/')
     tip = LostMacJobs.api("git/ref/heads/#{branch}").fetch('object').fetch('sha')
     here('fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', @commit, @head, tip)
     parents = here('rev-parse', "#{@commit}^@").split
@@ -118,7 +126,7 @@ class RecordLocalPass
   end
 
   def test
-    @work = Dir.mktmpdir('snip-snap-local-pass-', File.realpath('/tmp'))
+    @work = Dir.mktmpdir('snip-snap-local-pass-', File.realpath(@x86sim ? '/var/tmp' : '/tmp'))
     @source = File.join(@work, 'source')
     remote = here('remote', 'get-url', 'origin')
     capture('git', 'init', '--quiet', @source)
@@ -150,8 +158,9 @@ class RecordLocalPass
   # Returns what passed, for the record.
   def test_group(group)
     log = File.join(@work, "#{group}.log")
-    puts "Running scripts/test.sh --#{group}-only on #{@commit}. Log: #{log}"
-    child = Process.spawn(test_environment(group), './scripts/test.sh', "--#{group}-only",
+    command = @x86sim ? ['./scripts/test-ios-x86sim.sh'] : ['./scripts/test.sh', "--#{group}-only"]
+    puts "Running #{command.join(' ')} on #{@commit}. Log: #{log}"
+    child = Process.spawn(test_environment(group), *command,
                           chdir: @source, in: File::NULL, out: log, err: %i[child out], unsetenv_others: true)
     stopped = false
     previous = %w[INT TERM].map do |signal|
@@ -213,6 +222,10 @@ class RecordLocalPass
 
     attempt = run.fetch('run_attempt')
     listed = LostMacJobs.jobs(id, attempt)
+    # A draft's run skipped its jobs without looking for a record, so its check can't change. In any other
+    # run, a skipped job is one whose record the run found.
+    return puts('Mark the PR ready for review for CI to use the record.') if @draft
+
     @selected.each do |name, group|
       next if listed.find { |job| job.fetch('name') == name }.fetch('conclusion') == 'success'
 

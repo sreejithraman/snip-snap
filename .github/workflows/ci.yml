@@ -16,10 +16,16 @@ jobs:
   changes:
     name: Select PR checks
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
     outputs:
       mac: ${{ steps.select.outputs.mac }}
       mac_tests: ${{ steps.select.outputs.mac_tests }}
       ios: ${{ steps.select.outputs.ios }}
+      mac_recorded: ${{ steps.recorded.outputs.mac_recorded }}
+      ios_recorded: ${{ steps.recorded.outputs.ios_recorded }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,6 +58,17 @@ jobs:
             echo "ios=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # A job whose work the owner's machine already passed on this very commit asks for no Mac.
+      - name: Look for local passes
+        id: recorded
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          GH_TOKEN: ${{ github.token }}
+          MAC_REQUIRED: ${{ steps.select.outputs.mac }}
+          MAC_TESTS_REQUIRED: ${{ steps.select.outputs.mac_tests }}
+          IOS_REQUIRED: ${{ steps.select.outputs.ios }}
+        run: /usr/bin/ruby scripts/lost-mac-jobs.rb recorded
+
       # scripts/record-local-pass.rb reads this, because GitHub's API does not name a PR run's merge commit.
       - name: Name the tested commit
         env:
@@ -61,8 +78,8 @@ jobs:
   mac:
     name: Mac and shared tests
     needs: changes
-    # A draft uses no Mac. The required check fails until the PR is ready and these have run.
-    if: needs.changes.outputs.mac == 'true' && !github.event.pull_request.draft
+    # A draft uses no Mac. The required check fails until these have run, here or on the owner's machine.
+    if: needs.changes.outputs.mac == 'true' && needs.changes.outputs.mac_recorded != 'true' && !github.event.pull_request.draft
     runs-on: xcode-27
     timeout-minutes: 30
 
@@ -97,7 +114,7 @@ jobs:
   ios:
     name: iOS tests and bundle checks
     needs: changes
-    if: needs.changes.outputs.ios == 'true' && !github.event.pull_request.draft
+    if: needs.changes.outputs.ios == 'true' && needs.changes.outputs.ios_recorded != 'true' && !github.event.pull_request.draft
     runs-on: xcode-27
     timeout-minutes: 30
 
@@ -156,6 +173,8 @@ jobs:
           MAC_REQUIRED: ${{ needs.changes.outputs.mac }}
           MAC_TESTS_REQUIRED: ${{ needs.changes.outputs.mac_tests }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          MAC_RECORDED: ${{ needs.changes.outputs.mac_recorded }}
+          IOS_RECORDED: ${{ needs.changes.outputs.ios_recorded }}
           MAC_RESULT: ${{ needs.mac.result }}
           IOS_RESULT: ${{ needs.ios.result }}
         run: /usr/bin/ruby scripts/lost-mac-jobs.rb gate
