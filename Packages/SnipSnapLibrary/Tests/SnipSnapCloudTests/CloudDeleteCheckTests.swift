@@ -1213,6 +1213,7 @@ extension CloudAttachmentTransferTests {
     try await editText(ofSnip: snipID, to: "Edited while waiting", in: peer.library)
     let added = try await addText("Added while waiting", to: peer)
     try await device.planAndSend()
+    try await waitUntilCheckFails(on: device)
 
     try await settle(creator)
     let meanwhile = try await creator.library.checkedSnapshot(sortedBy: .manual)
@@ -1241,8 +1242,13 @@ extension CloudAttachmentTransferTests {
     device.setOnline(false)
     try await delete(snipID, on: device)
     let fetches = device.engine.fetchCount
-    for isOnline in [true, false, true, false, true] { device.setOnline(isOnline) }
-    try await waitUntil("The last reconnect waits") { device.clock.shortWaits >= 1 }
+    for isOnline in [true, false, true, false, true] {
+      device.setOnline(isOnline)
+      // Releasing the clock wakes only a wait that has begun, so each change has to take effect first.
+      try await waitUntil(isOnline ? "The reconnect waits" : "The reconnect's wait is cancelled") {
+        device.clock.activeShortWaits == (isOnline ? 1 : 0)
+      }
+    }
     try await Task.sleep(for: .milliseconds(50))
     XCTAssertEqual(device.engine.fetchCount, fetches)
 
@@ -1503,6 +1509,7 @@ private final class CheckClock: Sendable {
   private struct State {
     var releases = 0
     var shortWaits = 0
+    var activeShortWaits = 0
     var longWaits: [Duration] = []
     var elapsed = Duration.zero
   }
@@ -1511,6 +1518,7 @@ private final class CheckClock: Sendable {
   private let state = Mutex(State())
 
   var shortWaits: Int { state.withLock { $0.shortWaits } }
+  var activeShortWaits: Int { state.withLock { $0.activeShortWaits } }
   var longWaits: [Duration] { state.withLock { $0.longWaits } }
 
   var now: ContinuousClock.Instant { origin.advanced(by: state.withLock { $0.elapsed }) }
@@ -1523,10 +1531,14 @@ private final class CheckClock: Sendable {
     let isReconnect = duration == CloudKitRecordTransport.reconnectDelay
     let isRepeat = duration >= CloudKitRecordTransport.deleteCheckInterval
     let start = state.withLock { state in
-      if isReconnect { state.shortWaits += 1 }
+      if isReconnect {
+        state.shortWaits += 1
+        state.activeShortWaits += 1
+      }
       if isRepeat { state.longWaits.append(duration) }
       return state.releases
     }
+    defer { if isReconnect { state.withLock { $0.activeShortWaits -= 1 } } }
     while isReconnect || isRepeat, state.withLock({ $0.releases }) == start {
       try await Task.sleep(for: .milliseconds(2))
     }
