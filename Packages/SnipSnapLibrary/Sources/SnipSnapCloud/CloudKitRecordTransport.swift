@@ -234,7 +234,10 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
             switch pending.batch {
             case .sent(let sent): outboundQueue.confirm(sent)
             // The changes can have cancelled a delete, so only the plan that follows them can send it.
-            case .fetched(let fetched): if !fetched.items.isEmpty { withdrawDeletes() }
+            case .fetched(let fetched):
+                if !fetched.items.isEmpty, withdrawDeletes(), let running = runningEngine {
+                    repeatDeleteCheck(on: running, after: Self.deleteCheckInterval)
+                }
             }
         }
         runningEngine?.deleteCheck.saved(batchID)
@@ -826,16 +829,18 @@ package actor CloudKitRecordTransport: CloudRecordTransport, CloudAutomaticSyncC
     /// Asked at each step, so an Undo wait that ends in between can't slip its delete past the check.
     private func withdrawDeletesIfUndoWaitEnded() { if takeEndedUndoWait() { checkBeforeDeletes() } }
 
-    /// Takes back unsent deletes, including any the engine has. Only a new plan offers them again. If none
-    /// follows, because planning failed or the app was suspended, the repeated fetch leads to one.
-    private func withdrawDeletes() {
-        guard let running = runningEngine, recordSendGate != nil else { return }
+    /// Takes back unsent deletes, including any the engine has, and returns whether there were any. Only a new
+    /// plan offers them again. If none follows, because planning failed or the app was suspended, the repeated
+    /// fetch that the caller starts leads to one.
+    @discardableResult
+    private func withdrawDeletes() -> Bool {
+        guard let running = runningEngine, recordSendGate != nil else { return false }
         let unsent = outboundQueue.current
         let kept = unsent.operations.filter { !$0.isDelete }
-        guard kept.count < unsent.operations.count else { return }
+        guard kept.count < unsent.operations.count else { return false }
         try? scheduleAutomaticSync(CloudOutboundBatch(operations: kept, zonesToSave: unsent.zonesToSave))
         running.deletesWait = true
-        repeatDeleteCheck(on: running, after: Self.deleteCheckInterval)
+        return true
     }
 
     /// An explicit sync fetches for its own deletes. Another fetch could get in the way of what follows it.
