@@ -60,6 +60,10 @@ struct SnipListRailView: View {
                     .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
                     // A reorder keeps the count, so the rail stays where the list was dropped.
                     .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+                    // Editing the selected list doesn't change the selection, and it may rest behind New List.
+                    .onChange(of: railSession?.id) { _, _ in
+                        if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
+                    }
                     // The rail can resize as the editor opens, which would cut off the list it shows.
                     .onChange(of: railScroll.viewportHeight) { _, _ in
                         if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
@@ -254,11 +258,12 @@ struct SnipListRailView: View {
 
     /// Shows the new order at once, then saves it. A failed save puts the old order back.
     private func saveOrder(_ order: [UUID], moving id: UUID) {
-        guard order != movableIDs, let index = order.firstIndex(of: id) else { return }
-        pendingOrder = order
+        guard let index = order.firstIndex(of: id) else { return }
         let top = CGFloat(tabs.count - order.count + index) * PanelRailMetrics.itemHeight
         let offset = railScroll.offset(revealing: top)
         if offset != railScroll.offset { railScrollPosition.scrollTo(y: offset) }
+        guard order != movableIDs else { return }
+        pendingOrder = order
         let next = order.indices.contains(index + 1) ? order[index + 1] : nil
         Task { @MainActor in
             _ = await model.moveList(id: id, before: next)
