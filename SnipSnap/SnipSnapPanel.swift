@@ -9,6 +9,7 @@ final class SnipSnapPanel: NSPanel {
     weak var listKeyTarget: PanelListKeyTargetView?
     weak var searchKeyTarget: PanelListKeyTargetView?
     weak var clipboardKeyTarget: PanelListKeyTargetView?
+    var railListSession: () -> RailListSession? = { nil }
     var canStartClipboardFilter: () -> Bool = { false }
 
     func setPresentedModalWindow(_ window: NSWindow?) {
@@ -77,6 +78,8 @@ final class SnipSnapPanel: NSPanel {
                 break
             }
         }
+        if event.type == .keyDown, railListSession()?.deleting != nil,
+           event.keyCode == 36 || event.keyCode == 76 { return }
         if event.type == .keyDown, presentedModalWindow == nil,
            firstResponder === self || firstResponder === contentView,
            event.modifierFlags.intersection([.command, .control, .function]).isEmpty,
@@ -103,7 +106,7 @@ final class SnipSnapPanel: NSPanel {
     }
 
     private func handleListKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, presentedModalWindow == nil else { return false }
+        guard event.type == .keyDown, presentedModalWindow == nil, railListSession() == nil else { return false }
         if firstResponder === self, event.charactersIgnoringModifiers == "\u{1B}" {
             return clipboardKeyTarget?.handleKeyDown(event) == true
         }

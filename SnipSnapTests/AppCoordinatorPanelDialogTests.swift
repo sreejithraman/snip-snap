@@ -8,6 +8,64 @@ import SwiftUI
 
 extension AppCoordinatorTests {
     @MainActor
+    func testRailListPreviewKeepsTheChosenColorAndFallsBackToAutomaticOnlyWithAListID() throws {
+        let session = RailListSession(.create([]))
+        let draft = session.draft
+        XCTAssertEqual(draft.appearanceTab, .icon)
+        XCTAssertNil(draft.accent.preset)
+        draft.name = "  Weekend Plans  "
+        draft.color = .yellow
+        let preview = try XCTUnwrap(session.preview)
+        XCTAssertEqual(preview.name, "Weekend Plans")
+        XCTAssertEqual(preview.displayMark, .letters("WP"))
+        XCTAssertEqual(draft.accent.preset, .yellow)
+        draft.systemImage = "star.fill"
+        XCTAssertEqual(session.preview?.displayMark, .icon("star.fill"))
+        draft.color = nil
+        XCTAssertNil(draft.accent.preset)
+
+        let edit = RailListSession(.edit(preview))
+        edit.draft.color = nil
+        XCTAssertEqual(edit.accent.preset, SnipList.automaticColor(for: preview.id))
+        XCTAssertEqual(edit.preview?.id, preview.id)
+        XCTAssertEqual(preview.color, .yellow)
+    }
+
+    @MainActor
+    func testRailListDraftBlocksOtherActionsUntilCancelledOrHidden() throws {
+        let (model, coordinator) = try untrustedCoordinator()
+        let parent = NSWindow()
+        coordinator.attachPanelWindow(parent)
+        parent.makeKeyAndOrderFront(nil)
+        defer { parent.orderOut(nil) }
+        let initialLists = model.lists
+
+        coordinator.presentRailList(.create([]))
+        let session = try XCTUnwrap(coordinator.panelDialogs.railList)
+        let draft = session.draft
+        draft.name = "Weekend"
+        draft.color = .violet
+        XCTAssertEqual(session.preview?.name, "Weekend")
+        XCTAssertEqual(session.preview?.color, .violet)
+        XCTAssertNil(parent.childWindows?.first)
+        XCTAssertFalse(coordinator.acceptsDeliveryActions)
+        coordinator.toggleClipboard()
+        XCTAssertFalse(model.isShowingClipboard)
+        coordinator.presentRailList(.create([]))
+        XCTAssertTrue(coordinator.panelDialogs.railList === session)
+        coordinator.dismissRailList(session)
+        XCTAssertTrue(coordinator.acceptsDeliveryActions)
+        XCTAssertEqual(model.lists, initialLists)
+
+        coordinator.presentRailList(.create([]))
+        coordinator.dismissRailList(session)
+        XCTAssertNotNil(coordinator.panelDialogs.railList)
+        coordinator.hidePanel(restoringPreviousApplication: false)
+        XCTAssertNil(coordinator.panelDialogs.railList)
+        XCTAssertEqual(model.lists, initialLists)
+    }
+
+    @MainActor
     func testGlobalPanelActionsKeepDialogOwnershipAndHideWithoutReopeningParent() async throws {
         let (model, coordinator) = try untrustedCoordinator()
         let panel = NSWindow()

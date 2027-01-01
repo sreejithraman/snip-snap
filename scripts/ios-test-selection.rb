@@ -57,6 +57,8 @@ module IOSTestSelection
       tests: %w[
         testCompactListTabsCreateAndSwitchLists
         testNewListNameCollisionStillOpensEditorAndExplainsRenameConflict
+        testListEditorLetsTheUserChooseAnIcon
+        testListEditorCanRestoreInitialsFromSearch
         testExistingListKeepsEditsAfterChoosingAnIcon
         testListEditorKeepsDraftAcrossRotation
         testListEditorIconSearchKeepsControlsReachable
@@ -65,6 +67,7 @@ module IOSTestSelection
         testRegularSidebarNewListMeetsTouchTargetMinimum
         testNarrowWindowUsesIconsAndRestoresNamedSidebarWhenWidened
         testRailShowsListNamesAcrossRelaunchUntilToggledBack
+        testRailReordersListsAndKeepsSelectionAcrossWidths
         testRailEdgeDragsResizeAndIgnoresVerticalDrags
       ]
     },

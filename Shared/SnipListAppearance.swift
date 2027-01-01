@@ -173,6 +173,7 @@ struct SnipListMarkView: View {
     var diameter: CGFloat = 22
     var scalesWithText = true
     var iconColor: Color?
+    private var usesCutout = false
 
     init(mark: SnipListMark, appearance: SnipListAppearance, diameter: CGFloat = 22, scalesWithText: Bool = true) {
         self.mark = mark
@@ -186,6 +187,21 @@ struct SnipListMarkView: View {
         self.iconColor = iconColor
     }
 
+    init(pickerIcon: String, accent: SnipListAppearance?) {
+#if os(iOS)
+        let scale = 44.0 / 36.0
+#else
+        let scale = 1.0
+#endif
+        self.init(
+            mark: pickerIcon.isEmpty ? .letters("Aa") : .icon(pickerIcon),
+            appearance: accent ?? SnipListAppearance(preset: nil),
+            diameter: (pickerIcon.isEmpty ? 22 : 25) * scale,
+            scalesWithText: false
+        )
+        usesCutout = pickerIcon.isEmpty
+    }
+
     var body: some View {
         let size = diameter * (scalesWithText ? textScale : 1)
         Group {
@@ -195,18 +211,42 @@ struct SnipListMarkView: View {
                     .font(.system(size: size * 0.6, weight: .medium))
                     .foregroundStyle(iconColor ?? appearance.color)
             case .letters(let letters):
-                Text(verbatim: letters)
-                    .font(AppTypography.font(size: size * (letters.count > 1 ? 0.42 : 0.52), weight: .semibold))
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .foregroundStyle(appearance.badgeLabel(in: environment))
-                    .padding(size * 0.08)
-                    .frame(width: size, height: size)
-                    .background(appearance.badgeFill, in: Circle())
+                badge(letters, size: size)
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func badge(_ letters: String, size: CGFloat) -> some View {
+        let label = Text(verbatim: letters)
+        let ink = appearance.badgeLabel(in: environment)
+        let neutral: Color = environment.colorScheme == .dark ? .white : .black
+        let fill = usesCutout && appearance.preset == nil ? neutral : appearance.badgeFill
+        let circle = Circle().fill(fill)
+        if usesCutout {
+            circle
+                .overlay {
+                    label.font(AppTypography.font(size: size * 0.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+                .background {
+                    if appearance.preset != nil {
+                        Circle().fill(ink.opacity(0.85)).padding(1)
+                    }
+                }
+        } else {
+            label.font(AppTypography.font(size: size * (letters.count > 1 ? 0.42 : 0.52), weight: .semibold))
+                .minimumScaleFactor(0.5)
+                .lineLimit(1)
+                .foregroundStyle(ink)
+                .padding(size * 0.08)
+                .frame(width: size, height: size)
+                .background { circle }
+        }
     }
 }
 
@@ -406,5 +446,28 @@ struct SnipListSelectionLens: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// A circle in the narrow rail, extending behind the name as the sidebar widens.
+struct SnipListRailLens: View {
+    let color: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        if reduceTransparency || contrast == .increased {
+#if os(macOS)
+            Capsule().fill(Color(nsColor: .controlBackgroundColor))
+                .overlay { Capsule().strokeBorder(color, lineWidth: PanelEdgeThickness.prominent) }
+#else
+            Capsule().fill(Color(uiColor: .systemBackground))
+                .overlay { Capsule().strokeBorder(color, lineWidth: 2) }
+#endif
+        } else {
+            GlassEffectContainer {
+                Color.clear.glassEffect(.regular.tint(color.opacity(0.28)), in: Capsule())
+            }
+        }
     }
 }

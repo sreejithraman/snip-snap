@@ -12,7 +12,9 @@ struct SnipListTabBarView: View {
     let coordinator: AppCoordinator
     let dragSessionController: PanelDragSessionController
     var leaveSearch: () -> Void = {}
+    var railSession: RailListSession?
     let createList: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hoveredTab: TabSelection?
     @State private var dropTargetTab: TabSelection?
     @State private var hoverOpenTask: Task<Void, Never>?
@@ -115,6 +117,10 @@ struct SnipListTabBarView: View {
                         .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
                         // A reorder keeps the count, so the rail stays where the list was dropped.
                         .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+                        // The rail can resize as the editor opens, which would cut off the list it shows.
+                        .onChange(of: railScroll.viewportHeight) { _, _ in
+                            if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
+                        }
                 }
                 railNewListButton
             }
@@ -158,6 +164,14 @@ struct SnipListTabBarView: View {
                         .frame(width: PanelRailMetrics.width, height: PanelRailMetrics.itemHeight)
                         .panelDropTargetState(in: Circle(), isTargeted: dropTargetTab == tab)
                 }
+                // The list being deleted stays bright while the rest of the panel is disabled.
+                .environment(\.isEnabled, isEnabled || isBeingDeleted(tab))
+                .overlay {
+                    if isBeingDeleted(tab) {
+                        Circle().strokeBorder(Color(nsColor: .systemRed), lineWidth: 2)
+                            .anchorPreference(key: RailDeleteAnchor.self, value: .trailing) { $0 }
+                    }
+                }
                 .scaleEffect(isDragged(tab) ? 1.15 : 1)
                 .shadow(color: .black.opacity(isDragged(tab) ? 0.25 : 0), radius: 4, y: 2)
                 .offset(y: railShift(for: tab))
@@ -178,8 +192,8 @@ struct SnipListTabBarView: View {
             .accessibilityHidden(true)
         }
         .background(alignment: .top) {
-            if !model.isSearchExpanded, let index = tabs.firstIndex(of: currentTab) {
-                PanelListLens(color: tabColor(currentTab))
+            if isSelected(currentTab), let index = tabs.firstIndex(of: currentTab) {
+                SnipListRailLens(color: tabColor(currentTab))
                     .frame(width: PanelRailMetrics.lensLength, height: PanelRailMetrics.lensLength)
                     .frame(height: PanelRailMetrics.itemHeight)
                     .offset(y: CGFloat(index) * PanelRailMetrics.itemHeight + railShift(for: currentTab))
@@ -229,7 +243,11 @@ struct SnipListTabBarView: View {
         return ids.count > 1 && ids.contains(id)
     }
 
-    private var showsNames: Bool { reorder == nil && !reorderWasCancelled }
+    private var showsNames: Bool { railSession == nil && reorder == nil && !reorderWasCancelled }
+
+    private func isBeingDeleted(_ tab: TabSelection) -> Bool {
+        railSession?.deleting != nil && railSession?.deleting?.id == tab.listID
+    }
 
     private func isDragged(_ tab: TabSelection) -> Bool {
         reorder != nil && reorder?.id == tab.listID
@@ -330,7 +348,10 @@ struct SnipListTabBarView: View {
     }
 
     private func tabColor(_ tab: TabSelection) -> Color {
-        model.displayedLists.first(where: { $0.id == tab.listID })?.accent.color ?? .secondary
+        if let session = railSession, let draft = railDraft, draft.id == tab.listID {
+            return session.accent.color
+        }
+        return visibleLists.first(where: { $0.id == tab.listID })?.accent.color ?? .secondary
     }
 
     // MARK: Bar
@@ -413,7 +434,7 @@ struct SnipListTabBarView: View {
                 .panelCompactStateSurface(
                     isEmphasized: selected,
                     isSubdued: remembered,
-                    tint: model.displayedLists.first(where: { $0.id == tab.listID })?.accent.color
+                    tint: visibleLists.first(where: { $0.id == tab.listID })?.accent.color
                 )
                 .panelDropTargetState(in: Circle(), isTargeted: targeted)
 
@@ -448,7 +469,10 @@ struct SnipListTabBarView: View {
             if case .list(let listID) = tab,
                listID != SnipList.inboxID,
                let list = model.lists.first(where: { $0.id == listID }) {
-                Button("Edit List…") { editingList = list }
+                Button("Edit List…") {
+                    if style == .rail { coordinator.presentRailList(.edit(list)) }
+                    else { editingList = list }
+                }
                     .disabled(model.editingID != nil)
                 if style == .rail {
                     Button("Move Up") { moveList(listID, by: -1) }
@@ -458,14 +482,15 @@ struct SnipListTabBarView: View {
                 }
                 Divider()
                 Button("Delete List", role: .destructive) {
-                    listPendingDeletion = list
+                    if style == .rail { coordinator.presentRailList(.delete(list)) }
+                    else { listPendingDeletion = list }
                 }
                 .disabled(model.editingID != nil)
             }
         }
         .dropDestination(
             for: PanelDropPayload.self,
-            isEnabled: tab.listID != nil && model.editingID == nil
+            isEnabled: railSession == nil && tab.listID != nil && model.editingID == nil
         ) { payloads, _ in
             guard let listID = tab.listID else { return }
             performDrop(payloads, in: listID)
@@ -575,19 +600,40 @@ struct SnipListTabBarView: View {
         }
     }
 
+    /// The list being made or edited, until a new one is saved and the library shows it.
+    private var railDraft: SnipList? {
+        guard let session = railSession, let draft = session.preview else { return nil }
+        let isSaved = session.original == nil && session.isSaving
+            && SnipListNameAllocator.matching(draft.name, in: model.lists) != nil
+        return isSaved ? nil : draft
+    }
+
+    private var visibleLists: [SnipList] {
+        var lists = model.displayedLists
+        if let draft = railDraft {
+            if let index = lists.firstIndex(where: { $0.id == draft.id }) {
+                lists[index] = draft
+            } else {
+                lists.append(draft)
+            }
+        }
+        return lists
+    }
+
     private var tabs: [TabSelection] {
-        PanelTabPage.ordered(lists: PanelRailReorder.arrange(model.displayedLists, by: pendingOrder ?? []))
+        PanelTabPage.ordered(lists: PanelRailReorder.arrange(visibleLists, by: pendingOrder ?? []))
     }
 
     private var currentTab: TabSelection {
-        model.isShowingClipboard
+        if let draft = railDraft { return .list(draft.id) }
+        return model.isShowingClipboard
             ? .clipboard
             : .list(model.activeListID)
     }
 
     /// Search covers every list, so no list is selected while it's open.
     private func isSelected(_ tab: TabSelection) -> Bool {
-        !model.isSearchExpanded && currentTab == tab
+        (railDraft != nil || !model.isSearchExpanded) && currentTab == tab
     }
 
     private func scrollSelectedTab(using proxy: ScrollViewProxy) {
@@ -608,7 +654,7 @@ struct SnipListTabBarView: View {
         case .clipboard:
             String(localized: "Clipboard")
         case .list(let listID):
-            model.displayedLists.first(where: { $0.id == listID })?.displayName
+            visibleLists.first(where: { $0.id == listID })?.displayName
                 ?? String(localized: "List")
         }
     }
@@ -644,7 +690,9 @@ struct SnipListTabBarView: View {
                 .accessibilityLabel("Clipboard")
                 .help(tooltip(String(localized: "Clipboard")))
         case .list(let listID):
-            if let list = model.displayedLists.first(where: { $0.id == listID }) {
+            if let session = railSession, let draft = railDraft, draft.id == listID {
+                SnipListMarkView(mark: draft.displayMark, appearance: session.accent)
+            } else if let list = visibleLists.first(where: { $0.id == listID }) {
                 SnipListMarkView(list: list, diameter: 22, iconColor: lensIconColor(for: list))
                     .help(tooltip(list.displayName))
             }

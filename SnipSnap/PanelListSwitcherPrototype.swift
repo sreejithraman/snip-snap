@@ -233,25 +233,6 @@ extension View {
     }
 }
 
-/// Glass behind the selected list. Solid when the system asks for less transparency or more contrast.
-struct PanelListLens: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    let color: Color
-
-    var body: some View {
-        if reduceTransparency || contrast == .increased {
-            Circle()
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay { Circle().strokeBorder(color, lineWidth: PanelEdgeThickness.prominent) }
-        } else {
-            GlassEffectContainer {
-                Color.clear.glassEffect(.regular.tint(color.opacity(0.28)), in: Circle())
-            }
-        }
-    }
-}
-
 #if DEBUG
 /// Sits in the empty gutter under the panel, clear of the interface being compared.
 struct PanelListSwitcherPicker: View {

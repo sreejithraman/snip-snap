@@ -79,10 +79,11 @@ struct SnipCollectionView: View {
 
     private var collectionScreen: some View {
         ZStack {
+            // Keep the list's scroll position without showing its contents through the editor glass.
             collectionList
-                .opacity(showsInlineSearch ? 0 : 1)
-                .allowsHitTesting(!isSearching)
-                .accessibilityHidden(isSearching)
+                .opacity(showsInlineSearch || showsListEditor ? 0 : 1)
+                .allowsHitTesting(!isSearching && !showsListEditor)
+                .accessibilityHidden(isSearching || showsListEditor)
             if showsInlineSearch {
                 LibrarySearchView(model: model, clipboard: clipboard, copyShare: copyShare)
             }
@@ -93,7 +94,6 @@ struct SnipCollectionView: View {
                 gatheredSnipsDock
             }
         }
-        .modifier(ListEditorRecession(isActive: showsListEditor))
         .contentShape(Rectangle())
         .simultaneousGesture(
             DragGesture(minimumDistance: 12).onChanged { value in
@@ -359,7 +359,7 @@ struct SnipCollectionView: View {
         .environment(\.editMode, .constant(.inactive))
         .scrollDismissesKeyboard(.interactively)
         .overlay {
-            if isEmpty {
+            if isEmpty && !isEditingList {
                 collectionEmptyState
             } else if isSelecting && !snips.isEmpty && remainingSnips.isEmpty {
                 ContentUnavailableView("All items selected", systemImage: "square.stack", description: Text("Move selected items to a list, or cancel to deselect them."))

@@ -608,11 +608,11 @@ extension SnipSnapiOSUITests {
     private static let minimumSidebarExpansionWidth: CGFloat = 900
 
     /// Starts on the icon rail in a window that can expand it.
-    private func launchAppShowingRail(storeName: String) throws -> XCUIApplication {
+    private func launchAppShowingRail(storeName: String, withRailLists: Bool = false) throws -> XCUIApplication {
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
-        let app = launchApp(storeName: storeName)
+        let app = launchApp(storeName: storeName, withRailLists: withRailLists)
         if app.descendants(matching: .any)["list-selector"].waitForExistence(timeout: 3) {
             throw XCTSkip("This check needs the regular-width rail.")
         }
@@ -704,6 +704,46 @@ extension SnipSnapiOSUITests {
         app.terminate()
         app = launchApp(storeName: storeName)
         waitForClipboardRowWidth(in: app, "Rail after relaunch") { $0 < 80 }
+    }
+
+    func testRailReordersListsAndKeepsSelectionAcrossWidths() throws {
+        continueAfterFailure = false
+        let store = "rail-order-\(UUID().uuidString)"
+        var app = try launchAppShowingRail(storeName: store, withRailLists: true)
+        let work = app.buttons["list-Work"]
+        let travel = app.buttons["list-Travel"]
+        XCTAssertTrue(travel.waitForExistence(timeout: 3))
+        travel.tap()
+        waitForSelection(travel, "Travel is selected")
+        let newList = app.buttons["new-list"]
+        XCTAssertTrue(newList.waitForExistence(timeout: 3))
+        let railBottom = newList.frame.maxY
+        let bottomGap = app.windows.firstMatch.frame.maxY - railBottom
+        XCTAssertTrue((0...60).contains(bottomGap), "New List should stay at the bottom even with a short rail.")
+        keepScreenshot(of: app, named: "Compact list rail")
+        let travelWasFirst = travel.frame.midY < work.frame.midY
+        // Keep the drag relative to one row on the Duo's offset inner display.
+        let start = travel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: work.frame.midY - travel.frame.midY))
+        start.press(forDuration: 0.4, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (travel.frame.midY < work.frame.midY) != travelWasFirst
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [moved], timeout: 5)
+        if result != .completed { attachUIState("Rail after dragging Travel to Work", in: app) }
+        XCTAssertEqual(result, .completed)
+        XCTAssertTrue(travel.isSelected)
+        dragSidebarRow(app.buttons["clipboard-sidebar"], by: CGVector(dx: 200, dy: 0))
+        waitForClipboardRowWidth(in: app, "Names shown") { $0 > 150 }
+        XCTAssertTrue(travel.isSelected)
+        XCTAssertEqual(newList.frame.maxY, railBottom, accuracy: 1, "Expanding should keep New List pinned.")
+        keepScreenshot(of: app, named: "Expanded list sidebar")
+        app.terminate()
+        app = launchApp(storeName: store)
+        XCTAssertTrue(app.buttons["list-Travel"].waitForExistence(timeout: 4))
+        XCTAssertNotEqual(app.buttons["list-Travel"].frame.midY < app.buttons["list-Work"].frame.midY,
+                          travelWasFirst)
+        XCTAssertLessThan(app.buttons["list-Inbox"].frame.midY, app.buttons["list-Travel"].frame.midY)
     }
 
     func testRailEdgeDragsResizeAndIgnoresVerticalDrags() throws {

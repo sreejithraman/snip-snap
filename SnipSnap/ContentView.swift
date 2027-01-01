@@ -86,15 +86,27 @@ struct ContentView: View {
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             panelShell
-                .disabled(panelDialogs.isPresented)
-                .accessibilityHidden(panelDialogs.isPresented)
+                .disabled(panelDialogs.isPresented && listEditor == nil)
+                .accessibilityHidden(panelDialogs.isPresented && listEditor == nil)
         }
         .overlayPreferenceValue(PanelRailHoverKey.self) { PanelRailHoverName(hover: $0) }
+        .overlayPreferenceValue(RailDeleteAnchor.self) { anchor in
+            if let session = panelDialogs.railList, let list = session.deleting {
+                RailDeletePrompt(list: list, anchor: anchor, cancel: {
+                    coordinator.dismissRailList(session)
+                }, confirm: {
+                    guard panelDialogs.railList === session else { return }
+                    coordinator.dismissRailList(session)
+                    Task { await model.deleteList(list) }
+                })
+            }
+        }
         .padding(AppWindowDefaults.effectGutter)
 #if DEBUG
         .overlay(alignment: .bottom) {
             if DevelopmentBuildIdentity.current != nil {
                 PanelListSwitcherPicker(style: $listSwitcher).padding(.bottom, 2)
+                    .disabled(panelDialogs.isPresented)
             }
         }
         .onChange(of: listSwitcher, initial: true) { _, style in
@@ -157,6 +169,11 @@ struct ContentView: View {
         }
     }
 
+    private var listEditor: RailListSession? {
+        guard let session = panelDialogs.railList, session.deleting == nil else { return nil }
+        return session
+    }
+
     private var panelLayout: some View {
         let target = coordinator.libraries.panelSyncTarget(
             for: model, selected: accounts?.selected, deviceSettings: syncedContentSettings
@@ -193,9 +210,13 @@ struct ContentView: View {
             // Lets the gaps between the top buttons move the panel, now that lists on the rail reorder.
             .panelSwitcherPressArea(in: Capsule(), opacity: listSwitcher == .rail ? 0.005 : 0)
             .padding(.leading, listSwitcher.extraPanelWidth)
+            .disabled(listEditor != nil)
+            .accessibilityHidden(listEditor != nil)
 
             if accessibilityPermissions.isSetupCardVisible {
                 AccessibilitySetupCard(controller: accessibilityPermissions)
+                    .disabled(listEditor != nil)
+                    .accessibilityHidden(listEditor != nil)
                     .padding(.leading, listSwitcher.extraPanelWidth)
             }
 
@@ -214,12 +235,28 @@ struct ContentView: View {
                 HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
                     listSwitcherView
                         .padding(.bottom, composerRowHeight)
-                    VStack(spacing: SnipSnapSpacing.relatedContent) {
-                        mainPanel
-                        separateComposer
+                        .allowsHitTesting(!panelDialogs.isPresented)
+                        .accessibilityHidden(panelDialogs.isPresented)
+                    if let session = listEditor {
+                        RailListEditor(session: session, model: model, coordinator: coordinator)
+                            .id(session.id)
+                            .transition(.opacity)
+                    } else {
+                        VStack(spacing: SnipSnapSpacing.relatedContent) {
+                            mainPanel
+                            separateComposer
+                        }
+                        .background { fileDropRegion }
+                        .transition(.opacity)
                     }
-                    // Files dropped on the page or the composer both become attachments.
-                    .background { fileDropRegion }
+                }
+                .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.16), value: listEditor?.id)
+                .onChange(of: panelDialogs.railList?.id) { _, id in
+                    if id != nil {
+                        focusedTarget = nil
+                    } else if !panelDialogs.isPresented {
+                        focusedTarget = model.restingFocusTarget
+                    }
                 }
             }
         }
@@ -298,7 +335,14 @@ struct ContentView: View {
         }
         .onExitCommand(perform: handleCancel)
         .onChange(of: showingNewList) { _, isPresented in
-            presentNewListDialog(isPresented: isPresented)
+            if listSwitcher == .rail {
+                guard isPresented else { return }
+                coordinator.presentRailList(.create(newListMovingIDs))
+                newListMovingIDs = []
+                showingNewList = false
+            } else {
+                presentNewListDialog(isPresented: isPresented)
+            }
         }
         .onChange(of: showingRecoveryReview) { _, isPresented in
             presentRecoveryDialog(isPresented: isPresented)
@@ -444,7 +488,8 @@ struct ContentView: View {
             model: model,
             coordinator: coordinator,
             dragSessionController: dragSessionController,
-            leaveSearch: { collapseSearch() }
+            leaveSearch: { collapseSearch() },
+            railSession: panelDialogs.railList
         ) {
             newListMovingIDs = []
             showingNewList = true
@@ -456,7 +501,7 @@ struct ContentView: View {
     /// The separate composer and the gap above it. The rail ends above it so New List never sits beside
     /// Add Attachment. Pages without a composer keep the space, so a long rail doesn't move between them.
     private var composerRowHeight: CGFloat {
-        let hasComposer = !model.isSearchExpanded && !model.isShowingClipboard
+        let hasComposer = listEditor == nil && !model.isSearchExpanded && !model.isShowingClipboard
         let height = hasComposer ? inlineEntryHeight(for: model.activeListID) : PanelControlMetrics.inlineEntryBaseHeight
         return height - PanelControlMetrics.inlineEntryInset * 2 + SnipSnapSpacing.relatedContent
     }
@@ -1222,6 +1267,10 @@ struct ContentView: View {
     }
 
     private func handleCancel() {
+        if let session = panelDialogs.railList {
+            coordinator.dismissRailList(session)
+            return
+        }
         if showingViewOptions {
             showingViewOptions = false
             return

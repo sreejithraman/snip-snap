@@ -1,6 +1,7 @@
 import SnipSnapCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension LibrarySidebarDefaults {
     @MainActor static var current: Self { UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone }
@@ -189,6 +190,28 @@ private struct LibrarySidebarContainer: ViewModifier {
     }
 }
 
+private struct RailListDrag: Codable, Transferable {
+    let rail: UUID
+    let list: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "world.sree.snipsnap.rail-list", conformingTo: .data))
+            .visibility(.ownProcess)
+    }
+}
+
+struct RailListMove {
+    let before: UUID?
+
+    init?(from source: UUID, onto target: UUID, in ids: [UUID]) {
+        guard source != target, source != SnipList.inboxID, target != SnipList.inboxID,
+              let start = ids.firstIndex(of: source), let end = ids.firstIndex(of: target) else { return nil }
+        // Moving down passes the target. Moving up inserts just before it.
+        let next = start < end ? end + 1 : end
+        before = ids.indices.contains(next) ? ids[next] : nil
+    }
+}
+
 /// The library's list column beside the page card. It is a thin rail of marks, or a wider sidebar
 /// that also shows names. Dragging horizontally anywhere on the column (or across its trailing
 /// seam) grows and shrinks it directly; dragging small past the threshold collapses it to the rail.
@@ -210,6 +233,9 @@ struct LibraryRailView: View {
     @State private var dragTravel: CGFloat?
     @State private var lastDragDetent: LibrarySidebarSizing.DragDetent?
     @State private var scrollPosition = ScrollPosition()
+    @State private var railID = UUID()
+    @State private var savingOrder = false
+    @State private var dropTarget: UUID?
     @ScaledMetric(relativeTo: .body) private var scaledNewListControlLength: CGFloat = 44
     private let newListStyle = NewListButtonStyle.current
 
@@ -287,38 +313,24 @@ struct LibraryRailView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
 
-                ForEach(model.lists) { list in
-                    RailButton(
-                        title: list.displayName,
-                        isSelected: model.selectedPage == .list(list.id),
-                        nameOpacity: nameOpacity,
-                        action: { model.selectPage(.list(list.id)) }
-                    ) {
-                        SnipListMarkView(list: list, diameter: 36, scalesWithText: false)
-                    }
-                    .id(LibraryPage.list(list.id))
-                    .accessibilityIdentifier("list-\(list.name)")
-                    .listContextActions(
-                        list: list,
-                        beforeDelete: model.haptics.invalidatePendingFeedback,
-                        edit: { model.editListInline(id: list.id) },
-                        delete: { Task { await deleteList(list.id) } }
-                    )
+                ForEach(model.lists.enumerated(), id: \.element.id) { index, list in
+                    listButton(list, at: index)
+                        .id(LibraryPage.list(list.id))
                 }
 
                 if !newListStyle.isPinned {
                     newListButton
                 }
             }
+            // Leave room inside the scroll view for the selection's glass edge and shadow.
             .padding(.horizontal, Self.inset)
-            // Aligns the first row visually with the detail card's large navigation title.
-            .padding(.top, 19)
+            .padding(.top, 18)
             .padding(.bottom, 12)
             .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
         .scrollPosition($scrollPosition)
-        // Clears iPad window controls in windowed mode without reserving space when absent.
+        .scrollBounceBehavior(.basedOnSize)
         .containerCornerOffset(.top)
         .background {
             // Text editing keeps the arrow keys; elsewhere they move between pages like a sidebar list.
@@ -367,6 +379,57 @@ struct LibraryRailView: View {
             if sizing.allowsExpansion {
                 Button(widthToggleTitle) { toggleWidth() }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func listButton(_ list: SnipList, at index: Int) -> some View {
+        let row = RailButton(
+            title: list.displayName,
+            isSelected: model.selectedPage == .list(list.id),
+            nameOpacity: nameOpacity,
+            tint: list.accent.color,
+            action: { model.selectPage(.list(list.id)) }
+        ) {
+            SnipListMarkView(list: list, diameter: 36, scalesWithText: false)
+        }
+        .accessibilityIdentifier("list-\(list.name)")
+        .listContextActions(
+            list: list,
+            beforeDelete: model.haptics.invalidatePendingFeedback,
+            edit: { model.editListInline(id: list.id) },
+            delete: { Task { await deleteList(list.id) } }
+        )
+        if list.id == SnipList.inboxID || isPageChangeBlocked || savingOrder {
+            row
+        } else {
+            let lists = model.lists
+            row
+                .draggable(RailListDrag(rail: railID, list: list.id))
+                .dropDestination(for: RailListDrag.self) { items, _ in
+                    guard items.count == 1, let item = items.first, item.rail == railID else { return }
+                    moveList(item.list, onto: list.id)
+                }
+                .modifier(RailDropFeedback(id: list.id, target: $dropTarget))
+                .accessibilityActions {
+                    if index > 0, lists[index - 1].id != SnipList.inboxID {
+                        Button("Move up") { moveList(list.id, onto: lists[index - 1].id) }
+                    }
+                    if index + 1 < lists.count {
+                        Button("Move down") { moveList(list.id, onto: lists[index + 1].id) }
+                    }
+                }
+        }
+    }
+
+    private func moveList(_ source: UUID, onto target: UUID) {
+        guard !savingOrder, !isPageChangeBlocked,
+              let move = RailListMove(from: source, onto: target, in: model.lists.map(\.id)) else { return }
+        dropTarget = nil
+        savingOrder = true
+        Task {
+            defer { savingOrder = false }
+            _ = await model.moveList(id: source, before: move.before)
         }
     }
 
@@ -546,14 +609,38 @@ struct LibraryRailView: View {
     }
 }
 
+private struct RailDropFeedback: ViewModifier {
+    let id: UUID
+    @Binding var target: UUID?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content
+                .dragConfiguration(.init(allowMove: true))
+                .dropConfiguration { _ in .init(operation: .move) }
+                .onDropSessionUpdated { session in
+                    switch session.phase {
+                    case .entering, .active: target = id
+                    default: if target == id { target = nil }
+                    }
+                }
+                .overlay {
+                    if target == id { Capsule().strokeBorder(.tint, lineWidth: 2) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 /// A row of the list column: the mark, then the name once the column is wide enough to show it.
 private struct RailButton<Mark: View>: View {
     static var length: CGFloat { 56 }
     static var titleLeadingGap: CGFloat { 4 }
-    private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     let title: String
     let isSelected: Bool
     let nameOpacity: Double
+    var tint: Color = SnipSnapTheme.listSelectionGlassTint
     var count: Int?
     let action: () -> Void
     @ViewBuilder let mark: () -> Mark
@@ -591,10 +678,9 @@ private struct RailButton<Mark: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                // The card's color ties the selected list to the page beside it.
-                if isSelected { Self.shape.fill(Color(.systemBackground)) }
+                if isSelected { SnipListRailLens(color: tint) }
             }
-            .contentShape([.interaction, .contextMenuPreview, .hoverEffect], Self.shape)
+            .contentShape([.interaction, .contextMenuPreview, .hoverEffect, .dragPreview], Capsule())
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
