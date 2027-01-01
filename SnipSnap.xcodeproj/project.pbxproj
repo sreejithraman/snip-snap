@@ -110,6 +110,7 @@
 		347001ACFB9EB74E40408DD3 /* ClipboardHistoryPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F85F70CAED8441EE71D9E154 /* ClipboardHistoryPersistenceTests.swift */; };
 		311ABD100E3FBAD844351DA2 /* SnipPinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ED32211DD1076D507CD9835 /* SnipPinTests.swift */; };
 		10000000000000000000002A /* SnipListTabBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000033 /* SnipListTabBarView.swift */; };
+		F0A70000000000000000A001 /* PanelListSwitcherPrototype.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A70000000000000000A002 /* PanelListSwitcherPrototype.swift */; };
 		A940E1000000000000000001 /* PanelTabPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A940E1000000000000000002 /* PanelTabPager.swift */; };
 		B0E100000000000000000001 /* PanelTrackpadSwipeObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */; };
 		A940E1000000000000000003 /* CollectionScreenPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A940E1000000000000000004 /* CollectionScreenPresentation.swift */; };
@@ -230,8 +231,12 @@
 		E10000000000000000000035 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000035 /* PrivacyInfo.xcprivacy */; };
 		A10000000000000000000001 /* SnipSnapTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SnipSnapTheme.swift */; };
 		AC1000000000000000000001 /* SnipListAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2000000000000000000001 /* SnipListAppearance.swift */; };
+		E20100000000000000000002 /* ListIconGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20300000000000000000002 /* ListIconGrid.swift */; };
+		E20100000000000000000001 /* SnipListEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20300000000000000000001 /* SnipListEditor.swift */; };
 		A10000000000000000000002 /* SnipSnapTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SnipSnapTheme.swift */; };
 		AC1000000000000000000002 /* SnipListAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2000000000000000000001 /* SnipListAppearance.swift */; };
+		E20200000000000000000002 /* ListIconGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20300000000000000000002 /* ListIconGrid.swift */; };
+		E20200000000000000000001 /* SnipListEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20300000000000000000001 /* SnipListEditor.swift */; };
 		A10000000000000000000011 /* SnipSnapTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SnipSnapTheme.swift */; };
 		AC1000000000000000000003 /* SnipListAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2000000000000000000001 /* SnipListAppearance.swift */; };
 		A10000000000000000000003 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* AppIcon.icon */; };
@@ -471,6 +476,7 @@
 		F85F70CAED8441EE71D9E154 /* ClipboardHistoryPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistoryPersistenceTests.swift; sourceTree = "<group>"; };
 		6ED32211DD1076D507CD9835 /* SnipPinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipPinTests.swift; sourceTree = "<group>"; };
 		200000000000000000000033 /* SnipListTabBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListTabBarView.swift; sourceTree = "<group>"; };
+		F0A70000000000000000A002 /* PanelListSwitcherPrototype.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelListSwitcherPrototype.swift; sourceTree = "<group>"; };
 		A940E1000000000000000002 /* PanelTabPager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTabPager.swift; sourceTree = "<group>"; };
 		B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTrackpadSwipeObserver.swift; sourceTree = "<group>"; };
 		A940E1000000000000000004 /* CollectionScreenPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionScreenPresentation.swift; sourceTree = "<group>"; };
@@ -493,6 +499,8 @@
 		452BD542DD12D128CC06175B /* LibraryAccountSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAccountSignIn.swift; sourceTree = "<group>"; };
 		A20000000000000000000001 /* SnipSnapTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipSnapTheme.swift; sourceTree = "<group>"; };
 		AC2000000000000000000001 /* SnipListAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListAppearance.swift; sourceTree = "<group>"; };
+		E20300000000000000000002 /* ListIconGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListIconGrid.swift; sourceTree = "<group>"; };
+		E20300000000000000000001 /* SnipListEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipListEditor.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		A20000000000000000000003 /* SnipCompletionLanguage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnipCompletionLanguage.swift; sourceTree = "<group>"; };
 		A20000000000000000000004 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
@@ -788,6 +796,7 @@
 				200000000000000000000031 /* ClipboardHistory.swift */,
 				B20000000000000000000003 /* ClipboardEntryDragExport.swift */,
 				200000000000000000000033 /* SnipListTabBarView.swift */,
+				F0A70000000000000000A002 /* PanelListSwitcherPrototype.swift */,
 				A940E1000000000000000002 /* PanelTabPager.swift */,
 				B0E100000000000000000002 /* PanelTrackpadSwipeObserver.swift */,
 				200000000000000000000034 /* ClipboardViews.swift */,
@@ -942,6 +951,8 @@
 				AD5200000000000000000001 /* SendDestinationPicker.swift */,
                 AF6200000000000000000001 /* GlassMenus.swift */,
 				AC2000000000000000000001 /* SnipListAppearance.swift */,
+				E20300000000000000000002 /* ListIconGrid.swift */,
+				E20300000000000000000001 /* SnipListEditor.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -1385,6 +1396,7 @@
 				100000000000000000000028 /* ClipboardHistory.swift in Sources */,
 				B10000000000000000000003 /* ClipboardEntryDragExport.swift in Sources */,
 				10000000000000000000002A /* SnipListTabBarView.swift in Sources */,
+				F0A70000000000000000A001 /* PanelListSwitcherPrototype.swift in Sources */,
 				A940E1000000000000000001 /* PanelTabPager.swift in Sources */,
 				B0E100000000000000000001 /* PanelTrackpadSwipeObserver.swift in Sources */,
 				10000000000000000000002B /* ClipboardViews.swift in Sources */,
@@ -1423,6 +1435,8 @@
 				AD5100000000000000000001 /* SendDestinationPicker.swift in Sources */,
                 AF6100000000000000000001 /* GlassMenus.swift in Sources */,
 				AC1000000000000000000001 /* SnipListAppearance.swift in Sources */,
+				E20100000000000000000002 /* ListIconGrid.swift in Sources */,
+				E20100000000000000000001 /* SnipListEditor.swift in Sources */,
 				10000000000000000000003B /* ComposerDraftStore+ScreenCapture.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1569,6 +1583,8 @@
 				AD5100000000000000000002 /* SendDestinationPicker.swift in Sources */,
                 AF6100000000000000000002 /* GlassMenus.swift in Sources */,
 				AC1000000000000000000002 /* SnipListAppearance.swift in Sources */,
+				E20200000000000000000002 /* ListIconGrid.swift in Sources */,
+				E20200000000000000000001 /* SnipListEditor.swift in Sources */,
 				E10000000000000000000007 /* PreviewSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

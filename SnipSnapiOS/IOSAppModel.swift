@@ -23,31 +23,6 @@ typealias IOSCopiedSnipVersions = [UUID: Date]
 
 @MainActor
 @Observable
-final class InlineListDraft {
-    enum AppearanceTab { case icon, color }
-
-    var name: String
-    var systemImage: String
-    var color: SnipListColorPreset?
-    var appearanceTab: AppearanceTab = .color
-    var iconQuery = ""
-    fileprivate enum Operation {
-        case editing
-        case saving
-        case cancelling
-    }
-    fileprivate var operation: Operation = .editing
-    var isSaving: Bool { operation != .editing }
-
-    init(list: SnipList, isNew: Bool) {
-        name = isNew ? "" : list.name
-        systemImage = list.systemImage
-        color = list.color
-    }
-}
-
-@MainActor
-@Observable
 final class IOSAppModel {
     let session: SavedSnipsSession
     @ObservationIgnored private var pendingMutations = 0
@@ -1000,7 +975,7 @@ final class IOSAppModel {
               let list = lists.first(where: { $0.id == id }) else { return false }
         draft.operation = .saving
         defer { draft.operation = .editing }
-        let cleaned = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = draft.cleanedName
         let succeeded = await renameList(
             list, name: cleaned.isEmpty ? list.name : cleaned,
             systemImage: draft.systemImage, color: .set(draft.color)

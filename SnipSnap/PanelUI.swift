@@ -64,6 +64,9 @@ enum PanelListMetrics {
 }
 
 enum PanelComposerMetrics {
+    /// Small glass barely blurs. Off the page, the composer sits on a material that blurs as much as
+    /// the page does, with a light tint to keep its text clear over strong colors.
+    static let separateGlassTint = Color(nsColor: .windowBackgroundColor).opacity(0.2)
     static let minimumTextLines = 1
     static let maximumTextLines = 5
     static let textLineRange = minimumTextLines...maximumTextLines
@@ -321,7 +324,8 @@ struct PanelEdgeStyle: Equatable {
 
 extension View {
     func panelStandaloneActionControl(
-        length: CGFloat = PanelControlMetrics.compactControlLength
+        length: CGFloat = PanelControlMetrics.compactControlLength,
+        isSeparateComposer: Bool = false
     ) -> some View {
         let shape = Circle()
         return frame(
@@ -331,13 +335,15 @@ extension View {
         .panelGlassSurface(
             in: shape,
             interactive: true,
-            tint: SnipSnapColors.nestedGlassTint
+            tint: isSeparateComposer ? PanelComposerMetrics.separateGlassTint : SnipSnapColors.nestedGlassTint
         )
+        .background { if isSeparateComposer { shape.fill(.ultraThinMaterial) } }
         .contentShape(shape)
     }
 
     func panelEmbeddedInputSurface(
-        minHeight: CGFloat = PanelControlMetrics.floatingRowHeight
+        minHeight: CGFloat = PanelControlMetrics.floatingRowHeight,
+        isSeparateComposer: Bool = false
     ) -> some View {
         let shape = RoundedRectangle(
             cornerRadius: minHeight / 2,
@@ -346,7 +352,12 @@ extension View {
         return frame(minHeight: minHeight)
             .background {
                 GlassEffectContainer {
-                    Color.clear.panelGlassSurface(in: shape, interactive: true)
+                    Color.clear
+                        .panelGlassSurface(
+                            in: shape, interactive: true,
+                            tint: isSeparateComposer ? PanelComposerMetrics.separateGlassTint : nil
+                        )
+                        .background { if isSeparateComposer { shape.fill(.ultraThinMaterial) } }
                 }
             }
             .contentShape(shape)

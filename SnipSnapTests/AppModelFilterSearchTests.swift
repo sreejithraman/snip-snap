@@ -495,6 +495,23 @@ extension AppModelTests {
     }
 
     @MainActor
+    func testFailedMoveToANewListKeepsTheListAndReportsTheMove() async throws {
+        let snip = Snip(content: "Draft", origin: .quickEntry)
+        let model = AppModel(library: InMemorySnipLibrary(snips: [snip]), defaults: defaults())
+        await model.reload()
+        // The in-memory library makes lists but refuses manual placement, so only the move fails.
+        model.setSortMode(.manual)
+        model.selection = [snip.id]
+
+        let created = await model.createList(name: "Destination", systemImage: "folder", movingIDs: [snip.id])
+
+        XCTAssertTrue(created, "Retrying the request would make a second list")
+        XCTAssertEqual(model.lists.filter { $0.name == "Destination" }.count, 1)
+        XCTAssertEqual(model.snips.first?.listID, SnipList.inboxID)
+        XCTAssertEqual(model.latestFailure?.operation, "snip.move")
+    }
+
+    @MainActor
     func testEmptySearchCannotKeepAnInvisibleSnipSelected() async throws {
         let repository = try JSONSnipLibrary(fileURL: storeURL())
         let added = try await repository.add(content: "Keep", origin: .quickEntry)

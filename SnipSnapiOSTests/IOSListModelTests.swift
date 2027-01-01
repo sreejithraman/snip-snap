@@ -11,6 +11,40 @@ import XCTest
 
 @MainActor
 final class IOSListModelTests: IOSModelTestCase {
+    func testRailMovesToTheTargetsSlotAndIgnoresInvalidDrops() {
+        let first = UUID(), second = UUID(), last = UUID()
+        let ids = [SnipList.inboxID, first, second, last]
+        XCTAssertEqual(RailListMove(from: first, onto: second, in: ids)?.before, last)
+        XCTAssertEqual(RailListMove(from: last, onto: first, in: ids)?.before, first)
+        let toEnd = RailListMove(from: first, onto: last, in: ids)
+        XCTAssertNotNil(toEnd)
+        XCTAssertNil(toEnd?.before)
+        XCTAssertNil(RailListMove(from: first, onto: first, in: ids))
+        XCTAssertNil(RailListMove(from: first, onto: SnipList.inboxID, in: ids))
+        XCTAssertNil(RailListMove(from: SnipList.inboxID, onto: first, in: ids))
+        XCTAssertNil(RailListMove(from: UUID(), onto: last, in: ids))
+        XCTAssertNil(RailListMove(from: first, onto: UUID(), in: ids))
+    }
+
+    func testNewListDraftStartsOnColorAndPreviewsTheAllocatedList() {
+        let list = SnipList(id: UUID(), name: "New List 2", systemImage: "", position: 0)
+        let draft = InlineListDraft(list: list, isNew: true)
+        XCTAssertEqual(draft.appearanceTab, .color)
+        XCTAssertEqual(draft.name, "")
+        XCTAssertEqual(draft.preview(over: list), list)
+        XCTAssertEqual(draft.accent.preset, list.tint)
+
+        draft.name = "  Garden  "
+        draft.color = .yellow
+        draft.appearanceTab = .icon
+        draft.systemImage = "leaf.fill"
+        let preview = draft.preview(over: list)
+        XCTAssertEqual(preview.name, "Garden")
+        XCTAssertEqual(preview.systemImage, "leaf.fill")
+        XCTAssertEqual(preview.color, .yellow)
+        XCTAssertEqual(draft.accent.preset, preview.tint)
+    }
+
     func testListDeletionPromptDeletesTheListItNamedWhenSelectionChanges() async throws {
         let model = makeModel(library: ModelTestLibrary())
         await model.load()

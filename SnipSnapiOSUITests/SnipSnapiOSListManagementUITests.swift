@@ -580,12 +580,27 @@ extension SnipSnapiOSUITests {
         XCTAssertFalse(app.descendants(matching: .any)["list-selector"].exists)
         XCTAssertTrue(app.buttons["cancel-new-list"].exists)
         field.typeText("Starred")
-        let chooseIcon = app.segmentedControls["list-appearance-picker"].buttons["Icon"]
-        XCTAssertTrue(chooseIcon.waitForExistence(timeout: 3))
-        chooseIcon.tap()
+        let tabs = app.segmentedControls["list-appearance-picker"]
+        XCTAssertTrue(tabs.buttons["Color"].isSelected)
+        app.buttons["list-color-yellow"].tap()
+        app.buttons["list-icon-preview"].tap()
+        XCTAssertTrue(tabs.buttons["Icon"].isSelected)
+        let initials = app.buttons["list-icon-none"]
         let star = app.buttons["list-icon-star.fill"].firstMatch
-        XCTAssertTrue(star.waitForExistence(timeout: 5))
+        XCTAssertTrue(initials.waitForExistence(timeout: 5))
+        XCTAssertTrue(initials.isSelected)
+        XCTAssertGreaterThanOrEqual(initials.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(initials.frame.height, 44)
+        // Recent icons come before the star, so compare with whichever symbol is first.
+        let firstSymbol = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'list-icon-' AND NOT identifier IN %@", ["list-icon-none", "list-icon-preview"]
+        )).firstMatch
+        XCTAssertEqual(initials.frame.midY, firstSymbol.frame.midY, accuracy: 1)
+        keepScreenshot(of: app, named: "Yellow initials")
         star.tap()
+        XCTAssertTrue(star.isSelected)
+        XCTAssertFalse(initials.isSelected)
+        keepScreenshot(of: app, named: "Yellow star")
         let save = app.buttons["save-list"]
         XCTAssertTrue(save.waitForExistence(timeout: 3))
         save.tap()
@@ -595,6 +610,53 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(starred.isSelected)
         XCTAssertTrue(libraryPage(named: "Starred", in: app).exists)
         XCTAssertTrue(app.descendants(matching: .any)["composer-text"].waitForExistence(timeout: 3))
+    }
+
+    func testListEditorCanRestoreInitialsFromSearch() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+
+        func assertEmptyStateVisible(_ expected: Bool, line: UInt = #line) {
+            // The page stack keeps Inbox and its empty message off screen.
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let state = try? app.snapshot() else { return false }
+                let messages = self.matchingSnapshots(identifiedBy: "empty-snips", in: state)
+                return messages.contains { state.frame.intersects($0.frame) } == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 3), .completed, line: line)
+        }
+
+        createList("Travel Plans", color: "blue", in: app)
+        assertEmptyStateVisible(true)
+        openListEditor(named: "Travel Plans", in: app)
+        let preview = app.buttons["list-icon-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 3))
+        assertEmptyStateVisible(false)
+        preview.tap()
+        let star = app.buttons["list-icon-star.fill"].firstMatch
+        XCTAssertTrue(star.waitForExistence(timeout: 3))
+        star.tap()
+        XCTAssertTrue(star.isSelected)
+        app.segmentedControls["list-appearance-picker"].buttons["Color"].tap()
+        XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
+        preview.tap()
+        XCTAssertTrue(star.isSelected)
+        keepScreenshot(of: app, named: "Blue icon grid")
+        let search = app.textFields["list-icon-search"]
+        search.tap()
+        search.typeText("initials\n")
+        let initials = app.buttons["list-icon-none"]
+        XCTAssertTrue(initials.waitForExistence(timeout: 3))
+        initials.tap()
+        XCTAssertTrue(initials.isSelected)
+        app.buttons["save-list"].tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 3))
+        assertEmptyStateVisible(true)
+        openListEditor(named: "Travel Plans", in: app)
+        XCTAssertEqual(preview.label, "List initials")
+        XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
+        assertEmptyStateVisible(false)
+        keepScreenshot(of: app, named: "Blue color palette")
     }
 
     func testLibraryControlsYieldToListEditingAndComposerKeyboard() throws {
@@ -747,7 +809,7 @@ extension SnipSnapiOSUITests {
         star.tap()
 
         XCTAssertTrue(field.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.images["list-icon-preview"].label.contains("Star Fill"))
+        XCTAssertTrue(app.buttons["list-icon-preview"].label.contains("Star Fill"))
         XCTAssertEqual(field.value as? String, editedName)
         tabs.buttons["Color"].tap()
         XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
@@ -761,7 +823,7 @@ extension SnipSnapiOSUITests {
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
         openListEditor(named: editedName, in: app)
         XCTAssertTrue(chooseIcon.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.images["list-icon-preview"].label.contains("Star Fill"))
+        XCTAssertTrue(app.buttons["list-icon-preview"].label.contains("Star Fill"))
         XCTAssertEqual(field.value as? String, editedName)
         XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
     }
@@ -855,7 +917,7 @@ extension SnipSnapiOSUITests {
         tabs.buttons["Color"].tap()
         XCTAssertEqual(field.value as? String, editedName)
         XCTAssertTrue(app.buttons["list-color-blue"].isSelected)
-        XCTAssertEqual(app.images["list-icon-preview"].label, "No icon")
+        XCTAssertEqual(app.buttons["list-icon-preview"].label, "List initials")
         app.buttons["save-list"].tap()
         XCTAssertTrue(libraryPage(named: "Reading Notes", in: app).waitForExistence(timeout: 3))
     }
@@ -911,7 +973,7 @@ extension SnipSnapiOSUITests {
         app.buttons["save-list"].tap()
         XCTAssertTrue(app.textFields["list-name"].waitForNonExistence(timeout: 3))
         openListEditor(named: "Reading", in: app)
-        XCTAssertTrue(app.images["list-icon-preview"].label.contains("Star"))
+        XCTAssertTrue(app.buttons["list-icon-preview"].label.contains("Star"))
     }
 
     func testRegularSidebarNewListMeetsTouchTargetMinimum() throws {

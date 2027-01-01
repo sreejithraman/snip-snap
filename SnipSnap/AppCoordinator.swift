@@ -51,6 +51,7 @@ fileprivate struct PanelFilePickerSession {
 fileprivate enum ActivePanelPresentation {
     case idle
     case dialog(PanelDialogSession)
+    case railList(RailListSession)
     case filePicker(PanelFilePickerSession)
     case hiding
 }
@@ -62,6 +63,11 @@ final class PanelDialogPresentationState: ObservableObject {
     var isPresented: Bool {
         if case .idle = active { return false }
         return true
+    }
+
+    var railList: RailListSession? {
+        if case .railList(let session) = active { return session }
+        return nil
     }
 
     var isClipboardPreview: Bool {
@@ -815,6 +821,7 @@ final class AppCoordinator {
 
     func attachPanelWindow(_ window: NSWindow) {
         panelWindow = window
+        (window as? SnipSnapPanel)?.railListSession = { [weak self] in self?.panelDialogs.railList }
         (window as? SnipSnapPanel)?.canStartClipboardFilter = { [weak self] in
             guard let self else { return false }
             return acceptsClipboardActions && model.clipboardFilter.isEmpty
@@ -1033,6 +1040,22 @@ final class AppCoordinator {
             session.parent.makeKeyAndOrderFront(nil)
         }
         session.completion(response)
+        if !presentNextPendingPanelDialog() { updatePresentedError() }
+    }
+
+    func presentRailList(_ action: RailListSession.Action) {
+        guard !panelDialogs.isPresented, !model.isCLIInteractionReserved, !model.isEditingRow else { return }
+        model.cancelPendingEditOpening()
+        panelWindow?.makeFirstResponder(nil)
+        panelDialogs.active = .railList(RailListSession(action))
+    }
+
+    func dismissRailList(_ session: RailListSession) {
+        guard panelDialogs.railList === session, !session.isSaving else { return }
+        if model.inlineFailure?.id == session.failure?.id, session.failure != nil {
+            model.dismissPresentedError()
+        }
+        panelDialogs.active = .idle
         if !presentNextPendingPanelDialog() { updatePresentedError() }
     }
 

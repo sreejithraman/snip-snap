@@ -223,6 +223,7 @@ struct SnipCardRow: View {
                 lineSpacing: 2,
                 isFocused: editorFocused,
                 startsWithCaretAtEnd: true,
+                attachesDroppedFiles: true,
                 onFocusChange: { editorFocused = $0 },
                 onPasteImages: pasteImagesIntoEdit,
                 onPasteLargeText: pasteLargeTextIntoEdit,

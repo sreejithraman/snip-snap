@@ -141,6 +141,13 @@ final class AppModel: ObservableObject {
     var editingID: UUID? { inlineEditor.edit?.snipID }
     /// The Clipboard entry being edited in its row. Keys go to its editor meanwhile.
     @Published var editingClipboardEntryID: UUID?
+
+    /// Replacing the page would discard a row's unsaved text.
+    var isEditingRow: Bool { editingID != nil || editingClipboardEntryID != nil }
+
+    /// Keeps an edit that is still preparing attachments from opening under newer work.
+    func cancelPendingEditOpening() { pendingEditOpening = nil }
+
     var inlineEditSessionID: UUID? { inlineEditor.edit?.sessionID }
     var inlineEditAttachments: [URL] { inlineEditor.edit?.attachments ?? [] }
     var isSavingInlineEdit: Bool {
@@ -1056,7 +1063,7 @@ final class AppModel: ObservableObject {
                 showListPage(list, preservingSelection: !movingIDs.isEmpty)
                 guard !movingIDs.isEmpty else { return .success(()) }
                 let orderedIDs = snips.filter { movingIDs.contains($0.id) }.map(\.id)
-                guard !orderedIDs.isEmpty else { return nil }
+                guard !orderedIDs.isEmpty else { return .success(()) }
                 let move: SnipLibraryCommand
                 let nextSortMode: SnipSortMode?
                 if sortMode == .manual {
@@ -1077,7 +1084,9 @@ final class AppModel: ObservableObject {
                     afterSortMode: nextSortMode,
                     affectedIDs: Set(orderedIDs)
                 )
-                return moveResult?.map { _ in () }
+                // The list is saved, so retrying the whole request would make a second one.
+                if case .failure(let error)? = moveResult { presentError(error, operation: "snip.move") }
+                return .success(())
             case .success:
                 preconditionFailure("The library returned the wrong list outcome.")
             }
@@ -1117,6 +1126,21 @@ final class AppModel: ObservableObject {
             return false
         }
         clearFailure(for: "list.update")
+        return true
+    }
+
+    /// Moves a list in front of another, or to the end.
+    func moveList(id: UUID, before destinationID: UUID?) async -> Bool {
+        let result: Result<Void, Error>? = await withCommandLock {
+            guard editingID == nil else { return nil }
+            return await runSavedSnipsCommand(.moveList(id: id, before: destinationID)).map { _ in () }
+        }
+        guard let result else { return false }
+        if case .failure(let error) = result {
+            presentError(error, operation: "list.move")
+            return false
+        }
+        clearFailure(for: "list.move")
         return true
     }
 

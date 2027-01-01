@@ -119,8 +119,100 @@ private final class PanelFileDropRegionView: NSView {
     }
 }
 
+/// Attaches files dropped on a focused text input. Its text editor takes files too, and would type
+/// their paths, so this puts a view that catches them inside the editor. A view beside the text
+/// input isn't enough, because SwiftUI can move the input above it.
+struct PanelTextInputFileDropCatcher: NSViewRepresentable {
+    let isFocused: Bool
+
+    func makeNSView(context: Context) -> PanelTextInputFileDropAnchorView { PanelTextInputFileDropAnchorView() }
+
+    func updateNSView(_ nsView: PanelTextInputFileDropAnchorView, context: Context) {
+        nsView.isInputFocused = isFocused
+    }
+
+    static func dismantleNSView(_ nsView: PanelTextInputFileDropAnchorView, coordinator: ()) {
+        nsView.isInputFocused = false
+    }
+}
+
+final class PanelTextInputFileDropAnchorView: NSView {
+    var isInputFocused = false {
+        didSet {
+            if isInputFocused != oldValue { placeCatcher() }
+        }
+    }
+    private let catcher = PanelTextInputFileDropCatcherView()
+    private var firstResponderObservation: NSKeyValueObservation?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // The editor can become first responder after SwiftUI reports the focus.
+        firstResponderObservation = window?.observe(\.firstResponder) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.placeCatcher() }
+        }
+        placeCatcher()
+    }
+
+    private func placeCatcher() {
+        guard isInputFocused, let editor = window?.firstResponder as? NSTextView else {
+            catcher.removeFromSuperview()
+            return
+        }
+        guard catcher.superview !== editor else { return }
+        catcher.frame = editor.bounds
+        catcher.autoresizingMask = [.width, .height]
+        editor.addSubview(catcher)
+    }
+}
+
+/// Text drags don't match this view and still reach the editor.
+final class PanelTextInputFileDropCatcherView: NSView {
+    init() {
+        super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var panel: (any PanelFileDropReceiving)? {
+        sequence(first: self as NSView, next: \.superview).lazy.compactMap { $0 as? any PanelFileDropReceiving }.first
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        panel?.draggingEntered(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        panel?.draggingUpdated(sender) ?? []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { panel?.draggingExited(sender) }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        panel?.prepareForDragOperation(sender) ?? false
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        panel?.performDragOperation(sender) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) { panel?.concludeDragOperation(sender) }
+}
+
+/// The panel's own drop handling, which views inside it hand file drags to.
 @MainActor
-final class PanelFileDropHostingView<Content: View>: NSHostingView<Content> {
+protocol PanelFileDropReceiving: NSView {}
+
+@MainActor
+final class PanelFileDropHostingView<Content: View>: NSHostingView<Content>, PanelFileDropReceiving {
     private let controller: PanelFileDropController
     private var validatedDrop: (changeCount: Int, urls: [URL])?
 

@@ -641,7 +641,7 @@ struct SnipEditComposer: View {
         .buttonStyle(.plain)
         .foregroundStyle(isEnabled ? colors.label : SnipSnapTheme.disabledActionGlassLabel)
         .glassEffect(
-            .regular.tint(isEnabled ? colors.tint : SnipSnapTheme.disabledActionGlassTint),
+            .regular.tint(isEnabled ? colors.tint : SnipSnapTheme.disabledActionGlassTint).interactive(isEnabled),
             in: Capsule()
         )
         .frame(height: controlLength)
@@ -699,8 +699,7 @@ private struct EditorSecondaryActionIcon: View {
             .font(.system(size: symbolSize, weight: .medium))
             .foregroundStyle(.secondary)
             .frame(width: diameter, height: diameter)
-            .background(SnipSnapTheme.compactActionFill, in: Circle())
-            .overlay { Circle().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
+            .glassEffect(.regular.interactive(), in: Circle())
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
     }
@@ -725,9 +724,6 @@ struct InlineListEditor: View {
     @Bindable private var draft: InlineListDraft
     @State private var didReceiveInitialFocus = false
     @FocusState private var focusedField: ListAppearanceField?
-    @ScaledMetric(relativeTo: .body) private var actionSymbolSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .body) private var actionLabelSize: CGFloat = 20
-    @Environment(\.self) private var environment
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -743,6 +739,7 @@ struct InlineListEditor: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
         VStack(spacing: 0) {
             if verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize {
                 ScrollView {
@@ -752,10 +749,12 @@ struct InlineListEditor: View {
                         case .icon:
                             CompactListIconSearch(query: $draft.iconQuery, focus: $focusedField)
                                 .zIndex(1)
-                            ListIconGrid(selection: $draft.systemImage, query: draft.iconQuery)
+                            ListIconGrid(
+                                selection: $draft.systemImage, query: draft.iconQuery, inlineAccent: draft.accent
+                            )
                                 .padding(.horizontal, SnipSnapSpacing.paneContentInset)
                         case .color:
-                            SnipListColorPicker(selection: $draft.color, automatic: SnipList.automaticColor(for: list.id), showsTitle: false)
+                            SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor, showsTitle: false)
                                 .padding(SnipSnapSpacing.paneContentInset)
                         }
                     }
@@ -774,8 +773,8 @@ struct InlineListEditor: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .disabled(draft.isSaving)
+        .clipShape(shape)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
             if reduceTransparency || contrast == .increased {
                 shape.fill(Color(uiColor: .secondarySystemBackground))
                     .overlay { shape.strokeBorder(SnipSnapTheme.emphasizedGlassEdge) }
@@ -809,10 +808,13 @@ struct InlineListEditor: View {
         Group {
             switch draft.appearanceTab {
             case .icon:
-                InlineListIconPicker(selection: $draft.systemImage, query: $draft.iconQuery, searchFocus: $focusedField)
+                InlineListIconPicker(
+                    selection: $draft.systemImage, query: $draft.iconQuery,
+                    accent: draft.accent, searchFocus: $focusedField
+                )
             case .color:
                 ScrollView {
-                    SnipListColorPicker(selection: $draft.color, automatic: SnipList.automaticColor(for: list.id), showsTitle: false)
+                    SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor, showsTitle: false)
                         .padding(.vertical, SnipSnapSpacing.relatedContent)
                 }
                 .scrollBounceBehavior(.basedOnSize)
@@ -833,27 +835,27 @@ struct InlineListEditor: View {
         })
     }
 
-    /// The list as it will look once saved.
-    private var draftPreview: SnipList {
-        var preview = list
-        if !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { preview.name = draft.name }
-        preview.systemImage = draft.systemImage
-        preview.color = draft.color
-        return preview
-    }
+    private var draftPreview: SnipList { draft.preview(over: list) }
 
     private var editorHeader: some View {
         VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
             HStack(spacing: 12) {
-                SnipListMarkView(list: draftPreview, diameter: 40)
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .frame(width: 44, height: 44)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isImage)
-                    .accessibilityLabel(
-                        draftPreview.icon.map { "List icon: \(SnipListIconOptions.title(for: $0))" } ?? String(localized: "No icon")
-                    )
-                    .accessibilityIdentifier("list-icon-preview")
+                Button {
+                    appearanceSelection.wrappedValue = .icon
+                } label: {
+                    SnipListMarkView(list: draftPreview, diameter: 36, scalesWithText: false)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .frame(width: 44, height: 44)
+                        .background(draft.accent.color.opacity(0.12), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(ListMarkButtonStyle())
+                .accessibilityLabel(
+                    draftPreview.icon.map { "List icon: \(SnipListIconOptions.title(for: $0))" }
+                        ?? String(localized: "List initials")
+                )
+                .accessibilityHint("Choose a list icon")
+                .accessibilityIdentifier("list-icon-preview")
 
                 TextField(list.displayName, text: $draft.name)
                     .appFont(.title, weight: .bold)
@@ -869,62 +871,24 @@ struct InlineListEditor: View {
 
             }
             IOSInlineFailureView(model: model, operations: ["list."])
-            Picker("List appearance", selection: appearanceSelection) {
-                Text("Icon").tag(InlineListDraft.AppearanceTab.icon)
-                Text("Color").tag(InlineListDraft.AppearanceTab.color)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("list-appearance-picker")
+            ListAppearanceTabs(selection: appearanceSelection)
         }
         .padding(SnipSnapSpacing.paneContentInset)
     }
 
     private var editorFooter: some View {
-        HStack(spacing: SnipSnapSpacing.relatedContent) {
-            Button(role: .cancel) {
+        ListEditorActions(
+            draft: draft, isNew: model.newListID == list.id,
+            cancel: {
                 if model.newListID == list.id {
                     Task { await cancelNewList() }
                 } else {
                     focusedField = nil
                     model.finishListEditing(id: list.id)
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: actionSymbolSize, weight: .medium))
-                    .frame(width: actionLabelSize, height: actionLabelSize)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(model.newListID == list.id ? "Cancel new list" : "Cancel list editing")
-            .accessibilityIdentifier(model.newListID == list.id ? "cancel-new-list" : "cancel-list-editing")
-
-            Button {
-                Task { await save() }
-            } label: {
-                Group {
-                    if draft.isSaving {
-                        ProgressView()
-                            .tint(draftPreview.accent.filledControlLabel(in: environment))
-                    } else {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: actionSymbolSize, weight: .semibold))
-                    }
-                }
-                .frame(width: actionLabelSize, height: actionLabelSize)
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .tint(draftPreview.accent.controlTint)
-            .foregroundStyle(draftPreview.accent.filledControlLabel(in: environment))
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(draft.isSaving ? "Saving…" : model.newListID == list.id ? "Create list" : "Save list")
-            .accessibilityIdentifier("save-list")
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+            },
+            save: { Task { await save() } }
+        )
         .padding(.horizontal, SnipSnapSpacing.paneContentInset)
         .padding(.vertical, SnipSnapSpacing.relatedContent)
     }
