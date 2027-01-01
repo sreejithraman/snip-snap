@@ -85,7 +85,8 @@ actor InMemorySnipLibrary: SnipLibrary {
         }
         if failsBeforeNextWrite {
             failsBeforeNextWrite = false
-            failsNextCheckedSnapshot = true
+            failsNextCheckedSnapshot = failsRecoveryReadAfterNextWrite
+            failsRecoveryReadAfterNextWrite = false
             throw CocoaError(.fileWriteUnknown)
         }
         let outcome: SnipLibraryOutcome
@@ -173,8 +174,11 @@ actor InMemorySnipLibrary: SnipLibrary {
         failsRecoveryReadAfterNextWrite = true
     }
 
+    func failBeforeNextWrite() { failsBeforeNextWrite = true }
+
     func failBeforeNextWriteAndRecoveryRead() {
         failsBeforeNextWrite = true
+        failsRecoveryReadAfterNextWrite = true
     }
 
     func returnFallbackSnapshotAndFailCheckedRead() {

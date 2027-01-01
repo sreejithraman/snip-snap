@@ -267,17 +267,6 @@ extension PanelTests {
         XCTAssertNotNil(controller.inspection(atWindowPoint: NSPoint(x: 150, y: 150)))
     }
 
-    func testListBottomPaddingKeepsTheComposerHeightScrollable() {
-        XCTAssertEqual(
-            PanelOverlayLayout.listBottomPadding(composerHeight: 56),
-            66
-        )
-        XCTAssertEqual(
-            PanelOverlayLayout.listBottomPadding(composerHeight: -20),
-            PanelOverlayLayout.listBaseBottomPadding
-        )
-    }
-
     func testBlankDragRegionFillsUnusedViewportBelowContent() {
         XCTAssertEqual(
             PanelBlankDragRegion.height(viewportHeight: 480, contentHeight: 160),

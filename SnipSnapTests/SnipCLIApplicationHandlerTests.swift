@@ -192,7 +192,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
     }
 
     @MainActor
-    func testHideLeavesAnEditListFormOpen() async throws {
+    func testHideLeavesADialogOpen() async throws {
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
         let coordinator = AppCoordinator(
             model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
@@ -203,20 +203,57 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
         panel.orderFront(nil)
         defer { coordinator.hidePanel(restoringPreviousApplication: false) }
         var dismissed = false
-        coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit List", onDismiss: {
+        coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Dialog", onDismiss: {
             dismissed = true
-        }) { Text("Unsaved list name") }
+        }) { Text("Dialog") }
         XCTAssertTrue(coordinator.panelDialogs.isPresented)
         let handler = makeHandler(model: model, coordinator: coordinator, panel: panel)
 
         do {
             _ = try await handle(.hide, using: handler, model: model)
-            XCTFail("A CLI hide must leave the form and its unsaved input open.")
+            XCTFail("A CLI hide must leave the dialog open.")
         } catch SnipCLIRequestError.editingInProgress {}
 
         XCTAssertTrue(coordinator.panelDialogs.isPresented)
         XCTAssertTrue(panel.isVisible)
         XCTAssertFalse(dismissed)
+    }
+
+    @MainActor
+    func testHideAndSettingsLeaveAnOpenListEditorAndItsDraft() async throws {
+        let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
+        await model.waitForInitialLoad()
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
+            isAccessibilityTrusted: { true }, accessibilitySetupDefaults: defaults()
+        )
+        let panel = NSWindow()
+        coordinator.attachPanelWindow(panel)
+        panel.orderFront(nil)
+        defer { coordinator.hidePanel(restoringPreviousApplication: false) }
+        let handler = makeHandler(model: model, coordinator: coordinator, panel: panel)
+        let status = try await handle(.settingsShow, using: handler, model: model)
+        guard case .application(let settings) = status.extendedResult else {
+            return XCTFail("Expected settings status.")
+        }
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)
+        coordinator.presentRailList(.edit(work))
+        let session = try XCTUnwrap(coordinator.panelDialogs.railList)
+        session.draft.name = "Unsaved list name"
+
+        let actions: [SnipCLIApplicationAction] = [
+            .hide, .setSetting(key: .appearance, value: "dark", expectedRevision: settings.revision)
+        ]
+        for action in actions {
+            do {
+                _ = try await handle(action, using: handler, model: model)
+                XCTFail("The open list editor must keep its draft: \(action)")
+            } catch SnipCLIRequestError.editingInProgress {}
+            XCTAssertTrue(coordinator.panelDialogs.railList === session)
+            XCTAssertEqual(session.draft.name, "Unsaved list name")
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertEqual(model.appearance, .system)
+        }
     }
 
     @MainActor
@@ -341,7 +378,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
             model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { true }, accessibilitySetupDefaults: defaults()
         )
-        coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit List", onDismiss: {}) {
+        coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Dialog", onDismiss: {}) {
             Text("Pending form")
         }
         defer { coordinator.hidePanel(restoringPreviousApplication: false) }

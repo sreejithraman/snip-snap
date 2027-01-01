@@ -10,14 +10,20 @@ struct ListIconGrid: View {
 
     @Binding var selection: String
     let query: String
+#if os(macOS)
+    let accent: SnipListAppearance
+#else
     var inlineAccent: SnipListAppearance?
     var didSelect: () -> Void = {}
+#endif
     @State private var recentIcons = SnipListIconOptions.recentIcons()
 
     private var cleanQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var browsing: Bool { cleanQuery.isEmpty }
     private var showsInitials: Bool {
+#if os(iOS)
         guard inlineAccent != nil else { return false }
+#endif
         return browsing || [String(localized: "Use initials"), String(localized: "No icon"), "Aa"]
             .contains { $0.localizedCaseInsensitiveContains(cleanQuery) }
     }
@@ -28,7 +34,7 @@ struct ListIconGrid: View {
     private let spacing: CGFloat = 8
     private let cellSize: CGFloat = 36
     private let headerInset: CGFloat = 10
-    private var maximumWidth: CGFloat { inlineAccent == nil ? cellSize : .infinity }
+    private let maximumWidth: CGFloat = .infinity
 #else
     private var usesContinuousGrid: Bool { inlineAccent != nil }
     private let alignment: HorizontalAlignment = .center
@@ -48,14 +54,8 @@ struct ListIconGrid: View {
         } else {
 #if os(macOS)
             ScrollView {
-                if inlineAccent == nil && browsing {
-                    SnipListNoIconButton(selection: $selection, didSelect: didSelect)
-                        .padding([.horizontal, .top], 12)
-                }
                 grid(categories)
-                    .padding(inlineAccent == nil
-                        ? EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
-                        : EdgeInsets(top: 4, leading: 2, bottom: SnipSnapSpacing.paneContentInset, trailing: 2))
+                    .padding(EdgeInsets(top: 4, leading: 2, bottom: SnipSnapSpacing.paneContentInset, trailing: 2))
             }
 #else
             VStack(spacing: 8) {
@@ -104,17 +104,16 @@ struct ListIconGrid: View {
         let title = SnipListIconOptions.title(for: icon)
         return Button {
             selection = icon
-#if os(macOS)
+#if os(iOS)
             // The Mac editor records only the final choice on save.
-            guard inlineAccent == nil else { return }
-#endif
             if !icon.isEmpty { SnipListIconOptions.recordRecentIcon(icon) }
             didSelect()
+#endif
         } label: {
             symbol(icon, selected: selected)
                 .frame(width: cellSize, height: cellSize)
                 .background {
-                    if selected { selectionBackground }
+                    if selected { SnipListSelectionLens() }
                 }
 #if os(iOS)
                 .frame(maxWidth: .infinity, minHeight: cellSize)
@@ -145,22 +144,7 @@ struct ListIconGrid: View {
             SnipListMarkView(pickerIcon: icon, accent: selected ? inlineAccent : nil)
         }
 #else
-        SnipListMarkView(pickerIcon: icon, accent: selected ? inlineAccent : nil)
-#endif
-    }
-
-    @ViewBuilder private var selectionBackground: some View {
-#if os(macOS)
-        if inlineAccent == nil {
-            let edge = PanelEdgeStyle.selected
-            RoundedRectangle(cornerRadius: 8)
-                .fill(SnipSnapTheme.selectionFill)
-                .stroke(edge.color, lineWidth: edge.width)
-        } else {
-            SnipListSelectionLens()
-        }
-#else
-        SnipListSelectionLens()
+        SnipListMarkView(pickerIcon: icon, accent: selected ? accent : nil)
 #endif
     }
 }

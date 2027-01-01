@@ -54,7 +54,6 @@ struct SnipListView: View {
     let moveSelectionToNewList: (Set<UUID>) -> Void
     let requestFileImport: (UUID) -> Void
     let captureScreenAreaForEdit: (@escaping @MainActor (URL?) -> Void) -> Void
-    let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
     let clipboardDestination: ClipboardDestination
@@ -242,21 +241,6 @@ struct SnipListView: View {
             model.reconcileSelection()
             updateCommandNumbers(snapshot)
         }
-        .onChange(of: isInteractive) { _, isInteractive in
-            guard isInteractive else { return }
-            model.reconcileSelection()
-            updateCommandNumbers(snapshot)
-            Task { @MainActor in
-                await Task.yield()
-                if scope == .page, !model.isShowingClipboard,
-                   !model.isSearchExpanded,
-                   model.activeListID == displayedListID,
-                   model.editingID == nil,
-                   focusedTarget != .inlineEntry {
-                    focusedTarget = .list(scope)
-                }
-            }
-        }
         .onChange(of: snapshot.orderedVisibleIDs) { _, _ in
             guard isInteractive else { return }
             updateCommandNumbers(snapshot)
@@ -297,11 +281,7 @@ struct SnipListView: View {
     private var bottomSpacer: some View {
         PanelDragRegion()
             .frame(maxWidth: .infinity)
-            .frame(
-                height: PanelOverlayLayout.listBottomPadding(
-                    composerHeight: bottomContentInset
-                )
-            )
+            .frame(height: PanelListMetrics.bottomPadding)
     }
 
     private var sectionContentTopSpacer: some View {

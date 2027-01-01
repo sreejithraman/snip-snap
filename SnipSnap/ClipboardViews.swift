@@ -185,7 +185,7 @@ struct ClipboardListView: View {
                     }
                     .padding(.horizontal, PanelListMetrics.horizontalContentInset)
                     .padding(.top, PanelListMetrics.verticalContentInset)
-                    .padding(.bottom, PanelOverlayLayout.listBottomPadding(composerHeight: 0))
+                    .padding(.bottom, PanelListMetrics.bottomPadding)
                 } header: {
                     PanelListHeader(
                         "Clipboard", style: .page(.primary), hasScrolledFromTop: hasScrolledFromTop,

@@ -754,7 +754,7 @@ struct InlineListEditor: View {
                             )
                                 .padding(.horizontal, SnipSnapSpacing.paneContentInset)
                         case .color:
-                            SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor, showsTitle: false)
+                            SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor)
                                 .padding(SnipSnapSpacing.paneContentInset)
                         }
                     }
@@ -814,7 +814,7 @@ struct InlineListEditor: View {
                 )
             case .color:
                 ScrollView {
-                    SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor, showsTitle: false)
+                    SnipListColorPicker(selection: $draft.color, automatic: draft.automaticColor)
                         .padding(.vertical, SnipSnapSpacing.relatedContent)
                 }
                 .scrollBounceBehavior(.basedOnSize)

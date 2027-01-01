@@ -139,7 +139,7 @@ struct PanelViewOptionsButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(model.editingID != nil || model.editingClipboardEntryID != nil)
+        .disabled(model.isEditingRow)
         .help("View options")
         .accessibilityLabel("View options")
         .accessibilityIdentifier("workflow-options")

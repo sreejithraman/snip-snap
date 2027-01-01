@@ -303,7 +303,6 @@ struct SnipListColorPicker: View {
     @Binding var selection: SnipListColorPreset?
     /// The color a list gets without a choice; nil before the list exists.
     var automatic: SnipListColorPreset?
-    var showsTitle = true
     private static let options = [nil] + SnipListColorPreset.allCases.map(Optional.some)
 
     private var columns: [GridItem] {
@@ -311,42 +310,38 @@ struct SnipListColorPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SnipSnapSpacing.relatedContent) {
-            if showsTitle {
-                Text("Color").appFont(.subheadline, weight: .semibold)
-            }
-            GlassEffectContainer(spacing: SnipSnapSpacing.relatedContent) {
-                LazyVGrid(
-                    columns: columns,
-                    spacing: SnipSnapSpacing.paneContentInset
-                ) {
-                    ForEach(Self.options, id: \.self) { preset in
-                        let selected = selection == preset
-                        Button {
-                            selection = preset
-                        } label: {
-                            SnipListColorSwatch(
-                                color: SnipListAppearance(preset: preset ?? automatic).color,
-                                isSelected: selected,
-                                diameter: 32,
-                                symbol: preset == nil ? "sparkles" : nil
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(SnipListAppearance(preset: preset).title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("list-color-\(preset?.rawValue ?? "automatic")")
-                        .help(SnipListAppearance(preset: preset).title)
+        GlassEffectContainer(spacing: SnipSnapSpacing.relatedContent) {
+            LazyVGrid(
+                columns: columns,
+                spacing: SnipSnapSpacing.paneContentInset
+            ) {
+                ForEach(Self.options, id: \.self) { preset in
+                    let selected = selection == preset
+                    Button {
+                        selection = preset
+                    } label: {
+                        SnipListColorSwatch(
+                            color: SnipListAppearance(preset: preset ?? automatic).color,
+                            isSelected: selected,
+                            diameter: 32,
+                            symbol: preset == nil ? "sparkles" : nil
+                        )
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(SnipListAppearance(preset: preset).title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("list-color-\(preset?.rawValue ?? "automatic")")
+                    .help(SnipListAppearance(preset: preset).title)
                 }
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("List color")
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("List color")
     }
 }
 
+#if os(iOS)
 /// The icon choice that shows a list's letters instead of a symbol.
 struct SnipListNoIconButton: View {
     @Binding var selection: String
@@ -381,6 +376,7 @@ struct SnipListNoIconButton: View {
         .accessibilityIdentifier("list-icon-none")
     }
 }
+#endif
 
 struct SnipListColorSwatch: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

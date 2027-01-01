@@ -12,15 +12,12 @@ enum PanelFocusRequest {
 }
 
 enum PanelDialogID: Equatable {
-    case newList
     case recovery
     case accessibility
-    case editList(UUID)
     case backupImport
     case clearClipboardHistory
     case clipboardPreview
     case deleteClipboardEntry(UUID)
-    case deleteList(UUID)
     case error
 }
 
@@ -326,7 +323,7 @@ final class AppCoordinator {
             )
             return
         }
-        if model.editingID == nil {
+        if !model.isEditingRow {
             if model.isShowingClipboard {
                 let activeList = model.lists.first(where: { $0.id == model.activeListID }) ?? .inbox
                 model.selectList(activeList)
@@ -334,13 +331,13 @@ final class AppCoordinator {
                 model.exitSearch()
             }
         }
-        showPanel(panelWindow, focusing: model.editingID == nil ? .inlineEntry : nil)
+        showPanel(panelWindow, focusing: model.isEditingRow ? nil : .inlineEntry)
     }
 
     func toggleClipboard() {
         guard let panelWindow else { return }
         guard !panelDialogs.isPresented else { return }
-        if model.editingID != nil {
+        if model.isEditingRow {
             if !panelWindow.isVisible || panelWindow.isMiniaturized
                 || !panelWindow.isOnActiveSpace || !panelWindow.isKeyWindow {
                 showPanel(panelWindow, focusing: nil)
@@ -435,7 +432,7 @@ final class AppCoordinator {
 
     func focusPanelSearch() {
         guard !panelDialogs.isPresented,
-              model.editingID == nil,
+              !model.isEditingRow,
               let panelWindow else { return }
         showPanel(panelWindow, focusing: .search)
     }
@@ -503,8 +500,7 @@ final class AppCoordinator {
 
     /// The panel is up and ready for a row's Copy or Paste, in a list, Clipboard or Search.
     var acceptsDeliveryActions: Bool {
-        panelWindow?.isVisible == true && !panelDialogs.isPresented && model.editingID == nil
-            && model.editingClipboardEntryID == nil
+        panelWindow?.isVisible == true && !panelDialogs.isPresented && !model.isEditingRow
     }
 
     var acceptsClipboardActions: Bool {

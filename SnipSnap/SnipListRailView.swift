@@ -2,12 +2,11 @@ import CoreTransferable
 import SnipSnapCore
 import SwiftUI
 
-struct SnipListTabBarView: View {
+struct SnipListRailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     private typealias TabSelection = PanelTabPage
 
-    var style: PanelListSwitcherStyle = .bar
     @ObservedObject var model: AppModel
     let coordinator: AppCoordinator
     let dragSessionController: PanelDragSessionController
@@ -25,71 +24,8 @@ struct SnipListTabBarView: View {
     @State private var railScroll = PanelRailScroll()
     @State private var railScrollPosition = ScrollPosition()
     @GestureState private var isReordering = false
-    @State private var editingList: SnipList?
-    @State private var listPendingDeletion: SnipList?
 
     var body: some View {
-        Group {
-            switch style {
-            case .bar: bar
-            case .rail: rail
-            }
-        }
-        .onDisappear {
-            hoverOpenTask?.cancel()
-            endReorder()
-        }
-        .onChange(of: editingList?.id) { previousListID, listID in
-            guard let listID,
-                  let list = model.lists.first(where: { $0.id == listID }) else {
-                if let previousListID {
-                    coordinator.dismissPanelDialog(id: .editList(previousListID))
-                }
-                return
-            }
-            coordinator.presentPanelDialog(id: .editList(listID), title: String(localized: "Edit list")) {
-                editingList = nil
-            } content: {
-                SnipListEditSheet(model: model, list: list) {
-                    editingList = nil
-                }
-            }
-        }
-        .onChange(of: listPendingDeletion?.id) { previousListID, listID in
-            presentDeleteListDialog(listID: listID, previousListID: previousListID)
-        }
-    }
-
-    private var bar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                tabButtons
-                newListButton
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            ZStack(alignment: .trailing) {
-                scrollingTabStrip
-                newListButton
-            }
-        }
-        .frame(minHeight: PanelControlMetrics.tabBarHeight)
-        .clipShape(Capsule())
-        .panelGlassSurface(in: Capsule())
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            PanelDragRegion()
-        }
-        .background {
-            PanelDragBlockingRegion(
-                controller: dragSessionController
-            )
-        }
-    }
-
-    // MARK: Prototype: side rail
-
-    private var rail: some View {
         ViewThatFits(in: .vertical) {
             VStack(spacing: 0) {
                 railItems
@@ -97,42 +33,51 @@ struct SnipListTabBarView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) { railItems }
-                        .scrollIndicators(.hidden)
-                        .scrollPosition($railScrollPosition)
-                        .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
-                            PanelRailScroll(
-                                offset: geometry.contentOffset.y,
-                                maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
-                                viewportHeight: geometry.containerSize.height
-                            )
-                        } action: { _, scroll in
-                            railScroll = scroll
-                            reorder?.scrollOffset = scroll.offset
-                        }
-                        .onAppear { scrollSelectedTab(using: proxy) }
-                        .onDisappear { railScroll = PanelRailScroll() }
-                        .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
-                        // A reorder keeps the count, so the rail stays where the list was dropped.
-                        .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
-                        // The rail can resize as the editor opens, which would cut off the list it shows.
-                        .onChange(of: railScroll.viewportHeight) { _, _ in
-                            if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
-                        }
-                }
-                railNewListButton
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) { railItems }
+                    .scrollIndicators(.hidden)
+                    .scrollPosition($railScrollPosition)
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
+                        railNewListButton
+                            // Without its own destination, a drop here would reach the list behind it.
+                            .dropDestination(for: PanelDropPayload.self) { _, _ in }
+                            .dropConfiguration { _ in DropConfiguration(operation: .forbidden) }
+                    }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    .onScrollGeometryChange(for: PanelRailScroll.self) { geometry in
+                        PanelRailScroll(
+                            offset: geometry.contentOffset.y,
+                            // The container leaves out the button's row.
+                            maximumOffset: max(0, geometry.contentSize.height - geometry.containerSize.height),
+                            viewportHeight: geometry.containerSize.height
+                        )
+                    } action: { _, scroll in
+                        railScroll = scroll
+                        reorder?.scrollOffset = scroll.offset
+                    }
+                    .onAppear { scrollSelectedTab(using: proxy) }
+                    .onDisappear { railScroll = PanelRailScroll() }
+                    .onChange(of: currentTab) { _, _ in scrollSelectedTab(using: proxy) }
+                    // A reorder keeps the count, so the rail stays where the list was dropped.
+                    .onChange(of: tabs.count) { _, _ in scrollSelectedTab(using: proxy) }
+                    // Editing the selected list doesn't change the selection, and it may rest behind New List.
+                    .onChange(of: railSession?.id) { _, _ in
+                        if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
+                    }
+                    // The rail can resize as the editor opens, which would cut off the list it shows.
+                    .onChange(of: railScroll.viewportHeight) { _, _ in
+                        if railSession?.preview != nil { scrollSelectedTab(using: proxy) }
+                    }
             }
         }
         .frame(width: PanelRailMetrics.width)
         .clipShape(Capsule())
         .panelGlassSurface(in: Capsule())
-        .panelSwitcherPressArea(in: Capsule())
+        .panelPressArea(in: Capsule())
         .background { PanelDragBlockingRegion(controller: dragSessionController) }
         .coordinateSpace(.named(Self.railSpace))
         .task(id: hoveredTab) { await updateNamedTab() }
-        .task(id: reorder.map { railScroll.direction(at: $0.pointerY) } ?? 0) { await scrollWhileReordering() }
+        .task(id: reorder.map(scrollDirection) ?? 0) { await scrollWhileReordering() }
         .task(id: reorder?.id) { await cancelReorderOnEscape() }
         .onChange(of: isReordering) { _, isReordering in
             // The system can take a drag away without ending it.
@@ -146,14 +91,16 @@ struct SnipListTabBarView: View {
         }
         // Only as wide as its edge: a surface over the whole rail stops hover from reaching the lists.
         .overlay(alignment: .leading) {
-            PanelResizeSurface(
-                allowedEdges: layoutDirection == .rightToLeft ? .right : .left, minimumSize: style.minimumPanelSize
-            )
+            PanelResizeSurface(allowedEdges: layoutDirection == .rightToLeft ? .right : .left)
                 .frame(width: PanelResizeHitTesting.edgeWidth)
                 .accessibilityHidden(true)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("prototype-list-rail")
+        .accessibilityIdentifier("list-rail")
+        .onDisappear {
+            hoverOpenTask?.cancel()
+            endReorder()
+        }
     }
 
     private var railItems: some View {
@@ -185,7 +132,7 @@ struct SnipListTabBarView: View {
         }
         .background {
             PanelRailPointerReader { y in
-                let index = y.map { Int($0 / PanelRailMetrics.itemHeight) }
+                let index = y.flatMap { railScroll.isCovered(at: $0) ? nil : Int($0 / PanelRailMetrics.itemHeight) }
                 let tab = index.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
                 if hoveredTab != tab { hoveredTab = tab }
             }
@@ -209,7 +156,7 @@ struct SnipListTabBarView: View {
 
     private var railNewListButton: some View {
         Button(action: createList) {
-            // Its own container keeps this glass distinct from the rail's, as in the bar.
+            // Its own container keeps this glass distinct from the rail's.
             GlassEffectContainer {
                 // The same symbol as the iPad rail, sized like the list icons above it.
                 Image(systemName: "text.badge.plus")
@@ -224,7 +171,7 @@ struct SnipListTabBarView: View {
         .accessibilityLabel("New List")
         .help("New List")
         .disabled(model.isEditingRow)
-        .modifier(PanelSwitcherWindowDrag())
+        .modifier(PanelRailWindowDrag())
     }
 
     // MARK: Reordering on the rail
@@ -238,7 +185,7 @@ struct SnipListTabBarView: View {
     }
 
     private func canReorder(_ tab: TabSelection) -> Bool {
-        guard let id = tab.listID, model.editingID == nil else { return false }
+        guard let id = tab.listID, !model.isEditingRow else { return false }
         let ids = movableIDs
         return ids.count > 1 && ids.contains(id)
     }
@@ -265,7 +212,10 @@ struct SnipListTabBarView: View {
                 .onChanged { value in
                     guard !reorderWasCancelled, pendingOrder == nil, let id = tab.listID else { return }
                     if reorder == nil { beginReorder(id) }
-                    reorder?.pointerY = value.location.y
+                    reorder?.movePointer(
+                        to: value.location.y, translation: value.translation.height,
+                        edge: railScroll.direction(at: value.location.y)
+                    )
                     if let reorder, let index = tabs.firstIndex(of: tab) {
                         let top = CGFloat(index) * PanelRailMetrics.itemHeight - reorder.startScrollOffset
                         self.reorder?.pointerTravel = railScroll.visibleTravel(value.translation.height, from: top)
@@ -311,7 +261,11 @@ struct SnipListTabBarView: View {
 
     /// Shows the new order at once, then saves it. A failed save puts the old order back.
     private func saveOrder(_ order: [UUID], moving id: UUID) {
-        guard order != movableIDs, let index = order.firstIndex(of: id) else { return }
+        guard let index = order.firstIndex(of: id) else { return }
+        let top = CGFloat(tabs.count - order.count + index) * PanelRailMetrics.itemHeight
+        let offset = railScroll.offset(revealing: top)
+        if offset != railScroll.offset { railScrollPosition.scrollTo(y: offset) }
+        guard order != movableIDs else { return }
         pendingOrder = order
         let next = order.indices.contains(index + 1) ? order[index + 1] : nil
         Task { @MainActor in
@@ -328,9 +282,13 @@ struct SnipListTabBarView: View {
         }
     }
 
+    private func scrollDirection(for reorder: PanelRailReorder) -> Int {
+        reorder.canScroll ? railScroll.direction(at: reorder.pointerY) : 0
+    }
+
     private func scrollWhileReordering() async {
         while !Task.isCancelled, let reorder {
-            let direction = railScroll.direction(at: reorder.pointerY)
+            let direction = scrollDirection(for: reorder)
             let offset = railScroll.offset(steppedIn: direction)
             guard direction != 0, offset != railScroll.offset else { return }
             railScrollPosition.scrollTo(y: offset)
@@ -354,99 +312,6 @@ struct SnipListTabBarView: View {
         return visibleLists.first(where: { $0.id == tab.listID })?.accent.color ?? .secondary
     }
 
-    // MARK: Bar
-
-    private var scrollingTabStrip: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                tabButtons
-                    .padding(
-                        .trailing,
-                        PanelControlMetrics.tabBarHeight + PanelControlMetrics.tabSelectionInset
-                    )
-            }
-            .scrollIndicators(.hidden)
-            .onAppear { scrollSelectedTab(using: proxy) }
-            .onChange(of: currentTab) { _, _ in
-                scrollSelectedTab(using: proxy)
-            }
-            .onChange(of: tabs) { _, _ in
-                scrollSelectedTab(using: proxy)
-            }
-        }
-    }
-
-    private var newListButton: some View {
-        Button(action: createList) {
-            GlassEffectContainer {
-                Image(systemName: "plus")
-                    .appFont(.body, weight: .semibold)
-                    .frame(
-                        width: PanelControlMetrics.floatingIconLength,
-                        height: PanelControlMetrics.floatingIconLength
-                    )
-                    .panelStandaloneActionControl(length: PanelControlMetrics.compactControlLength)
-            }
-            .frame(
-                width: PanelControlMetrics.tabBarHeight,
-                height: PanelControlMetrics.tabBarHeight
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("New List")
-        .help("New List")
-        .disabled(model.editingID != nil)
-    }
-
-    private var tabButtons: some View {
-        HStack(spacing: 0) {
-            ForEach(tabs, id: \.self) { tab in
-                tabButton(tab)
-                    .overlay(alignment: .trailing) {
-                        if tab == .clipboard, !model.displayedLists.isEmpty {
-                            // Keep the vertical divider inside the existing gap between buttons.
-                            HStack { Divider() }
-                                .frame(height: PanelControlMetrics.tabBarHeight / 2)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
-            }
-        }
-    }
-
-    private func tabButton(_ tab: TabSelection) -> some View {
-        tabButton(tab) { barTabLabel(tab) }
-    }
-
-    private func barTabLabel(_ tab: TabSelection) -> some View {
-        let selected = selectedTab.wrappedValue == tab
-        let remembered = model.isShowingClipboard
-            && tab == .list(model.activeListID)
-        let targeted = dropTargetTab == tab
-        return ZStack {
-            Color.clear
-                .frame(
-                    width: PanelControlMetrics.compactSelectionWidth,
-                    height: PanelControlMetrics.compactSelectionHeight
-                )
-                .panelCompactStateSurface(
-                    isEmphasized: selected,
-                    isSubdued: remembered,
-                    tint: visibleLists.first(where: { $0.id == tab.listID })?.accent.color
-                )
-                .panelDropTargetState(in: Circle(), isTargeted: targeted)
-
-            tabIcon(tab)
-        }
-        .frame(
-            width: PanelControlMetrics.tabItemWidth,
-            height: PanelControlMetrics.tabBarHeight
-        )
-    }
-
-    /// Every layout shares one button, so clicks, drops and the context menu match.
     private func tabButton<Label: View>(
         _ tab: TabSelection, @ViewBuilder label: () -> Label
     ) -> some View {
@@ -463,29 +328,20 @@ struct SnipListTabBarView: View {
         .id(tab)
         .accessibilityLabel(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(tooltip(name))
-        .disabled(model.editingID != nil)
+        .disabled(model.isEditingRow)
         .contextMenu {
             if case .list(let listID) = tab,
                listID != SnipList.inboxID,
                let list = model.lists.first(where: { $0.id == listID }) {
-                Button("Edit List…") {
-                    if style == .rail { coordinator.presentRailList(.edit(list)) }
-                    else { editingList = list }
-                }
-                    .disabled(style == .rail ? model.isEditingRow : model.editingID != nil)
-                if style == .rail {
-                    Button("Move Up") { moveList(listID, by: -1) }
-                        .disabled(!canReorder(tab) || movableIDs.first == listID)
-                    Button("Move Down") { moveList(listID, by: 1) }
-                        .disabled(!canReorder(tab) || movableIDs.last == listID)
-                }
+                Button("Edit List…") { coordinator.presentRailList(.edit(list)) }
+                    .disabled(model.isEditingRow)
+                Button("Move Up") { moveList(listID, by: -1) }
+                    .disabled(!canReorder(tab) || movableIDs.first == listID)
+                Button("Move Down") { moveList(listID, by: 1) }
+                    .disabled(!canReorder(tab) || movableIDs.last == listID)
                 Divider()
-                Button("Delete List", role: .destructive) {
-                    if style == .rail { coordinator.presentRailList(.delete(list)) }
-                    else { listPendingDeletion = list }
-                }
-                .disabled(style == .rail ? model.isEditingRow : model.editingID != nil)
+                Button("Delete List", role: .destructive) { coordinator.presentRailList(.delete(list)) }
+                    .disabled(model.isEditingRow)
             }
         }
         .dropDestination(
@@ -549,7 +405,7 @@ struct SnipListTabBarView: View {
     private func scheduleHoverOpen(for tab: TabSelection) {
         cancelHoverOpen()
         // Opening a list closes Search and removes the row being dragged.
-        guard !model.isSearchExpanded else { return }
+        guard !model.isSearchExpanded, !model.isEditingRow else { return }
         hoverOpenTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .milliseconds(650))
@@ -569,35 +425,6 @@ struct SnipListTabBarView: View {
     private func cancelHoverOpen() {
         hoverOpenTask?.cancel()
         hoverOpenTask = nil
-    }
-
-    private func presentDeleteListDialog(listID: UUID?, previousListID: UUID?) {
-        guard let listID,
-              let list = listPendingDeletion,
-              list.id == listID else {
-            if let previousListID {
-                coordinator.dismissPanelDialog(id: .deleteList(previousListID))
-            }
-            return
-        }
-        coordinator.presentPanelDialog(
-            id: .deleteList(listID),
-            title: String(localized: "Delete list")
-        ) {
-            listPendingDeletion = nil
-        } content: {
-            PanelConfirmationDialog(
-                title: String(localized: "Delete \(list.name)?"),
-                message: String(localized: "The snips in this list will move to Inbox."),
-                confirmTitle: String(localized: "Delete List"),
-                isDestructive: true,
-                onConfirm: {
-                    listPendingDeletion = nil
-                    Task { await model.deleteList(list) }
-                },
-                onCancel: { listPendingDeletion = nil }
-            )
-        }
     }
 
     /// The list being made or edited, until a new one is saved and the library shows it.
@@ -673,13 +500,8 @@ struct SnipListTabBarView: View {
 
     /// The lens has the list's own color, so its icon moves toward black or white to stand out.
     private func lensIconColor(for list: SnipList) -> Color? {
-        guard style == .rail, isSelected(.list(list.id)) else { return nil }
+        guard isSelected(.list(list.id)) else { return nil }
         return list.accent.color.mix(with: .primary, by: 0.55)
-    }
-
-    /// The rail shows the name itself, so a system tooltip would repeat it.
-    private func tooltip(_ name: String) -> String {
-        style == .rail ? "" : name
     }
 
     @ViewBuilder
@@ -688,13 +510,11 @@ struct SnipListTabBarView: View {
         case .clipboard:
             Image(systemName: "clipboard.fill")
                 .accessibilityLabel("Clipboard")
-                .help(tooltip(String(localized: "Clipboard")))
         case .list(let listID):
             if let session = railSession, let draft = railDraft, draft.id == listID {
                 SnipListMarkView(mark: draft.displayMark, appearance: session.accent)
             } else if let list = visibleLists.first(where: { $0.id == listID }) {
                 SnipListMarkView(list: list, diameter: 22, iconColor: lensIconColor(for: list))
-                    .help(tooltip(list.displayName))
             }
         }
     }

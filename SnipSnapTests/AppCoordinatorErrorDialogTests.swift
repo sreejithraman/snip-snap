@@ -230,7 +230,7 @@ extension AppCoordinatorTests {
         let dialogIDs: [PanelDialogID] = [
             .backupImport,
             .clearClipboardHistory,
-            .deleteList(UUID())
+            .deleteClipboardEntry(UUID())
         ]
         for id in dialogIDs {
             coordinator.presentPanelDialog(id: id, title: "Test") {} content: {
@@ -262,7 +262,7 @@ extension AppCoordinatorTests {
         panel.makeKeyAndOrderFront(nil)
         defer { panel.orderOut(nil) }
 
-        coordinator.presentPanelDialog(id: .newList, title: "Test") {} content: {
+        coordinator.presentPanelDialog(id: .recovery, title: "Test") {} content: {
             Text("Dialog").padding()
         }
         let formWindow = try XCTUnwrap(panel.childWindows?.first)
@@ -296,13 +296,13 @@ extension AppCoordinatorTests {
         panel.makeKeyAndOrderFront(nil)
         defer { panel.orderOut(nil) }
 
-        coordinator.presentPanelDialog(id: .newList, title: "Test") {} content: {
+        coordinator.presentPanelDialog(id: .recovery, title: "Test") {} content: {
             Text("Dialog").padding()
         }
         XCTAssertNotNil(panel.childWindows?.first)
         model.presentError("Dialog save failed")
 
-        coordinator.dismissPanelDialog(id: .newList)
+        coordinator.dismissPanelDialog(id: .recovery)
         let presented = await waitForTransition(within: .seconds(2)) { panel.childWindows?.first != nil }
         XCTAssertTrue(presented)
 
