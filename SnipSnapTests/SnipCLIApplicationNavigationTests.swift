@@ -107,7 +107,7 @@ final class SnipCLIApplicationNavigationTests: StoreBackedTestCase {
         let fixture = await makeFixture()
         defer { fixture.coordinator.hidePanel(restoringPreviousApplication: false) }
         _ = try await handle(.search(query: "global match"), fixture)
-        fixture.coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit List", onDismiss: {}) {
+        fixture.coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Edit List", onDismiss: {}) {
             Text("Unsaved list name")
         }
         XCTAssertTrue(fixture.model.cliDialogIsPresented())

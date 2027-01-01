@@ -58,13 +58,6 @@ struct ContentView: View {
     @State private var selectedPreviewURL: URL?
     @StateObject private var commandNumberPicker = CommandNumberPicker()
     @FocusState private var focusedTarget: PanelFocusTarget?
-#if DEBUG
-    @AppStorage(PanelListSwitcherStyle.storageKey) private var listSwitcher = PanelListSwitcherStyle.initial
-    @State private var switcherMinimumWidth: CGFloat = 0
-#else
-    private let listSwitcher = PanelListSwitcherStyle.bar
-    private let switcherMinimumWidth: CGFloat = 0
-#endif
 
     init(
         coordinator: AppCoordinator,
@@ -102,28 +95,6 @@ struct ContentView: View {
             }
         }
         .padding(AppWindowDefaults.effectGutter)
-#if DEBUG
-        .overlay(alignment: .bottom) {
-            if DevelopmentBuildIdentity.current != nil {
-                PanelListSwitcherPicker(style: $listSwitcher).padding(.bottom, 2)
-                    .disabled(panelDialogs.isPresented)
-            }
-        }
-        .onChange(of: listSwitcher, initial: true) { _, style in
-            guard DevelopmentBuildIdentity.current != nil else { return }
-            // The panel exists only after its first content view loads.
-            Task { @MainActor in
-                // This minimum also becomes the panel's. Raising it before the panel grows would stretch
-                // a narrow panel first, and lowering it afterwards would stop the panel from shrinking.
-                if style.extraPanelWidth < switcherMinimumWidth {
-                    switcherMinimumWidth = style.extraPanelWidth
-                    await Task.yield()
-                }
-                PanelListSwitcherWindow.apply(style, isRightToLeft: layoutDirection == .rightToLeft)
-                switcherMinimumWidth = style.extraPanelWidth
-            }
-        }
-#endif
         .overlay(alignment: .topTrailing) {
             if let developmentBuild = DevelopmentBuildIdentity.current {
                 DevelopmentBuildBadge(identity: developmentBuild)
@@ -139,11 +110,9 @@ struct ContentView: View {
             isHidden: panelDialogs.isPresented,
             bottomInset: AppWindowDefaults.effectGutter
                 + (model.isShowingClipboard && !model.isSearchExpanded ? PanelControlMetrics.inlineEntryBaseHeight : 0)
-                + (model.isSearchExpanded || listSwitcher != .bar
-                    ? 0 : PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent)
                 + (model.isSearchExpanded || model.isShowingClipboard
                     ? 0 : inlineEntryHeight(for: model.activeListID) + PanelControlMetrics.inlineEntryInset * 2),
-            leadingInset: listSwitcher.extraPanelWidth,
+            leadingInset: PanelRailMetrics.pageInset,
             onAction: model.performToastAction,
             onDismiss: model.dismissToast
         )
@@ -208,8 +177,8 @@ struct ContentView: View {
                 syncNow: { await target.model.librarySync?.retry() }
             )
             // Lets the gaps between the top buttons move the panel, now that lists on the rail reorder.
-            .panelSwitcherPressArea(in: Capsule(), opacity: listSwitcher == .rail ? 0.005 : 0)
-            .padding(.leading, listSwitcher.extraPanelWidth)
+            .panelPressArea(in: Capsule(), opacity: 0.005)
+            .padding(.leading, PanelRailMetrics.pageInset)
             .disabled(listEditor != nil)
             .accessibilityHidden(listEditor != nil)
 
@@ -217,46 +186,38 @@ struct ContentView: View {
                 AccessibilitySetupCard(controller: accessibilityPermissions)
                     .disabled(listEditor != nil)
                     .accessibilityHidden(listEditor != nil)
-                    .padding(.leading, listSwitcher.extraPanelWidth)
+                    .padding(.leading, PanelRailMetrics.pageInset)
             }
 
             if !panelDialogs.isPresented {
                 PanelFailureNotices(model: model)
-                    .padding(.leading, listSwitcher.extraPanelWidth)
+                    .padding(.leading, PanelRailMetrics.pageInset)
             }
 
-            switch listSwitcher {
-            case .bar:
-                VStack(spacing: SnipSnapSpacing.relatedContent) {
-                    mainPanel.background { fileDropRegion }
-                    if !model.isSearchExpanded { listSwitcherView }
-                }
-            case .rail:
-                HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
-                    listSwitcherView
-                        .padding(.bottom, composerRowHeight)
-                        .allowsHitTesting(!panelDialogs.isPresented)
-                        .accessibilityHidden(panelDialogs.isPresented)
-                    if let session = listEditor {
-                        RailListEditor(session: session, model: model, coordinator: coordinator)
-                            .id(session.id)
-                            .transition(.opacity)
-                    } else {
-                        VStack(spacing: SnipSnapSpacing.relatedContent) {
-                            mainPanel
-                            separateComposer
-                        }
-                        .background { fileDropRegion }
+            HStack(alignment: .top, spacing: SnipSnapSpacing.relatedContent) {
+                listRail
+                    .padding(.bottom, composerRowHeight)
+                    .allowsHitTesting(!panelDialogs.isPresented)
+                    .accessibilityHidden(panelDialogs.isPresented)
+                if let session = listEditor {
+                    RailListEditor(session: session, model: model, coordinator: coordinator)
+                        .id(session.id)
                         .transition(.opacity)
+                } else {
+                    VStack(spacing: SnipSnapSpacing.relatedContent) {
+                        mainPanel
+                        composer
                     }
+                    .background { fileDropRegion }
+                    .transition(.opacity)
                 }
-                .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.16), value: listEditor?.id)
-                .onChange(of: panelDialogs.railList?.id) { _, id in
-                    if id != nil {
-                        focusedTarget = nil
-                    } else if !panelDialogs.isPresented {
-                        focusedTarget = model.restingFocusTarget
-                    }
+            }
+            .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.16), value: listEditor?.id)
+            .onChange(of: panelDialogs.railList?.id) { _, id in
+                if id != nil {
+                    focusedTarget = nil
+                } else if !panelDialogs.isPresented {
+                    focusedTarget = model.restingFocusTarget
                 }
             }
         }
@@ -265,7 +226,7 @@ struct ContentView: View {
             PanelDragRegion()
         }
         .frame(
-            minWidth: AppWindowDefaults.minimumContentSize.width + switcherMinimumWidth,
+            minWidth: AppWindowDefaults.minimumContentSize.width,
             minHeight: AppWindowDefaults.minimumContentSize.height
         )
     }
@@ -335,14 +296,10 @@ struct ContentView: View {
         }
         .onExitCommand(perform: handleCancel)
         .onChange(of: showingNewList) { _, isPresented in
-            if listSwitcher == .rail {
-                guard isPresented else { return }
-                coordinator.presentRailList(.create(newListMovingIDs))
-                newListMovingIDs = []
-                showingNewList = false
-            } else {
-                presentNewListDialog(isPresented: isPresented)
-            }
+            guard isPresented else { return }
+            coordinator.presentRailList(.create(newListMovingIDs))
+            newListMovingIDs = []
+            showingNewList = false
         }
         .onChange(of: showingRecoveryReview) { _, isPresented in
             presentRecoveryDialog(isPresented: isPresented)
@@ -381,25 +338,6 @@ struct ContentView: View {
             }
         case .inlineEntry:
             collapseSearch(focus: .inlineEntry)
-        }
-    }
-
-    private func presentNewListDialog(isPresented: Bool) {
-        guard isPresented else {
-            coordinator.dismissPanelDialog(id: .newList)
-            if model.inlineFailure?.operation == "list.create" { model.dismissPresentedError() }
-            newListMovingIDs = []
-            focusedTarget = .list(model.listScope)
-            return
-        }
-        coordinator.presentPanelDialog(id: .newList, title: String(localized: "New list")) {
-            showingNewList = false
-        } content: {
-            NewSnipListSheet(
-                model: model,
-                isPresented: $showingNewList,
-                movingIDs: newListMovingIDs
-            )
         }
     }
 
@@ -482,9 +420,8 @@ struct ContentView: View {
         }
     }
 
-    private var listSwitcherView: some View {
-        SnipListTabBarView(
-            style: listSwitcher,
+    private var listRail: some View {
+        SnipListRailView(
             model: model,
             coordinator: coordinator,
             dragSessionController: dragSessionController,
@@ -496,9 +433,7 @@ struct ContentView: View {
         }
     }
 
-    private var composerIsSeparate: Bool { listSwitcher == .rail }
-
-    /// The separate composer and the gap above it. The rail ends above it so New List never sits beside
+    /// The composer and the gap above it. The rail ends above it so New List never sits beside
     /// Add Attachment. Pages without a composer keep the space, so a long rail doesn't move between them.
     private var composerRowHeight: CGFloat {
         let hasComposer = listEditor == nil && !model.isSearchExpanded && !model.isShowingClipboard
@@ -507,17 +442,17 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var separateComposer: some View {
+    private var composer: some View {
         if !model.isSearchExpanded, case .list(let listID) = selectedPage {
-            inlineEntry(for: listID, isInteractive: true)
-                .panelSwitcherPressArea(in: RoundedRectangle(
+            inlineEntry(for: listID)
+                .panelPressArea(in: RoundedRectangle(
                     cornerRadius: PanelControlMetrics.compactComposerHeight / 2, style: .continuous
                 ))
                 .onGeometryChange(for: CGFloat.self) { proxy in
-                    // The panel sizes itself for a composer with its inset, as inside the page.
+                    // The panel sizes itself for a composer with its inset.
                     proxy.size.height + PanelControlMetrics.inlineEntryInset * 2
                 } action: { height in
-                    cacheInlineEntryHeight(height, for: listID, updatePanel: true)
+                    cacheInlineEntryHeight(height, for: listID)
                 }
                 .onAppear { updatePanelComposerExpansion(for: inlineEntryHeight(for: listID)) }
                 .id(listID)
@@ -561,19 +496,13 @@ struct ContentView: View {
         )
         return PanelTabPager(
             selectedPage: selectedPage,
-            pages: PanelTabPage.ordered(lists: model.displayedLists),
-            // As on iPad, the page changes at once beside the rail; only the lens moves.
-            animatesChanges: !model.isSearchExpanded && listSwitcher == .bar,
             onSelectionChange: { commandNumberPicker.setOrderedTargets([]) }
         ) { page, isInteractive in
-            tabPage(page, isInteractive: isInteractive)
+            pageContent(for: page, isInteractive: isInteractive)
         }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 PanelTrackpadSwipeObserver(
-                    excludedBottomHeight: model.isShowingClipboard || model.isSearchExpanded || composerIsSeparate
-                        ? 0
-                        : inlineEntryHeight(for: model.activeListID),
                     canNavigate: {
                         !panelDialogs.isPresented
                             && model.editingID == nil
@@ -591,7 +520,7 @@ struct ContentView: View {
                 isTargeted: acceptsFileDrops && fileDropController.isTargeted
             )
             .overlay {
-                PanelResizeSurface(minimumSize: listSwitcher.minimumPanelSize)
+                PanelResizeSurface()
                     .accessibilityHidden(true)
             }
             .onChange(of: controlActiveState) { _, state in
@@ -692,40 +621,6 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func tabPage(_ page: PanelTabPage, isInteractive: Bool) -> some View {
-        ZStack(alignment: .bottom) {
-            pageContent(for: page, isInteractive: isInteractive)
-
-            if !composerIsSeparate, !model.isSearchExpanded, case .list(let listID) = page {
-                inlineEntry(for: listID, isInteractive: isInteractive)
-                    .padding(PanelControlMetrics.inlineEntryInset)
-                    .background {
-                        ZStack {
-                            PanelDragRegion()
-                            PanelDragBlockingRegion(
-                                controller: dragSessionController
-                            )
-                        }
-                    }
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.height
-                    } action: { height in
-                        cacheInlineEntryHeight(
-                            height,
-                            for: listID,
-                            updatePanel: isInteractive
-                        )
-                    }
-                    .onChange(of: isInteractive, initial: true) { _, isInteractive in
-                        guard isInteractive, page == selectedPage else { return }
-                        updatePanelComposerExpansion(for: inlineEntryHeight(for: listID))
-                    }
-                    .zIndex(1)
-            }
-        }
-    }
-
-    @ViewBuilder
     private func pageContent(
         for page: PanelTabPage,
         isInteractive: Bool
@@ -799,7 +694,6 @@ struct ContentView: View {
                 showingFileImporter = true
             },
             captureScreenAreaForEdit: captureScreenAreaForEdit,
-            bottomContentInset: model.isSearchExpanded || composerIsSeparate ? 0 : inlineEntryHeight(for: listID),
             clipboardEntries: model.clipboardSearchMatches,
             clipboardFilePreviewRevision: clipboardHistory.filePreviewRevision,
             clipboardDestination: coordinator.clipboardDestination,
@@ -861,7 +755,7 @@ struct ContentView: View {
         )
     }
 
-    private func inlineEntry(for listID: UUID, isInteractive: Bool) -> some View {
+    private func inlineEntry(for listID: UUID) -> some View {
         let draft = composerDraft(for: listID)
         let list = model.displayedLists.first(where: { $0.id == listID }) ?? .inbox
         return HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
@@ -887,7 +781,7 @@ struct ContentView: View {
                 }
 
                 HStack(alignment: .bottom, spacing: SnipSnapSpacing.relatedContent) {
-                    inlineEntryField(for: listID, list: list, isInteractive: isInteractive)
+                    inlineEntryField(for: listID, list: list)
                         .padding(.leading, SnipSnapSpacing.controlContentInset)
                         .padding(
                             .top,
@@ -899,15 +793,12 @@ struct ContentView: View {
                         .frame(minHeight: PanelControlMetrics.compactComposerHeight)
 
                     GlassEffectContainer {
-                        inlineSendButton(for: listID, list: list, isInteractive: isInteractive)
+                        inlineSendButton(for: listID, list: list)
                             .padding([.trailing, .bottom], PanelControlMetrics.sendInset)
                     }
                 }
             }
-            .panelEmbeddedInputSurface(
-                minHeight: PanelControlMetrics.compactComposerHeight,
-                isSeparateComposer: composerIsSeparate
-            )
+            .panelComposerSurface(minHeight: PanelControlMetrics.compactComposerHeight)
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
@@ -928,7 +819,7 @@ struct ContentView: View {
                     width: PanelControlMetrics.floatingIconLength,
                     height: PanelControlMetrics.floatingIconLength
                 )
-                .panelStandaloneActionControl(isSeparateComposer: composerIsSeparate)
+                .panelStandaloneActionControl(isBesideComposer: true)
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
@@ -936,22 +827,18 @@ struct ContentView: View {
         .accessibilityLabel("Add Attachment")
     }
 
-    private func inlineEntryField(
-        for listID: UUID,
-        list: SnipList,
-        isInteractive: Bool
-    ) -> some View {
+    private func inlineEntryField(for listID: UUID, list: SnipList) -> some View {
         PanelMultilineTextInput(
             "Add to \(list.displayName)…",
             text: entryText(for: listID),
             lineRange: PanelComposerMetrics.textLineRange,
             lineSpacing: PanelComposerMetrics.textLineSpacing,
-            isFocused: isInteractive && focusedTarget == .inlineEntry,
-            isAcceptingKeyboardInput: isInteractive && sendDestination?.sourceID == nil,
+            isFocused: focusedTarget == .inlineEntry,
+            isAcceptingKeyboardInput: sendDestination?.sourceID == nil,
             // The panel gives files to an open snip edit, so the composer can't claim them then.
             attachesDroppedFiles: model.editingID == nil,
             onFocusChange: { isFocused in
-                guard isInteractive, selectedPage == .list(listID) else { return }
+                guard selectedPage == .list(listID) else { return }
                 if isFocused {
                     focusedTarget = .inlineEntry
                 } else if focusedTarget == .inlineEntry {
@@ -991,18 +878,14 @@ struct ContentView: View {
         )
     }
 
-    private func inlineSendButton(
-        for listID: UUID,
-        list: SnipList,
-        isInteractive: Bool
-    ) -> some View {
+    private func inlineSendButton(for listID: UUID, list: SnipList) -> some View {
         let colors = list.accent.sendColors(
             in: model.appearance.colorScheme ?? colorScheme,
             chrome: .glass
         )
         return AppMorphingSendControl(
             sourceID: listID,
-            isEnabled: isInteractive && canSaveInlineEntry(for: listID),
+            isEnabled: canSaveInlineEntry(for: listID),
             tint: colors.tint,
             labelColor: colors.label,
             size: CGSize(
@@ -1012,7 +895,7 @@ struct ContentView: View {
             iconLength: PanelControlMetrics.actionIconLength,
             destinations: model.lists,
             isPresented: Binding(
-                get: { isInteractive && sendDestination?.sourceID == listID },
+                get: { sendDestination?.sourceID == listID },
                 set: { isPresented in
                     if isPresented {
                         openSendDestinations(for: listID)
@@ -1049,18 +932,14 @@ struct ContentView: View {
         PanelComposerHeightCache.height(for: listID, in: inlineEntryHeights)
     }
 
-    private func cacheInlineEntryHeight(
-        _ height: CGFloat,
-        for listID: UUID,
-        updatePanel: Bool
-    ) {
+    private func cacheInlineEntryHeight(_ height: CGFloat, for listID: UUID) {
         guard PanelComposerHeightCache.update(
             height,
             for: listID,
             in: &inlineEntryHeights
         ) else { return }
         let height = inlineEntryHeight(for: listID)
-        guard updatePanel, selectedPage == .list(listID) else { return }
+        guard selectedPage == .list(listID) else { return }
         updatePanelComposerExpansion(for: height)
     }
 

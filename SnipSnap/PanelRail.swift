@@ -1,48 +1,13 @@
-// PROTOTYPE: compares ways to switch lists in the Mac panel. Not for release.
-// The rail is the pick. Once it has had some real use, delete the bar and the picker.
 import AppKit
 import SnipSnapCore
 import SwiftUI
-
-enum PanelListSwitcherStyle: String, CaseIterable {
-    case bar
-    case rail
-
-    static let storageKey = "prototypeListSwitcher"
-
-    /// Dev builds open on the rail. Release builds and tests keep the shipping bar.
-    static var initial: Self {
-#if DEBUG
-        DevelopmentBuildIdentity.current == nil ? .bar : .rail
-#else
-        .bar
-#endif
-    }
-
-    var name: String {
-        switch self {
-        case .bar: "Bar"
-        case .rail: "Rail"
-        }
-    }
-
-    /// Width the switcher takes beside the page, which the panel grows by.
-    var extraPanelWidth: CGFloat {
-        self == .rail ? PanelRailMetrics.width + SnipSnapSpacing.relatedContent : 0
-    }
-
-    /// Where a resize drag stops. The bar keeps today's behavior.
-    var minimumPanelSize: CGSize? {
-        guard self == .rail else { return nil }
-        let size = AppWindowDefaults.minimumSize
-        return CGSize(width: size.width + extraPanelWidth, height: size.height)
-    }
-}
 
 enum PanelRailMetrics {
     static let width: CGFloat = 40
     static let itemHeight: CGFloat = 40
     static let lensLength: CGFloat = 34
+    /// Width the rail and its gap take beside the page.
+    static let pageInset = width + SnipSnapSpacing.relatedContent
 }
 
 /// One list being dragged along the rail. Inbox and Clipboard stay put, so `order` leaves them out.
@@ -197,7 +162,7 @@ struct PanelRailPointerReader: NSViewRepresentable {
 
 /// Moves the panel once a press travels past a click's natural wobble. `WindowDragGesture` claims the
 /// press at the first movement, which loses slightly shaky clicks on the lists.
-struct PanelSwitcherWindowDrag: ViewModifier {
+struct PanelRailWindowDrag: ViewModifier {
     @GestureState private var isMoving = false
 
     func body(content: Content) -> some View {
@@ -220,78 +185,15 @@ struct PanelRailItemDrag: ViewModifier {
         if let reorder {
             content.highPriorityGesture(reorder)
         } else {
-            content.modifier(PanelSwitcherWindowDrag())
+            content.modifier(PanelRailWindowDrag())
         }
     }
 }
 
 extension View {
     /// macOS sends presses on fully clear pixels to the window behind, and glass counts as clear.
-    /// This fill is too faint to see but keeps every press on the switcher.
-    func panelSwitcherPressArea<S: Shape>(in shape: S, opacity: Double = 0.02) -> some View {
+    /// This fill is too faint to see but keeps every press on the panel.
+    func panelPressArea<S: Shape>(in shape: S, opacity: Double = 0.02) -> some View {
         background { shape.fill(Color.black.opacity(opacity)).accessibilityHidden(true) }
     }
 }
-
-#if DEBUG
-/// Sits in the empty gutter under the panel, clear of the interface being compared.
-struct PanelListSwitcherPicker: View {
-    @Binding var style: PanelListSwitcherStyle
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Text(verbatim: "PROTOTYPE")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-            ForEach(PanelListSwitcherStyle.allCases, id: \.self) { option in
-                Button { style = option } label: {
-                    Text(verbatim: option.name)
-                        .padding(.horizontal, 8)
-                        .frame(height: 16)
-                        .background(
-                            option == style ? Color.primary.opacity(0.18) : .clear, in: Capsule()
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(option == style ? .isSelected : [])
-                .accessibilityIdentifier("prototype-switcher-\(option.rawValue)")
-            }
-        }
-        .font(AppTypography.font(size: 10, weight: .semibold))
-        .padding(.horizontal, 2)
-        .frame(height: 20)
-        .background(Color(nsColor: .windowBackgroundColor), in: Capsule())
-        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.2), lineWidth: PanelEdgeThickness.subtle) }
-    }
-}
-
-/// Grows or shrinks the panel by the switcher's width, keeping the page where it is on screen.
-@MainActor
-enum PanelListSwitcherWindow {
-    private static let widthKey = "prototypeListSwitcherAppliedWidth"
-    private static var appliedWidth: CGFloat?
-
-    static func apply(_ style: PanelListSwitcherStyle, isRightToLeft: Bool) {
-        guard let panel = NSApp.windows.lazy.compactMap({ $0 as? SnipSnapPanel }).first else { return }
-        // A restored frame already includes the width from last time; a new default frame doesn't.
-        let applied = appliedWidth
-            ?? (panel.restoredSavedFrame ? CGFloat(UserDefaults.standard.double(forKey: widthKey)) : 0)
-        let extra = style.extraPanelWidth
-        appliedWidth = extra
-        // A background launch doesn't save its frame, so it must not save this either.
-        if !panel.frameAutosaveName.isEmpty { UserDefaults.standard.set(Double(extra), forKey: widthKey) }
-
-        panel.minSize.width = AppWindowDefaults.minimumSize.width + extra
-        var frame = panel.frame
-        let width = max(panel.minSize.width, frame.width + extra - applied)
-        if !isRightToLeft { frame.origin.x -= width - frame.width }
-        frame.size.width = width
-        if let bounds = panel.screen?.visibleFrame {
-            frame.origin.x = max(bounds.minX - AppWindowDefaults.effectGutter, frame.origin.x)
-        }
-        guard frame != panel.frame else { return }
-        panel.setFrame(frame, display: true)
-    }
-}
-#endif

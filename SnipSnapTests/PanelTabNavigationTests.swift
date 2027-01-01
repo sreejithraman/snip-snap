@@ -87,15 +87,11 @@ extension PanelTests {
         XCTAssertEqual(swipe.update(horizontal: 1, vertical: 20, phase: .changed), .pass)
     }
 
-    func testHorizontalSwipeKeepsAdmissionWhenDestinationExcludesItsStartPoint() {
-        let bounds = NSRect(x: 0, y: 0, width: 400, height: 500)
-        let point = NSPoint(x: 200, y: 30)
-        XCTAssertTrue(PanelTrackpadSwipeRegion.contains(point, in: bounds, excludingBottom: 0))
+    func testHorizontalSwipeKeepsAdmissionUntilItEnds() {
         var swipe = PanelTrackpadSwipeState()
         XCTAssertEqual(swipe.update(horizontal: 40, vertical: 0, phase: .began), .consume)
         XCTAssertEqual(swipe.update(horizontal: 40, vertical: 0, phase: .changed), .navigate(.previous))
 
-        XCTAssertFalse(PanelTrackpadSwipeRegion.contains(point, in: bounds, excludingBottom: 48))
         XCTAssertTrue(swipe.keepsHorizontalAdmission(for: .changed))
         XCTAssertEqual(swipe.update(horizontal: 0, vertical: 70, phase: .changed), .consume)
         XCTAssertTrue(swipe.keepsHorizontalAdmission(for: .ended))
@@ -192,22 +188,8 @@ extension PanelTests {
         XCTAssertEqual(swipe.update(horizontal: 100, vertical: 0, phase: .changed), .pass)
     }
 
-    func testTrackpadSwipeRegionExcludesInlineComposer() {
-        let bounds = NSRect(x: 0, y: 0, width: 400, height: 500)
-
-        XCTAssertFalse(PanelTrackpadSwipeRegion.contains(
-            NSPoint(x: 200, y: 30), in: bounds, excludingBottom: 48
-        ))
-        XCTAssertTrue(PanelTrackpadSwipeRegion.contains(
-            NSPoint(x: 200, y: 250), in: bounds, excludingBottom: 48
-        ))
-        XCTAssertFalse(PanelTrackpadSwipeRegion.contains(
-            NSPoint(x: 500, y: 250), in: bounds, excludingBottom: 48
-        ))
-    }
-
     @MainActor
-    func testTabPagerDisablesDepartingPagesAndRecoversAfterReversal() async throws {
+    func testTabPagerReplacesTheDepartingPageAndItsTargets() async throws {
         let probe = PanelPagerProbe()
         let host = NSHostingView(rootView: PanelPagerTestView(probe: probe))
         host.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
@@ -218,20 +200,21 @@ extension PanelTests {
             probe.picker.target(forNumber: 1) == .clipboardEntry(probe.clipboardID)
         }
         XCTAssertTrue(mounted)
-        XCTAssertNotNil(probe.dragController.inspection(atWindowPoint: NSPoint(x: 200, y: 250)))
+        let center = NSPoint(x: 200, y: 250)
+        XCTAssertEqual(probe.dragController.inspection(atWindowPoint: center)?.regionID, .clipboardEntry(probe.clipboardID))
         probe.selection = .list(SnipList.inboxID)
-        let departed = await layOut(host) { probe.interactions[.clipboard] != true }
+        let departed = await layOut(host) { probe.interactions == [.list(SnipList.inboxID): true] }
         XCTAssertTrue(departed)
-        XCTAssertNil(probe.picker.target(forNumber: 1))
-        XCTAssertNil(probe.dragController.inspection(atWindowPoint: NSPoint(x: 200, y: 250)))
+        XCTAssertEqual(probe.picker.target(forNumber: 1), .snip(probe.snipID))
+        XCTAssertEqual(probe.dragController.inspection(atWindowPoint: center)?.regionID, .snip(probe.snipID))
         probe.selection = .clipboard
         let returned = await layOut(host) { probe.interactions == [.clipboard: true] }
         XCTAssertTrue(returned)
         XCTAssertEqual(probe.picker.target(forNumber: 1), .clipboardEntry(probe.clipboardID))
-        XCTAssertNotNil(probe.dragController.inspection(atWindowPoint: NSPoint(x: 200, y: 250)))
+        XCTAssertEqual(probe.dragController.inspection(atWindowPoint: center)?.regionID, .clipboardEntry(probe.clipboardID))
     }
 
-    func testTabSlideDirectionMatchesClipboardAndListOrder() {
+    func testAdjacentPageMatchesClipboardAndListOrder() {
         let work = SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)
         let pages = PanelTabPage.ordered(lists: [.inbox, work])
         XCTAssertEqual(pages, [.clipboard, .list(SnipList.inboxID), .list(work.id)])
@@ -259,16 +242,10 @@ extension PanelTests {
             ),
             .list(SnipList.inboxID)
         )
-        for (index, source) in pages.enumerated() {
-            for (otherIndex, target) in pages.enumerated() where source != target {
-                XCTAssertEqual(source.precedes(target, in: pages), index < otherIndex)
-            }
-        }
-        XCTAssertFalse(PanelTabPage.list(work.id).precedes(.clipboard, in: pages))
     }
 
     @MainActor
-    func testTabPagerDoesNotAnimateFromARemovedPage() async throws {
+    func testTabPagerReplacesARemovedPage() async throws {
         let probe = PanelPagerProbe()
         let host = NSHostingView(rootView: PanelPagerTestView(probe: probe))
         host.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
@@ -278,7 +255,6 @@ extension PanelTests {
         let mounted = await layOut(host) { probe.picker.target(forNumber: 1) != nil }
         XCTAssertTrue(mounted)
 
-        probe.pages = [.list(SnipList.inboxID)]
         probe.selection = .list(SnipList.inboxID)
         let settled = await layOut(host) { probe.interactions == [.list(SnipList.inboxID): true] }
 
@@ -290,7 +266,6 @@ extension PanelTests {
 @MainActor
 private final class PanelPagerProbe: ObservableObject {
     @Published var selection = PanelTabPage.clipboard
-    @Published var pages = [PanelTabPage.clipboard, .list(SnipList.inboxID)]
     var interactions: [PanelTabPage: Bool] = [:]
     let picker = CommandNumberPicker()
     let clipboardID = UUID()
@@ -305,7 +280,6 @@ private struct PanelPagerTestView: View {
     var body: some View {
         PanelTabPager(
             selectedPage: probe.selection,
-            pages: probe.pages,
             onSelectionChange: { probe.picker.setOrderedTargets([]) }
         ) { identity, interactive in
             Color.clear

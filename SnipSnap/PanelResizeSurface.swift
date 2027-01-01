@@ -176,7 +176,7 @@ struct PanelResizeSurface: NSViewRepresentable {
     var allowedEdges: PanelResizeEdges = .all
     /// Stops a drag here. The window's own minimum reads as zero once SwiftUI hosts its content, so
     /// without this a drag past the minimum pushes the far edge along.
-    var minimumSize: CGSize?
+    var minimumSize = AppWindowDefaults.minimumSize
 
     func makeNSView(context: Context) -> PanelResizeView {
         let view = PanelResizeView(frame: .zero)

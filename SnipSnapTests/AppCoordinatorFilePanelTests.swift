@@ -267,7 +267,7 @@ extension AppCoordinatorTests {
             XCTAssertNil(urls)
             events.append("picker completed")
             XCTAssertFalse(coordinator.presentOpenPanel(NSOpenPanel()) { _ in })
-            coordinator.presentPanelDialog(id: .newList, title: "During completion") {
+            coordinator.presentPanelDialog(id: .accessibility, title: "During completion") {
                 events.append("completion request dismissed")
             } content: { Text("New list") }
         })

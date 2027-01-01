@@ -24,10 +24,6 @@ enum PanelControlMetrics {
     static let floatingIconLength: CGFloat = 18
     static let compactComposerHeight = regularControlLength
     static let compactControlLength = regularControlLength
-    static let tabBarHeight: CGFloat = 40
-    static let tabSelectionInset: CGFloat = 4
-    static let compactSelectionWidth = tabBarHeight
-    static let compactSelectionHeight = tabBarHeight - tabSelectionInset * 2
     static let actionIconLength: CGFloat = 12
     static let sendInset: CGFloat = 4
     static let actionHeight = compactComposerHeight - sendInset * 2
@@ -35,8 +31,6 @@ enum PanelControlMetrics {
     static let inlineEntryInset: CGFloat = 4
     static let inlineEntryBaseHeight = compactComposerHeight + inlineEntryInset * 2
     static let inputVerticalPadding = SnipSnapSpacing.relatedContent
-
-    static let tabItemWidth = compactSelectionWidth + tabSelectionInset * 2
 }
 
 enum PanelShapeMetrics {
@@ -53,6 +47,7 @@ enum PanelListMetrics {
     static let horizontalContentInset = SnipSnapSpacing.paneContentInset
     static let rowSpacing = SnipSnapSpacing.relatedContent
     static let verticalContentInset: CGFloat = 12
+    static let bottomPadding: CGFloat = 10
 
     static let rowInsets = EdgeInsets(
         top: 0,
@@ -66,7 +61,7 @@ enum PanelListMetrics {
 enum PanelComposerMetrics {
     /// Small glass barely blurs. Off the page, the composer sits on a material that blurs as much as
     /// the page does, with a light tint to keep its text clear over strong colors.
-    static let separateGlassTint = Color(nsColor: .windowBackgroundColor).opacity(0.2)
+    static let glassTint = Color(nsColor: .windowBackgroundColor).opacity(0.2)
     static let minimumTextLines = 1
     static let maximumTextLines = 5
     static let textLineRange = minimumTextLines...maximumTextLines
@@ -90,14 +85,6 @@ enum PanelInlineEditMetrics {
     static let minimumTextLines = 2
     static let maximumTextLines = PanelComposerMetrics.maximumTextLines
     static let textLineRange = minimumTextLines...maximumTextLines
-}
-
-enum PanelOverlayLayout {
-    static let listBaseBottomPadding: CGFloat = 10
-
-    static func listBottomPadding(composerHeight: CGFloat) -> CGFloat {
-        listBaseBottomPadding + max(composerHeight, 0)
-    }
 }
 
 enum PanelGeometryChange {
@@ -325,7 +312,7 @@ struct PanelEdgeStyle: Equatable {
 extension View {
     func panelStandaloneActionControl(
         length: CGFloat = PanelControlMetrics.compactControlLength,
-        isSeparateComposer: Bool = false
+        isBesideComposer: Bool = false
     ) -> some View {
         let shape = Circle()
         return frame(
@@ -335,16 +322,13 @@ extension View {
         .panelGlassSurface(
             in: shape,
             interactive: true,
-            tint: isSeparateComposer ? PanelComposerMetrics.separateGlassTint : SnipSnapColors.nestedGlassTint
+            tint: isBesideComposer ? PanelComposerMetrics.glassTint : SnipSnapColors.nestedGlassTint
         )
-        .background { if isSeparateComposer { shape.fill(.ultraThinMaterial) } }
+        .background { if isBesideComposer { shape.fill(.ultraThinMaterial) } }
         .contentShape(shape)
     }
 
-    func panelEmbeddedInputSurface(
-        minHeight: CGFloat = PanelControlMetrics.floatingRowHeight,
-        isSeparateComposer: Bool = false
-    ) -> some View {
+    func panelComposerSurface(minHeight: CGFloat) -> some View {
         let shape = RoundedRectangle(
             cornerRadius: minHeight / 2,
             style: .continuous
@@ -355,9 +339,9 @@ extension View {
                     Color.clear
                         .panelGlassSurface(
                             in: shape, interactive: true,
-                            tint: isSeparateComposer ? PanelComposerMetrics.separateGlassTint : nil
+                            tint: PanelComposerMetrics.glassTint
                         )
-                        .background { if isSeparateComposer { shape.fill(.ultraThinMaterial) } }
+                        .background(.ultraThinMaterial, in: shape)
                 }
             }
             .contentShape(shape)
@@ -389,23 +373,6 @@ extension View {
                     }
                     .allowsHitTesting(false)
             }
-        }
-    }
-
-    func panelCompactStateSurface(
-        isEmphasized: Bool,
-        isSubdued: Bool = false,
-        tint: Color? = nil
-    ) -> some View {
-        background {
-            Capsule(style: .continuous)
-                .fill(
-                    isEmphasized
-                        ? (tint?.opacity(0.18) ?? SnipSnapTheme.compactSelectionFill)
-                        : isSubdued
-                            ? SnipSnapColors.compactSubduedFill
-                            : .clear
-                )
         }
     }
 

@@ -12,15 +12,12 @@ enum PanelFocusRequest {
 }
 
 enum PanelDialogID: Equatable {
-    case newList
     case recovery
     case accessibility
-    case editList(UUID)
     case backupImport
     case clearClipboardHistory
     case clipboardPreview
     case deleteClipboardEntry(UUID)
-    case deleteList(UUID)
     case error
 }
 

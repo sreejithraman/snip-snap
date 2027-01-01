@@ -203,7 +203,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
         panel.orderFront(nil)
         defer { coordinator.hidePanel(restoringPreviousApplication: false) }
         var dismissed = false
-        coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit List", onDismiss: {
+        coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Edit List", onDismiss: {
             dismissed = true
         }) { Text("Unsaved list name") }
         XCTAssertTrue(coordinator.panelDialogs.isPresented)
@@ -341,7 +341,7 @@ final class SnipCLIApplicationHandlerTests: StoreBackedTestCase {
             model: model, shortcutSettings: ShortcutSettings(defaults: defaults()),
             isAccessibilityTrusted: { true }, accessibilitySetupDefaults: defaults()
         )
-        coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit List", onDismiss: {}) {
+        coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Edit List", onDismiss: {}) {
             Text("Pending form")
         }
         defer { coordinator.hidePanel(restoringPreviousApplication: false) }

@@ -271,8 +271,8 @@ extension PanelTests {
         let host = fixture.hostingView
         let scroll = try XCTUnwrap(scrollViews(in: host).max { $0.bounds.height < $1.bounds.height })
         let viewport = scroll.convert(scroll.bounds, to: nil)
-        let paneBottom = AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight + SnipSnapSpacing.relatedContent
-        XCTAssertEqual(viewport.minY, paneBottom, accuracy: 1, "History must reach the tab bar")
+        let paneBottom = AppWindowDefaults.effectGutter
+        XCTAssertEqual(viewport.minY, paneBottom, accuracy: 1, "History must reach the bottom of the page")
 
         // Row frames are reported in bottom-up window coordinates for Command-number shortcuts.
         func rowFrames(in view: NSView) -> [CGRect] {
@@ -308,7 +308,7 @@ extension PanelTests {
         let open = try await scrolledToFinalClipboardRow(in: fixture)
         XCTAssertLessThan(
             open.lastRow, open.paneBottom + PanelControlMetrics.inlineEntryBaseHeight,
-            "Without a bar, the final row must not leave room for one"
+            "Without a composer, the final row must not leave room for one"
         )
         XCTAssertGreaterThanOrEqual(open.lastRow, open.paneBottom)
         await fixture.model.clipboardHistory.flushPersistence()
@@ -331,10 +331,12 @@ extension PanelTests {
     func testTypingJustAfterClickingClipboardKeepsTheFirstCharacters() async throws {
         let fixture = try await makeHostedPanel(snips: [], searchQuery: nil)
         defer { fixture.close() }
-        // The tab button can take focus during mouse tracking. Selecting the model directly misses it.
+        // The rail button can take focus during mouse tracking. Selecting the model directly misses it.
+        // Clipboard is the first item, level with the top of the page.
+        let header = PanelControlMetrics.floatingRowHeight + SnipSnapSpacing.relatedContent
         let center = NSPoint(
-            x: AppWindowDefaults.effectGutter + PanelControlMetrics.tabItemWidth / 2,
-            y: AppWindowDefaults.effectGutter + PanelControlMetrics.tabBarHeight / 2
+            x: AppWindowDefaults.effectGutter + PanelRailMetrics.width / 2,
+            y: fixture.panel.frame.height - AppWindowDefaults.effectGutter - header - PanelRailMetrics.itemHeight / 2
         )
         try clickPanel(at: center, in: fixture)
         try await Task.sleep(for: .milliseconds(70))

@@ -54,7 +54,6 @@ struct SnipListView: View {
     let moveSelectionToNewList: (Set<UUID>) -> Void
     let requestFileImport: (UUID) -> Void
     let captureScreenAreaForEdit: (@escaping @MainActor (URL?) -> Void) -> Void
-    let bottomContentInset: CGFloat
     let clipboardEntries: [ClipboardEntry]
     let clipboardFilePreviewRevision: Int
     let clipboardDestination: ClipboardDestination
@@ -297,11 +296,7 @@ struct SnipListView: View {
     private var bottomSpacer: some View {
         PanelDragRegion()
             .frame(maxWidth: .infinity)
-            .frame(
-                height: PanelOverlayLayout.listBottomPadding(
-                    composerHeight: bottomContentInset
-                )
-            )
+            .frame(height: PanelListMetrics.bottomPadding)
     }
 
     private var sectionContentTopSpacer: some View {

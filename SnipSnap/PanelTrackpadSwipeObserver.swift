@@ -93,27 +93,12 @@ struct PanelTrackpadSwipeState {
     }
 }
 
-enum PanelTrackpadSwipeRegion {
-    static func contains(
-        _ point: NSPoint,
-        in bounds: NSRect,
-        excludingBottom height: CGFloat
-    ) -> Bool {
-        bounds.contains(point) && point.y >= bounds.minY + height
-    }
-}
-
 struct PanelTrackpadSwipeObserver: NSViewRepresentable {
-    let excludedBottomHeight: CGFloat
     let canNavigate: () -> Bool
     let navigate: (PanelSwipeDirection) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
-            excludedBottomHeight: excludedBottomHeight,
-            canNavigate: canNavigate,
-            navigate: navigate
-        )
+        Coordinator(canNavigate: canNavigate, navigate: navigate)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -124,7 +109,6 @@ struct PanelTrackpadSwipeObserver: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.excludedBottomHeight = excludedBottomHeight
         context.coordinator.canNavigate = canNavigate
         context.coordinator.navigate = navigate
     }
@@ -136,7 +120,6 @@ struct PanelTrackpadSwipeObserver: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         weak var observedView: NSView?
-        var excludedBottomHeight: CGFloat
         var canNavigate: () -> Bool
         var navigate: (PanelSwipeDirection) -> Void
         private var monitor: Any?
@@ -144,11 +127,9 @@ struct PanelTrackpadSwipeObserver: NSViewRepresentable {
         private var isOverHorizontalScroller = false
 
         init(
-            excludedBottomHeight: CGFloat,
             canNavigate: @escaping () -> Bool,
             navigate: @escaping (PanelSwipeDirection) -> Void
         ) {
-            self.excludedBottomHeight = excludedBottomHeight
             self.canNavigate = canNavigate
             self.navigate = navigate
         }
@@ -182,11 +163,7 @@ struct PanelTrackpadSwipeObserver: NSViewRepresentable {
             guard event.hasPreciseScrollingDeltas,
                   (!event.phase.isEmpty || !event.momentumPhase.isEmpty) else { return event }
             if !swipe.keepsHorizontalAdmission(for: event.phase),
-               !(PanelTrackpadSwipeRegion.contains(
-                    view.convert(event.locationInWindow, from: nil),
-                    in: view.bounds,
-                    excludingBottom: excludedBottomHeight
-                  ) && canNavigate()) {
+               !(view.bounds.contains(view.convert(event.locationInWindow, from: nil)) && canNavigate()) {
                 swipe.reset()
                 isOverHorizontalScroller = false
                 return event

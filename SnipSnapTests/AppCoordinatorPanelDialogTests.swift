@@ -78,6 +78,95 @@ extension AppCoordinatorTests {
         XCTAssertNotNil(coordinator.panelDialogs.railList)
     }
 
+    /// Mounts the rail's list editor and returns a closure that presses Return, its main action.
+    @MainActor
+    private func mountRailListEditor(
+        _ action: RailListSession.Action, library: InMemorySnipLibrary
+    ) async throws -> (model: AppModel, coordinator: AppCoordinator, session: RailListSession, pressReturn: () -> Void) {
+        let suite = defaults()
+        let model = AppModel(library: library, defaults: suite)
+        await model.reload()
+        let coordinator = AppCoordinator(
+            model: model, shortcutSettings: ShortcutSettings(defaults: suite),
+            isAccessibilityTrusted: { true }, accessibilitySetupDefaults: isolatedDefaults()
+        )
+        coordinator.presentRailList(action)
+        let session = try XCTUnwrap(coordinator.panelDialogs.railList)
+        let controller = NSViewController()
+        let host = NSHostingView(rootView: RailListEditor(session: session, model: model, coordinator: coordinator))
+        controller.view = host
+        let panel = SnipSnapPanel.make(contentViewController: controller, frameAutosaveName: nil)
+        panel.orderFront(nil)
+        addTeardownBlock { @MainActor in panel.orderOut(nil) }
+        return (model, coordinator, session, {
+            host.layoutSubtreeIfNeeded()
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ) else { return XCTFail("Could not make a Return key press") }
+            XCTAssertTrue(host.performKeyEquivalent(with: event))
+        })
+    }
+
+    @MainActor
+    func testRailListEditorCreatesAListAndCloses() async throws {
+        let (model, coordinator, session, pressReturn) = try await mountRailListEditor(
+            .create([]), library: InMemorySnipLibrary(snips: [])
+        )
+        session.draft.name = "  Weekend  "
+        session.draft.color = .violet
+        try await Task.sleep(for: .milliseconds(100))
+        pressReturn()
+
+        let closed = await waitForTransition { coordinator.panelDialogs.railList == nil }
+        XCTAssertTrue(closed)
+        let created = try XCTUnwrap(model.lists.last)
+        XCTAssertEqual(model.lists.count, 2)
+        XCTAssertEqual(created.name, "Weekend")
+        XCTAssertEqual(created.color, .violet)
+        XCTAssertEqual(model.activeListID, created.id)
+    }
+
+    @MainActor
+    func testRailListEditorSavesChangesToAList() async throws {
+        let work = SnipList(id: UUID(), name: "Work", systemImage: "briefcase", position: 1)
+        let (model, coordinator, session, pressReturn) = try await mountRailListEditor(
+            .edit(work), library: InMemorySnipLibrary(snips: [], lists: [.inbox, work])
+        )
+        session.draft.name = "Studio"
+        try await Task.sleep(for: .milliseconds(100))
+        pressReturn()
+
+        let closed = await waitForTransition { coordinator.panelDialogs.railList == nil }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(model.lists.map(\.name), ["Inbox", "Studio"])
+        XCTAssertEqual(model.lists.last?.id, work.id)
+    }
+
+    @MainActor
+    func testRailListEditorKeepsTheDraftAfterAFailedSaveAndRetries() async throws {
+        let library = InMemorySnipLibrary(snips: [])
+        let (model, coordinator, session, pressReturn) = try await mountRailListEditor(.create([]), library: library)
+        session.draft.name = "Weekend"
+        try await Task.sleep(for: .milliseconds(100))
+        await library.failBeforeNextWrite()
+        pressReturn()
+
+        let failed = await waitForTransition { session.failure != nil }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(session.isSaving)
+        XCTAssertTrue(coordinator.panelDialogs.railList === session)
+        XCTAssertEqual(session.draft.name, "Weekend")
+        XCTAssertEqual(model.lists.count, 1)
+
+        try await Task.sleep(for: .milliseconds(100))
+        pressReturn()
+        let closed = await waitForTransition { coordinator.panelDialogs.railList == nil }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(model.lists.map(\.name), ["Inbox", "Weekend"])
+        XCTAssertNil(model.inlineFailure)
+    }
+
     @MainActor
     func testGlobalPanelActionsKeepDialogOwnershipAndHideWithoutReopeningParent() async throws {
         let (model, coordinator) = try untrustedCoordinator()
@@ -93,7 +182,7 @@ extension AppCoordinatorTests {
         }
         defer { focusRequest.cancel() }
 
-        coordinator.presentPanelDialog(id: .newList, title: "Test") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "Test") {
             didDismiss = true
         } content: {
             Text("Dialog").padding()
@@ -196,7 +285,7 @@ extension AppCoordinatorTests {
         }
         XCTAssertTrue(attachedFirst)
 
-        coordinator.presentPanelDialog(id: .newList, title: "New list") {} content: {
+        coordinator.presentPanelDialog(id: .accessibility, title: "New list") {} content: {
             Text("Dialog")
         }
         XCTAssertTrue(coordinator.panelDialogs.isPresented)
@@ -205,7 +294,7 @@ extension AppCoordinatorTests {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(model.composerDraft(for: model.activeListID).attachments, [firstFile])
 
-        coordinator.dismissPanelDialog(id: .newList)
+        coordinator.dismissPanelDialog(id: .accessibility)
         XCTAssertTrue(parent.canBecomeKey)
     }
 
@@ -278,7 +367,7 @@ extension AppCoordinatorTests {
         parent.orderFront(nil)
         defer { parent.orderOut(nil) }
         var didDismissNewList = false
-        coordinator.presentPanelDialog(id: .newList, title: "New list") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "New list") {
             didDismissNewList = true
         } content: {
             Text("New list form")
@@ -292,7 +381,7 @@ extension AppCoordinatorTests {
         XCTAssertTrue(parent.childWindows?.first === newListWindow)
         XCTAssertFalse(didDismissNewList)
 
-        coordinator.dismissPanelDialog(id: .newList)
+        coordinator.dismissPanelDialog(id: .accessibility)
         await Task.yield()
 
         XCTAssertTrue(didDismissNewList)
@@ -309,7 +398,7 @@ extension AppCoordinatorTests {
         await model.setDoneAfterExternalDropNow(versions: [snip.id: snip.updatedAt])
         let (coordinator, parent) = panelWithOpenDialog(for: model)
         defer {
-            coordinator.dismissPanelDialog(id: .newList)
+            coordinator.dismissPanelDialog(id: .accessibility)
             parent.orderOut(nil)
         }
         let dialog = try XCTUnwrap(parent.childWindows?.first)
@@ -334,7 +423,7 @@ extension AppCoordinatorTests {
         let model = AppModel(library: InMemorySnipLibrary(snips: []), defaults: defaults())
         let (coordinator, parent) = panelWithOpenDialog(for: model)
         defer {
-            coordinator.dismissPanelDialog(id: .newList)
+            coordinator.dismissPanelDialog(id: .accessibility)
             parent.orderOut(nil)
         }
         model.presentError(SnipLibraryError.attachmentCopyFailed, operation: "clipboard.export")
@@ -372,7 +461,7 @@ extension AppCoordinatorTests {
         coordinator.attachPanelWindow(parent)
         parent.makeKeyAndOrderFront(nil)
         var events: [String] = []
-        coordinator.presentPanelDialog(id: .newList, title: "Active") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "Active") {
             events.append("active dismissed")
             XCTAssertFalse(coordinator.presentOpenPanel(NSOpenPanel()) { _ in })
             coordinator.presentPanelDialog(id: .recovery, title: "During active dismissal") {
@@ -417,12 +506,12 @@ extension AppCoordinatorTests {
                 if cleanupCount < 3 { requestRetry() }
             } content: { Text("Recovery") }
         }
-        coordinator.presentPanelDialog(id: .newList, title: "Active") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "Active") {
             originalDismissals.append("active")
             requestRetry()
         } content: { Text("New list") }
         // The queued request shares the active workflow ID but owns its callback.
-        coordinator.presentPanelDialog(id: .newList, title: "Pending") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "Pending") {
             originalDismissals.append("pending")
         } content: { Text("New list") }
 
@@ -448,12 +537,12 @@ extension AppCoordinatorTests {
         parent.makeKeyAndOrderFront(nil)
         var cleanupCount = 0
         func requestAnotherListEditor() {
-            coordinator.presentPanelDialog(id: .editList(UUID()), title: "Edit list") {
+            coordinator.presentPanelDialog(id: .deleteClipboardEntry(UUID()), title: "Edit list") {
                 cleanupCount += 1
                 if cleanupCount < 3 { requestAnotherListEditor() }
             } content: { Text("Edit list") }
         }
-        coordinator.presentPanelDialog(id: .newList, title: "Active") {
+        coordinator.presentPanelDialog(id: .accessibility, title: "Active") {
             requestAnotherListEditor()
         } content: { Text("New list") }
 
@@ -482,7 +571,7 @@ extension AppCoordinatorTests {
         )
         coordinator.attachPanelWindow(parent)
         parent.makeKeyAndOrderFront(nil)
-        coordinator.presentPanelDialog(id: .newList, title: "New list", onDismiss: {}) {
+        coordinator.presentPanelDialog(id: .accessibility, title: "New list", onDismiss: {}) {
             Text("Dialog stays open")
         }
         return (coordinator, parent)

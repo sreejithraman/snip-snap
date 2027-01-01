@@ -120,3 +120,55 @@ final class SnipSnapPanel: NSPanel {
             || listKeyTarget?.handleKeyDown(event) == true
     }
 }
+
+/// Makes room for the list rail in a frame saved before the panel had one. Runs once.
+@MainActor
+enum PanelRailFrameUpgrade {
+    static let doneKey = "panelFrameIncludesListRail"
+    /// Dev builds wrote the rail's width here when they widened the panel for its prototype.
+    static let prototypeWidthKey = "prototypeListSwitcherAppliedWidth"
+
+    static func run(
+        frameAutosaveName: NSWindow.FrameAutosaveName,
+        isRightToLeft: Bool = NSApp.userInterfaceLayoutDirection == .rightToLeft,
+        defaults: UserDefaults = .standard
+    ) {
+        guard !defaults.bool(forKey: doneKey) else { return }
+        defer { defaults.set(true, forKey: doneKey) }
+        guard defaults.double(forKey: prototypeWidthKey) == 0 else { return }
+
+        // The panel's own content would stretch a narrow frame before it could be read.
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        guard window.setFrameUsingName(frameAutosaveName, force: true) else { return }
+        let frame = window.frame
+        func overlap(_ screen: NSScreen) -> CGFloat {
+            let shared = screen.frame.intersection(frame)
+            return shared.width * shared.height
+        }
+        let screen = NSScreen.screens.max { overlap($0) < overlap($1) }
+        window.setFrame(
+            widened(frame, visibleFrame: screen?.visibleFrame, isRightToLeft: isRightToLeft), display: false
+        )
+        window.saveFrame(usingName: frameAutosaveName)
+    }
+
+    /// Grows toward the rail's side, so the page stays put unless the rail would leave the screen.
+    static func widened(_ frame: CGRect, visibleFrame: CGRect?, isRightToLeft: Bool) -> CGRect {
+        let minimumWidth = AppWindowDefaults.minimumSize.width
+        let width = max(frame.width + PanelRailMetrics.pageInset, minimumWidth)
+        var left = isRightToLeft ? frame.minX : frame.maxX - width
+        var right = left + width
+        if let visibleFrame {
+            // The glass stops short of the window's edge, so the gutter may hang off the screen.
+            let bounds = visibleFrame.insetBy(dx: -AppWindowDefaults.effectGutter, dy: 0)
+            if isRightToLeft, right > bounds.maxX {
+                right = bounds.maxX
+                left = min(max(right - width, min(frame.minX, bounds.minX)), right - minimumWidth)
+            } else if !isRightToLeft, left < bounds.minX {
+                left = bounds.minX
+                right = max(min(left + width, max(frame.maxX, bounds.maxX)), left + minimumWidth)
+            }
+        }
+        return CGRect(x: left, y: frame.minY, width: right - left, height: frame.height)
+    }
+}

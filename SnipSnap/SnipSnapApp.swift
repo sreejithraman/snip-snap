@@ -450,6 +450,7 @@ final class SnipSnapApplicationDelegate: NSObject, NSApplicationDelegate {
 #else
         let frameAutosaveName: NSWindow.FrameAutosaveName? = AppWindowDefaults.frameAutosaveName
 #endif
+        if let frameAutosaveName { PanelRailFrameUpgrade.run(frameAutosaveName: frameAutosaveName) }
         let panel = SnipSnapPanel.make(
             contentViewController: hostingController,
             frameAutosaveName: frameAutosaveName

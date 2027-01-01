@@ -235,6 +235,110 @@ extension PanelTests {
         XCTAssertEqual(restoredPanel.frameAutosaveName, autosaveName)
     }
 
+    /// Saves `frame` as an earlier launch would, upgrades it, then opens the panel on the result.
+    @MainActor
+    private func launchPanel(
+        savedAs frame: CGRect?, named name: NSWindow.FrameAutosaveName, defaults: UserDefaults, isRightToLeft: Bool = false
+    ) -> SnipSnapPanel {
+        if let frame {
+            NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true).saveFrame(usingName: name)
+        }
+        PanelRailFrameUpgrade.run(frameAutosaveName: name, isRightToLeft: isRightToLeft, defaults: defaults)
+        let content = NSHostingController(rootView: Color.clear.frame(
+            minWidth: AppWindowDefaults.minimumContentSize.width + AppWindowDefaults.effectGutter * 2,
+            minHeight: AppWindowDefaults.minimumContentSize.height + AppWindowDefaults.effectGutter * 2
+        ))
+        let panel = SnipSnapPanel.make(contentViewController: content, frameAutosaveName: name)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.setFrameAutosaveName("")
+        return panel
+    }
+
+    @MainActor
+    func testUpgradeWidensASavedBarFrameOnceAndKeepsThePageInPlace() throws {
+        let visible = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        // The smallest and a larger size from before the rail.
+        for size in [CGSize(width: 388, height: 468), CGSize(width: 460, height: 540)] {
+            for isRightToLeft in [false, true] {
+                let name = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")
+                defer { NSWindow.removeFrame(usingName: name) }
+                let defaults = isolatedDefaults()
+                let bar = CGRect(origin: CGPoint(x: visible.minX + 200, y: visible.minY + 100), size: size)
+
+                let upgraded = launchPanel(
+                    savedAs: bar, named: name, defaults: defaults, isRightToLeft: isRightToLeft
+                ).frame
+                XCTAssertEqual(upgraded.width, bar.width + 48)
+                XCTAssertEqual(upgraded.height, bar.height)
+                XCTAssertEqual(upgraded.minY, bar.minY)
+                XCTAssertEqual(isRightToLeft ? upgraded.minX : upgraded.maxX, isRightToLeft ? bar.minX : bar.maxX)
+
+                for _ in 0..<2 {
+                    let relaunched = launchPanel(
+                        savedAs: nil, named: name, defaults: defaults, isRightToLeft: isRightToLeft
+                    )
+                    XCTAssertEqual(relaunched.frame, upgraded)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testFreshInstallOpensAtTheDefaultSizeAndNeverWidensLater() {
+        let name = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")
+        defer { NSWindow.removeFrame(usingName: name) }
+        let defaults = isolatedDefaults()
+
+        let first = launchPanel(savedAs: nil, named: name, defaults: defaults)
+        XCTAssertFalse(first.restoredSavedFrame)
+        XCTAssertEqual(first.frame.size, AppWindowDefaults.defaultSize)
+        XCTAssertEqual(AppWindowDefaults.defaultSize.width, 478)
+        XCTAssertEqual(AppWindowDefaults.minimumSize.width, 436)
+
+        first.saveFrame(usingName: name)
+        XCTAssertEqual(launchPanel(savedAs: nil, named: name, defaults: defaults).frame, first.frame)
+    }
+
+    @MainActor
+    func testUpgradeLeavesAFrameTheDevRailAlreadyWidened() throws {
+        let visible = try XCTUnwrap(NSScreen.screens.first).visibleFrame
+        let frame = CGRect(x: visible.minX + 200, y: visible.minY + 100, width: 500, height: 540)
+        // Zero means the Dev build last showed the bar, so its frame has no room for the rail.
+        for (appliedWidth, expectedWidth) in [(48.0, 500.0), (0.0, 548.0)] {
+            let name = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")
+            defer { NSWindow.removeFrame(usingName: name) }
+            let defaults = isolatedDefaults()
+            defaults.set(appliedWidth, forKey: PanelRailFrameUpgrade.prototypeWidthKey)
+
+            let panel = launchPanel(savedAs: frame, named: name, defaults: defaults)
+            XCTAssertEqual(panel.frame.width, expectedWidth)
+            XCTAssertEqual(panel.frame.maxX, frame.maxX)
+            XCTAssertEqual(launchPanel(savedAs: nil, named: name, defaults: defaults).frame, panel.frame)
+        }
+    }
+
+    @MainActor
+    func testUpgradeKeepsTheWidenedPanelOnItsScreen() {
+        let screen = CGRect(x: 1000, y: 0, width: 1440, height: 900)
+        func widened(_ x: CGFloat, width: CGFloat = 430, rightToLeft: Bool = false) -> CGRect {
+            PanelRailFrameUpgrade.widened(
+                CGRect(x: x, y: 50, width: width, height: 500), visibleFrame: screen, isRightToLeft: rightToLeft
+            )
+        }
+        // The glass touches the screen's edge when the window's gutter hangs off it.
+        XCTAssertEqual(widened(976), CGRect(x: 976, y: 50, width: 478, height: 500))
+        XCTAssertEqual(widened(1000), CGRect(x: 976, y: 50, width: 478, height: 500))
+        XCTAssertEqual(widened(2034), CGRect(x: 1986, y: 50, width: 478, height: 500))
+        XCTAssertEqual(widened(2034, rightToLeft: true), CGRect(x: 1986, y: 50, width: 478, height: 500))
+        XCTAssertEqual(widened(976, rightToLeft: true), CGRect(x: 976, y: 50, width: 478, height: 500))
+        // A panel already as wide as the screen has nowhere to grow.
+        for rightToLeft in [false, true] {
+            XCTAssertEqual(
+                widened(976, width: 1488, rightToLeft: rightToLeft), CGRect(x: 976, y: 50, width: 1488, height: 500)
+            )
+        }
+    }
+
     @MainActor
     func testSnipSnapPanelKeepsTheDefaultSizeWhenThereIsNoSavedFrame() {
         let autosaveName = NSWindow.FrameAutosaveName("PanelTests-\(UUID().uuidString)")

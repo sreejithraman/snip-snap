@@ -28,7 +28,7 @@ struct ListIconGrid: View {
     private let spacing: CGFloat = 8
     private let cellSize: CGFloat = 36
     private let headerInset: CGFloat = 10
-    private var maximumWidth: CGFloat { inlineAccent == nil ? cellSize : .infinity }
+    private let maximumWidth: CGFloat = .infinity
 #else
     private var usesContinuousGrid: Bool { inlineAccent != nil }
     private let alignment: HorizontalAlignment = .center
@@ -104,12 +104,11 @@ struct ListIconGrid: View {
         let title = SnipListIconOptions.title(for: icon)
         return Button {
             selection = icon
-#if os(macOS)
+#if os(iOS)
             // The Mac editor records only the final choice on save.
-            guard inlineAccent == nil else { return }
-#endif
             if !icon.isEmpty { SnipListIconOptions.recordRecentIcon(icon) }
             didSelect()
+#endif
         } label: {
             symbol(icon, selected: selected)
                 .frame(width: cellSize, height: cellSize)
