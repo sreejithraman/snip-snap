@@ -63,6 +63,28 @@ extension SnipSnapiOSUITests {
         XCTAssertFalse(discard.exists, "Cancelling without changes asks nothing")
     }
 
+    func testTappingBelowCopyExpandsALongSearchResult() throws {
+        continueAfterFailure = false
+        let app = launchApp()
+        createSnip("Findable\nSecond line\nThird line\nFourth line\nFifth line", in: app)
+        let search = openSearch(in: app)
+        search.typeText("Findable")
+        let result = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "search-snip-"
+        )).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 3))
+        let collapsedHeight = result.frame.height
+        let copy = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "copy-search-snip-"
+        )).firstMatch
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: copy.frame.midX, dy: result.frame.maxY - 8)).tap()
+        let expanded = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in result.frame.height > collapsedHeight + 20 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 3), .completed)
+        XCTAssertFalse(app.descendants(matching: .any)["edit-snip-text"].exists)
+    }
+
     func testEditingTextLongerThanTheFieldCanExpandAboveTheKeyboard() throws {
         continueAfterFailure = false
         let app = launchApp()
@@ -358,7 +380,12 @@ extension SnipSnapiOSUITests {
         try visibleTouchCenter(of: editor, in: app).tap()
         editor.typeText(" edited")
         try visibleTouchCenter(of: staying, in: app).press(forDuration: 1)
-        XCTAssertFalse(app.buttons["delete-context-snip"].waitForExistence(timeout: 1))
+        let edit = app.buttons["edit-snip"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 3), "The menu still leads back to the changed edit")
+        XCTAssertFalse(app.buttons["delete-context-snip"].exists)
+        edit.tap()
+        XCTAssertTrue(edit.waitForNonExistence(timeout: 3))
+        XCTAssertTrue((editor.value as? String)?.contains("edited") == true, "Reopening keeps the changes")
         let completion = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "completion-")).firstMatch
         let state = completion.value as? String
         completion.tap()

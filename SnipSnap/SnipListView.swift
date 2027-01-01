@@ -643,7 +643,8 @@ struct SnipListView: View {
                     let modifiers = selectionModifiers(for: snip.id)
                     model.selectSnip(snip.id, modifiers: modifiers)
                     focusedTarget = .list(scope)
-                    return modifiers.isEmpty
+                    return cardInteractionController.clickModifiers(for: snip.id)
+                        .isDisjoint(with: [.command, .shift, .option, .control])
                 }
                 selectExclusively(snip.id)
                 return true

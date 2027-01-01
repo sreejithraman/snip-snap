@@ -826,15 +826,15 @@ struct LibrarySearchView: View {
 
     private func snipResult(_ snip: Snip) -> some View {
         SnipMarkdownContent(source: snip.content) { text in
-            IOSItemRow {
-                SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
-                    model.yieldUnchangedSnipEdit()
-                    Task { await copyShare.copy(snips: [snip], model: model) }
-                }
-                .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
-                .accessibilityIdentifier("copy-search-snip-\(snip.id)")
-            } content: {
-                ExpandableRow { expansionRequests in
+            ExpandableRow { expansionRequests in
+                IOSItemRow {
+                    SnipCopyControl(appearance: listAppearance(for: snip, in: model.lists), isPinned: snip.isPinned) {
+                        model.yieldUnchangedSnipEdit()
+                        Task { await copyShare.copy(snips: [snip], model: model) }
+                    }
+                    .accessibilityLabel(snip.isPinned ? "Copy Pinned Snip" : "Copy Snip")
+                    .accessibilityIdentifier("copy-search-snip-\(snip.id)")
+                } content: {
                     SnipContentView(
                         snip: snip,
                         text: text,
@@ -847,13 +847,13 @@ struct LibrarySearchView: View {
                         showsLinks: true,
                         expansionRequests: expansionRequests
                     )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
-                    .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
                 }
-                .accessibilityAction(named: "Edit") { beginEditing(snip) }
-                .accessibilityIdentifier("search-snip-\(snip.id)")
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(SnipContentView.accessibilityLabel(for: snip, text: text))
+                .accessibilityValue(snip.isPinned ? String(localized: "Pinned") : SnipCompletionLanguage.stateTitle(isDone: snip.isDone))
             }
+            .accessibilityAction(named: "Edit") { beginEditing(snip) }
+            .accessibilityIdentifier("search-snip-\(snip.id)")
         }
         .listRowSeparator(.hidden)
         .contextMenu {
