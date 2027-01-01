@@ -296,7 +296,8 @@ extension PanelTests {
         XCTAssertEqual(AppWindowDefaults.minimumSize.width, 436)
 
         first.saveFrame(usingName: name)
-        XCTAssertEqual(launchPanel(savedAs: nil, named: name, defaults: defaults).frame, first.frame)
+        // macOS lifts a restored panel clear of the Dock, so only its size has to match.
+        XCTAssertEqual(launchPanel(savedAs: nil, named: name, defaults: defaults).frame.size, first.frame.size)
     }
 
     @MainActor
